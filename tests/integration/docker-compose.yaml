@@ -11,9 +11,9 @@
 #     The DSN's own database is never modified.
 #   - mongo → test_mongo_metadata.py. A per-xdist-worker database is dropped before and after each
 #     test, so parallel workers never clobber each other.
-#   - minio → test_s3_blob.py. conftest provisions an ephemeral, per-xdist-worker bucket
-#     (AIVFS_TEST_S3_BUCKET) at session start and deletes it at the end; combined with the
-#     volume-less /data below, nothing persists across runs.
+#   - rustfs → test_s3_blob.py, as the S3-compatible server. conftest provisions an ephemeral,
+#     per-xdist-worker bucket (AIVFS_TEST_S3_BUCKET) at session start and deletes it at the end;
+#     `down -v` also removes the image's anonymous /data volume, so nothing persists across runs.
 #
 # To manage the stack by hand for inspection (then run pytest without AIVFS_INTEGRATION, or with
 # AIVFS_INTEGRATION=reuse, to use it without teardown):
@@ -43,17 +43,15 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  rustfs:
+    image: rustfs/rustfs:1.0.0
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
     ports:
       - "9000:9000"
-      - "9001:9001"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
       interval: 5s
       timeout: 5s
       retries: 5

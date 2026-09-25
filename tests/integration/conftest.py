@@ -18,18 +18,18 @@ no manual ``podman machine`` step is needed. Under ``manage``, if a stack is **a
 the session prompts (reuse / teardown / abort), because teardown is destructive; with no
 interactive terminal it aborts rather than clobber a stack it did not start.
 
-**S3/MinIO bucket** is always provisioned *ephemerally* (``pytest_sessionstart`` /
-``pytest_sessionfinish``): a per-worker bucket is created clean, pointed at via
-``AIVFS_TEST_S3_BUCKET`` before the test modules import, and deleted at session end. Combined
-with MinIO's volume-less ``/data``, nothing persists across runs. Per-worker bucket names avoid
-xdist collisions. If ``aiobotocore`` is missing or MinIO is unreachable, provisioning is skipped
-silently and the S3 tests skip. An explicit ``AIVFS_TEST_S3_BUCKET`` is respected and left
+**S3 bucket** is provisioned *ephemerally* by the session-scoped ``s3_bucket`` fixture: a
+per-worker bucket is created clean on first use and deleted at session end. Combined with
+``compose down -v`` removing the RustFS data volume, nothing persists across runs. Per-worker
+bucket names avoid xdist collisions. If ``aiobotocore`` is missing or the S3 server is
+unreachable, the S3 tests skip. An explicit ``AIVFS_TEST_S3_BUCKET`` is respected and left
 unmanaged.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 import importlib.util
 import os
 from pathlib import Path
@@ -42,9 +42,9 @@ import pytest
 # --- service-endpoint defaults → the local compose stack ---
 os.environ.setdefault("AIVFS_TEST_POSTGRES_DSN", "postgresql://aivfs:aivfs@localhost:5432/aivfs")
 os.environ.setdefault("AIVFS_TEST_MONGO_URI", "mongodb://localhost:27017/aivfs")
-# S3/MinIO connection (the bucket itself is provisioned ephemerally below).
-os.environ.setdefault("AWS_ACCESS_KEY_ID", "minioadmin")
-os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "minioadmin")
+# S3 (RustFS) connection (the bucket itself is provisioned ephemerally below).
+os.environ.setdefault("AWS_ACCESS_KEY_ID", "rustfsadmin")
+os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "rustfsadmin")
 os.environ.setdefault("AWS_ENDPOINT_URL_S3", "http://localhost:9000")
 os.environ.setdefault("AWS_REGION", "us-east-1")
 
@@ -191,7 +191,7 @@ async def _empty_bucket(client, bucket: str) -> None:
 
 
 async def _s3_bucket_op(op: str, bucket: str) -> bool:
-    """Create-clean (``op="create"``) or delete (``op="delete"``) an ephemeral MinIO bucket.
+    """Create-clean (``op="create"``) or delete (``op="delete"``) an ephemeral S3 bucket.
 
     Returns True on success. Best-effort: a missing ``aiobotocore`` or any connection/client
     error returns False so the S3 tests skip rather than failing the run.
@@ -203,7 +203,7 @@ async def _s3_bucket_op(op: str, bucket: str) -> bool:
     from botocore.exceptions import BotoCoreError, ClientError
 
     session = get_session()
-    # MinIO requires path-style addressing (no bucket-as-subdomain).
+    # The local S3 server requires path-style addressing (no bucket-as-subdomain).
     config = Config(s3={"addressing_style": "path"})
     try:
         async with session.create_client(
@@ -227,33 +227,36 @@ async def _s3_bucket_op(op: str, bucket: str) -> bool:
         return True
 
 
-def _provision_bucket() -> None:
-    """Provision an ephemeral per-worker MinIO bucket and point the S3 tests at it.
+@pytest.fixture(scope="session")
+def s3_bucket() -> Iterator[str]:
+    """The S3 bucket for this worker: ``AIVFS_TEST_S3_BUCKET`` if set, else an ephemeral one.
 
-    An explicit ``AIVFS_TEST_S3_BUCKET`` is respected and left unmanaged.
+    A session fixture rather than a session hook: pytest calls ``pytest_sessionstart`` in this
+    conftest only when ``tests/integration`` is named on the command line, so a bare
+    ``uv run pytest`` would never provision the bucket.  An explicit bucket is used as-is and
+    never created or deleted; the ephemeral one is created clean and deleted at session end.
+    Skips when the bucket cannot be provisioned.
     """
-    if os.environ.get("AIVFS_TEST_S3_BUCKET"):
-        return  # caller supplied a bucket — respect it, don't manage its lifecycle
+    explicit = os.environ.get("AIVFS_TEST_S3_BUCKET")
+    if explicit:
+        yield explicit
+        return
     bucket = _ephemeral_bucket_name()
-    if asyncio.run(_s3_bucket_op("create", bucket)):
-        os.environ["AIVFS_TEST_S3_BUCKET"] = bucket
+    if not asyncio.run(_s3_bucket_op("create", bucket)):
+        pytest.skip("requires aiobotocore and a reachable S3 endpoint to provision a test bucket")
+    try:
+        yield bucket
+    finally:
+        asyncio.run(_s3_bucket_op("delete", bucket))
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Bring the stack up under ``AIVFS_INTEGRATION``, then provision the ephemeral bucket.
-
-    Runs before collection, so the bucket name is in ``AIVFS_TEST_S3_BUCKET`` before the S3 test
-    module imports.
-    """
+    """Bring the stack up under ``AIVFS_INTEGRATION``."""
     mode = _integration_mode()
     if mode != "off":
         _ensure_stack(session, mode)
-    _provision_bucket()
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:  # noqa: ARG001 — pytest hook signature
-    """Tear down the ephemeral bucket, then the compose stack if this session started it."""
-    bucket = os.environ.get("AIVFS_TEST_S3_BUCKET")
-    if bucket and bucket == _ephemeral_bucket_name():
-        asyncio.run(_s3_bucket_op("delete", bucket))
+    """Tear down the compose stack if this session started it."""
     _teardown_stack()  # no-op unless this session took ownership

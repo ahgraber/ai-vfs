@@ -1,6 +1,6 @@
 # Running Integration Tests
 
-The integration tests require live Postgres, MongoDB, and MinIO instances.
+The integration tests require live Postgres, MongoDB, and S3-compatible (RustFS) instances.
 Each suite skips automatically when its service is unreachable, so a partial stack — or no stack — simply runs fewer tests.
 
 ## Run
@@ -15,7 +15,7 @@ No `podman` commands, env-var exports, or bucket creation are needed:
 
 - The devshell's lazy `podman`/`docker` shim brings the container machine up on first use (no `podman machine init`/`start`).
 - `conftest.py` runs `compose up -d --wait` at session start and `compose down -v` at session finish.
-- `conftest.py` also defaults the service DSNs and provisions an ephemeral, per-worker MinIO bucket, deleting it at the end.
+- `conftest.py` also defaults the service DSNs and provisions an ephemeral, per-worker S3 bucket, deleting it at the end.
 
 If a stack is **already running**, the session prompts — `r` reuse it (left running), `t` tear it down at exit, `q` quit — because teardown is destructive; with no interactive terminal it aborts rather than touch a stack it did not start.
 
@@ -39,7 +39,7 @@ Export the matching env vars to target services you manage yourself; `setdefault
 | -------- | ----- | -------------------------------- |
 | Postgres | 5432  | `AIVFS_TEST_POSTGRES_DSN`        |
 | MongoDB  | 27017 | `AIVFS_TEST_MONGO_URI`           |
-| MinIO    | 9000  | `AIVFS_TEST_S3_BUCKET` + `AWS_*` |
+| RustFS   | 9000  | `AIVFS_TEST_S3_BUCKET` + `AWS_*` |
 
 To bring the stack up manually for inspection or fast iteration (e.g. keeping it hot across several runs), use compose directly and run without `AIVFS_INTEGRATION`:
 

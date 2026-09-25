@@ -1,23 +1,15 @@
 """Integration tests for S3BlobStore against a real S3-compatible service.
 
-These tests require a reachable S3 endpoint and a pre-created bucket. Provide the bucket
-name via the ``AIVFS_TEST_S3_BUCKET`` environment variable and the standard botocore
-credentials/region/endpoint environment variables (e.g. for a local MinIO)::
+These tests require a reachable S3 endpoint.  The ``s3_bucket`` fixture in ``conftest.py``
+provisions an ephemeral per-worker bucket on the endpoint named by the standard botocore
+environment variables, which conftest defaults to the local RustFS server; set
+``AIVFS_TEST_S3_BUCKET`` to use an existing bucket instead.  Start the server with::
 
-    export AIVFS_TEST_S3_BUCKET=aivfs-test
-    export AWS_ACCESS_KEY_ID=minioadmin
-    export AWS_SECRET_ACCESS_KEY=minioadmin
-    export AWS_ENDPOINT_URL_S3=http://localhost:9000
-    export AWS_REGION=us-east-1
+    podman compose -f tests/integration/docker-compose.yaml up -d rustfs
 
-Start a local MinIO server with the Docker Compose fixture::
-
-    docker compose -f tests/integration/docker-compose.yaml up -d minio
-
-The whole module is skipped when ``aiobotocore`` is not installed, the bucket env var is
-unset, or the endpoint is unreachable, so the default test run stays green without S3.
-The bucket itself must be pre-created (the tests isolate by per-worker key prefix, not by
-bucket name).
+The tests skip when ``aiobotocore`` is not installed or the endpoint is unreachable, so the
+default test run stays green without S3.  Within a bucket, each test isolates by a unique
+per-worker key prefix.
 """
 
 from __future__ import annotations
@@ -29,16 +21,11 @@ import pytest
 import pytest_asyncio
 from ulid import ULID
 
-_BUCKET = os.environ.get("AIVFS_TEST_S3_BUCKET")
-
-pytestmark = pytest.mark.skipif(
-    importlib.util.find_spec("aiobotocore") is None or not _BUCKET,
-    reason="requires aiobotocore and AIVFS_TEST_S3_BUCKET pointing at a reachable S3 bucket",
-)
+pytestmark = pytest.mark.skipif(importlib.util.find_spec("aiobotocore") is None, reason="requires aiobotocore")
 
 
 @pytest_asyncio.fixture
-async def s3_store():
+async def s3_store(s3_bucket):
     """An S3BlobStore scoped to a unique per-worker key prefix in the shared bucket.
 
     Each xdist worker uses its own prefix ``aivfs-test/<worker>/<ulid>`` so parallel
@@ -53,16 +40,16 @@ async def s3_store():
 
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
     prefix = f"aivfs-test/{worker}/{ULID()}"
-    store = S3BlobStore(f"s3://{_BUCKET}/{prefix}")
+    store = S3BlobStore(f"s3://{s3_bucket}/{prefix}")
 
     # Probe the endpoint up front so an unreachable service produces a clean skip rather
     # than failing every test in the module on the first put/get/etc.
     try:
         client = await store._ensure_client()
-        await client.head_bucket(Bucket=_BUCKET)
+        await client.head_bucket(Bucket=s3_bucket)
     except (ClientError, EndpointConnectionError, OSError) as exc:
         await store.close()
-        pytest.skip(f"S3 bucket {_BUCKET!r} unreachable: {exc}")
+        pytest.skip(f"S3 bucket {s3_bucket!r} unreachable: {exc}")
 
     try:
         yield store
@@ -71,14 +58,14 @@ async def s3_store():
         try:
             client = await store._ensure_client()
             paginator = client.get_paginator("list_objects_v2")
-            async for page in paginator.paginate(Bucket=_BUCKET, Prefix=prefix):
+            async for page in paginator.paginate(Bucket=s3_bucket, Prefix=prefix):
                 contents = page.get("Contents") or []
                 if not contents:
                     continue
                 # delete_objects accepts up to 1000 keys per call; the test fixtures
                 # never approach that bound, so a single call per page is sufficient.
                 await client.delete_objects(
-                    Bucket=_BUCKET,
+                    Bucket=s3_bucket,
                     Delete={"Objects": [{"Key": obj["Key"]} for obj in contents]},
                 )
         except (ClientError, EndpointConnectionError, OSError):
@@ -111,7 +98,7 @@ async def test_key_structure(s3_store):
 
     expected_key = f"{s3_store._prefix}/ab/cd/{content_hash}"
     client = await s3_store._ensure_client()
-    response = await client.list_objects_v2(Bucket=_BUCKET, Prefix=s3_store._prefix)
+    response = await client.list_objects_v2(Bucket=s3_store._bucket, Prefix=s3_store._prefix)
     keys = [obj["Key"] for obj in response.get("Contents") or []]
     assert keys == [expected_key]
 
@@ -161,8 +148,8 @@ async def test_list_hashes_skips_decoy_non_hash_keys(s3_store):
     client = await s3_store._ensure_client()
     decoy_top_level = f"{s3_store._prefix}/junk.txt"
     decoy_pathlike = f"{s3_store._prefix}/zz/zz/garbage"
-    await client.put_object(Bucket=_BUCKET, Key=decoy_top_level, Body=b"x")
-    await client.put_object(Bucket=_BUCKET, Key=decoy_pathlike, Body=b"x")
+    await client.put_object(Bucket=s3_store._bucket, Key=decoy_top_level, Body=b"x")
+    await client.put_object(Bucket=s3_store._bucket, Key=decoy_pathlike, Body=b"x")
 
     found = set()
     async for h in s3_store.list_hashes():
