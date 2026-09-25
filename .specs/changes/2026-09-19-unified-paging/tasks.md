@@ -1,0 +1,179 @@
+# Tasks: Unified paging and work-bound search
+
+Groups are in build-dependency order: contract types, storage, access-control, file-operations, versioning, search, session, execution, observability, callers and docs.
+Unit tests live in `tests/unit/`; Postgres and Mongo legs live in `tests/integration/` and run via `podman compose`.
+Every task that names a test is the evidence for the scenario(s) listed after it.
+Follow TDD inside each group: write the named test, see it fail, then make the implementation task pass it.
+
+## 1. Contract types and configuration
+
+- [ ] Add `DirectoryEntry` (frozen model: `path` ending in `/`, `name` property) to `src/vfs/models.py`.
+- [ ] Create `src/vfs/paging.py` with `Page[T]` (frozen dataclass: `items`, `next_cursor`, `truncated_by`) and the cursor codec `encode_cursor(op, bind, key) -> str` / `decode_cursor(token, op, bind) -> key` per design `PageAndCursor`.
+- [ ] Test `tests/unit/test_paging.py::test_cursor_round_trips_key` — encode then decode with the same `op` and `bind` returns the key.
+- [ ] Test `tests/unit/test_paging.py::test_cursor_refused_for_other_op_or_bind` — a different `op`, namespace, principal, or argument raises `ValueError` whose message names the minting `op` and arguments — evidence for `CursorRefusedForOtherArguments`, `CursorRefusedForOtherPrincipal` (codec level).
+- [ ] Test `tests/unit/test_paging.py::test_malformed_and_legacy_cursors_refused` — non-base64 input, JSON without `v`, and a legacy bare-path list cursor each raise `ValueError`.
+- [ ] Rename `VFSConfig.list_page_size`/`list_page_max` to `page_size` (1000) / `page_max` (10000) in `src/vfs/config.py`; update every reader.
+- [ ] Test `tests/unit/test_config.py::test_page_size_settings` — defaults and env overrides (`AIFS_PAGE_SIZE`, `AIFS_PAGE_MAX`).
+- [ ] Add `stderr: str = ""` and `output_truncated: bool = False` to `ExecutionResult`; set `ResourceLimits.max_result_items` default to `200` (`src/vfs/protocols/execution.py`).
+- [ ] Test `tests/unit/test_execution_protocol.py::test_execution_result_fields` and `::test_resource_limits_defaults` — evidence for `ExecutionResultFields`, `ResourceLimitsDefaults`.
+- [ ] Add `RunDiagnostics` (`output_truncated: bool`, `listing_refused: bool`) to `src/vfs/execution/` per design `ExecutionDiagnostics`.
+
+## 2. Storage: byte-order paths
+
+- [ ] Write Alembic migration `src/vfs/migrations/versions/0006_byte_order_path_indexes.py` (PostgreSQL only): `idx_files_ns_path_c ON files (namespace_id, path COLLATE "C")`, `idx_files_ns_parent_path_c ON files (namespace_id, parent_path, path COLLATE "C")`; move `REQUIRED_SCHEMA_REVISION` to `0006`.
+- [ ] Add a `path_order(column)` helper in `src/vfs/stores/schema.py` that applies `COLLATE "C"` on PostgreSQL and is the identity on SQLite; use it in every `ORDER BY path` and every path keyset predicate in `sql_metadata.py`.
+- [ ] Test `tests/unit/test_migrations.py::test_postgres_store_expects_the_latest_migration` still passes with `0006` (existing pin test).
+- [ ] Test `tests/integration/test_postgres_metadata.py::test_path_order_is_byte_order_under_non_c_locale` — a database created with a non-C `LC_COLLATE` lists `/d/B.txt`, `/d/_x.txt`, `/d/a.txt` in that order — evidence for `PathOrderIsByteOrder` (Postgres).
+- [ ] Test `tests/unit/test_sqlite_metadata.py::test_path_order_is_byte_order` and `tests/integration/test_mongo_metadata.py::test_path_order_is_byte_order` — evidence for `PathOrderIsByteOrder` (SQLite, MongoDB).
+- [ ] Run `EXPLAIN ANALYZE` for the `list_dir` keyset query on a 10^5-file Postgres corpus; confirm an index scan on `idx_files_ns_path_c`; record the plan in `design.md` Risks.
+
+## 3. Storage: collection queries (relational and document)
+
+- [ ] Change `MetadataStoreProtocol` (`src/vfs/protocols/metadata.py`): `list_dir`, `list_children`, `list_versions`, `list_search_files`, `visible_occurrences` take `after`, `limit`, optional `read_rules`, and return `(items, has_more)` per design `StoreCollectionQueries`; `count_search_stragglers` gains optional `parent_path`; remove the unpaged `list_dir` mode and the `include_child_prefixes` flag.
+- [ ] SQL: make `list_dir` always paged (remove the 10,000,000 cap and the legacy return).
+- [ ] SQL: implement paged `list_children` (child-segment CTE + `(name, is_dir)` keyset + `LIMIT limit + 1`, file before directory on a tie).
+- [ ] SQL: implement `list_versions(file_id, *, version_before, after, limit)` with `version_number < min(version_before, after)` descending.
+- [ ] SQL: implement `list_search_files(namespace_id, scope, *, parent_path, read_rules, after, limit)` joining each file to its current non-tombstone version.
+- [ ] SQL: implement `visible_occurrences(namespace_id, scope, content_hashes, *, parent_path, read_rules, after, limit)` ordered by `(content_hash, path)`.
+- [ ] SQL: add `parent_path` to `count_search_stragglers`, normalizing `/src/` to `/src`.
+- [ ] Mongo: implement the same five methods and the `count_search_stragglers` `parent_path` filter in `src/vfs/stores/mongo_metadata.py`.
+- [ ] Test `tests/unit/test_sqlite_metadata.py::test_list_dir_paged` (existing, adapted to `(items, has_more)`) — evidence for `ListDirPaged` (SQLite).
+- [ ] Test `tests/unit/test_sqlite_metadata.py::test_list_versions_paged`, `tests/integration/test_postgres_metadata.py::test_list_versions_paged`, `tests/integration/test_mongo_metadata.py::test_list_versions_paged` — 120 versions, bound 50 → 120–71, 70–21, 20–1 — evidence for `ListVersionsPaged`.
+- [ ] Test `::test_page_bound_counts_visible_entries` on each store — every non-final page holds exactly 100 visible entries with half the files hidden — evidence for `PageBoundCountsVisibleEntries`.
+- [ ] Test `::test_search_selection_paged` on each store — `list_search_files` returns 100, 100, 50 in path order — evidence for `SearchSelectionPagedOnEveryFamily`.
+- [ ] Test `::test_list_search_files_excludes_tombstoned_current_version` on each store — a file whose current version is a tombstone is not returned.
+- [ ] Test `::test_visible_occurrences_paged` on each store — 3 hashes × 40 occurrences, bound 50, pages in `(content_hash, path)` order, each occurrence once; hidden occurrences never returned.
+- [ ] Test `::test_list_children_paged_and_ordered` on each store — evidence for `ChildrenPaged`, `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`, `ChildrenUnicodeByteOrder` (store level).
+- [ ] Test `::test_count_stragglers_respects_parent_path` on SQLite and Postgres — a stale descendant is counted only when `parent_path` is absent.
+
+## 4. Storage: native candidate queries
+
+- [ ] Replace `NativeTextSearch.search_text` with `regex_candidates` and `fulltext_candidates` in `src/vfs/protocols/search.py` per design `NativeCandidateQueries` (both resume inclusively at `after`).
+- [ ] SQLite: implement both in `src/vfs/stores/sqlite_metadata.py` — FTS5 trigram / `unicode61` `MATCH` semi-joined to visible current versions in scope under accepted profiles, serving profile preferred, `content_hash` order (REGEX) and `(score DESC, content_hash)` order (FULLTEXT).
+- [ ] Postgres: implement both in `src/vfs/stores/postgres_metadata.py` — `pg_trgm` `LIKE` / `tsvector @@`, same semi-join, order, and profile preference; no unchunked hash list parameter.
+- [ ] Delete `_SQLiteNativeTextSearch.search_text`, `_PostgresNativeTextSearch.search_text`, and the unused `visible_version_ids` parameter.
+- [ ] Test `tests/unit/test_native_text_search.py::test_regex_candidates_batched_in_stable_order` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_candidates_batched_in_stable_order` — 1,000 admitted contents, batch 100 → ten batches, each content once, no batch over 100 — evidence for `RegexCandidatesBatchedInStableOrder`.
+- [ ] Test `::test_fulltext_candidates_paged_in_rank_order` (SQLite, Postgres) — evidence for `FulltextCandidatesPagedInRankOrder`.
+- [ ] Test `::test_candidates_limited_to_visible_scope` (SQLite, Postgres) — content held only in another namespace or under a hidden prefix is never a candidate — evidence for `CandidatesLimitedToVisibleScope`.
+- [ ] Test `::test_candidates_prefer_serving_profile_and_accept_previous` (SQLite, Postgres) — a content indexed under P1 (accepted) and P2 (serving) is returned once; one indexed only under P1 is returned — keeps `MigrationInProgressServesBothProfiles` covered at store level.
+- [ ] Run `EXPLAIN ANALYZE` for `regex_candidates` and `fulltext_candidates` on a 10^5-file Postgres corpus; record the plans in `design.md` Risks.
+
+## 5. Access control
+
+- [ ] Test `tests/unit/test_permission_aggregate.py::test_store_pruned_search_matches_per_path_check` — grants on `/`, `/secret/` (none), `/secret/shared/`; identical content at 1000 paths; GLOB and REGEX on SQLite with and without native search, FULLTEXT with native search, each paged to the end; result paths equal the per-path `check_permission` set — evidence for `StorePrunedSearchMatchesPerPathCheck`.
+- [ ] Test `tests/integration/test_vfs_access_control.py::test_store_pruned_search_matches_per_path_check` on Postgres and Mongo (GLOB, REGEX; FULLTEXT on Postgres).
+- [ ] Test `tests/unit/test_trash.py::test_trash_search_visibility_follows_former_path` — evidence for `TrashSearchVisibilityFollowsFormerPath`.
+
+## 6. File operations: `list` and `list_children`
+
+- [ ] Change `VFS.list` to `(namespace_id, path_prefix, *, principal_id, recursive=False, limit=None, cursor=None) -> Page[FileMeta]` using the codec (`op="list"`, bind: namespace, principal, path, recursive); validate `limit` against `page_max`.
+- [ ] Change `VFS.list_children` to return `Page[FileMeta | DirectoryEntry]` (`op="list_children"`).
+- [ ] Remove `_encode_list_cursor` / `_decode_list_cursor` from `src/vfs/vfs.py`; update `tests/unit/test_pagination.py` to stop importing them.
+- [ ] Test `tests/unit/test_pagination.py::test_limit_is_a_maximum`, `::test_default_page_size_applies`, `::test_exact_multiple_has_no_empty_final_page` for `list` — evidence for `LimitIsAMaximum`, `DefaultPageSizeApplies`, `ExactMultipleHasNoEmptyFinalPage`.
+- [ ] Test `tests/unit/test_pagination.py::test_limit_out_of_range_refused` for `list`, `list_children`, `versions`, and `search` — evidence for `LimitOutOfRangeRefused`.
+- [ ] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_arguments` — a `list` cursor passed to another scope, recursion, namespace, and to `search` — evidence for `CursorRefusedForOtherArguments`.
+- [ ] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_principal` for `list`, `list_children`, `versions`, and each search type — evidence for `CursorRefusedForOtherPrincipal` (one per minting operation).
+- [ ] Test `tests/unit/test_pagination.py::test_cursor_survives_writes` — evidence for `CursorSurvivesWrites`.
+- [ ] Test `tests/unit/test_pagination.py::test_cursor_does_not_disclose_hidden_path` for `list`, `list_children`, and each search type — decode every cursor; no hidden path — evidence for `CursorDoesNotDiscloseHiddenPath`.
+- [ ] Test `tests/unit/test_pagination.py::test_list_paged` (existing, adapted to `Page`) — evidence for `ListPaged`; keep `NonRecursiveList`, `RecursiveList`, `ListExcludesDeleted` tests passing on the new return type.
+- [ ] Test `tests/unit/test_pagination.py::test_list_children_paged` — 150 files + 100 child directories, page 100 → 100, 100, 50 in name order, one metadata query per page (query-count spy) — evidence for `ChildrenPaged`, `ChildListingDoesNotScanSubtree`.
+- [ ] Test `tests/unit/test_permission_aggregate.py::test_child_prefixes_follow_visibility` (existing, adapted to `Page`) — evidence for `ChildPrefixesFollowVisibility`.
+- [ ] Test `tests/unit/test_pagination.py::test_children_interleave_by_name`, `::test_children_name_tie_file_first` — evidence for `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`.
+
+## 7. Versioning
+
+- [ ] Change `VFS.versions` to `(namespace_id, path, *, principal_id, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]` (`op="versions"`, bind includes `version_before`).
+- [ ] Test `tests/integration/test_vfs_versioning.py` and `tests/unit/test_move.py` version-history tests adapted to `Page` — evidence for `ListVersionsNewestFirst`, `HistoryVisibleUnderNewPath`.
+- [ ] Test `tests/unit/test_pagination.py::test_history_paged_to_end` — evidence for `HistoryPagedToEnd`.
+- [ ] Test `tests/unit/test_pagination.py::test_version_before_filters` — evidence for `VersionBeforeFilters`.
+- [ ] Test `tests/unit/test_pagination.py::test_versions_cursor_bound_to_version_before` — evidence for `CursorBoundToVersionBefore`.
+
+## 8. Search: work-bound pipeline
+
+- [ ] Change `VFS.search` to `(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` (`op="search"`, bind: namespace, principal, query, scope, search type, match mode, find predicates, recursive; FULLTEXT adds the serving `params_hash`).
+- [ ] Remove the whole-scope prelude from `VFS.search`: the unpaged `list_dir`, in-process `allowed()` pruning, the whole-scope `get_current_versions`, the Python straggler classification loop, and the final sort-and-slice.
+- [ ] Update `SearchRequest.search_metas` documentation to "one batch of visible files in path order" (`src/vfs/protocols/search.py`).
+- [ ] Implement the GLOB/FIND loop over `list_search_files` batches through `DefaultSearchProvider` per design `WorkBoundSearchPipeline`.
+- [ ] Implement the brute-force REGEX loop: one file per provider call, one shared read counter per call, `ReadBudgetExceededError` when no result is held, budget-stop page with a scan-position cursor when at least one result is held.
+- [ ] Implement the native REGEX loop over `regex_candidates` (batch 64) + RE2 verification + `visible_occurrences`, keyed `(content_hash, path, line_number)`.
+- [ ] Implement the FULLTEXT loop over `fulltext_candidates` + `visible_occurrences`, keyed `(score, content_hash, path)`, resuming inclusively inside a content group.
+- [ ] Run `count_search_stragglers` (with `parent_path` when `recursive=False`) on every REGEX and FULLTEXT page on a native store.
+- [ ] Test `tests/unit/test_pagination.py::test_regex_results_paged` (existing, adapted: contiguity and line order, not path order) — evidence for `RegexResultsPaged`.
+- [ ] Test `tests/unit/test_native_text_search.py::test_ranked_results_page_in_rank_order` (existing, adapted) — evidence for `RankedResultsPageInRankOrder`.
+- [ ] Test `tests/unit/test_search_dispatch.py::test_glob_and_find_page_in_path_order` — SQLite with and without native search — evidence for `GlobAndFindPageInPathOrder`.
+- [ ] Test `tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` — 10,000 files, `limit=10`; files handed to the provider are on the order of the page (provider spy); no blob reads — evidence for `GlobPageWorkBounded`, `ProviderNeverReceivesWholeScope`.
+- [ ] Test `tests/unit/test_search_dispatch.py::test_sparse_glob_last_page_scans_rest` — evidence for `SparseGlobLastPageScansRest`.
+- [ ] Test `tests/unit/test_native_text_search.py::test_regex_page_work_bounded_by_candidates` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_page_work_bounded_by_candidates` — candidates verified and version rows read are on the order of 5 (store spy), not 10,000; no blob reads — evidence for `RegexPageWorkBoundedByCandidates`, `StoredTextReadsBoundedByCandidates`.
+- [ ] Test `tests/unit/test_native_text_search.py::test_regex_with_no_match_ends_at_once` — evidence for `RegexWithNoMatchEndsAtOnce`.
+- [ ] Test `tests/unit/test_native_text_search.py::test_regex_matches_shared_content_across_pages` — evidence for `RegexMatchesSharedContentAcrossPages`.
+- [ ] Test `tests/unit/test_native_text_search.py::test_fulltext_shared_content_across_pages` — evidence for `FulltextSharedContentAcrossPages`.
+- [ ] Test `tests/unit/test_search_dispatch.py::test_non_recursive_search_limited_to_direct_files` — GLOB and REGEX, with and without native search — evidence for `NonRecursiveSearchLimitedToDirectFiles`.
+- [ ] Test `tests/unit/test_cold_index_reindex.py::test_non_recursive_freshness_ignores_descendants` — evidence for `NonRecursiveFreshnessIgnoresDescendants`.
+- [ ] Test `tests/unit/test_cold_index_reindex.py::test_straggler_between_pages_fails_loud` (SQLite) and `tests/integration/test_postgres_metadata.py::test_straggler_between_pages_fails_loud` — evidence for `StragglerBetweenPagesFailsLoud`.
+- [ ] Test `tests/unit/test_cold_index_reindex.py::test_ranked_cursor_refused_after_profile_change` — evidence for `RankedCursorRefusedAfterProfileChange`.
+- [ ] Test `tests/unit/test_default_search.py::test_brute_force_page_within_budget` — 12 files, first matches on 5 lines, `limit=5`: first page 5 results + cursor after ≤ 10 reads; second page empty with `next_cursor` `None` — evidence for `BruteForceRegexPageWithinBudget`.
+- [ ] Test `tests/unit/test_default_search.py::test_brute_force_look_ahead_finds_next_result` — evidence for `BruteForceLookAheadFindsNextResult`.
+- [ ] Test `tests/unit/test_default_search.py::test_brute_force_budget_exceeded` — evidence for `BruteForceRegexBudgetExceeded`, `RegexFallbackToBruteForce`.
+- [ ] Test `tests/unit/test_default_search.py::test_brute_force_cursor_does_not_reread_files` — after a budget stop, the next page reads no file the previous page read (reader spy) — write-site: budget-stop cursor.
+- [ ] Keep existing tests passing, adapted to `Page`: `test_search_dispatch.py` (`NativeCapabilityServesRegex`, `GlobFindAlwaysAvailable`, `FulltextUnsupportedWithoutNativeCapability`, `UnknownCapabilityRejected`), `test_default_search.py` (`DefaultProviderMigratedToRequest`), `test_native_text_search.py` (the `NativeTextSearchCapability` scenarios), `test_cold_index_reindex.py` (the `ColdIndexFailsLoud` scenarios), `test_search_envelope.py`, `test_regex_engine.py`, `test_search_literal.py`, `test_postgres_fulltext_tsquery.py`, and the integration search tests.
+
+## 9. Session and iterate-all
+
+- [ ] Make `Session.list`, `list_children`, `search`, `versions` return the VFS `Page` unchanged; add `recursive`, `limit`, `cursor`, `version_before` pass-through.
+- [ ] Add `iter_list`, `iter_children`, `iter_search`, `iter_versions` async generators to `VFS`; add delegating versions to `Session` that resolve paths through `cwd`.
+- [ ] Remove `Session.list_all`.
+- [ ] Test `tests/unit/test_session.py::test_session_collections_return_page` — evidence for `SessionCollectionsReturnPage`; keep `AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough` passing.
+- [ ] Test `tests/unit/test_session.py::test_iter_list_spans_pages` and `::test_iter_list_excludes_unreadable` — evidence for `IterListSpansPages`, `IterListExcludesUnreadable`.
+- [ ] Test `tests/unit/test_session.py::test_iter_stops_early` — page-request spy — evidence for `IterStopsEarly`.
+- [ ] Test `tests/unit/test_session.py::test_iter_matches_paged_results` — `iter_children`, `iter_search` (each type), `iter_versions` — evidence for `IterMatchesPagedResults`.
+- [ ] Test `tests/integration/test_session_operations.py` adapted to `Page` and `iter_list`.
+
+## 10. Execution
+
+- [ ] Thread one `RunDiagnostics` per run through `vfs.execute` → `fs_operations_for` and `SessionFsPort`.
+- [ ] `fs_ops`: `ls`, `grep`, `find`, `glob` take `limit` and `cursor`, clamp to `max_result_items`, set `truncated_by`, and return `{"items", "next_cursor", "truncated_by"}`; `ls` uses `session.list_children` and a page-scoped size lookup; `grep(recursive=False)` passes `recursive=False`.
+- [ ] `SessionFsPort.list`: `list_children` with `limit=max_result_items`; raise `ResourceLimitExceededError` naming `max_result_items` and set `listing_refused` when more exist; consume `iter_children` without a ceiling; return paths with `/` on directories.
+- [ ] just-bash: add `_parse_options` and route `grep`, `find`, `glob` through it with the option table from `JustBashProvider`.
+- [ ] just-bash: add `_LsCommand` (one name per line, `-l` format, dot-named files, missing-path error via `stat`, file operand prints the file) and register it.
+- [ ] just-bash: `ls`/`grep`/`find` write the truncation notice and set `output_truncated` when `next_cursor` is not `None`.
+- [ ] just-bash: return `stderr` on success; `vfs.execute` builds the final `ExecutionResult` with `stderr`, `output_truncated`, and the `budget_exceeded` escalation for a just-bash run with `listing_refused`.
+- [ ] Test `tests/unit/test_fs_port.py::test_list_includes_child_directories` — evidence for `FsPortListIncludesChildDirectories`.
+- [ ] Test `tests/unit/test_fs_port.py::test_list_over_ceiling_refused` — evidence for `FsPortListOverCeilingRefused`.
+- [ ] Test `tests/unit/test_fs_ops.py::test_ls_structured_output`, `::test_ls_long_includes_size` (existing, adapted to the page dict and directories) — evidence for `LsStructuredOutput`, `LsLongIncludesSize`.
+- [ ] Test `tests/unit/test_fs_ops.py::test_verb_page_clamped_by_ceiling` for `find`, and the same for `ls`, `grep`, `glob` — evidence for `VerbPageClampedByCeiling` (one per verb).
+- [ ] Test `tests/unit/test_fs_ops.py::test_verb_cursor_continues` for `grep`, and the same for `ls`, `find`, `glob`; each call charges one operation — evidence for `VerbCursorContinues` (one per verb).
+- [ ] Test `tests/unit/test_fs_ops.py::test_non_recursive_grep_pages` — evidence for `NonRecursiveGrepPages`.
+- [ ] Test `tests/unit/test_fs_ops.py::test_ls_pages_children` — evidence for `LsPagesChildren`.
+- [ ] Keep `GrepDispatchesToSearch`, `GrepPropagatesColdIndex`, `FindWithPredicates`, `GlobPatternMatch` tests passing on the page dict.
+- [ ] Test `tests/unit/test_monty_mount.py::test_native_iterdir_shows_subdirectories` — evidence for `NativeIterdirShowsSubdirectories`.
+- [ ] Test `tests/unit/test_monty_mount.py::test_native_iterdir_over_ceiling_fails` — evidence for `NativeIterdirOverCeilingFails`.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_bash_ls_shows_subdirectories_in_name_order` — evidence for `BashLsShowsSubdirectoriesInNameOrder`.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_bash_output_truncation_named` — `ls`, `grep`, `find` each — evidence for `BashOutputTruncationNamed`.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_bash_output_untruncated_has_no_notice` — evidence for `BashOutputUntruncatedHasNoNotice`.
+- [ ] Test `tests/unit/test_execute.py::test_truncation_survives_pipeline` — through `vfs.execute` — evidence for `TruncationSurvivesPipeline`.
+- [ ] Test `tests/unit/test_execute.py::test_swallowed_listing_refusal_fails_run` — `du` through `vfs.execute` — evidence for `SwallowedListingRefusalFailsRun`.
+- [ ] Test `tests/unit/test_execute.py::test_bash_glob_expansion_over_ceiling_fails_run` — `echo /big/*` through `vfs.execute` — write-site: `readdir` via glob expansion.
+- [ ] Test `tests/unit/test_execute.py::test_successful_run_returns_stderr` — a bash script that writes to stderr and exits 0.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_unsupported_option_rejected` — `grep -i`, `grep -l`, `find -type d`, `ls -R` — evidence for `UnsupportedOptionRejected`.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_no_op_options_accepted` — evidence for `NoOpOptionsAccepted`.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_valued_option_consumes_its_value` — `find /p -name '*.py'` keeps `/p` as the scope.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_ls_missing_path` — evidence for `LsMissingPath`.
+- [ ] Test `tests/unit/test_just_bash_provider.py::test_ls_of_file_prints_file` — evidence for `LsOfFilePrintsFile`.
+- [ ] Keep the remaining `JustBashProvider`, `MontyNativeFilesystemMount`, `FsPortContract`, and `ShellOperationsLayer` scenario tests passing.
+- [ ] Wrap the act phase of the new `vfs.execute` tests in `no_task_leaks(action="raise")` and `no_thread_leaks(action="raise")` (pyleak), as `test_execute.py` does today.
+
+## 11. Observability
+
+- [ ] Record `search_candidates` once per page with the files examined (GLOB, FIND, brute-force REGEX), candidates verified (native REGEX), or candidates fetched (FULLTEXT).
+- [ ] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value on the order of 10 — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
+
+## 12. Callers, documentation, and verification
+
+- [ ] Migrate `demo/backend/agent.py` and `demo/backend/introspect.py` from `list_all` and the old shapes to `iter_list` and `Page`.
+- [ ] Render `ExecutionResult.stderr` and a truncation line in the demo `run_bash` and `run_code` tool output.
+- [ ] Update `demo/tests/test_demo_backend.py` for the new shapes and the rendered truncation line.
+- [ ] Update `README.md`: the `Page` contract and `iter_*`; the `version_before` and `recursive` arguments; removal of `Session.list_all`; the `page_size`/`page_max` rename; byte-order paths and migration `0006`; the sandbox ceiling, the page dict, the replaced builtins' option table, `ExecutionResult.stderr`/`output_truncated`, and the obligation for tool wrappers to show them; refusal of legacy cursors.
+- [ ] Add the migration and deprecation note to `design.md`: breaking changes land in one `MINOR` release (pre-1.0) with no deprecation window; `ai-vfs-migrate` applies `0006`; in-flight cursors are refused after upgrade.
+- [ ] Confirm the existing tests for the unchanged scenarios carried inside modified requirements still pass on the new shapes, adapting only return-type handling: storage (`SQLiteAdapter`, `PostgresAdapterRoundTrip`, `MigratedSchemaRequired`, `PackagedMigrationsUpgradeDatabase`, `UnversionedSchemaRefused`, `MongoAdapterRoundTrip`, `VersionsKeyedByFileIdentity`, `PathOwnedByOneFile`, `TwoDerivedRepresentationsPerBackend`, `ContentAddressedTextDedup`, `IndexTextInVersionTransaction`, `TextArtifactGcFollowsContentOrphan`, `LiveReferencedContentNeverSwept`, `ReviveDuringSweepNeverLoses`, `MongoHasNoNativeTextSearch`); access-control (`ListExcludesUnauthorized`, `SearchScopedToPermissions`, `AggregatePruningMatchesPerPathCheck`, `TrashVisibilityFollowsFormerPath`, `HiddenTrashEntryIndistinguishableFromMissing`); search (`IndexReturnsArtifactOrNone`, `IndexOnWriteProducesExternalArtifact`, `AcceleratedRegexAvoidsBlobReads`, `RankedFulltextAllMode`, `RankedFulltextAnyMode`, `ContentMatchExpandsToVisibleOccurrences`, `IdentityFromVisibleVersionAfterRollback`, `ResultSetEquivalentToBruteForce`, `AllModeCoherentAcrossBackends`, `AnyModeCoherentAcrossBackends`); execution (`ExecutionResultFailureFields`, `CapabilitiesExposeMemoryEnforcement`, the seven `FsPort*` scenarios, `HeadTailSlice`, `OversizedReadReturnsError`, `BinaryFileReturnsError`, the eight Monty mount scenarios, and the seven `Bash*`/`GrepRoutesToSearchIndex` scenarios).
+- [ ] Run `uv run pytest` with Postgres, Mongo, and RustFS up (`podman compose`), then `uv run pytest -m isolate`; record the counts here.
+- [ ] Run `prek` on changed files.

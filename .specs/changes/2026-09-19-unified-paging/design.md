@@ -1,0 +1,314 @@
+# Design: Unified paging and work-bound search
+
+## Context
+
+`2026-09-19-scale-hardening` (archived) left these pieces in place:
+
+- `list_dir` pages with a path keyset and applies the compiled visibility predicate (`src/vfs/access/predicate.py`) inside the store query.
+- `count_search_stragglers` is one whole-scope aggregate query on every relational store and on MongoDB.
+- The index-profile record holds the serving `params_hash` and the accepted set.
+- `files.parent_path` exists and is indexed (`idx_files_ns_parent`).
+
+What HEAD still does, and this change removes:
+
+- `VFS.search` lists the whole scope through the legacy unpaged `list_dir` mode (an internal limit of 10,000,000 rows), prunes permissions in process, fetches the current version of every file in scope, runs the provider or the native capability over all of it, sorts, and slices.
+- `NativeTextSearch.search_text` takes every visible hash; SQLite matches across the whole provider corpus and filters in process; PostgreSQL FULLTEXT sends every visible hash in one parameter.
+- `list` returns a tuple, `search` a union, `versions` a bare list with `before`; no cursor is bound to its call.
+- The sandbox has no default ceiling; bash `grep`/`find` drop the `truncated` flag; bash `ls` and Monty `iterdir` omit child directories (`SessionFsPort.list` → `list_all(recursive=False)` → `parent_path =` only).
+- PostgreSQL orders `path` by the database collation; SQLite (`BINARY`) and MongoDB (simple collation) order by byte.
+
+The project is pre-1.0 (`0.1.0`), so the public API change is a `MINOR` bump.
+
+## Decisions
+
+Decisions are in build-dependency order: storage, access-control, file-operations, versioning, search, session, execution, observability.
+
+### Decision: ByteOrderPaths
+
+**Chosen:** Every path order and path keyset comparison uses byte order.
+PostgreSQL queries apply `COLLATE "C"` to `path` in `ORDER BY` and in keyset predicates.
+Migration `0006` adds `idx_files_ns_path_c ON files (namespace_id, path COLLATE "C")` and `idx_files_ns_parent_path_c ON files (namespace_id, parent_path, path COLLATE "C")`, and `REQUIRED_SCHEMA_REVISION` moves to `0006`.
+SQLite and MongoDB need no change: `BINARY` and the simple collation compare UTF-8 by byte, which equals code-point order.
+
+**Rationale:** A cursor is a position in an order, so the order is part of the cursor contract.
+Locale order differs between databases and between PostgreSQL installs, so the same files would page differently per backend.
+Byte order is what `LC_ALL=C ls` prints, which is what agents see in most containers.
+The existing `text_pattern_ops` index serves `LIKE` prefixes but not a `COLLATE "C"` `ORDER BY`, so an index is needed to keep keyset seeks cheap.
+
+**Alternatives considered:**
+
+- Database collation: rejected; order would differ across backends and installs.
+- Case-insensitive order (`ls` in `en_US`): rejected; no backend implements it the same way, and it needs a sort key per path.
+
+### Decision: StoreCollectionQueries
+
+**Chosen:** `MetadataStoreProtocol` collection methods all take `after` (an opaque key tuple, or `None`), `limit`, and optional `read_rules`, and return `(items, has_more)` from a `LIMIT limit + 1` query:
+
+| Method                | Items                                                                                      | Key                    | Order                                    |
+| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------- | ---------------------------------------- |
+| `list_dir`            | `FileMeta`                                                                                 | `path`                 | path                                     |
+| `list_children`       | `FileMeta \| DirectoryEntry`                                                               | `(name, is_dir)`       | name, file before directory on a tie     |
+| `list_versions`       | `VersionMeta`                                                                              | `version_number`       | descending; `version_before` is a filter |
+| `list_search_files`   | `(FileMeta, VersionMeta)` for live files whose current version is not a tombstone          | `path`                 | path                                     |
+| `visible_occurrences` | `(FileMeta, VersionMeta)` whose current version has one of the given `content_hash` values | `(content_hash, path)` | content hash, then path                  |
+
+`list_search_files` and `visible_occurrences` also take `scope` and an optional `parent_path` (for non-recursive `grep`).
+`count_search_stragglers` gains the same optional `parent_path`, so a non-recursive search checks the freshness of the direct files only; the store normalizes `/src/` to the stored parent key `/src`, as non-recursive `list_dir` already does.
+The legacy unpaged `list_dir` mode, its 10,000,000 cap, and the unpaged `include_child_prefixes` mode are removed.
+`list_children` keeps the current single-query shape (a CTE that ranks each child segment once) and adds the key predicate and `LIMIT`.
+MongoDB implements every method, including `visible_occurrences`, which no shipped MongoDB path calls yet; the protocol is at the family floor.
+
+**Rationale:** One return shape and one key convention per method lets the VFS build every `Page` the same way.
+Joining the current version inside `list_search_files` replaces the whole-scope `get_current_versions` call.
+
+**Alternatives considered:**
+
+- Keep `get_current_versions` and call it per batch: rejected; two round trips per batch for no gain.
+- Loose index scan (recursive CTE skip-scan) for `list_children`: deferred; see Risks.
+
+### Decision: NativeCandidateQueries
+
+**Chosen:** `NativeTextSearch.search_text` is replaced by two methods:
+
+- `regex_candidates(namespace_id, scope, literal, *, read_rules, parent_path, after, batch) -> list[(content_hash, raw_text)]`: content the trigram representation admits for the mandatory literal (all content when there is none), in `content_hash` order, starting at `after` (inclusive, so the VFS can resume inside a content group).
+- `fulltext_candidates(namespace_id, scope, query, mode, *, read_rules, parent_path, after, limit) -> list[(content_hash, score)]`: content that matches the terms, ranked in the store, in `(score DESC, content_hash)` order starting at `after` (inclusive, for the same reason: several paths can share one content, and a page can end between them).
+
+Both queries semi-join the text artifacts to the current, non-tombstone versions of visible files in scope, under accepted profiles, and prefer the serving profile's row for a content hash.
+`accepted_params_hashes`, `index_text`, and `delete_text_artifacts` are unchanged.
+
+**Rationale:** The semi-join makes the query's selectivity mean "in this scope, visible to this principal", so another namespace's content never costs a page anything.
+Returning the text with the hash lets the VFS verify with RE2 without a second round trip.
+
+**Alternatives considered:**
+
+- Enumerate candidates across the provider corpus and filter by occurrence afterwards: rejected; a common literal in another namespace makes every page scan it.
+- Push RE2 verification into the database: rejected; `RegexContentSearch` requires one engine for every backend.
+
+### Decision: InvisiblePruningInStoreQueries
+
+**Chosen:** Every store query in `StoreCollectionQueries` and `NativeCandidateQueries` applies the compiled visibility predicate over the permission path (`former_path` for trash rows).
+No search path prunes an enumerated scope in process.
+
+**Rationale:** `InvisiblePruning` defines the equivalence, and the existing property test (visible set equals per-path `check_permission`) extends to each new query.
+
+### Decision: PageAndCursor
+
+**Chosen:** `vfs.paging` holds `Page[T]` (frozen dataclass: `items: list[T]`, `next_cursor: str | None`, `truncated_by: str | None`) and a cursor codec.
+A cursor is URL-safe base64 of JSON `{"v": 1, "op": ..., "bind": {...}, "key": [...]}`.
+`bind` holds the namespace, the principal, and every argument other than `limit` and `cursor`, in plain form, so a refusal can name them; for FULLTEXT it also holds the serving `params_hash`.
+`key` is the store key of the last item returned, or, for brute-force REGEX stopped by its read budget, the scan position (the last file read).
+Decoding checks `v`, `op`, and `bind` against the call and raises `ValueError("cursor was minted for <op>(<args>)")` on any difference.
+A cursor minted before this change (base64 of a bare path) fails decoding and raises `ValueError`.
+There is no signature.
+
+**Rationale:** `bind` in plain form makes the error actionable.
+A tampered cursor moves the position inside the caller's own permission-filtered query and can change nothing else, so a signature would guard nothing.
+The key is always a path the principal may read (an item it was shown, or a visible file the search read), so the cursor discloses no hidden path.
+
+**Alternatives considered:**
+
+- Hash of the binding: rejected; the error could not name the arguments.
+- HMAC-signed cursor: rejected; it adds key management and protects no boundary.
+
+### Decision: PageSizeConfig
+
+**Chosen:** `VFSConfig.list_page_size` and `list_page_max` become `page_size` (default 1000) and `page_max` (default 10,000), applied to every collection operation.
+`versions` uses the same default (formerly 50).
+
+**Rationale:** One contract, one pair of settings.
+The rename is a breaking config change, accepted pre-1.0 and listed in the README.
+
+### Decision: ChildEntries
+
+**Chosen:** `list_children` items are `FileMeta | DirectoryEntry`, where `DirectoryEntry` is a frozen model with `path` (ending in `/`) and a `name` property.
+The name key is the basename for a file and the child segment for a directory, so files and directories interleave by name.
+
+**Rationale:** A tagged union keeps one sequence that a type checker can narrow; a bare `str` for directories would make `isinstance` the only discriminator.
+
+### Decision: VersionHistoryPaging
+
+**Chosen:** `versions(path, *, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]`.
+The store applies `version_number < version_before` and `version_number < key` together.
+`version_before` is part of the cursor binding.
+
+### Decision: WorkBoundSearchPipeline
+
+**Chosen:** `VFS.search(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` runs, per call:
+
+1. Decode the cursor against the binding.
+2. For REGEX and FULLTEXT on a native store, run `count_search_stragglers` over the visible scope (direct files only when `recursive=False`); fail loud if non-zero.
+   The Python classification loop that repeated this check is removed.
+3. Collect up to `limit + 1` results by type (below), return the first `limit`, and set `next_cursor` from the key of the last returned item when the `limit + 1`th exists.
+
+By type:
+
+- **GLOB / FIND:** loop over `list_search_files` batches of `max(limit + 1, 256)` from the cursor path; hand each batch to `DefaultSearchProvider` as `search_metas`; keep results until `limit + 1`.
+  Key: `path`.
+- **REGEX, brute force:** loop over `list_search_files` in path order and hand the provider one file per call, so the loop can stop as soon as it holds `limit + 1` results.
+  One read counter spans the call: each provider call gets a `ContentReader` scoped to its one enumerated version, drawing on the shared counter of `max_content_reads`.
+  When the counter runs out with no result, `ReadBudgetExceededError` propagates.
+  When it runs out during the look-ahead (at least one result held), the page returns with a `next_cursor` whose key is the scan position — the last file read, past all its lines — so the next page starts after the files already read and never repeats them.
+  Key: `(path, line_number)`; a page may end inside a file, and the next page re-reads that file.
+- **REGEX, native:** loop over `regex_candidates` batches of 64 from the cursor's content hash; verify each text with RE2 line by line; expand the matching hashes with `visible_occurrences`; emit `(path, line)` results ordered by `(content_hash, path, line_number)`, skipping those at or before the cursor key.
+  Key: `(content_hash, path, line_number)`.
+- **FULLTEXT:** loop over `fulltext_candidates` pages of `limit + 1`, starting at the cursor's `(score, content_hash)`; expand each with `visible_occurrences`; emit in `(score DESC, content_hash, path)` order, skipping occurrences at or before the cursor key.
+  Key: `(score, content_hash, path)`.
+
+`recursive=False` passes `parent_path=scope` to every store query.
+`SearchLimits()` stays a per-call default (`max_content_reads=10`).
+
+**Rationale:** Each loop stops at `limit + 1`, so the work is the page plus the candidates skipped to fill it.
+The `limit + 1` look-ahead is what makes `next_cursor is None` exact and forbids empty non-final pages.
+Keying REGEX by content hash is what allows a batch walk; it is why REGEX order is `grep -r` order and not path order.
+
+**Alternatives considered:**
+
+- Keep path order for REGEX: rejected with the user (2026-09-25); it forces finding every match before the first page.
+- Allow empty non-final pages to skip the look-ahead: rejected; the page contract would stop meaning "more results exist".
+  The single exception is brute-force REGEX when the read budget ends the look-ahead (user decision, 2026-09-25): failing the page would discard results already found.
+- Fail brute-force REGEX when the look-ahead exhausts the budget: rejected with the user for the same reason.
+- Cache FULLTEXT ranks per cursor: rejected with the user; it makes the cursor server state.
+
+### Decision: FreshnessPerPage
+
+**Chosen:** The straggler count runs on every page, not only the first.
+
+**Rationale:** A page served over a stale index is a partial result, which `ColdIndexFailsLoud` forbids; a caller mid-paging must learn about a straggler on the next page.
+
+### Decision: IterateAllGenerators
+
+**Chosen:** `iter_list`, `iter_children`, `iter_search`, `iter_versions` are async generators on `VFS` that call the page form with the default page size and follow `next_cursor`; `Session` delegates after resolving paths.
+`Session.list_all` is removed.
+Its callers move: `SessionFsPort.list` → `list_children`; `demo/backend/agent.py` and `demo/backend/introspect.py` → `iter_list`.
+
+### Decision: SandboxPageDict
+
+**Chosen:** `ResourceLimits.max_result_items` defaults to 200.
+`fs_ops` verbs compute `effective = min(limit or ceiling, ceiling)`, call the session operation with `limit=effective` and the caller's `cursor`, and return `{"items", "next_cursor", "truncated_by"}`, with `truncated_by="max_result_items"` only when `limit > ceiling`.
+`ls` calls `session.list_children`; `ls(long=True)` looks up sizes for the files on the page with one `get_current_versions` call.
+`grep(recursive=False)` passes `recursive=False` to `search`.
+A cursor passed back to a verb goes to the session operation unchanged, so the binding check covers it.
+
+**Rationale:** The verb is a thin view over `Page`; one call is one operation against `max_operations`.
+
+### Decision: FsPortListRefusesOverCeiling
+
+**Chosen:** `SessionFsPort.list(path)` calls `list_children` with `limit = max_result_items` and raises `ResourceLimitExceededError("directory has more than <n> entries (max_result_items); use ls() with a cursor")` when `next_cursor` is not `None`.
+Without a ceiling it consumes `iter_children`.
+It returns paths; directories end in `/`.
+Monty `Path.iterdir` and just-bash `readdir` (used by glob expansion, `cd`, and builtins such as `du`) inherit this.
+The pinned Monty (0.0.18) has no `os.listdir`; Monty 1.x routes `os.listdir` to the same `path_iterdir` callback, so the rule carries over when the `monty-v1-upgrade` change (TODO) lands.
+When the FS-port refuses, it also records the refusal on the run's diagnostics (`ExecutionDiagnostics`).
+
+**Rationale:** Approved by the user (2026-09-25).
+A native listing returns a plain list and cannot carry a truncation flag, so the only non-silent choice is to refuse.
+
+### Decision: BashListingBuiltins
+
+**Chosen:** The just-bash provider registers `_LsCommand` alongside the existing `grep`/`find`/`glob` replacements.
+All four share one option parser, `_parse_options(args, supported, no_ops, valued)`, which expands combined short flags (`-la`), consumes the values of valued options (`find -name PATTERN`), and returns an exit-2 `ExecResult` naming the first unsupported option and the supported list.
+`_LsCommand` calls `fs_ops.ls` and prints one name per line (`-l`: `<d|-> <size> <name>`), dot-named files included.
+When the first page is empty, it calls `stat` on the path: a visible file prints its path; a `NotFoundError` prints `ls: cannot access '<path>': No such file or directory` and exits 2.
+`ls`, `grep`, and `find` each make one call (no cursor loop); when `next_cursor` is not `None` they write `<verb>: output truncated after <n> results; narrow the pattern or path` to stderr, set the run's `output_truncated`, and keep their normal exit status.
+
+**Rationale:** Approved by the user (2026-09-25).
+The builtin `ls` cannot show implicit directories or report truncation; a replacement matches how `grep` and `find` already work.
+Rejecting unknown options turns a silent wrong answer (`grep -i` running case-sensitive, `find -type d` returning files) into an error an agent can act on; each supported option added later is additive.
+
+**Alternatives considered:**
+
+- Keep the library `ls` over a truncating `readdir`: rejected; `readdir` has no channel for the notice.
+- Implement `grep -i -l -c`, `find -type` now: deferred; `-i` needs case-insensitive trigram matching in both native backends, and `-c` would count only the page.
+- Hide dot-named files unless `-a`: rejected; an agent that omits `-a` would miss `.env`-style files with no signal.
+
+### Decision: ExecutionDiagnostics
+
+**Chosen:** `vfs.execute` creates one `RunDiagnostics` per run (`output_truncated: bool`, `listing_refused: bool`) and hands it to `fs_operations_for` and the FS-port with the shared `OperationCounter`.
+The just-bash builtins set `output_truncated`; the FS-port sets `listing_refused` when it raises `ResourceLimitExceededError` for a listing.
+After the provider returns, `vfs.execute` builds the final `ExecutionResult`: `stderr` from the provider, `output_truncated` from the diagnostics, and, when `listing_refused` is set on a just-bash run, `success=False, error_type="budget_exceeded"` whatever the exit status.
+The just-bash provider returns `stderr` on success as well as on failure.
+The demo's `run_bash` and `run_code` tools render `stderr` and a truncation line to the model.
+
+**Rationale:** Approved by the user (Q1, 2026-09-25).
+Exit statuses cannot carry truncation through a pipeline; a side channel on the result can.
+Monty runs keep an ordinary Python contract: code that catches the listing error handled it on purpose, so only just-bash runs escalate a swallowed refusal.
+
+**Alternatives considered:**
+
+- A non-zero truncation exit status: rejected; the last command of a pipeline hides it, and `set -e` scripts would stop on an ordinary broad `grep`.
+- Put the notice on stdout: rejected; it corrupts counts and data.
+
+### Decision: SearchCandidatesMetric
+
+**Chosen:** `record_search_candidates` records, once per page, the files examined (GLOB, FIND, brute-force REGEX), the candidate contents verified (native REGEX), or the candidate contents fetched (FULLTEXT).
+
+## Architecture
+
+```text
+Session ── resolves cwd ──► VFS.list / list_children / versions / search ──► Page[T]
+   │                            │  cursor codec (vfs.paging): bind check, key
+   └─ iter_* ──► page loop      ▼
+                           MetadataStore (every family)
+                             list_dir · list_children · list_versions
+                             list_search_files · visible_occurrences
+                             count_search_stragglers
+                             (visibility predicate + byte-order keyset + LIMIT k+1)
+                                │
+                                └─ NativeTextSearch (SQLite, PostgreSQL)
+                                     regex_candidates (content_hash order, batches)
+                                     fulltext_candidates (rank order, page bound)
+
+vfs.execute ── RunDiagnostics (output_truncated, listing_refused) ──► ExecutionResult(stderr, output_truncated)
+  fs_ops.ls/grep/find/glob ── min(limit, max_result_items) ──► Session ──► page dict
+  SessionFsPort.list ── list_children(limit=ceiling) ── over ceiling ──► ResourceLimitExceededError + listing_refused
+     ├─ Monty Path.iterdir
+     └─ just-bash readdir (glob expansion, cd, du)
+  just-bash ls/grep/find ── option parser ── one fs_ops call ──► stdout + notice on stderr + output_truncated
+```
+
+Native REGEX page:
+
+```text
+decode cursor ─► stragglers? ─yes─► ReindexRequiredError
+                     │ no
+                     ▼
+   regex_candidates(after=key.hash, batch=64) ─► RE2 per line ─► matched hashes
+                     ▲                                               │
+                     └──── fewer than limit+1 results ◄── visible_occurrences(hashes)
+                                                                     │ limit+1 reached
+                                                                     ▼
+                                          Page(items[:limit], next_cursor=key(items[limit-1]))
+```
+
+## Risks
+
+- **Whole-scope freshness count on every page:** `count_search_stragglers` is one aggregate, but its database cost grows with the scope.
+  Mitigation: it is one indexed query, not a transfer of rows; a per-namespace freshness watermark is a possible later change.
+- **`list_children` scans the subtree in the database:** each page ranks every row under the prefix.
+  Mitigation: acceptable for directory-shaped trees; a skip-scan (recursive CTE) is the upgrade path and needs no contract change.
+- **PostgreSQL plans for the candidate semi-join:** the trigram GIN scan joined to visible versions may be planned as a scan of either side.
+  Mitigation: a task runs `EXPLAIN ANALYZE` on a 10^5-file corpus and records the plan; the index on `(namespace_id, path COLLATE "C")` supports the version side.
+- **Look-ahead cost on sparse matches:** proving that a page is the last can examine the rest of the scope, and the next page repeats the scan up to the result the look-ahead found.
+  Mitigation: the work-bound contract states this cost; the repeat is at most the previous look-ahead.
+- **FULLTEXT rank drift under writes:** BM25 corpus statistics change as content is written, so an item's rank position can move between pages and it can repeat or be skipped.
+  Mitigation: `CollectionPaging` allows this for an item whose position changes; the same drift exists across the SQLite corpus of all namespaces (pre-existing).
+- **Batch text memory:** a native REGEX batch holds up to 64 texts in memory.
+  Mitigation: indexed text is bounded by the indexer's size limit; the batch size is a constant that can be lowered.
+- **Breaking callers:** the demo, `fs_ops`, `fs_port`, and about 200 test call sites use the old shapes.
+  Mitigation: tasks migrate each caller; the README lists the changes.
+- **Deep trees on bash glob expansion:** `*` over a directory with more than 200 children now fails.
+  Mitigation: the error names `max_result_items` and the `ls()` verb; the ceiling is configurable per run.
+- **Truncation visibility depends on the agent harness:** `output_truncated` and `stderr` reach the model only if the tool wrapper renders them.
+  Mitigation: a task updates the demo tools; the README states the obligation for other integrations.
+- **Unsupported-option errors on common commands:** agents that habitually pass `grep -i` or `find -type f` will see exit 2 until those options are added.
+  Mitigation: the error names the supported set, so one retry succeeds; adding an option later is additive.
+
+## Spec Notes
+
+- `ListDirectoryContents` loses its page-bound, exactly-once, and truncation sentences because `CollectionPaging` now states them for every operation.
+- `PluggableSearchProviders` drops "whole-scope brute-force scope management" from its deferred note: this change bounds brute force per page.
+- `SessionListAll` is removed (user decision B, 2026-09-25).
+- `CollectionPaging` carries one named exception (brute-force REGEX budget stop); `SearchResultPaging` defines it.
+- `NativeTextSearchCapability` is modified to name the candidate queries in place of `search_text`; occurrence expansion moves to the VFS over `visible_occurrences`.
+- `MontyNativeFilesystemMount` promises `Path.iterdir` only, matching the pinned interpreter.
+- An external review (Codex `gpt-6-astra`, `._scratch/astra-review-unified-paging.md`, 2026-09-25) found the shared-content FULLTEXT skip, the non-recursive freshness gap, the brute-force look-ahead conflict, the lost stderr, the swallowed `du` refusal, the missing `os.listdir`, and the silently ignored options; each is resolved above.

@@ -1,18 +1,24 @@
 # Proposal: Unified paging and work-bound search
 
-> Depends on `2026-09-19-scale-hardening` (file identity, `parent_path`, compiled visibility predicate, whole-scope straggler count, index-profile record) being synced first.
+> Builds on `2026-09-19-scale-hardening` (archived): file identity, `parent_path`, the compiled visibility predicate, the whole-scope straggler count, and the index-profile record.
 
 ## Intent
 
 Four collection-returning surfaces return four shapes: `list` returns a tuple, `search` returns a bare list or a tuple depending on whether the caller passed `limit`, `versions` returns a list with its own `before` argument, and the sandbox verbs return a dict with a `truncated` flag.
 An agent learns paging four times, and a type checker cannot describe `search`'s return.
+`versions` gives no signal that more history exists, although the versioning spec promises cursor-based pagination.
+No cursor is bound to the call that minted it: a `list` cursor passed to another directory or namespace silently skips every path up to its key.
 
 Behind the shapes the costs differ without saying so.
 `list` pushes `limit` into the store query, so work scales with the page.
 `search` evaluates its whole scope on every call (scope enumeration, permission pruning, current-version fetch, a full provider pass) and then slices a window, so `limit` bounds the response and not the work.
+The store-side visibility predicate is used by `list` and the straggler count, but not by search candidate enumeration.
+The native text search protocol has no batch or keyset method: SQLite FTS matches across the provider's whole corpus and filters in process, and PostgreSQL FULLTEXT sends every visible hash in one parameter.
 Identical signatures with different cost is the invisible failure this change removes.
 
 Inside the sandbox, `ls`, `grep`, and `find` have no default ceiling, so an agent's `ls /` on a large namespace lands unbounded in its context window.
+The just-bash `grep` and `find` builtins drop the `truncated` flag, so a truncated result reaches the agent as a complete one.
+The just-bash `ls` and Monty `iterdir` read through `SessionFsPort.list`, which returns only files whose `parent_path` is the directory and omits child directories; a directory that holds only subdirectories lists as empty.
 
 This change gives every collection operation one page shape, one vocabulary, one cursor contract, POSIX-shaped ordering, a bounded sandbox default, and a search pipeline whose cost scales with the page and the query's selectivity rather than the scope.
 
@@ -46,15 +52,32 @@ Capabilities are listed in build-dependency order; `design.md` and `tasks.md` us
 
 - **storage** — `MetadataStoreProtocol`: `list_versions` takes an opaque keyset position and a `version_before` filter instead of `before`; a set-based candidate query for GLOB/FIND that applies the compiled visibility predicate, path order, keyset, and page bound in the store; a visible-occurrence expansion for a set of content hashes.
   `NativeTextSearchCapability` (storage side): REGEX candidates enumerable in `content_hash` keyset order in bounded batches; FULLTEXT candidates ranked in the store with a `(score, content_hash)` keyset and page bound.
+- **access-control** — `InvisiblePruning` is unchanged in meaning; its equivalence scenarios extend to the store-side candidate and occurrence queries.
 - **file-operations** — `ListDirectoryContents` and the `Page` shape: `items`, `next_cursor`, `truncated_by`; `limit` is a maximum; `next_cursor` is `None` exactly on the last page; no empty non-final pages.
   Cursor contract: live keyset, opaque, bound to the operation and its arguments, no expiry, `readdir` change semantics stated.
+  `ListDirectoryChildren` gains a page bound and cursor so the sandbox `ls` path is bounded; it keeps returning child directory prefixes, interleaved with files in name order.
 - **versioning** — `VersionHistoryQuery`: returns `Page`; `version_before` filter replaces `before`; the seek by version number is preserved.
-- **search** — `SearchResultPaging` becomes a work bound: results cost in proportion to the page and the query's selectivity for stores exposing `NativeTextSearch`; result order contract per type (`ls` order for GLOB and FIND, `grep -r` order for REGEX, rank for FULLTEXT); ranked-search cursors carry the serving index profile and are refused after a profile change; `ColdIndexFailsLoud` unchanged in meaning, evaluated as one whole-scope aggregate per call.
+- **search** — `SearchResultPaging` becomes a work bound: results cost in proportion to the page and the query's selectivity for stores exposing `NativeTextSearch`.
+  This reverses the current clause "the maximum result count bounds the response, not the work".
+  Result order contract per type: `ls` order for GLOB and FIND, `grep -r` order for REGEX, rank for FULLTEXT.
+  REGEX order loosens from ascending path order (`RegexResultsPaged`) to `grep -r` order on purpose: path order forces finding every match before the first page, which is the whole-scope work this change removes.
+  Ranked-search cursors carry the serving index profile and are refused after a profile change; `ColdIndexFailsLoud` unchanged in meaning, evaluated as one whole-scope aggregate per call.
   Contract floor: on a store without `NativeTextSearch`, GLOB and FIND are work-bound (metadata only) and REGEX remains the guarded brute-force path with its read budget; FULLTEXT remains unsupported.
-- **session** — `Session.list`, `search`, `versions` return `Page`; `iter_list`, `iter_search`, `iter_versions` on `VFS` and `Session`.
-- **execution** — `ResourceLimits.max_result_items` gains a bounded default; the injected `ls`/`grep`/`find`/`glob` verbs return the `Page` dict; the effective page is `min(limit, max_result_items)` with `truncated_by` naming the ceiling; the just-bash `ls`/`grep`/`find` builtins emit up to the ceiling and one stderr line naming the ceiling and how to narrow, exit status 0, no paging flags.
+  Brute-force REGEX stops once a page is full, so its read budget (10 content reads) applies per page: a page whose matches need more than 10 reads fails with `ReadBudgetExceededError` on such a store (today: the document family).
+  `PluggableSearchProviders` and `SearchProviderProtocol`: a provider receives the visible files one bounded batch at a time, never the whole scope.
+- **session** — `Session.list`, `list_children`, `search`, `versions` return `Page`; `iter_list`, `iter_children`, `iter_search`, `iter_versions` on `VFS` and `Session`.
+  `iter_list` replaces `Session.list_all` (`SessionListAll` is removed).
+- **execution** — `ResourceLimits.max_result_items` gains a bounded default; the injected `ls`/`grep`/`find`/`glob` verbs take `limit` and `cursor` and return the `Page` dict; the effective page is `min(limit, max_result_items)` with `truncated_by` naming the ceiling.
+  Each continued call counts against `max_operations`, so a cursor loop stays bounded.
+  The just-bash `ls`/`grep`/`find` builtins emit up to the ceiling and one stderr line naming the ceiling and how to narrow, keep their normal exit status, and take no paging flags.
+  `ExecutionResult` gains `stderr` and `output_truncated`, so truncation reaches the caller through pipelines and zero exit statuses; a listing refusal that a builtin swallows still fails the run.
+  The replaced builtins accept a stated option set (some as no-ops) and reject any other option with exit 2.
+  `ls` shows dot-named files, and `ls` of a missing path fails as POSIX `ls` does.
+  The just-bash `ls` and Monty `Path.iterdir` list child directories as well as files (`readdir` reads through `ListDirectoryChildren`).
 - **observability** — the `search_candidates` metric records candidates scanned for the page, not the pruned scope size.
-- Migration note: no schema change is expected; `MINOR` bump for the public API change (`Page` return type, `version_before`, `iter_*`).
+- Migration note: no table or column changes; one PostgreSQL index migration adds byte-order (`COLLATE "C"`) path indexes so path order is byte order on every backend.
+  `MINOR` bump (pre-1.0) for the public API change (`Page` return type, `version_before`, `iter_*`, removal of `Session.list_all`, sandbox verb page dict).
+  Cursors minted before the upgrade are refused with `ValueError`.
 
 **Out of scope:**
 
@@ -68,52 +91,29 @@ Capabilities are listed in build-dependency order; `design.md` and `tasks.md` us
 
 ## Approach
 
-Mechanism parking lot; formalized in `design.md`.
+Mechanism is formalized in `design.md`.
+In short: every collection query pages in the store with a byte-order keyset, a `limit + 1` look-ahead, and the compiled visibility predicate; native search walks candidates in content order (REGEX) or rank order (FULLTEXT) and expands them to visible occurrences; cursors are base64 JSON bound to the call that minted them.
 
-**Page and cursor.**
-`Page[T]` is a frozen dataclass: `items: list[T]`, `next_cursor: str | None`, `truncated_by: str | None`.
-The cursor is base64 of a small JSON document: a fingerprint (`operation`, `namespace_id`, scope or path, query, search type, order, and for ranked searches the serving `params_hash`) plus the keyset key.
-Decoding checks the fingerprint against the current call and raises `ValueError` listing the operation and arguments the cursor was minted for.
-No signing: a tampered key moves the position inside the caller's own permission-filtered query.
+## Resolved Questions
 
-**Keyset per operation.**
-`list` and GLOB/FIND: `path`.
-`versions`: `version_number` descending; `version_before` is a `WHERE version_number < :n` filter applied before the keyset.
-REGEX: `(content_hash, path, line_number)`.
-FULLTEXT: `(score DESC, content_hash, path)`.
+Resolved with the user on 2026-09-25.
 
-**Work-bound pipeline.**
-Every search call first runs the whole-scope straggler aggregate (already one query) and fails loud if non-zero.
-Then, by type:
+- Sandbox ceiling default: 200.
+  It is a config value, cheap to tune after the first agent runs.
+- `iter_*` take no total cap.
+  An async generator stops when the consumer stops, as `grep -r | head` does.
+- FULLTEXT re-ranks the term-match candidate set on each page, and the spec states that cost.
+  Caching ranks per cursor would make the cursor server state and add expiry, which the no-expiry cursor contract excludes.
+- The history filter is named `version_before`.
+  It matches `FindPredicates.mtime_before` and states that the bound is exclusive.
+- A paged `ls` interleaves files and directories in name order, as POSIX `ls` does.
+  A single path keyset cannot page a directories-first order without a second pass.
 
-- GLOB/FIND: one store query joining `files` to the compiled visibility predicate, ordered by `path`, seeking from the cursor key, `LIMIT k+1`.
-  Glob and find predicates that the store can express are pushed down; the rest are evaluated in process on the fetched rows with the loop continuing until `k` survive.
-- FULLTEXT: one store query over `search_text_artifacts` matching the terms, ranked in the store, keyset `(score, content_hash)`, joined to visible occurrences, `LIMIT` on occurrences.
-  Rank is computed per page over the term-match candidates; that cost is stated.
-- REGEX: a fetch-verify loop.
-  Fetch a batch of trigram-pruned candidate hashes after the cursor key (batch size N), fetch their text, verify each with RE2 line by line, expand survivors to visible occurrences via one query with the compiled predicate, emit `(path, line)` results in key order, stop when `k` are emitted; the cursor is the last emitted key.
-  A page may end inside a content group; the next page re-verifies that one content.
-  Worst case (no matches) scans every candidate the prune admits once and returns an empty page with `next_cursor=None`.
+Resolved after an external design review (Codex `gpt-6-astra`, report `._scratch/astra-review-unified-paging.md`), 2026-09-25:
 
-**Permission pruning inside the query.**
-The compiled visibility predicate from `src/vfs/access/` is the `WHERE` fragment on every candidate and occurrence query; no in-memory pruning over an enumerated scope remains on the search path.
-The equivalence contract (`InvisiblePruning`) is what makes this verifiable.
-
-**Iterate-all.**
-`iter_*` are async generators that call the page form with a page size and follow `next_cursor`.
-They live on `VFS` and `Session` only.
-
-**Sandbox.**
-`max_result_items` default 200.
-`fs_ops` verbs: `limit` argument, effective page `min(limit, max_result_items)`, `Page` dict out, `truncated_by="max_result_items"` when the ceiling clamped.
-just-bash `ls`/`grep`/`find`: text output up to the ceiling; on truncation, one stderr line: `<verb>: output truncated after <n> results; narrow the pattern or path`; exit 0.
-
-**Order contract wording.**
-Written as the POSIX expectation, not as an absence: "REGEX results are ordered as `grep -r` orders them: the order across files is unspecified; all matches for one path are contiguous and in ascending line order."
-
-## Open Questions
-
-- Sandbox ceiling default: 200 is a guess scaled from agent-CLI practice; a config value, cheap to tune after the first agent runs.
-- Whether `iter_*` accept an optional total cap, or leave bounding to the consumer as `grep -r | head` does.
-- FULLTEXT per-page re-rank over the term-match candidate set: accept as stated, or cache ranks per cursor (rejected in discussion: it would make the cursor server state).
-- Name of the history filter: `version_before` (matches `FindPredicates.mtime_before`) vs `max_version`.
+- Truncation reaches the caller outside the exit status: `ExecutionResult.stderr` and `output_truncated`; a swallowed listing refusal fails the run.
+  A non-zero truncation status was rejected: the last command of a pipeline hides it, and `set -e` scripts would stop on an ordinary broad `grep`.
+- Brute-force REGEX returns a found page with a `next_cursor` when its read budget ends the look-ahead; the following page may be empty and last.
+  Failing the whole page was rejected: it discards results already found.
+- The replaced builtins reject unsupported options with exit 2 and accept a stated set of no-op options; richer options are later, additive work.
+- `ls` shows dot-named files by default (`-a`/`-A` accepted as no-ops, no `.`/`..` entries), and `ls` of a missing path exits 2 as POSIX `ls` does.
