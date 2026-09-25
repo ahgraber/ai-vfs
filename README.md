@@ -10,7 +10,7 @@ ai-vfs separates concerns into two storage layers:
 - **Blob store** (S3-compatible) — immutable, content-addressed file storage (BLAKE3 hashes)
 - **Metadata store** (pluggable SQL/NoSQL) — paths, versions, permissions, audit log, search artifact manifests
 
-Agents interact through a VFS layer that orchestrates these stores behind a simple API: `read`, `write`, `list`, `stat`, `search`, `versions`, `rollback`.
+Agents interact through a VFS layer that orchestrates these stores behind a simple API: `read`, `write`, `move`, `list`, `stat`, `search`, `versions`, and `rollback`.
 The VFS enforces permissions, manages versioning, and emits OpenTelemetry traces.
 
 ### Key features
@@ -20,7 +20,7 @@ The VFS enforces permissions, manages versioning, and emits OpenTelemetry traces
 - **Path-based access control** with invisible pruning (default-deny)
 - **Pluggable search** — built-in glob/grep, optional bloom filter acceleration and semantic search
 - **Sandboxed execution** — [Monty](https://github.com/pydantic/monty) initially, with VFS operations injected as callbacks; [Bashkit](https://github.com/everruns/bashkit) remains a future shell provider, and [just-bash](https://github.com/vercel-labs/just-bash) is a tertiary JS/TS follow-on
-- **Optimistic concurrency** — no locks, no coordination layer; CAS via version stamps
+- **Coordinated concurrency** — version CAS, ordered row locks for relational moves, and durable GC leases and fences
 - **Self-hostable** — sensible local defaults (SQLite + local filesystem), scales to S3 + Postgres
 
 ### Storage adapters
@@ -31,6 +31,58 @@ The VFS enforces permissions, manages versioning, and emits OpenTelemetry traces
 | Blobs     | Local filesystem, S3/MinIO, Azure Blob                                                 |
 | Search    | Glob/grep (built-in), bloom filter, semantic (plugins)                                 |
 | Execution | Monty (initial); Bashkit (future); just-bash, Eryx, PyMiniRacer, E2B (tertiary/future) |
+
+The PostgreSQL adapter does not create or change its schema.
+Alembic migrations own it, and the store refuses to start until the database is at the revision the installed package requires.
+The migrations ship with the package.
+Run `ai-vfs-migrate` before first use and after every upgrade, before starting the application.
+It migrates the database named by `AIFS_METADATA_STORE_URI`, the same setting the store reads, and fails if that variable is unset:
+
+```bash
+export AIFS_METADATA_STORE_URI=postgresql://user:password@host:5432/aifs
+ai-vfs-migrate
+```
+
+The command takes no URL argument, so the password stays out of the process list and shell history.
+A database that has ai-vfs tables but no Alembic version record, such as one created by a pre-release build, is refused unchanged; the error lists the manual steps to verify and stamp it.
+The MongoDB backend has no schema migrations.
+
+## File operations at scale
+
+`move(src, dst, replace=False)` keeps the file identity and version history.
+It creates no version.
+By default, a live destination raises `DestinationExistsError`.
+With `replace=True`, the destination owner moves to `/.trash/<file_id>/<basename>` and retains its history.
+Applications cannot write, copy, or choose a move destination under `/.trash/`; they can read a trash entry or move it out to restore it.
+
+`list` and `search` accept `limit` and `cursor`.
+Cursors are opaque and must be passed back unchanged.
+The default page size is 1,000, and the maximum is 10,000.
+
+`list` is always paged and always returns `(entries, next_cursor)`, where `next_cursor` is `None` only on the last page.
+A caller that supplies no `limit` gets the default page, not the whole scope, so a truncated result can never be mistaken for a complete one.
+Use `Session.list_all` when you need every entry under a prefix; it pages to exhaustion and costs work proportional to the scope.
+`search` still returns a bare result list when called with neither `limit` nor `cursor`.
+
+Garbage collection uses a durable lease, bounded batches, restart cursors, and a grace period for newly published blobs.
+These settings use the `AIFS_` environment-variable prefix:
+
+| Setting                          | Default | Purpose                                             |
+| -------------------------------- | ------: | --------------------------------------------------- |
+| `metadata_pool_size`             |    `10` | Base PostgreSQL pool size and overflow limit        |
+| `list_page_size`                 |  `1000` | Page size when a cursor is supplied without a limit |
+| `list_page_max`                  | `10000` | Maximum accepted list or search limit               |
+| `gc_batch_size`                  |  `1000` | Candidate and deletion batch size                   |
+| `gc_blob_grace_seconds`          | `86400` | Minimum blob age before orphan reclamation          |
+| `gc_claim_ttl_seconds`           |   `300` | Reclamation fence and sweep-lease lifetime          |
+| `gc_blob_delete_timeout_seconds` |    `10` | Timeout for one blob-store deletion                 |
+
+When a native text index changes its extraction or tokenization parameters, migrate it in this order:
+
+1. Call `index_profile_migrate(provider_key, new_params_hash)` to serve new writes under the new profile while accepting existing artifacts.
+2. Call `reindex(namespace_id, scope=...)`.
+   Reindexing records its cursor and resumes after interruption.
+3. After reindexing all required namespaces, call `index_profile_retire(provider_key, old_params_hash)` to stop accepting the old profile and delete its derived text artifacts.
 
 ## References
 
