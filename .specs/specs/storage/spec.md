@@ -4,10 +4,17 @@
 
 ### Requirement: MetadataStoreProtocol
 
-The system SHALL define a MetadataStore protocol with methods for file CRUD, version CRUD, permission checks, audit event persistence, name resolution, search metadata updates, and GC queries.
+The system SHALL define a MetadataStore protocol with methods for file CRUD, version CRUD, permission checks, audit event persistence, name resolution, search metadata updates, GC queries, the blob reference registry, the GC sweep lease, and the index-profile record.
 All adapters SHALL implement this protocol.
 The protocol spans two backend families — **relational** (SQLite, Postgres, and any other RDBMS) and **document** (MongoDB-wire stores, including Azure Cosmos DB for MongoDB) — and is defined at the **weakest common denominator** of the two, so any backend in either family is substitutable behind it (see `MetadataTransactions`, `MetadataCASSemantics`).
 The shipped exemplar adapters are SQLite, Postgres, and MongoDB; each round-trips files and versions identically and persists the extensible `search_meta` and `detail` fields as backend-native structures (JSON for SQLite, JSONB for Postgres, subdocuments for document stores).
+
+Every file SHALL have a stable identity (`File.id`) that does not change when the file's path changes.
+Version records SHALL be keyed by the owning file's identity; the file's path is a mutable attribute of the file record.
+Within a namespace, at most one file — live or tombstoned — SHALL own a given path at a time.
+`list_dir` SHALL accept a page bound and an opaque cursor, SHALL return entries in a stable path order, and SHALL report whether more entries follow the page.
+An adapter whose schema is managed by migrations rather than created at startup SHALL refuse to start unless the schema is at the revision the installed package requires — including a database that was never migrated — with an error naming the found and required revisions and the migration command; its startup SHALL NOT create or alter schema.
+The installed package SHALL ship those migrations and a migration command that upgrades the configured metadata database to the required revision, reading the database from the store's own configuration; the command SHALL refuse, without changing the schema, a database that holds the store's tables but records no migration revision.
 
 #### Scenario: SQLiteAdapter
 
@@ -21,11 +28,47 @@ The shipped exemplar adapters are SQLite, Postgres, and MongoDB; each round-trip
 - **WHEN** a file and a version carrying non-empty `search_meta` and `detail` are written, then read back
 - **THEN** the returned FileMeta and VersionMeta equal what was written, including the `search_meta` and `detail` contents stored as JSONB
 
+#### Scenario: MigratedSchemaRequired
+
+- **GIVEN** a PostgreSQL database whose schema is at an older migration revision, or was never migrated
+- **WHEN** a PostgresMetadataStore is initialized against it
+- **THEN** initialization fails with an error naming the found and required revisions and the `ai-vfs-migrate` command, and the database schema is unchanged
+
+#### Scenario: PackagedMigrationsUpgradeDatabase
+
+- **GIVEN** the installed package and a PostgreSQL database that is empty or at an earlier migration revision
+- **WHEN** `ai-vfs-migrate` runs with `AIFS_METADATA_STORE_URI` set to that database
+- **THEN** the schema is at `REQUIRED_SCHEMA_REVISION` and a PostgresMetadataStore initializes against it
+
+#### Scenario: UnversionedSchemaRefused
+
+- **GIVEN** a database that holds the store's tables but no Alembic version record
+- **WHEN** `ai-vfs-migrate` runs against it
+- **THEN** it fails without changing the schema, and the error names the manual steps: verify the schema, stamp the matching revision, and rerun the command
+
 #### Scenario: MongoAdapterRoundTrip
 
 - **GIVEN** a MongoMetadataStore initialized against metadata_store_uri="mongodb://localhost/aifs"
 - **WHEN** a file and a version carrying non-empty `search_meta` and `detail` are written, then read back
 - **THEN** the returned FileMeta and VersionMeta equal what was written, including the `search_meta` and `detail` contents stored as native subdocuments
+
+#### Scenario: VersionsKeyedByFileIdentity
+
+- **GIVEN** a file with identity F at path `/a.md` and three versions
+- **WHEN** the file's path attribute is changed to `/b.md` and versions are queried for F
+- **THEN** the same three version records are returned
+
+#### Scenario: PathOwnedByOneFile
+
+- **GIVEN** a file (live or tombstoned) owns `/x.md` in namespace N
+- **WHEN** a second file record in N is written with path `/x.md`
+- **THEN** the store rejects the write
+
+#### Scenario: ListDirPaged
+
+- **GIVEN** 250 live files under `/data/` and a page bound of 100
+- **WHEN** `list_dir` is called three times, each passing the cursor from the previous page
+- **THEN** the pages contain 100, 100, and 50 entries in ascending path order with no duplicates or gaps, and only the last page reports that no more entries follow
 
 ### Requirement: BlobStoreProtocol
 
@@ -122,14 +165,20 @@ Initial adapters MAY raise NotImplementedError for these methods.
 
 ### Requirement: BlobEnumeration
 
-The BlobStore protocol SHALL include a method to enumerate all stored content hashes,
-enabling garbage collection to identify orphaned blobs with zero version references.
+The BlobStore protocol SHALL include a method to enumerate all stored content hashes.
+Garbage collection SHALL NOT depend on this enumeration to find reclaimable content (it uses the `BlobReferenceRegistry`); the enumeration serves a consistency-repair job that finds blobs absent from the registry or registry entries absent from the blob store.
 
 #### Scenario: EnumerateAllBlobs
 
 - **GIVEN** blobs with hashes "aaa...", "bbb...", "ccc..." exist in the store
 - **WHEN** the blob store is enumerated
 - **THEN** all three hashes are returned
+
+#### Scenario: RepairFindsUnregisteredBlob
+
+- **GIVEN** a blob exists in the blob store with no registry entry
+- **WHEN** the consistency-repair job runs
+- **THEN** the blob is reported as unregistered and is not deleted by that job
 
 ### Requirement: MetadataTransactions
 
@@ -160,6 +209,9 @@ Document adapters SHALL use atomic find-and-update with version matching.
 When two concurrent writers both attempt to insert the same `version_number` without an `expected_version` (no-CAS write), the store SHALL translate the resulting unique-constraint violation (`IntegrityError` for SQL, `DuplicateKeyError` for MongoDB) into a `VersionCollisionError` — distinct from `ConflictError`.
 The VFS layer retries on `VersionCollisionError`; `ConflictError` from a CAS mismatch continues to propagate un-retried.
 
+A rename SHALL be a compare-and-swap on the file's path: it SHALL succeed only while the file's current path equals the source path the caller observed, and SHALL fail with `ConflictError` otherwise.
+A rename whose destination path is owned by another file SHALL fail with `DestinationExistsError`, distinct from `ConflictError`, unless the caller displaces the occupant (file-operations `MoveFile`).
+
 #### Scenario: CASConflictDetected
 
 - **GIVEN** a file at version 5
@@ -177,6 +229,18 @@ The VFS layer retries on `VersionCollisionError`; `ConflictError` from a CAS mis
 - **GIVEN** a file at version N
 - **WHEN** two concurrent writers both call put_version with version_number=N+1 and no expected_version
 - **THEN** the losing writer receives VersionCollisionError (not IntegrityError or DuplicateKeyError)
+
+#### Scenario: RenameCASOnSourcePath
+
+- **GIVEN** file F at `/a.md`, and a concurrent rename has already moved F to `/c.md`
+- **WHEN** a rename of F from `/a.md` to `/b.md` is attempted
+- **THEN** ConflictError is raised and F remains at `/c.md`
+
+#### Scenario: RenameOntoOwnedPathIsDistinctError
+
+- **GIVEN** file F at `/a.md` and a live file G at `/b.md`
+- **WHEN** a rename of F to `/b.md` is attempted without displacement
+- **THEN** DestinationExistsError is raised, not ConflictError, and both files are unchanged
 
 ### Requirement: URIBasedStoreResolution
 
@@ -278,11 +342,9 @@ The word-token representation SHALL impose no minimum token length, so sub-trigr
 Introducing or rebuilding the word representation SHALL NOT change `params_hash` (the stored `raw_text` is tokenizer-independent and `params_hash` is shared with the trigram representation); see versioning `DerivedIndexRebuild`.
 
 `index_text` SHALL run in the same transaction as the version write on these stores and SHALL populate every derived representation for the content.
-A text artifact SHALL be reclaimed when its `content_hash` has no retained version references (the same orphan condition blob GC uses) or when its `params_hash` belongs to a retired index profile; reclamation SHALL be derived at GC time, not from an eager reference count, and SHALL remove the content from all derived representations.
-The orphan-reference check and the **text-artifact** deletion SHALL be atomic: a `content_hash` with any live version reference SHALL NOT have its text artifacts deleted, and a reviving write SHALL NOT interleave between the reference check and the text-artifact deletion (enforced by one metadata transaction; on best-effort stores, by re-checking references within the deletion).
-This keeps a live-referenced version's stored text intact — the invariant the removed query-time existence re-check incidentally guarded — so search stays correct.
-The subsequent **blob** deletion is best-effort and follows the committed transaction.
-The cross-store revive race — a write reviving a `content_hash` between the metadata commit and the blob delete, which can briefly leave a live version's content blob reclaimed (a read-failure window) — is inherent to two independent stores with no shared transaction, pre-dates this change, and is accepted at PoC scale; closing it would require grace-period / generational blob GC.
+A text artifact SHALL be reclaimed only when its `content_hash` is reclaimable per the `BlobReferenceRegistry` (no retained version references it and no in-progress write holds it) or when its `params_hash` belongs to a retired index profile; reclamation SHALL be derived at GC time, not from an eager reference count, and SHALL remove the content from all derived representations.
+Reclamation of a content hash — the reference check, the text-artifact deletion, and the blob deletion — SHALL be mutually exclusive with any write that publishes a version referencing that hash, on every replica that shares the store: a write that publishes before reclamation begins keeps its text and blob; a write that begins after reclamation has taken the hash re-registers and re-stores it.
+There SHALL be no window in which a retained version's blob or text artifact is absent.
 Document stores SHALL NOT expose the capability — `NativeTextSearch` is a relational-exemplar feature; a document store's `native_text_search()` SHALL return `None`.
 The stored text SHALL be treated as content at the same confidentiality level as blob content.
 
@@ -320,11 +382,75 @@ The stored text SHALL be treated as content at the same confidentiality level as
 - **GIVEN** a `content_hash` referenced by at least one live (non-tombstone) version
 - **WHEN** the blob-orphan sweep runs
 - **THEN** neither its blob nor its text artifacts are deleted — the live reference is honored
-  (this scenario exercises the static case; the text-artifact no-interleave guarantee is in the
-  requirement, the blob revive race is the accepted limitation noted there)
+
+#### Scenario: ReviveDuringSweepNeverLoses
+
+- **GIVEN** a `content_hash` with no references that a sweep has selected for reclamation, and a concurrent write on another replica that publishes a version referencing that hash
+- **WHEN** both complete in either order
+- **THEN** the published version's blob and text artifact are present and readable — either the sweep skipped the hash or the write re-registered and re-stored it
 
 #### Scenario: MongoHasNoNativeTextSearch
 
 - **GIVEN** a MongoMetadataStore
 - **WHEN** `native_text_search()` is called
 - **THEN** it returns `None`
+
+### Requirement: BlobReferenceRegistry
+
+The metadata store SHALL hold a registry of content hashes.
+A content hash SHALL be present in the registry before its bytes are stored in the blob store, and SHALL remain present while any retained version references it or any write that registered it has neither published a version nor abandoned the write.
+The registry SHALL be able to enumerate hashes that no retained version references and that no in-progress write holds, without enumerating the blob store.
+
+#### Scenario: HashRegisteredBeforeBytesStored
+
+- **GIVEN** a write of new content is in progress
+- **WHEN** the blob store receives the bytes
+- **THEN** the content hash is already present in the registry and is marked as held by an in-progress write
+
+#### Scenario: OrphanEnumerationDoesNotListBlobStore
+
+- **GIVEN** a registry with hashes A (referenced by a version), B (held by an in-progress write), and C (neither)
+- **WHEN** GC asks for reclaimable hashes
+- **THEN** only C is returned, and the blob store's enumeration method is not called
+
+#### Scenario: ReferencedHashIsNotReclaimable
+
+- **GIVEN** a hash referenced by at least one retained version in any namespace
+- **WHEN** GC asks for reclaimable hashes
+- **THEN** the hash is not returned
+
+### Requirement: GCSweepLease
+
+At most one garbage-collection sweep SHALL hold the sweep lease at a time across every process that shares the metadata store.
+A sweep that cannot acquire the lease SHALL not sweep.
+A lease SHALL expire so that a sweep that dies without releasing it does not block later sweeps.
+
+#### Scenario: SecondSweepRefusedWhileLeaseHeld
+
+- **GIVEN** a sweep on replica A holds an unexpired lease
+- **WHEN** replica B attempts to start a sweep
+- **THEN** replica B does not acquire the lease and performs no reclamation
+
+#### Scenario: ExpiredLeaseIsAcquirable
+
+- **GIVEN** a lease whose holder died and whose expiry has passed
+- **WHEN** a sweep attempts to acquire the lease
+- **THEN** the lease is acquired and the sweep proceeds
+
+### Requirement: IndexProfileRecord
+
+For each native-text provider the metadata store SHALL persist the serving `params_hash` and the set of previously serving hashes that are still accepted as fresh.
+The operator SHALL be able to accept a previous hash and to retire it.
+Freshness decisions (search `SearchArtifactEnvelope`) SHALL read this record.
+
+#### Scenario: ServingAndAcceptedPersisted
+
+- **GIVEN** a provider migrates from profile P1 to P2 with P1 accepted
+- **WHEN** the record is read back on any replica
+- **THEN** the serving hash is P2 and the accepted set contains P1
+
+#### Scenario: RetireRemovesFromAccepted
+
+- **GIVEN** a record with serving P2 and accepted {P1}
+- **WHEN** the operator retires P1
+- **THEN** the accepted set is empty and P1 artifacts are no longer fresh

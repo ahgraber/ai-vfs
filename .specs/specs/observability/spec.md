@@ -81,7 +81,7 @@ Spans SHALL be no-ops; no errors SHALL occur.
 ### Requirement: AuditLogStateChanges
 
 The system SHALL append an audit event to the metadata store for every state-changing operation: write, delete, rollback, permission change, GC run, copy, move, and execute.
-A move SHALL produce exactly one audit event recording the operation as a single unit: the destination version it created and the source path it moved from.
+A move SHALL produce exactly one audit event recording the operation as a single unit: for each file moved, its identity, source path, and destination path; and for each occupant displaced, its identity, its former path, and its trash path.
 An execute SHALL produce exactly one audit event recording the invocation as a unit — the principal, the cwd, the provider, and the outcome (success or failure) — distinct from and in addition to the per-operation audit events of any state-changing file operations the executed code performs.
 
 #### Scenario: WriteAudited
@@ -102,11 +102,23 @@ An execute SHALL produce exactly one audit event recording the invocation as a u
 - **WHEN** a copy from src to dst completes
 - **THEN** an AuditEvent is persisted with operation="copy", path=dst, version_id of the new destination version, and detail containing src_path
 
-#### Scenario: MoveAudited
+#### Scenario: SingleFileMoveAudited
 
 - **GIVEN** audit_log_enabled=True
-- **WHEN** a move from src to dst completes
-- **THEN** exactly one AuditEvent is persisted with operation="move", path=dst, version_id of the new destination version, and detail containing src_path
+- **WHEN** a move of file F from src to dst completes
+- **THEN** exactly one AuditEvent is persisted with operation="move", path=dst, no version_id, and detail containing F's identity, src_path, and dst_path
+
+#### Scenario: ReplaceMoveAuditsDisplacedOccupant
+
+- **GIVEN** audit_log_enabled=True and a live file G at dst
+- **WHEN** a move of F to dst with `replace` completes
+- **THEN** the single move AuditEvent's detail names G's identity as displaced, with former path dst and G's trash path
+
+#### Scenario: SubtreeMoveAudited
+
+- **GIVEN** audit_log_enabled=True and three files under /notes/
+- **WHEN** a move of /notes/ to /archive/notes/ completes
+- **THEN** exactly one AuditEvent is persisted with operation="move" whose detail lists all three files' identities with their source and destination paths
 
 #### Scenario: ExecuteAudited
 

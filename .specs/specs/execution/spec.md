@@ -50,7 +50,8 @@ The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_byte
 
 ### Requirement: FsPortContract
 
-The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, and `delete`, plus `mkdir` as a no-op over implicit directories.
+The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir` as a no-op over implicit directories.
+`move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
 Every FS-port operation SHALL route through the bound `Session`, so the principal's permissions are enforced and state-changing operations are audited exactly as for direct VFS calls.
 The FS-port SHALL NOT expose the host operating system's filesystem.
 A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed.
@@ -87,6 +88,18 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 - **GIVEN** an FS-port constructed with `ResourceLimits(max_read_bytes=N)` and a shared counter
 - **WHEN** a read targets a file larger than `N` bytes
 - **THEN** `ResourceLimitExceededError` is raised before the blob is fetched, and the operation is charged against the shared budget
+
+#### Scenario: FsPortMoveKeepsHistory
+
+- **GIVEN** an FS-port whose principal has read, delete, and write permission, and a file at `/a.md` with three versions
+- **WHEN** `move("/a.md", "/b.md")` is called
+- **THEN** `/b.md` has the same identity and three versions, `/a.md` is absent, the operation is charged against the shared budget, and one move audit event is recorded
+
+#### Scenario: FsPortMoveRefusesOccupiedDestination
+
+- **GIVEN** an FS-port and live files at `/a.md` and `/b.md`
+- **WHEN** `move("/a.md", "/b.md")` is called without `replace`
+- **THEN** `DestinationExistsError` is raised and both files are unchanged
 
 ### Requirement: FsOperationsFactory
 
@@ -353,8 +366,11 @@ Monty-internal errors (sandbox timeout, memory limit, syntax error) SHALL be map
 
 The system SHALL mount the FS-port into the Monty sandbox so that the sandboxed code's native filesystem operations (`open`, `pathlib.Path`, `os` path calls) resolve to FS-port operations on the governed VFS.
 The mount SHALL be an interpreter-level virtual filesystem — a proxy into the VFS — and SHALL NOT attach or expose any host operating-system filesystem to the sandbox.
+Every rename verb the sandbox exposes SHALL resolve to `FsPort.move` without `replace`, so a sandboxed rename never displaces an occupant.
+The sandbox interpreter exposes one rename verb, `Path.rename`; it provides neither `Path.replace` nor `os.rename` / `os.replace`, so sandboxed code has no replacing form.
+The replacing form is reachable through `FsPort.move(replace=True)` and the just-bash `mv -f` builtin (`JustBashProvider`).
 Because Monty dispatches these filesystem callbacks off the host event-loop thread, the mount SHALL bridge each synchronous callback to the asynchronous FS-port without blocking the host event loop and without losing the VFS's permission and audit enforcement.
-A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `NotFoundError`) SHALL retain its identity through Monty's exception downcast, so `vfs.execute`'s error-translation table maps it to its structured `error_type` rather than a generic provider/internal error.
+A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `NotFoundError`, `DestinationExistsError`) SHALL retain its identity through Monty's exception downcast, so `vfs.execute`'s error-translation table maps it to its structured `error_type` rather than a generic provider/internal error.
 
 #### Scenario: NativeOpenReadsVfsFile
 
@@ -395,10 +411,24 @@ A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `Not
 - **WHEN** sandboxed code performs native filesystem operations through the mount
 - **THEN** the heartbeat task keeps ticking (the host event loop is not blocked by the bridge)
 
+#### Scenario: NativeRenameRefusesOccupiedDestination
+
+- **GIVEN** live VFS files at `/a.md` and `/b.md` and a principal with the needed permissions
+- **WHEN** sandboxed code calls `Path("/a.md").rename("/b.md")`
+- **THEN** the call fails, both files are unchanged, and the structured result reaching `vfs.execute` carries a destination-exists `error_type`, not `internal_error`
+
+#### Scenario: NativeReplaceIsNotAvailableInSandbox
+
+- **GIVEN** live VFS files at `/a.md` and `/b.md`
+- **WHEN** sandboxed code calls `Path("/a.md").replace("/b.md")`
+- **THEN** the call fails and both files are unchanged — the replacing form is not silently
+  accepted, and no occupant is displaced
+
 ### Requirement: JustBashProvider
 
 The system SHALL provide a just-bash execution provider that runs bash over the governed VFS by injecting an FS-port-backed filesystem, so that bash builtins (`cat`, `ls`, pipes, redirection) operate on VFS files with the principal's permissions enforced.
 The provider SHALL replace the `grep`, `find`, and `glob` builtins so they resolve to the VFS search index — parity with the Monty search verbs — rather than brute-force file enumeration.
+`mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
 Filesystem operations with no VFS equivalent SHALL raise unsupported, consistent with the FS-port.
 When a script runs to completion but exits non-zero, the provider SHALL return `ExecutionResult(success=False, error_type="nonzero_exit")` carrying the script's stderr in `error_message` (and stdout in `output`), so a failing command is not reported as a success.
 
@@ -432,6 +462,18 @@ When a script runs to completion but exits non-zero, the provider SHALL return `
 - **GIVEN** the principal has execute permission
 - **WHEN** sandboxed bash runs a script that writes to stderr and exits non-zero
 - **THEN** `ExecutionResult(success=False, error_type="nonzero_exit")` is returned with the stderr in `error_message`
+
+#### Scenario: BashMvRefusesOccupiedDestination
+
+- **GIVEN** live VFS files at `/a.md` and `/b.md`
+- **WHEN** sandboxed bash runs `mv /a.md /b.md`
+- **THEN** the command exits non-zero with a destination-exists message on stderr and both files are unchanged
+
+#### Scenario: BashMvForceReplaces
+
+- **GIVEN** live VFS files at `/a.md` (three versions) and `/b.md`
+- **WHEN** sandboxed bash runs `mv -f /a.md /b.md`
+- **THEN** `/b.md` is the file formerly at `/a.md` with its three versions, and the former `/b.md` is live at its trash path `/.trash/<id>/b.md`
 
 ### Requirement: ExecutionProviderRegistry
 

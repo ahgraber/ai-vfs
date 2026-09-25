@@ -18,20 +18,18 @@ Existing `TODO.md` already lists a subset (mkdir/rmdir, file modes / executable 
 
 Observed against `src/vfs/execution/monty_os.py` (`MontyVfsOS`) and `src/vfs/execution/fs_port.py` (`SessionFsPort`):
 
-| Operation                                     | Today                                              | Why                                                                                                         |
-| --------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `move` / `rename`                             | **raises** `UnsupportedOperationError`             | `FsPort` has no `move`; whole-file interface boundary. `Session.move`/`vfs.move` exist outside the sandbox. |
-| `mkdir`                                       | no-op-ish (delegates to `fs.mkdir`, implicit dirs) | flat path namespace has no directory objects                                                                |
-| `rmdir`                                       | no-op                                              | directories are implicit prefixes                                                                           |
-| symlinks (`symlink`/`readlink`, `is_symlink`) | unsupported / always `False`                       | VFS has no link concept                                                                                     |
-| `chmod` / file modes / executable bit         | unsupported (`NoReturn`)                           | no permission-bit metadata on files                                                                         |
-| `utime` (mtime/atime)                         | unsupported (`NoReturn`)                           | timestamps are version metadata, not mutable file attrs                                                     |
-| `append`                                      | works via read-modify-write                        | no native append primitive                                                                                  |
+| Operation                                     | Today                                              | Why                                                                                                            |
+| --------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `move` / `rename`                             | supported via `FsPort.move`                        | every sandbox rename verb refuses an occupied destination; `mv -f` replaces. See `2026-09-19-scale-hardening`. |
+| `mkdir`                                       | no-op-ish (delegates to `fs.mkdir`, implicit dirs) | flat path namespace has no directory objects                                                                   |
+| `rmdir`                                       | no-op                                              | directories are implicit prefixes                                                                              |
+| symlinks (`symlink`/`readlink`, `is_symlink`) | unsupported / always `False`                       | VFS has no link concept                                                                                        |
+| `chmod` / file modes / executable bit         | unsupported (`NoReturn`)                           | no permission-bit metadata on files                                                                            |
+| `utime` (mtime/atime)                         | unsupported (`NoReturn`)                           | timestamps are version metadata, not mutable file attrs                                                        |
+| `append`                                      | works via read-modify-write                        | no native append primitive                                                                                     |
 
 ## Option space (to resolve later)
 
-- **`move`/`rename`** — cheapest win: either emulate (`read`+`write`+`delete`) in `MontyVfsOS`, or thread `Session.move` through `FsPort` as a first-class op.
-  Decide whether rename is a whole-file op the port should own.
 - **Real directories** — requires directory objects in the metadata store (vs today's implicit prefixes).
   Large model change; affects `list`, `mkdir`/`rmdir`, empty-dir semantics.
 - **Symlinks** — a link node type + resolution rules + cycle handling.
