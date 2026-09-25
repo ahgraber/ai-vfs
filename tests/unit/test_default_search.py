@@ -67,7 +67,10 @@ class _MockBlob:
 def _entries_only(paths: list[str]) -> list[SearchMetaEntry]:
     """Build SearchMetaEntry list with no real content (for metadata-only glob/find tests)."""
     now = datetime.now(timezone.utc)
-    return [SearchMetaEntry(version_id=f"v_{p}", path=p, content_hash="00", size=0, updated_at=now) for p in paths]
+    return [
+        SearchMetaEntry(version_id=f"v_{p}", path=p, content_hash="00", size=0, updated_at=now, version_number=1)
+        for p in paths
+    ]
 
 
 def _reader_for(
@@ -92,6 +95,7 @@ def _reader_for(
                 content_hash=ch,
                 size=len(content),
                 updated_at=now,
+                version_number=1,
             )
         )
     reader = ContentReader(entries=entries, blob=_MockBlob(blobs), max_reads=max_reads)
@@ -297,6 +301,7 @@ class TestRegexSearch:
         assert len(resp.results) == 1
         assert resp.results[0] == SearchResult(
             path="/src/main.py",
+            version_number=1,
             line_number=3,
             match_context="# TODO: fix this",
         )

@@ -29,10 +29,11 @@ from typing import AsyncIterator
 
 import pytest
 import pytest_asyncio
+from tests.integration._postgres import migrate_to_head
 from ulid import ULID
 
 from vfs.gc import GarbageCollector, evaluate_tier_retention
-from vfs.models import RetentionPolicy, RetentionTier, VersionMeta
+from vfs.models import FileMeta, RetentionPolicy, RetentionTier, VersionMeta
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 _POSTGRES_DSN = os.environ.get("AIVFS_TEST_POSTGRES_DSN")
@@ -52,6 +53,7 @@ _NOW = datetime(2024, 6, 1, 0, 0, 0, tzinfo=timezone.utc)
 # Window 2 (age 2–3h): v7 (survivor), v8
 # Window 1 (age 1–2h): v9 (survivor), v10
 # Window 0 (age 0–1h): v11 (survivor), v12 (current, newest)
+_FILE_ID = str(ULID())
 _FIXED_VERSIONS: list[VersionMeta] = []
 _vnum = 1
 for _win in range(5, -1, -1):  # window 5 to 0; oldest windows first so v1 is oldest
@@ -60,7 +62,7 @@ for _win in range(5, -1, -1):  # window 5 to 0; oldest windows first so v1 is ol
         _FIXED_VERSIONS.append(
             VersionMeta(
                 id=str(ULID()),
-                file_path="/cross/file.txt",
+                file_id=_FILE_ID,
                 namespace_id="ns",
                 version_number=_vnum,
                 content_hash=f"hash{_vnum:02d}",
@@ -88,6 +90,21 @@ _EXPECTED_RECLAIMABLE = evaluate_tier_retention(_FIXED_VERSIONS, _POLICY, _NOW, 
 # ---------------------------------------------------------------------------
 
 
+async def _put_file(store) -> None:
+    """Create the file row the fixed versions belong to."""
+    await store.put_file(
+        FileMeta(
+            id=_FILE_ID,
+            namespace_id="ns",
+            path="/cross/file.txt",
+            current_version_id="",
+            current_version_number=0,
+            created_at=_NOW,
+            updated_at=_NOW,
+        )
+    )
+
+
 async def _populate_and_collect(store) -> set[str]:
     """Seed the fixed version set into *store*, run tier GC, and return reclaimed IDs.
 
@@ -104,6 +121,7 @@ async def _populate_and_collect(store) -> set[str]:
         gc = GarbageCollector(store, blob, config)
 
         # Insert in version_number order, using CAS after the first.
+        await _put_file(store)
         sorted_versions = sorted(_FIXED_VERSIONS, key=lambda v: v.version_number)
         for i, v in enumerate(sorted_versions):
             ev = None if i == 0 else i
@@ -113,7 +131,7 @@ async def _populate_and_collect(store) -> set[str]:
         await gc._tier_version_gc("ns", _POLICY, now=_NOW)
 
         # Compute reclaimed = original IDs minus remaining IDs.
-        remaining = await store.list_versions("ns", "/cross/file.txt", limit=100)
+        remaining = await store.list_versions(_FILE_ID, limit=100)
         remaining_ids = {v.id for v in remaining}
         original_ids = {v.id for v in _FIXED_VERSIONS}
         return original_ids - remaining_ids
@@ -162,12 +180,11 @@ async def postgres_store():
     finally:
         await engine.dispose()
 
+    # The server is reachable from here on, so a migration or startup failure is a real
+    # failure, not a skip.
+    await migrate_to_head(worker_dsn)
     store = PostgresMetadataStore(worker_dsn)
-    try:
-        await store.initialize()
-    except Exception as exc:
-        await store.close()
-        pytest.skip(f"Postgres store initialization failed: {exc}")
+    await store.initialize()
 
     yield store
 
@@ -226,10 +243,11 @@ async def mongo_store():
 @pytest.mark.asyncio
 async def test_iter_versions_for_gc_order_sqlite(sqlite_store):
     """iter_versions_for_gc on SQLite returns non-tombstone versions ordered by (created_at, version_number)."""
+    await _put_file(sqlite_store)
     for i, v in enumerate(sorted(_FIXED_VERSIONS, key=lambda v: v.version_number)):
         await sqlite_store.put_version(v, expected_version=None if i == 0 else i)
 
-    collected = [v async for v in sqlite_store.iter_versions_for_gc("ns", "/cross/file.txt")]
+    collected = [v async for v in sqlite_store.iter_versions_for_gc("ns", _FILE_ID)]
     # Must be in ascending created_at order (oldest first).
     for a, b in zip(collected, collected[1:]):
         assert (a.created_at, a.version_number) <= (b.created_at, b.version_number)

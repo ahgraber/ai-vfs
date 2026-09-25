@@ -9,10 +9,12 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import AsyncAdaptedQueuePool
+from ulid import ULID
 
 from vfs.models import FullTextMatchMode, SearchArtifact, SearchResult, SearchType
 from vfs.protocols.search import SearchResponse
+from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.stores.sql_metadata import BaseSqlMetadataStore
 
@@ -20,6 +22,10 @@ if TYPE_CHECKING:
     from vfs.protocols.search import SearchRequest
 
 _log = logging.getLogger(__name__)
+
+#: Content hashes per statement when a regex scans the visible scope without a literal
+#: prune; keeps each statement under SQLite's bound-parameter limit.
+_CANDIDATE_CHUNK_SIZE = 500
 
 # ---------------------------------------------------------------------------
 # SQLite FTS5 NativeTextSearch constants
@@ -30,81 +36,6 @@ _FTS5_PROVIDER_KEY: str = "vfs.sqlite_fts5"
 
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
 _FTS5_PARAMS_HASH: str = hashlib.sha256(b"sqlite:fts5:tokenize=trigram:v1").hexdigest()[:16]
-
-
-def _fts5_literal_from_pattern(pattern: str) -> str | None:
-    """Extract the longest mandatory literal substring (≥ 3 chars) from a regex pattern.
-
-    Used as a FTS5 trigram prefilter: a literal of ≥ 3 chars can be handed to
-    ``search_fts MATCH '"literal"'`` to prune candidate rows before the full
-    in-process linear-time (RE2) verification.  Returns ``None`` (fall back to full scan)
-    when:
-
-    - The pattern contains alternation ``|`` outside a character class — the literal
-      from one branch is not mandatory for every possible match, causing false negatives
-      (e.g. ``foo|barbaz``: documents matching ``foo`` would be pruned away).
-    - The pattern contains ``?`` or ``*`` outside a character class — an optional or
-      zero-or-more quantifier means no extracted literal is guaranteed to be present in
-      every matching document.
-    - No literal run of ≥ 3 chars exists (e.g. ``[0-9]+``).
-
-    The conservative invariant: prune only when the extracted literal is mandatory for
-    EVERY possible match of the pattern.  Patterns that are a plain concatenation of
-    literals and always-≥1 constructs (``+``, ``{n}``, ``{n,m}`` with n≥1) with no
-    ``|`` outside a character class are safe to prune.
-
-    Character classes (``[...]``) are skipped in their entirety so characters inside
-    the class are never mistaken for literals (e.g. ``0-9`` inside ``[0-9]+`` must not
-    produce the spurious literal "0-9").
-    """
-    best: list[str] = []
-    current: list[str] = []
-    i = 0
-    while i < len(pattern):
-        ch = pattern[i]
-        if ch == "\\" and i + 1 < len(pattern):
-            nxt = pattern[i + 1]
-            if nxt in r"\.^$*+?{}[]|()":
-                # escaped metachar → treat as literal char
-                current.append(nxt)
-            else:
-                # shorthand like \d, \w — not a bare literal
-                if len(current) > len(best):
-                    best = current[:]
-                current = []
-            i += 2
-        elif ch == "[":
-            # Character class: skip the entire [...] block — its contents are not literals.
-            if len(current) > len(best):
-                best = current[:]
-            current = []
-            i += 1
-            # A ']' immediately after '[' or '[^' is a literal (part of the class), not
-            # the closing bracket — consume it so the scan loop doesn't stop early.
-            if i < len(pattern) and pattern[i] == "^":
-                i += 1
-            if i < len(pattern) and pattern[i] == "]":
-                i += 1
-            while i < len(pattern) and pattern[i] != "]":
-                i += 1
-            if i < len(pattern):
-                i += 1  # consume the closing ']'
-        elif ch in "|?*":
-            # Alternation or optional quantifier: cannot guarantee any extracted literal
-            # is mandatory for every possible match — fall back to full scan.
-            return None
-        elif ch in r"\.^$+{}()":
-            if len(current) > len(best):
-                best = current[:]
-            current = []
-            i += 1
-        else:
-            current.append(ch)
-            i += 1
-    if len(current) > len(best):
-        best = current
-    seq = "".join(best)
-    return seq if len(seq) >= 3 else None
 
 
 class _SQLiteNativeTextSearch:
@@ -123,7 +54,7 @@ class _SQLiteNativeTextSearch:
     references) or when a params_hash profile is retired.
 
     All methods re-use the store's ``_operation()`` context so they compose correctly
-    inside a ``transaction()`` block (the ``_in_txn`` ContextVar makes ``_operation()``
+    inside a ``transaction()`` block (the task-bound connection makes ``_operation()``
     a no-op when a transaction is already held, avoiding re-lock / re-commit).
     """
 
@@ -132,6 +63,14 @@ class _SQLiteNativeTextSearch:
 
     def __init__(self, store: "SQLiteMetadataStore") -> None:
         self._store = store
+
+    async def accepted_params_hashes(self) -> set[str]:
+        """Return serving and transition profiles from durable metadata."""
+        profile = await self._store.get_index_profile(self.provider_key)
+        if profile is None:
+            return {self.params_hash}
+        serving, accepted = profile
+        return {serving, *accepted}
 
     # --- NativeTextSearch protocol ---
 
@@ -240,46 +179,70 @@ class _SQLiteNativeTextSearch:
         except RegexCompileError:
             return SearchResponse()
 
-        literal = _fts5_literal_from_pattern(pattern)
+        literal = mandatory_literal(pattern)
         results: list[SearchResult] = []
+        accepted = sorted(await self.accepted_params_hashes())
+        params_placeholders = ",".join("?" * len(accepted))
+        processed_hashes: set[str] = set()
 
         async with self._store._operation():
             if literal and '"' not in literal:
                 # FTS5 trigram prune: phrase-query the literal, then verify with RE2.
                 fts_query = f'"{literal}"'
                 rows = await self._store._execute_fetchall(
-                    "SELECT content_hash, raw_text FROM search_fts "
-                    "WHERE raw_text MATCH ? AND provider_key=? AND params_hash=?",
-                    (fts_query, self.provider_key, self.params_hash),
+                    "SELECT content_hash, raw_text FROM search_fts "  # noqa: S608 — placeholder list is generated internally
+                    f"WHERE raw_text MATCH ? AND provider_key=? AND params_hash IN ({params_placeholders})",  # noqa: S608 — placeholders contain only '?' characters
+                    (fts_query, self.provider_key, *accepted),
                 )
                 # Filter to visible hashes, re-verify (FTS5 prune may over-select),
                 # then emit one result per matching line with line_number + match_context.
                 for row in rows:
                     ch, raw_text = row[0], row[1]
-                    if ch not in ch_to_entries:
+                    if ch not in ch_to_entries or ch in processed_hashes:
                         continue
+                    processed_hashes.add(ch)
                     for line_num, line in enumerate(raw_text.splitlines(), start=1):
                         if compiled.search(line):
                             for entry in ch_to_entries[ch]:
                                 results.append(
-                                    SearchResult(path=entry.path, line_number=line_num, match_context=line.strip())
+                                    SearchResult(
+                                        path=entry.path,
+                                        version_number=entry.version_number,
+                                        line_number=line_num,
+                                        match_context=line.strip(),
+                                    )
                                 )
             else:
                 # No extractable literal (or literal contains '"') — scan the main table.
+                # Chunked so a large visible scope stays under SQLite's bound-parameter limit.
                 visible_hashes = list(ch_to_entries.keys())
-                placeholders = ",".join("?" * len(visible_hashes))
-                rows = await self._store._execute_fetchall(
-                    f"SELECT content_hash, raw_text FROM search_text_artifacts "  # noqa: S608 — {placeholders} is "?,?,?" only; table/column names are module constants
-                    f"WHERE provider_key=? AND params_hash=? AND content_hash IN ({placeholders})",
-                    (self.provider_key, self.params_hash) + tuple(visible_hashes),
-                )
+                rows = []
+                for start in range(0, len(visible_hashes), _CANDIDATE_CHUNK_SIZE):
+                    chunk = visible_hashes[start : start + _CANDIDATE_CHUNK_SIZE]
+                    placeholders = ",".join("?" * len(chunk))
+                    rows.extend(
+                        await self._store._execute_fetchall(
+                            f"SELECT content_hash, raw_text FROM search_text_artifacts "  # noqa: S608 — {placeholders} is "?,?,?" only; table/column names are module constants
+                            f"WHERE provider_key=? AND params_hash IN ({params_placeholders}) "
+                            f"AND content_hash IN ({placeholders})",
+                            (self.provider_key, *accepted, *chunk),
+                        )
+                    )
                 for row in rows:
                     ch, raw_text = row[0], row[1]
+                    if ch in processed_hashes:
+                        continue
+                    processed_hashes.add(ch)
                     for line_num, line in enumerate(raw_text.splitlines(), start=1):
                         if compiled.search(line):
                             for entry in ch_to_entries[ch]:
                                 results.append(
-                                    SearchResult(path=entry.path, line_number=line_num, match_context=line.strip())
+                                    SearchResult(
+                                        path=entry.path,
+                                        version_number=entry.version_number,
+                                        line_number=line_num,
+                                        match_context=line.strip(),
+                                    )
                                 )
 
         return SearchResponse(results=results)
@@ -325,12 +288,14 @@ class _SQLiteNativeTextSearch:
         fts_query = join.join(phrases)
 
         results: list[SearchResult] = []
+        accepted = sorted(await self.accepted_params_hashes())
+        params_placeholders = ",".join("?" * len(accepted))
         async with self._store._operation():
             rows = await self._store._execute_fetchall(
-                "SELECT content_hash, rank FROM search_fts_words "
-                "WHERE raw_text MATCH ? AND provider_key=? AND params_hash=? "
-                "ORDER BY rank",
-                (fts_query, self.provider_key, self.params_hash),
+                "SELECT content_hash, MIN(rank) AS best_rank FROM search_fts_words "  # noqa: S608 — placeholder list is generated internally
+                f"WHERE raw_text MATCH ? AND provider_key=? AND params_hash IN ({params_placeholders}) "  # noqa: S608 — placeholders contain only '?' characters
+                "GROUP BY content_hash ORDER BY best_rank",
+                (fts_query, self.provider_key, *accepted),
             )
             for row in rows:
                 ch = row[0]
@@ -338,7 +303,7 @@ class _SQLiteNativeTextSearch:
                 if ch not in ch_to_entries:
                     continue
                 for entry in ch_to_entries[ch]:
-                    results.append(SearchResult(path=entry.path, score=score))
+                    results.append(SearchResult(path=entry.path, version_number=entry.version_number, score=score))
         return SearchResponse(results=results)
 
     async def delete_text_artifacts(
@@ -390,20 +355,28 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
     otherwise it returns ``None`` and regex falls back to brute-force via the guarded reader.
     """
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, *, pool_size: int = 1) -> None:
         super().__init__()
         self._db_path = db_path
+        self._pool_size = pool_size
+        self._memory_name = f"aivfs-{ULID()}"
         self._nts: _SQLiteNativeTextSearch | None = None
 
     def _create_engine(self) -> AsyncEngine:
         if self._db_path == ":memory:":
-            # A single shared connection keeps the in-memory database alive for the store's lifetime.
+            # A named shared-cache database survives pooled checkouts while the size-one pool
+            # keeps SQLite's development profile serial and transaction-safe.
             return create_async_engine(
-                "sqlite+aiosqlite:///:memory:",
-                poolclass=StaticPool,
-                connect_args={"check_same_thread": False},
+                f"sqlite+aiosqlite:///file:{self._memory_name}?mode=memory&cache=shared&uri=true",
+                poolclass=AsyncAdaptedQueuePool,
+                pool_size=1,
+                max_overflow=0,
             )
-        return create_async_engine(f"sqlite+aiosqlite:///{self._db_path}")
+        return create_async_engine(
+            f"sqlite+aiosqlite:///{self._db_path}",
+            pool_size=self._pool_size,
+            max_overflow=0,
+        )
 
     @property
     def _dialect_insert(self) -> Callable[..., Any]:
@@ -435,9 +408,9 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         After the tables exist, :meth:`_backfill_word_index` rebuilds the word table from
         ``raw_text`` for content indexed before the word representation existed.
         """
-        async with self._lock:
-            try:
-                await self._conn.exec_driver_sql(
+        try:
+            async with self._operation():
+                await self._db.exec_driver_sql(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5("
                     "provider_key UNINDEXED, "
                     "params_hash UNINDEXED, "
@@ -446,7 +419,7 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
                     "tokenize='trigram'"
                     ")"
                 )
-                await self._conn.exec_driver_sql(
+                await self._db.exec_driver_sql(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS search_fts_words USING fts5("
                     "provider_key UNINDEXED, "
                     "params_hash UNINDEXED, "
@@ -455,25 +428,20 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
                     "tokenize='unicode61'"
                     ")"
                 )
-                await self._conn.commit()
                 # Rebuild the word index BEFORE exposing native search, so FULLTEXT never serves
                 # from an incomplete word table (fail closed, not silent false negatives — the
                 # straggler classifier cannot see a missing word-table row).  An interrupted
                 # rebuild is completed by the resumable anti-join on the next init.
                 await self._backfill_word_index()
                 self._nts = _SQLiteNativeTextSearch(self)
-            except Exception as exc:  # noqa: BLE001 — graceful degradation, log + continue
-                try:
-                    await self._conn.rollback()
-                except Exception as rollback_exc:
-                    _log.debug("Rollback after FTS5 setup failure also failed: %s", rollback_exc)
-                _log.warning(
-                    "SQLite FTS5 native search unavailable (the trigram tokenizer requires "
-                    "SQLite ≥ 3.34.0, or the word-index rebuild failed); native_text_search() "
-                    "returns None — regex falls back to brute-force and fulltext is unsupported. "
-                    "Error: %s",
-                    exc,
-                )
+        except Exception as exc:  # noqa: BLE001 — graceful degradation, log + continue
+            _log.warning(
+                "SQLite FTS5 native search unavailable (the trigram tokenizer requires "
+                "SQLite ≥ 3.34.0, or the word-index rebuild failed); native_text_search() "
+                "returns None — regex falls back to brute-force and fulltext is unsupported. "
+                "Error: %s",
+                exc,
+            )
 
     async def _backfill_word_index(self) -> None:
         """Rebuild the ``unicode61`` word index from stored ``raw_text`` (idempotent, resumable).
@@ -494,22 +462,22 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         Runs under the ``_setup_fts5`` lock on the live connection; commits so an interrupted
         init self-heals on the next initialization.
         """
-        await self._conn.exec_driver_sql(
-            """
-            INSERT INTO search_fts_words(provider_key, params_hash, content_hash, raw_text)
-            SELECT sta.provider_key, sta.params_hash, sta.content_hash, sta.raw_text
-            FROM search_text_artifacts sta
-            WHERE sta.provider_key = ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM search_fts_words w
-                  WHERE w.provider_key = sta.provider_key
-                    AND w.params_hash  = sta.params_hash
-                    AND w.content_hash = sta.content_hash
-              )
-            """,
-            (_FTS5_PROVIDER_KEY,),
-        )
-        await self._conn.commit()
+        async with self._operation():
+            await self._db.exec_driver_sql(
+                """
+                INSERT INTO search_fts_words(provider_key, params_hash, content_hash, raw_text)
+                SELECT sta.provider_key, sta.params_hash, sta.content_hash, sta.raw_text
+                FROM search_text_artifacts sta
+                WHERE sta.provider_key = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM search_fts_words w
+                      WHERE w.provider_key = sta.provider_key
+                        AND w.params_hash  = sta.params_hash
+                        AND w.content_hash = sta.content_hash
+                  )
+                """,
+                (_FTS5_PROVIDER_KEY,),
+            )
 
     def native_text_search(self) -> _SQLiteNativeTextSearch | None:
         """Return the FTS5-backed NativeTextSearch capability, or None if unavailable.

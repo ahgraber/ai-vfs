@@ -9,6 +9,10 @@ class ConflictError(VFSError):
     """CAS version mismatch."""
 
 
+class DestinationExistsError(VFSError):
+    """A move destination is owned by another file."""
+
+
 class VersionCollisionError(VFSError):
     """Concurrent no-CAS writes collided on the same version number; the caller should retry."""
 

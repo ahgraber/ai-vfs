@@ -548,7 +548,8 @@ async def test_upload_pdf_writes_extracted_text_sidecar(client_and_world):
 
 
 @pytest.mark.asyncio
-async def test_upload_docx_writes_text_sidecar(client_and_world):
+async def test_upload_docx_writes_text_sidecar(client_and_world, monkeypatch):
+    monkeypatch.setattr(extract_mod.shutil, "which", lambda _name: None)
     client, _ = client_and_world
     resp = await client.post(
         "/api/vfs/upload",

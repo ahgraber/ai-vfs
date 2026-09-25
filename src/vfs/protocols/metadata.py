@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, AsyncIterator, Protocol, runtime_checkable
 
 from vfs.models import (
@@ -38,12 +39,51 @@ class MetadataStore(Protocol):
         """Return the file record for the given namespace and path, or None."""
         ...
 
+    async def get_file_by_id(self, file_id: str) -> FileMeta | None:
+        """Return the file record for a stable identity, including tombstones, or None."""
+        ...
+
+    async def lock_files_for_update(self, file_ids: list[str]) -> list[FileMeta]:
+        """Lock and return file rows in stable identity order when supported."""
+        ...
+
+    async def rename_file(self, file_id: str, src_path: str, dst_path: str) -> None:
+        """Rename a file while its path still equals src_path."""
+        ...
+
+    async def rename_prefix(self, namespace_id: str, src_prefix: str, dst_prefix: str) -> list[tuple[str, str, str]]:
+        """Rename live files below a prefix and return their identity/path changes."""
+        ...
+
+    async def displace_to_trash(self, file_id: str) -> FileMeta:
+        """Move a path owner to its identity-scoped trash path."""
+        ...
+
+    async def restore_from_trash(self, file_id: str, src_path: str, dst_path: str) -> None:
+        """Restore a displaced file and clear its former path.
+
+        Compare-and-swap on ``src_path``, the trash path the caller observed: raises
+        ``ConflictError`` when the file no longer holds it.
+        """
+        ...
+
     async def delete_file(self, namespace_id: str, path: str) -> None:
         """Remove the file record for the given namespace and path."""
         ...
 
-    async def list_dir(self, namespace_id: str, path_prefix: str, *, recursive: bool = False) -> list[FileMeta]:
-        """List files under path_prefix; recurse into subdirectories when recursive=True."""
+    async def list_dir(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        recursive: bool = False,
+        after: str | None = None,
+        limit: int | None = None,
+        include_trash: bool = False,
+        include_child_prefixes: bool = False,
+        read_rules: list[Permission] | None = None,
+    ) -> list[FileMeta] | tuple[list[FileMeta], str | None] | tuple[list[FileMeta], list[str]]:
+        """List files, or direct files plus immediate child prefixes for shell listing."""
         ...
 
     # --- Version operations ---
@@ -52,25 +92,64 @@ class MetadataStore(Protocol):
         """Store a new version; raise on optimistic-concurrency conflict when expected_version is set."""
         ...
 
-    async def get_version(self, namespace_id: str, path: str, version_number: int | None = None) -> VersionMeta | None:
-        """Return a specific version (or the latest when version_number is None), or None."""
+    async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
+        """Return a version for a stable file identity, or its latest version by default."""
         ...
 
     async def list_versions(
         self,
-        namespace_id: str,
-        path: str,
+        file_id: str,
         *,
         limit: int = 50,
         before: int | None = None,
     ) -> list[VersionMeta]:
-        """Return up to limit versions older than before (exclusive), newest-first."""
+        """Return versions for a stable file identity, newest-first."""
+        ...
+
+    async def get_current_versions(
+        self,
+        namespace_id: str,
+        file_ids: list[str],
+    ) -> dict[str, VersionMeta]:
+        """Fetch current versions for stable file identities in bounded chunks."""
+        ...
+
+    async def list_files_for_reindex(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> list[FileMeta]:
+        """Return live files in stable identity order for resumable reindexing."""
+        ...
+
+    async def count_search_stragglers(
+        self,
+        namespace_id: str,
+        scope: str,
+        read_rules: list[Permission],
+        provider_key: str,
+        accepted_params_hashes: set[str],
+    ) -> int:
+        """Count visible live files in ``scope`` whose current artifact is not fresh.
+
+        A file counts when its current version lacks an identity-current artifact under an
+        accepted profile.  The scope and visibility match search enumeration: tombstones are excluded, trash
+        entries only when ``scope`` is outside ``/.trash/``, and a trash entry is visible per
+        its former path.  The count is set-based, with no per-file bind parameters.
+        """
         ...
 
     # --- Permissions ---
 
     async def check_permission(self, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
         """Return True if the principal is allowed to perform operation on path."""
+        ...
+
+    async def get_permissions(self, principal_id: str, namespace_id: str) -> list[Permission]:
+        """Return all permission rules for one principal and namespace."""
         ...
 
     async def set_permission(self, permission: Permission) -> None:
@@ -138,13 +217,38 @@ class MetadataStore(Protocol):
     # --- GC ---
 
     async def list_reclaimable_versions(
-        self, policy: RetentionPolicy, namespace_id: str | None = None
-    ) -> list[VersionMeta]:
-        """Return versions eligible for garbage collection under the given policy."""
+        self,
+        policy: RetentionPolicy,
+        namespace_id: str | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
+        """Return reclaimable versions in pages of at most ``limit`` versions.
+
+        A page may stop inside one file's history; the opaque cursor resumes there. A call
+        visits at most ``limit`` files, so its work is bounded whatever any history's length.
+        """
         ...
 
-    def iter_versions_for_gc(self, namespace_id: str, file_path: str) -> AsyncIterator[VersionMeta]:
-        """Yield all non-tombstone versions for a file in deterministic order (created_at, version_number)."""
+    async def list_files_for_gc(
+        self,
+        namespace_id: str | None,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> tuple[list[FileMeta], str | None]:
+        """Return files, live or deleted, in stable identity order for resumable GC."""
+        ...
+
+    def iter_versions_for_gc(
+        self,
+        namespace_id: str,
+        file_id: str,
+        *,
+        after: tuple[datetime, int] | None = None,
+    ) -> AsyncIterator[VersionMeta]:
+        """Yield a file's non-tombstone versions ordered by (created_at, version_number), after ``after``."""
         ...
 
     async def delete_versions(self, version_ids: list[str]) -> None:
@@ -153,6 +257,91 @@ class MetadataStore(Protocol):
 
     async def has_version_references(self, content_hash: str) -> bool:
         """Return True if any version record references the given content hash."""
+        ...
+
+    async def touch_blob(self, content_hash: str) -> bool:
+        """Register or refresh a blob unless a live reclaim fence owns it."""
+        ...
+
+    async def retouch_blob_in_txn(self, content_hash: str) -> bool:
+        """Refresh a registered blob within the caller's transaction."""
+        ...
+
+    async def list_reclaimable_blobs(
+        self,
+        grace: timedelta,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> list[str]:
+        """Return reclaimable content hashes in stable keyset order."""
+        ...
+
+    async def claim_blob_for_reclaim(
+        self,
+        content_hash: str,
+        owner: str,
+        ttl: timedelta,
+        *,
+        grace: timedelta,
+    ) -> bool:
+        """Claim an old unreferenced blob for reclamation."""
+        ...
+
+    async def verify_and_renew_reclaim(self, content_hash: str, owner: str, ttl: timedelta) -> bool:
+        """Verify and renew a live reclaim fence."""
+        ...
+
+    async def clear_reclaim(self, content_hash: str, owner: str) -> None:
+        """Clear an owned reclaim fence."""
+        ...
+
+    async def delete_blob_row_if_owner(self, content_hash: str, owner: str) -> bool:
+        """Delete a blob registry row only while its reclaim fence is owned."""
+        ...
+
+    async def list_registered_blob_hashes(self) -> list[str]:
+        """Return every blob-registry hash for consistency repair."""
+        ...
+
+    async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+        """Acquire an absent, expired, or already-owned GC lease."""
+        ...
+
+    async def renew_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+        """Renew an owned, live GC lease."""
+        ...
+
+    async def release_gc_lease(self, name: str, owner: str) -> None:
+        """Release an owned GC lease."""
+        ...
+
+    async def get_gc_cursor(self, name: str) -> str | None:
+        """Return a persisted GC cursor."""
+        ...
+
+    async def set_gc_cursor(self, name: str, cursor: str | None) -> None:
+        """Persist a GC cursor."""
+        ...
+
+    async def get_reindex_cursor(self, key: str) -> str | None:
+        """Return a persisted reindex cursor."""
+        ...
+
+    async def set_reindex_cursor(self, key: str, cursor: str | None) -> None:
+        """Persist a reindex cursor."""
+        ...
+
+    async def clear_reindex_cursor(self, key: str) -> None:
+        """Remove a completed reindex cursor."""
+        ...
+
+    async def get_index_profile(self, provider_key: str) -> tuple[str, set[str]] | None:
+        """Return serving and accepted parameter hashes for a provider."""
+        ...
+
+    async def set_index_profile(self, provider_key: str, serving: str, accepted: set[str]) -> None:
+        """Persist serving and accepted parameter hashes for a provider."""
         ...
 
     # --- Entity persistence ---

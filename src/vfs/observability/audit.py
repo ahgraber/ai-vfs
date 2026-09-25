@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import posixpath
 
 from opentelemetry import trace as otel_trace
 from ulid import ULID
@@ -37,6 +38,8 @@ async def audit_write(
     principal_id: str,
     path: str,
     version_id: str,
+    content_hash: str,
+    size: int,
     audit_log_enabled: bool,
 ) -> None:
     """Record a write operation to the audit log."""
@@ -48,6 +51,7 @@ async def audit_write(
         operation="write",
         path=path,
         version_id=version_id,
+        detail={"content_hash": content_hash, "size": size},
     )
     await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
 
@@ -127,21 +131,38 @@ async def audit_move(
     *,
     namespace_id: str,
     principal_id: str,
-    src_path: str,
-    dst_path: str,
-    version_id: str,
+    moved: list[tuple[str, str, str]],
+    displaced: list[tuple[str, str, str]],
+    replace: bool,
     audit_log_enabled: bool,
+    partial: bool = False,
 ) -> None:
-    """Record a move operation to the audit log."""
+    """Record one move event containing every renamed and displaced file.
+
+    ``partial`` marks a move that failed on a store without multi-document transactions
+    after some of its writes persisted; the event then lists only what completed and its
+    detail carries ``"partial": True``.
+    """
+    destinations = [dst for _, _, dst in moved] or [former_path for _, former_path, _ in displaced]
+    event_path = destinations[0] if len(destinations) == 1 else posixpath.commonpath(destinations).rstrip("/") + "/"
+    detail: dict = {
+        "moved": [{"file_id": file_id, "src": src, "dst": dst} for file_id, src, dst in moved],
+        "displaced": [
+            {"file_id": file_id, "former_path": former_path, "trash_path": trash_path}
+            for file_id, former_path, trash_path in displaced
+        ],
+        "replace": replace,
+    }
+    if partial:
+        detail["partial"] = True
     event = AuditEvent(
         event_id=str(ULID()),
         timestamp=_now(),
         namespace_id=namespace_id,
         principal_id=principal_id,
         operation="move",
-        path=dst_path,
-        version_id=version_id,
-        detail={"src_path": src_path},
+        path=event_path,
+        detail=detail,
     )
     await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
 

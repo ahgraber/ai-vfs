@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,8 +16,15 @@ class VFSConfig(BaseSettings):
     blob_cache_enabled: bool | None = None
     blob_cache_max_size_mb: int = 1024
     blob_cache_dir: str | None = None
-    retention_max_recent: int = 50
+    retention_max_recent: int = Field(default=50, ge=0)
     retention_tiers: list[dict] | None = None
+    gc_blob_grace_seconds: int = 86400
+    gc_batch_size: int = 1000
+    gc_claim_ttl_seconds: int = 300
+    gc_blob_delete_timeout_seconds: int = 10
+    metadata_pool_size: int = 10
+    list_page_size: int = 1000
+    list_page_max: int = 10000
     otel_enabled: bool = True
     audit_log_enabled: bool = True
     search_providers: list[str] = ["default"]

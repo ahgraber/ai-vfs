@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -163,6 +164,8 @@ class TestAuditLog:
             principal_id="p1",
             path="/a.py",
             version_id="v1",
+            content_hash="h1",
+            size=1,
             audit_log_enabled=True,
         )
         mock_store.append_audit_event.assert_awaited_once()
@@ -252,6 +255,8 @@ class TestAuditLog:
             principal_id="p1",
             path="/a.py",
             version_id="v1",
+            content_hash="h1",
+            size=1,
             audit_log_enabled=False,
         )
         mock_store.append_audit_event.assert_not_awaited()
@@ -412,6 +417,19 @@ async def _bootstrap(vfs, ns_name, perms):
     return ns, agent
 
 
+@pytest.mark.asyncio
+async def test_write_audit_event_records_content_hash_and_size(vfs_instance):
+    """WriteAudited: the event carries path, version_id, and content_hash and size in detail."""
+    ns, agent = await _bootstrap(vfs_instance, "writeaudit", {"read", "write"})
+    events = _spy_audit(vfs_instance)
+
+    version = await vfs_instance.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+
+    [event] = [e for e in events if e.operation == "write"]
+    assert (event.path, event.version_id) == ("/a.txt", version.id)
+    assert event.detail == {"content_hash": version.content_hash, "size": 5}
+
+
 class TestExecuteObservabilityContract:
     """OTelSpansOnAllOperations + AuditLogStateChanges for vfs.execute."""
 
@@ -541,14 +559,196 @@ class TestCopyMoveAuditRegression:
         assert copy_events[0].detail.get("src_path") == "/src.txt"
 
     @pytest.mark.asyncio
-    async def test_move_audited_exactly_once(self, otel_vfs_instance):
+    async def test_single_file_move_audited(self, otel_vfs_instance):
         vfs = otel_vfs_instance
         ns, agent = await _bootstrap(vfs, "moveaud", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
+        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
         events = _spy_audit(vfs)
-        new_ver = await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
+        await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
         assert move_events[0].path == "/dst.txt"
-        assert move_events[0].version_id == new_ver.id
-        assert move_events[0].detail.get("src_path") == "/src.txt"
+        assert move_events[0].version_id is None
+        assert move_events[0].detail == {
+            "moved": [{"file_id": source.id, "src": "/src.txt", "dst": "/dst.txt"}],
+            "displaced": [],
+            "replace": False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_replace_move_audits_displaced_occupant(self, otel_vfs_instance):
+        vfs = otel_vfs_instance
+        ns, agent = await _bootstrap(vfs, "moveaudreplace", {"read", "write", "delete"})
+        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
+        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+        events = _spy_audit(vfs)
+
+        await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
+
+        move_events = [e for e in events if e.operation == "move"]
+        assert len(move_events) == 1
+        assert move_events[0].detail == {
+            "moved": [{"file_id": source.id, "src": "/src.txt", "dst": "/dst.txt"}],
+            "displaced": [
+                {
+                    "file_id": occupant.id,
+                    "former_path": "/dst.txt",
+                    "trash_path": f"/.trash/{occupant.id}/dst.txt",
+                }
+            ],
+            "replace": True,
+        }
+
+    @pytest.mark.asyncio
+    async def test_subtree_move_single_event_lists_all_files(self, otel_vfs_instance):
+        vfs = otel_vfs_instance
+        ns, agent = await _bootstrap(vfs, "moveaudtree", {"read", "write", "delete"})
+        await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
+        await vfs.write(ns.id, "/src/nested/b.txt", b"b", principal_id=agent.id)
+        source_a = await vfs.stat(ns.id, "/src/a.txt", principal_id=agent.id)
+        source_b = await vfs.stat(ns.id, "/src/nested/b.txt", principal_id=agent.id)
+        events = _spy_audit(vfs)
+
+        await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id)
+
+        move_events = [e for e in events if e.operation == "move"]
+        assert len(move_events) == 1
+        assert move_events[0].path == "/dst/"
+        assert sorted(move_events[0].detail["moved"], key=lambda item: item["src"]) == [
+            {"file_id": source_a.id, "src": "/src/a.txt", "dst": "/dst/a.txt"},
+            {
+                "file_id": source_b.id,
+                "src": "/src/nested/b.txt",
+                "dst": "/dst/nested/b.txt",
+            },
+        ]
+        assert move_events[0].detail["displaced"] == []
+        assert move_events[0].detail["replace"] is False
+
+    @pytest.mark.asyncio
+    async def test_subtree_replace_move_audits_every_displaced_occupant(self, otel_vfs_instance):
+        """AuditLogStateChanges: one subtree move event lists each moved file and each displaced occupant.
+
+        The live occupant needs ``replace``; the tombstoned occupant is displaced without it,
+        and both appear in the same event with their former and trash paths.
+        """
+        vfs = otel_vfs_instance
+        ns, agent = await _bootstrap(vfs, "moveaudtreereplace", {"read", "write", "delete"})
+        await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
+        await vfs.write(ns.id, "/src/b.txt", b"b", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst/a.txt", b"live occupant", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst/b.txt", b"tombstoned occupant", principal_id=agent.id)
+        await vfs.delete(ns.id, "/dst/b.txt", principal_id=agent.id)
+        source_a = await vfs.stat(ns.id, "/src/a.txt", principal_id=agent.id)
+        source_b = await vfs.stat(ns.id, "/src/b.txt", principal_id=agent.id)
+        live = await vfs._meta.get_file(ns.id, "/dst/a.txt")
+        tombstoned = await vfs._meta.get_file(ns.id, "/dst/b.txt")
+        events = _spy_audit(vfs)
+
+        await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id, replace=True)
+
+        [event] = [e for e in events if e.operation == "move"]
+        assert event.path == "/dst/"
+        assert sorted(event.detail["moved"], key=lambda item: item["src"]) == [
+            {"file_id": source_a.id, "src": "/src/a.txt", "dst": "/dst/a.txt"},
+            {"file_id": source_b.id, "src": "/src/b.txt", "dst": "/dst/b.txt"},
+        ]
+        assert sorted(event.detail["displaced"], key=lambda item: item["former_path"]) == [
+            {"file_id": live.id, "former_path": "/dst/a.txt", "trash_path": f"/.trash/{live.id}/a.txt"},
+            {
+                "file_id": tombstoned.id,
+                "former_path": "/dst/b.txt",
+                "trash_path": f"/.trash/{tombstoned.id}/b.txt",
+            },
+        ]
+        assert event.detail["replace"] is True
+
+    @pytest.mark.asyncio
+    async def test_restore_from_trash_audited_as_a_move(self, otel_vfs_instance):
+        """AuditLogStateChanges: restoring a trash entry is one move event from its trash path."""
+        vfs = otel_vfs_instance
+        ns, agent = await _bootstrap(vfs, "moveaudrestore", {"read", "write", "delete"})
+        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+        await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
+        trash_path = f"/.trash/{occupant.id}/dst.txt"
+        events = _spy_audit(vfs)
+
+        await vfs.move(ns.id, trash_path, "/restored.txt", principal_id=agent.id)
+
+        move_events = [e for e in events if e.operation == "move"]
+        assert len(move_events) == 1
+        assert move_events[0].path == "/restored.txt"
+        assert move_events[0].detail == {
+            "moved": [{"file_id": occupant.id, "src": trash_path, "dst": "/restored.txt"}],
+            "displaced": [],
+            "replace": False,
+        }
+
+    @pytest.mark.asyncio
+    async def test_partially_applied_replace_move_audits_what_completed(self, otel_vfs_instance, monkeypatch):
+        """design.md Risks: on a best-effort store the audit event lists what completed.
+
+        ``transaction()`` is a no-op here, as on standalone MongoDB, so the occupant's
+        displacement persists when the source rename then fails.
+        """
+        vfs = otel_vfs_instance
+        ns, agent = await _bootstrap(vfs, "moveaudpartial", {"read", "write", "delete"})
+        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+
+        @asynccontextmanager
+        async def best_effort_transaction():
+            yield
+
+        async def failing_rename(file_id, src_path, dst_path):
+            raise RuntimeError("store failed mid-move")
+
+        monkeypatch.setattr(vfs._meta, "transaction", best_effort_transaction)
+        monkeypatch.setattr(vfs._meta, "rename_file", failing_rename)
+        events = _spy_audit(vfs)
+
+        with pytest.raises(RuntimeError, match="mid-move"):
+            await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
+
+        move_events = [e for e in events if e.operation == "move"]
+        assert len(move_events) == 1
+        assert move_events[0].detail == {
+            "moved": [],
+            "displaced": [
+                {
+                    "file_id": occupant.id,
+                    "former_path": "/dst.txt",
+                    "trash_path": f"/.trash/{occupant.id}/dst.txt",
+                }
+            ],
+            "replace": True,
+            "partial": True,
+        }
+
+    @pytest.mark.asyncio
+    async def test_failed_transactional_move_writes_no_audit_event(self, otel_vfs_instance, monkeypatch):
+        vfs = otel_vfs_instance
+        ns, agent = await _bootstrap(vfs, "moveaudrollback", {"read", "write", "delete"})
+        await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
+        await vfs.write(ns.id, "/src/b.txt", b"b", principal_id=agent.id)
+        original_rename = vfs._meta.rename_file
+
+        async def fail_second_rename(file_id, src_path, dst_path):
+            if src_path == "/src/b.txt":
+                raise RuntimeError("store failed mid-move")
+            await original_rename(file_id, src_path, dst_path)
+
+        monkeypatch.setattr(vfs._meta, "rename_file", fail_second_rename)
+        events = _spy_audit(vfs)
+
+        with pytest.raises(RuntimeError, match="mid-move"):
+            await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id)
+
+        assert [e for e in events if e.operation == "move"] == []
+        assert await vfs.read(ns.id, "/src/a.txt", principal_id=agent.id) == b"a"

@@ -593,6 +593,35 @@ class TestLsSynthesizesDirectories:
         assert dir_entry["updated_at"] is None
 
     @pytest.mark.asyncio
+    async def test_ls_caps_entries_directories_first_and_reports_truncation(self, env):
+        vfs_obj, session, ns, agent = env
+        for path in ["/proj/a.txt", "/proj/b.txt", "/proj/sub/c.txt"]:
+            await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2))
+
+        result = await fs_ops.ls("/proj/")
+
+        assert [entry["path"] for entry in result["entries"]] == ["/proj/sub/", "/proj/a.txt"]
+        assert result["truncated"] is True
+
+    @pytest.mark.asyncio
+    async def test_ls_shows_a_restricted_principal_only_what_it_can_read(self, env):
+        """InvisiblePruning through the shell layer: an unreadable file and a directory that
+        holds only unreadable files do not appear."""
+        vfs_obj, _session, ns, agent = env
+        for path in ["/proj/c.txt", "/proj/hidden.txt", "/proj/pub/a.txt", "/proj/priv/b.txt"]:
+            await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
+        reader = await vfs_obj.create_principal("restricted-reader")
+        for prefix in ["/proj/c.txt", "/proj/pub/"]:
+            await vfs_obj.grant(agent.id, reader.id, ns.id, prefix, {"read"})
+        fs_ops = fs_operations_for(Session(vfs_obj, ns.id, reader.id), ResourceLimits())
+
+        result = await fs_ops.ls("/proj/")
+
+        assert [entry["path"] for entry in result["entries"]] == ["/proj/pub/", "/proj/c.txt"]
+        assert result["truncated"] is False
+
+    @pytest.mark.asyncio
     async def test_ls_unslashed_scope_does_not_bleed_into_sibling_prefix(self, env):
         """ls("/proj") must not list files under a sibling prefix like "/projector/"."""
         vfs_obj, session, ns, agent = env
@@ -644,6 +673,27 @@ class TestLsSynthesizesDirectories:
         # Only "/tree/a/" should appear; "/tree/a/b/" should NOT
         assert "/tree/a/" in paths
         assert "/tree/a/b/" not in paths
+
+    @pytest.mark.asyncio
+    async def test_ls_does_not_recursively_scan(self, env, monkeypatch):
+        vfs_obj, session, ns, agent = env
+        await vfs_obj.write(ns.id, "/tree/top.txt", b"top", principal_id=agent.id)
+        await vfs_obj.write(ns.id, "/tree/a/b/leaf.txt", b"deep", principal_id=agent.id)
+        original_list_dir = vfs_obj._meta.list_dir
+        calls = []
+
+        async def list_dir_spy(namespace_id, path_prefix, **kwargs):
+            calls.append(kwargs)
+            return await original_list_dir(namespace_id, path_prefix, **kwargs)
+
+        monkeypatch.setattr(vfs_obj._meta, "list_dir", list_dir_spy)
+
+        result = await fs_operations_for(session, ResourceLimits()).ls("/tree/")
+
+        assert {entry["path"] for entry in result["entries"]} == {"/tree/top.txt", "/tree/a/"}
+        assert len(calls) == 1
+        assert calls[0]["recursive"] is False
+        assert calls[0]["include_child_prefixes"] is True
 
 
 # ---------------------------------------------------------------------------

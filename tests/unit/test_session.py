@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 
 from vfs.errors import PermissionDeniedError
 from vfs.session import Session, resolve_path
@@ -157,3 +158,68 @@ class TestSessionCd:
         # And ensure the permission check happened before the (skipped) mutation:
         # the only recorded call is the failing one.
         assert vfs.check_calls == [("principal-1", "ns-1", "/secret/", "read")]
+
+
+class TestSessionListAll:
+    """SessionListAll — follows list cursors to the last page."""
+
+    @pytest_asyncio.fixture
+    async def small_page_vfs(self, tmp_path):
+        from vfs.config import VFSConfig
+        from vfs.vfs import VFS
+
+        vfs = VFS(
+            VFSConfig(
+                metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+                blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+                otel_enabled=False,
+                list_page_size=2,
+            )
+        )
+        await vfs.initialize()
+        yield vfs
+        await vfs.close()
+
+    async def _session(self, vfs, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
+        admin = await vfs.create_principal("admin")
+        namespace = await vfs.create_namespace("list-all", admin.id)
+        await vfs.bootstrap_admin(admin.id, namespace.id)
+        await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
+        reader = await vfs.create_principal("reader")
+        for prefix, operations in grants.items():
+            await vfs.grant(admin.id, reader.id, namespace.id, prefix, operations)
+        return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
+
+    @pytest.mark.asyncio
+    async def test_list_all_spans_pages(self, small_page_vfs):
+        session, namespace_id, admin_id = await self._session(small_page_vfs, {"/": {"read"}})
+        paths = [f"/data/{index}.txt" for index in range(5)]
+        for path in paths:
+            await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+
+        entries = await session.list_all("/data/", recursive=True)
+
+        assert [entry.path for entry in entries] == paths
+
+    @pytest.mark.asyncio
+    async def test_list_all_resolves_a_relative_prefix_through_cwd(self, small_page_vfs):
+        """A relative prefix resolves against ``cwd``: the root-level and sibling-prefix files stay out."""
+        session, namespace_id, admin_id = await self._session(small_page_vfs, {"/": {"read"}})
+        paths = [f"/data/sub/{index}.txt" for index in range(3)]
+        for path in [*paths, "/data/subway/x.txt", "/sub/x.txt"]:
+            await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+        await session.cd("/data")
+
+        entries = await session.list_all("sub/", recursive=True)
+
+        assert [entry.path for entry in entries] == paths
+
+    @pytest.mark.asyncio
+    async def test_list_all_excludes_unreadable(self, small_page_vfs):
+        session, namespace_id, admin_id = await self._session(small_page_vfs, {"/data/public/": {"read"}})
+        for path in ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt", "/data/secret/d.txt"]:
+            await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+
+        entries = await session.list_all("/data/", recursive=True)
+
+        assert [entry.path for entry in entries] == ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt"]

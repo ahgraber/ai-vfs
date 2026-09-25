@@ -70,13 +70,44 @@ class Session:
         """Return file metadata for ``path`` (resolved through ``cwd``)."""
         return await self._vfs.stat(self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id)
 
-    async def list(self, path_prefix: str, *, recursive: bool = False) -> list[FileMeta]:
-        """List files under ``path_prefix`` (resolved through ``cwd``)."""
+    async def list(
+        self,
+        path_prefix: str,
+        *,
+        recursive: bool = False,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> tuple[list[FileMeta], str | None]:
+        """Return one page of files under ``path_prefix`` (resolved through ``cwd``) and its cursor."""
         return await self._vfs.list(
             self._namespace_id,
             resolve_path(self._cwd, path_prefix),
             principal_id=self._principal_id,
             recursive=recursive,
+            limit=limit,
+            cursor=cursor,
+        )
+
+    async def list_all(self, path_prefix: str, *, recursive: bool = False) -> list[FileMeta]:
+        """Return every visible file under ``path_prefix``, paging until the scope is exhausted.
+
+        For callers that genuinely need the whole scope rather than a page.  The work is
+        proportional to the scope, so prefer ``list`` wherever a page will do.
+        """
+        entries: list[FileMeta] = []
+        cursor: str | None = None
+        while True:
+            page, cursor = await self.list(path_prefix, recursive=recursive, cursor=cursor)
+            entries.extend(page)
+            if cursor is None:
+                return entries
+
+    async def list_children(self, path_prefix: str) -> tuple[list[FileMeta], list[str]]:
+        """Return direct files and synthesized immediate child prefixes."""
+        return await self._vfs.list_children(
+            self._namespace_id,
+            resolve_path(self._cwd, path_prefix),
+            principal_id=self._principal_id,
         )
 
     async def read(self, path: str, *, version_number: int | None = None) -> bytes:
@@ -126,13 +157,14 @@ class Session:
             expected_version=expected_version,
         )
 
-    async def move(self, src: str, dst: str) -> VersionMeta:
+    async def move(self, src: str, dst: str, *, replace: bool = False) -> VersionMeta:
         """Move ``src`` to ``dst`` (both resolved through ``cwd``)."""
         return await self._vfs.move(
             self._namespace_id,
             resolve_path(self._cwd, src),
             resolve_path(self._cwd, dst),
             principal_id=self._principal_id,
+            replace=replace,
         )
 
     async def versions(
@@ -168,7 +200,9 @@ class Session:
         *,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
-    ) -> list[SearchResult]:
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> list[SearchResult] | tuple[list[SearchResult], str | None]:
         """Search ``scope`` (resolved through ``cwd``) for ``query``.
 
         ``find_predicates`` is forwarded to the underlying ``vfs.search`` call unchanged.
@@ -184,6 +218,8 @@ class Session:
             principal_id=self._principal_id,
             find_predicates=find_predicates,
             match_mode=match_mode,
+            limit=limit,
+            cursor=cursor,
         )
 
     async def execute(

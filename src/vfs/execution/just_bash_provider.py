@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 
-from vfs.errors import NotFoundError, UnsupportedOperationError
+from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, UnsupportedOperationError
 
 if TYPE_CHECKING:
     from just_bash import CommandContext
@@ -174,6 +174,37 @@ class _GlobCommand:
         return ExecResult(stdout=stdout, exit_code=0 if paths else 1)
 
 
+class _MvCommand:
+    """Rename through the governed FS-port, with ``-f`` enabling replacement.
+
+    Relative operands resolve against the shell's current directory (``cd`` included). A
+    refused move (missing source, occupied or reserved destination, lost race) is a
+    non-zero exit with a message, as in POSIX ``mv``; a permission denial propagates so
+    ``vfs.execute`` reports it as a structured ``permission_denied``.
+    """
+
+    def __init__(self, fs_port: FsPort, cwd: str) -> None:
+        self._fs = fs_port
+        self._cwd = cwd
+
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+        from vfs.session import resolve_path
+
+        replace = "-f" in args
+        unsupported = [arg for arg in args if arg.startswith("-") and arg != "-f"]
+        if unsupported:
+            return ExecResult(stderr=f"mv: unsupported option {unsupported[0]}\n", exit_code=2)
+        positional = [arg for arg in args if not arg.startswith("-")]
+        if len(positional) != 2:
+            return ExecResult(stderr="mv: expected SRC and DST\n", exit_code=2)
+        cwd = getattr(ctx, "cwd", self._cwd)
+        try:
+            await self._fs.move(resolve_path(cwd, positional[0]), resolve_path(cwd, positional[1]), replace=replace)
+        except (DestinationExistsError, NotFoundError, ConflictError, ValueError) as exc:
+            return ExecResult(stderr=f"mv: {exc}\n", exit_code=1)
+        return ExecResult(exit_code=0)
+
+
 class JustBashExecutionProvider:
     """Execution provider backed by just-bash, over the governed VFS.
 
@@ -208,6 +239,7 @@ class JustBashExecutionProvider:
         registry["grep"] = _GrepCommand(fs_ops, cwd)
         registry["find"] = _FindCommand(fs_ops, cwd)
         registry["glob"] = _GlobCommand(fs_ops)
+        registry["mv"] = _MvCommand(fs_port, cwd)
 
         shell = Bash(fs=adapter, cwd=cwd, commands=registry)
         # A VFS error raised inside the FS-port adapter (e.g. PermissionDeniedError)

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import bisect
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import importlib
 import importlib.util
 import inspect
+import json
 import logging
 import posixpath
 import time
@@ -14,9 +18,11 @@ import time
 import blake3
 from ulid import ULID
 
+from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
     ConflictError,
+    DestinationExistsError,
     IndexUnavailableError,
     NotFoundError,
     OperationBudgetExceededError,
@@ -84,6 +90,18 @@ _BLOB_OPTIONAL = {
 }
 
 
+class _BlobFenceConflictError(Exception):
+    """Internal signal that GC fenced a hash between registration and publication."""
+
+
+@dataclass
+class _MovePlan:
+    """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move intends."""
+
+    renames: list[tuple[str, str, str]] = field(default_factory=list)
+    occupants: list[tuple[str, str]] = field(default_factory=list)
+
+
 def _load_optional_adapter(scheme: str, spec: tuple[str, str, str, str]) -> type:
     """Import and return an optional adapter class, or raise a clear, actionable error.
 
@@ -106,7 +124,20 @@ def _load_optional_adapter(scheme: str, spec: tuple[str, str, str, str]) -> type
 
 
 _MAX_WRITE_RETRIES: int = 5
-"""Maximum number of times VFS write/copy/move retries on a version-number collision."""
+"""Maximum publication attempts for write/copy/rollback after a version-number collision or a
+GC fence taking the hash between registration and publication."""
+
+_MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
+"""Maximum relational move attempts after serialization or deadlock failures."""
+
+_FENCE_WAIT_BUDGET_SECONDS: float = 5.0
+"""Total time a writer backs off on a live GC reclaim fence before raising ``ConflictError``."""
+
+_FENCE_WAIT_INITIAL_SECONDS: float = 0.01
+"""First backoff delay while a GC reclaim fence holds a hash; doubles per retry."""
+
+_FENCE_WAIT_MAX_DELAY_SECONDS: float = 0.5
+"""Largest single backoff delay while waiting on a GC reclaim fence."""
 
 _MAX_FULLTEXT_TERMS: int = 128
 """Maximum whitespace-split term count accepted for a FULLTEXT query.
@@ -135,6 +166,72 @@ def _require_canonical(path: str) -> None:
         raise ValueError(f"path must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
+def _require_public_destination(path: str) -> None:
+    """Reject caller-selected paths in the reserved trash namespace."""
+    if path == "/.trash" or path.startswith("/.trash/"):
+        raise ValueError(f"destination path uses the reserved trash prefix: {path!r}")
+
+
+def _grants_uniform_over_subtree(rules: list[Permission], prefix: str, operations: set[str]) -> bool:
+    """Return whether every path under ``prefix`` allows ``operations``.
+
+    Holds when the rule governing ``prefix`` allows them and no narrower rule below it
+    takes any of them away.
+    """
+    if not all(allowed(rules, prefix, operation) for operation in operations):
+        return False
+    return all(
+        operations <= rule.operations
+        for rule in rules
+        if rule.path_prefix.rstrip("/") != prefix.rstrip("/") and prefix_matches(prefix, rule.path_prefix)
+    )
+
+
+def _encode_list_cursor(keyset_key: str | None) -> str | None:
+    """Encode a store keyset key as the opaque cursor a caller receives.
+
+    The store prunes by the principal's rules inside the page query, so the key is always
+    the last entry of the page the principal was just shown; the cursor never names a path
+    the principal cannot read.
+    """
+    if keyset_key is None:
+        return None
+    return base64.urlsafe_b64encode(keyset_key.encode()).decode()
+
+
+def _decode_list_cursor(cursor: str | None) -> str | None:
+    """Decode an opaque list cursor back into the store keyset key."""
+    if cursor is None:
+        return None
+    try:
+        return base64.urlsafe_b64decode(cursor.encode()).decode()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("invalid list cursor") from exc
+
+
+def _is_retryable_move_transaction_error(exc: BaseException) -> bool:
+    """Return whether an exception chain contains a serialization/deadlock SQLSTATE."""
+    pending: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if getattr(current, "sqlstate", None) in {"40001", "40P01"}:
+            return True
+        if getattr(current, "pgcode", None) in {"40001", "40P01"}:
+            return True
+        for nested in (
+            getattr(current, "orig", None),
+            current.__cause__,
+            current.__context__,
+        ):
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return False
+
+
 class VFS:
     """Virtual file system orchestrator."""
 
@@ -148,10 +245,13 @@ class VFS:
         uri = self._config.metadata_store_uri
         for scheme, cls in _METADATA_SCHEMES.items():
             if uri.startswith(scheme):
-                return cls(uri[len(scheme) :])
+                return cls(uri[len(scheme) :], pool_size=1)
         for scheme, spec in _METADATA_OPTIONAL.items():
             if uri.startswith(scheme):
-                return _load_optional_adapter(scheme, spec)(uri)
+                adapter = _load_optional_adapter(scheme, spec)
+                if scheme.startswith("postgresql"):
+                    return adapter(uri, pool_size=self._config.metadata_pool_size)
+                return adapter(uri)
         supported = ", ".join([*_METADATA_SCHEMES, *_METADATA_OPTIONAL])
         raise ValueError(f"Unsupported metadata URI {uri!r}. Supported: {supported}")
 
@@ -209,11 +309,131 @@ class VFS:
         if isinstance(self._blob, CachedBlobStore):
             self._blob.close()
 
+    async def repair_blob_registry(self) -> dict[str, list[str]]:
+        """Report divergence between blob storage and the registry without deleting data."""
+        stored = {content_hash async for content_hash in self._blob.list_hashes()}
+        registered = set(await self._meta.list_registered_blob_hashes())
+        return {
+            "unregistered_blobs": sorted(stored - registered),
+            "missing_blobs": sorted(registered - stored),
+        }
+
     # --- Permission helper ---
 
     async def _check_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
+        """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
+
+        A trash entry is governed by the path it held before displacement, so a grant on
+        ``/.trash/`` alone never exposes a displaced file (``InvisiblePruning``). Deciding
+        that needs the entry itself, so a trash path the principal may not use and one that
+        does not exist both raise the same ``NotFoundError``; a different error would reveal
+        which entries exist.
+        """
+        if path.startswith("/.trash/"):
+            entry = await self._meta.get_file(namespace_id, path)
+            if entry is None or not await self._meta.check_permission(
+                principal_id, namespace_id, entry.former_path or path, operation
+            ):
+                raise NotFoundError(f"Not found: {namespace_id}:{path}")
+            return
         if not await self._meta.check_permission(principal_id, namespace_id, path, operation):
             raise PermissionDeniedError(f"Principal {principal_id!r} lacks {operation!r} on {namespace_id}:{path}")
+
+    async def _check_subtree_move_perm(self, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
+        """Raise unless the principal's grants allow the whole subtree move.
+
+        Grants are path prefixes, so a move changes which grants govern each file. A move
+        is therefore allowed only where the principal could copy and delete every file by
+        hand: read and delete across the whole source subtree and write across the whole
+        destination subtree. The decision reads the principal's grants, not the files, so
+        a refusal reveals nothing about files the principal cannot read, and the error
+        names no path below the two prefixes.
+        """
+        rules = await self._meta.get_permissions(principal_id, namespace_id)
+        if not _grants_uniform_over_subtree(rules, src, {"read", "delete"}) or not _grants_uniform_over_subtree(
+            rules, dst, {"write"}
+        ):
+            raise PermissionDeniedError(
+                f"Principal {principal_id!r} lacks read and delete across {namespace_id}:{src} "
+                f"or write across {namespace_id}:{dst}"
+            )
+
+    async def _touch_within_fence_wait_budget(self, content_hash: str) -> None:
+        """Register or refresh a hash, waiting while a GC reclaim fence holds it.
+
+        A live fence normally clears within one blob delete, when GC removes the row and the
+        next touch re-creates it; the fence only persists to its ttl when the GC worker died.
+        The writer therefore backs off up to ``_FENCE_WAIT_BUDGET_SECONDS`` and then raises
+        ``ConflictError`` rather than blocking a write call for the whole fence ttl.
+        """
+        waited = 0.0
+        delay = _FENCE_WAIT_INITIAL_SECONDS
+        while not await self._meta.touch_blob(content_hash):
+            if waited >= _FENCE_WAIT_BUDGET_SECONDS:
+                raise ConflictError(f"content hash is fenced for reclamation: {content_hash}")
+            await asyncio.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, _FENCE_WAIT_MAX_DELAY_SECONDS)
+
+    async def _register_and_put_blob(self, content_hash: str, content: bytes) -> None:
+        """Register a hash before storing bytes, waiting out a GC fence within the budget."""
+        await self._touch_within_fence_wait_budget(content_hash)
+        await self._blob.put(content_hash, content)
+        record_blob_size(len(content), otel_enabled=self._config.otel_enabled)
+
+    async def _retouch_blob_or_raise(self, content_hash: str) -> None:
+        """Retouch a hash in the active transaction or signal a fence conflict."""
+        if not await self._meta.retouch_blob_in_txn(content_hash):
+            raise _BlobFenceConflictError
+
+    async def _touch_existing_blob(self, content_hash: str) -> None:
+        """Refresh an already referenced blob before publishing another reference.
+
+        GC may have reclaimed the hash after the caller read the version that references it;
+        the touch then re-registers the hash without bytes. The fresh touch keeps GC from
+        claiming the hash again within the grace window, so a byte check made after it holds
+        until the new version publishes.
+        """
+        await self._touch_within_fence_wait_budget(content_hash)
+        if not await self._blob.exists(content_hash):
+            raise NotFoundError(f"content was reclaimed before it could be referenced again: {content_hash}")
+
+    async def _propagate_search_meta(self, source: VersionMeta, new_version_id: str) -> dict:
+        """Copy an accepted manifest or derive the native artifact under the serving profile."""
+        nts = self._meta.native_text_search()
+        if nts is None:
+            return source.search_meta
+        accepted = await nts.accepted_params_hashes()
+        artifact_dict = source.search_meta.get(nts.provider_key)
+        if artifact_dict is not None:
+            try:
+                artifact = SearchArtifact.from_dict(artifact_dict)
+            except (TypeError, ValueError):
+                pass
+            else:
+                if artifact.content_hash == source.content_hash and artifact.params_hash in accepted:
+                    return source.search_meta
+        profile = await self._meta.get_index_profile(nts.provider_key)
+        serving = nts.params_hash if profile is None else profile[0]
+        content = await self._blob.get(source.content_hash)
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError:
+            derived = SearchArtifact(
+                status="unsupported",
+                schema_version=1,
+                provider_key=nts.provider_key,
+                provider_version="2",
+                params_hash=serving,
+                content_hash=source.content_hash,
+                created_at=datetime.now(timezone.utc),
+                storage="inline",
+                error_code="decode_error",
+                error_message="content is not valid UTF-8",
+            )
+        else:
+            derived = await nts.index_text(new_version_id, source.content_hash, serving, text)
+        return {**source.search_meta, nts.provider_key: derived.to_dict()}
 
     # --- stat / list ---
 
@@ -245,28 +465,63 @@ class VFS:
         *,
         principal_id: str,
         recursive: bool = False,
-    ) -> list[FileMeta]:
-        """List files under path_prefix, silently pruning entries the principal cannot read."""
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> tuple[list[FileMeta], str | None]:
+        """Return one bounded keyset page of visible files and the cursor that follows it.
+
+        Always paged, and always a ``(entries, next_cursor)`` pair: a caller that ignores
+        the cursor can still tell a full scope from a first page, which a bare list could
+        not express.  ``next_cursor`` is ``None`` exactly when the page is the last one.
+        Use ``limit`` to size the page; it defaults to ``VFSConfig.list_page_size``.
+        """
         _require_canonical(path_prefix)
+        page_limit = self._config.list_page_size if limit is None else limit
+        if page_limit < 1 or page_limit > self._config.list_page_max:
+            raise ValueError(f"limit must be between 1 and {self._config.list_page_max}")
+        after = _decode_list_cursor(cursor)
         t0 = time.monotonic()
         with vfs_span(
             "list",
             {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id},
             otel_enabled=self._config.otel_enabled,
         ):
-            files = await self._meta.list_dir(namespace_id, path_prefix, recursive=recursive)
-            # Invisible pruning: filter out files the principal cannot read
-            result = []
-            for f in files:
-                if await self._meta.check_permission(principal_id, namespace_id, f.path, "read"):
-                    result.append(f)
+            rules = await self._meta.get_permissions(principal_id, namespace_id)
+            result, keyset_key = await self._meta.list_dir(
+                namespace_id,
+                path_prefix,
+                recursive=recursive,
+                after=after,
+                limit=page_limit,
+                read_rules=rules,
+            )
+            next_cursor = _encode_list_cursor(keyset_key)
             record_op(
                 "list",
                 (time.monotonic() - t0) * 1000,
                 {"vfs.namespace": namespace_id},
                 otel_enabled=self._config.otel_enabled,
             )
-            return result
+            return result, next_cursor
+
+    async def list_children(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        principal_id: str,
+    ) -> tuple[list[FileMeta], list[str]]:
+        """Return visible direct files and distinct immediate child prefixes."""
+        _require_canonical(path_prefix)
+        rules = await self._meta.get_permissions(principal_id, namespace_id)
+        files, child_prefixes = await self._meta.list_dir(
+            namespace_id,
+            path_prefix,
+            recursive=False,
+            include_child_prefixes=True,
+            read_rules=rules,
+        )
+        return files, child_prefixes
 
     # --- write ---
 
@@ -281,6 +536,7 @@ class VFS:
     ) -> VersionMeta:
         """Write content and create a new immutable version. Raises ConflictError on CAS mismatch."""
         _require_canonical(path)
+        _require_public_destination(path)
         await self._check_perm(principal_id, namespace_id, path, "write")
         t0 = time.monotonic()
 
@@ -290,8 +546,7 @@ class VFS:
             otel_enabled=self._config.otel_enabled,
         ):
             content_hash = blake3.blake3(content).hexdigest()
-            await self._blob.put(content_hash, content)
-            record_blob_size(len(content), otel_enabled=self._config.otel_enabled)
+            await self._register_and_put_blob(content_hash, content)
 
             # Non-native provider indexing (DefaultSearchProvider returns None; kept for
             # future custom providers that implement index() without NativeTextSearch).
@@ -320,19 +575,28 @@ class VFS:
 
             # Native text search: decode content once (content is immutable across retries).
             nts = self._meta.native_text_search()
+            nts_params_hash: str | None = None
             nts_text: str | None = None
             nts_unsupported_meta: dict | None = None
             if nts is not None:
+                profile = await self._meta.get_index_profile(nts.provider_key)
+                nts_params_hash = nts.params_hash if profile is None else profile[0]
                 try:
                     nts_text = content.decode("utf-8")
                 except UnicodeDecodeError:
                     # Content-level failure: record an unsupported artifact; write succeeds.
+                    _log.warning(
+                        "Content is not valid UTF-8; indexed as unsupported: namespace=%s path=%s content_hash=%s",
+                        namespace_id,
+                        path,
+                        content_hash,
+                    )
                     _unsupported = SearchArtifact(
                         status="unsupported",
                         schema_version=1,
                         provider_key=nts.provider_key,
                         provider_version="2",
-                        params_hash=nts.params_hash,
+                        params_hash=nts_params_hash,
                         content_hash=content_hash,
                         created_at=datetime.now(timezone.utc),
                         storage="inline",
@@ -346,9 +610,21 @@ class VFS:
             # when N+1 was taken by a racing writer. CAS writes (expected_version set) are
             # not retried — the caller owns the conflict semantics.
             version: VersionMeta | None = None
+            restart_blob = False
             for attempt in range(_MAX_WRITE_RETRIES):
                 if attempt > 0:
+                    if restart_blob:
+                        await self._register_and_put_blob(content_hash, content)
+                        restart_blob = False
                     existing = await self._meta.get_file(namespace_id, path)
+                    file_meta = existing or FileMeta(
+                        namespace_id=namespace_id,
+                        path=path,
+                        current_version_id="",
+                        current_version_number=0,
+                        created_at=datetime.now(timezone.utc),
+                        updated_at=datetime.now(timezone.utc),
+                    )
                 version_number = 1 if existing is None else existing.current_version_number + 1
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
@@ -358,9 +634,10 @@ class VFS:
                         # index_text and put_version share one transaction so a rollback
                         # of either leaves no orphan text artifact or version row.
                         async with self._meta.transaction():
+                            await self._retouch_blob_or_raise(content_hash)
                             if nts_text is not None:
                                 nts_artifact = await nts.index_text(
-                                    version_id, content_hash, nts.params_hash, nts_text
+                                    version_id, content_hash, nts_params_hash, nts_text
                                 )
                                 version_search_meta = {
                                     **base_search_meta,
@@ -370,7 +647,7 @@ class VFS:
                                 version_search_meta = {**base_search_meta, **(nts_unsupported_meta or {})}
                             version = VersionMeta(
                                 id=version_id,
-                                file_path=path,
+                                file_id=file_meta.id,
                                 namespace_id=namespace_id,
                                 version_number=version_number,
                                 content_hash=content_hash,
@@ -379,11 +656,13 @@ class VFS:
                                 created_by=principal_id,
                                 search_meta=version_search_meta,
                             )
+                            if existing is None:
+                                await self._meta.put_file(file_meta)
                             await self._meta.put_version(version, expected_version=expected_version)
                     else:
                         version = VersionMeta(
                             id=version_id,
-                            file_path=path,
+                            file_id=file_meta.id,
                             namespace_id=namespace_id,
                             version_number=version_number,
                             content_hash=content_hash,
@@ -392,8 +671,18 @@ class VFS:
                             created_by=principal_id,
                             search_meta=base_search_meta,
                         )
-                        await self._meta.put_version(version, expected_version=expected_version)
+                        async with self._meta.transaction():
+                            await self._retouch_blob_or_raise(content_hash)
+                            if existing is None:
+                                await self._meta.put_file(file_meta)
+                            await self._meta.put_version(version, expected_version=expected_version)
                     break
+                except _BlobFenceConflictError as exc:
+                    if attempt == _MAX_WRITE_RETRIES - 1:
+                        raise ConflictError(
+                            f"content hash remained fenced during publication: {content_hash}"
+                        ) from exc
+                    restart_blob = True
                 except VersionCollisionError:
                     if expected_version is not None or attempt == _MAX_WRITE_RETRIES - 1:
                         raise
@@ -404,6 +693,8 @@ class VFS:
                 principal_id=principal_id,
                 path=path,
                 version_id=version.id,
+                content_hash=version.content_hash,
+                size=version.size,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
 
@@ -436,7 +727,10 @@ class VFS:
             otel_enabled=self._config.otel_enabled,
         ):
             await self._check_perm(principal_id, namespace_id, path, "read")
-            ver = await self._meta.get_version(namespace_id, path, version_number)
+            file_meta = await self._meta.get_file(namespace_id, path)
+            if file_meta is None:
+                raise NotFoundError(f"File not found: {namespace_id}:{path}")
+            ver = await self._meta.get_version(file_meta.id, version_number)
             if ver is None or ver.is_tombstone:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
             data = await self._blob.get(ver.content_hash)
@@ -467,7 +761,7 @@ class VFS:
             now = datetime.now(timezone.utc)
             tombstone = VersionMeta(
                 id=str(ULID()),
-                file_path=path,
+                file_id=existing.id,
                 namespace_id=namespace_id,
                 version_number=existing.current_version_number + 1,
                 content_hash="",
@@ -508,6 +802,7 @@ class VFS:
         """Copy src to dst within the same namespace, sharing the underlying blob."""
         _require_canonical(src)
         _require_canonical(dst)
+        _require_public_destination(dst)
         t0 = time.monotonic()
         with vfs_span(
             "copy",
@@ -517,32 +812,51 @@ class VFS:
             await self._check_perm(principal_id, namespace_id, src, "read")
             await self._check_perm(principal_id, namespace_id, dst, "write")
 
-            src_version = await self._meta.get_version(namespace_id, src)
+            src_file = await self._meta.get_file(namespace_id, src)
+            src_version = None if src_file is None else await self._meta.get_version(src_file.id)
             if src_version is None or src_version.is_tombstone:
                 raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+            await self._touch_existing_blob(src_version.content_hash)
 
             new_version: VersionMeta | None = None
             for attempt in range(_MAX_WRITE_RETRIES):
                 dst_file = await self._meta.get_file(namespace_id, dst)
                 dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
-                now = datetime.now(timezone.utc)
-                new_version = VersionMeta(
-                    id=str(ULID()),
-                    file_path=dst,
+                dst_file = dst_file or FileMeta(
                     namespace_id=namespace_id,
-                    version_number=dst_version_number,
-                    content_hash=src_version.content_hash,
-                    size=src_version.size,
-                    created_at=now,
-                    created_by=principal_id,
-                    # Copy search_meta from the source: the text record is content-addressed by
-                    # content_hash (shared with the source), so the copied artifact stays
-                    # identity-current and the copy is immediately searchable without reindex.
-                    search_meta=src_version.search_meta,
+                    path=dst,
+                    current_version_id="",
+                    current_version_number=0,
+                    created_at=datetime.now(timezone.utc),
+                    updated_at=datetime.now(timezone.utc),
                 )
+                now = datetime.now(timezone.utc)
+                version_id = str(ULID())
                 try:
-                    await self._meta.put_version(new_version, expected_version=expected_version)
+                    async with self._meta.transaction():
+                        await self._retouch_blob_or_raise(src_version.content_hash)
+                        search_meta = await self._propagate_search_meta(src_version, version_id)
+                        new_version = VersionMeta(
+                            id=version_id,
+                            file_id=dst_file.id,
+                            namespace_id=namespace_id,
+                            version_number=dst_version_number,
+                            content_hash=src_version.content_hash,
+                            size=src_version.size,
+                            created_at=now,
+                            created_by=principal_id,
+                            search_meta=search_meta,
+                        )
+                        if dst_file.current_version_number == 0:
+                            await self._meta.put_file(dst_file)
+                        await self._meta.put_version(new_version, expected_version=expected_version)
                     break
+                except _BlobFenceConflictError as exc:
+                    if attempt == _MAX_WRITE_RETRIES - 1:
+                        raise ConflictError(
+                            f"content hash remained fenced during publication: {src_version.content_hash}"
+                        ) from exc
+                    await self._touch_existing_blob(src_version.content_hash)
                 except VersionCollisionError:
                     if expected_version is not None or attempt == _MAX_WRITE_RETRIES - 1:
                         raise
@@ -566,6 +880,113 @@ class VFS:
 
     # --- move ---
 
+    async def _move_metadata_once(
+        self,
+        namespace_id: str,
+        src: str,
+        dst: str,
+        *,
+        replace: bool,
+        plan: _MovePlan,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """Apply one transactional move attempt and return moved/displaced identities.
+
+        ``plan`` is filled with every intended rename and displacement before the first
+        write, so a caller can tell afterwards which of them persisted if the attempt fails.
+        """
+        moved: list[tuple[str, str, str]] = []
+        displaced: list[tuple[str, str, str]] = []
+        async with self._meta.transaction():
+            if src.endswith("/"):
+                source_files = await self._meta.list_dir(namespace_id, src, recursive=True, include_trash=True)
+                if not source_files:
+                    raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+                source_ids = {file.id for file in source_files}
+                destinations = [(file, dst + file.path[len(src) :]) for file in source_files]
+                # A nested ``.trash`` below the source lands in the reserved prefix when the
+                # destination is the root, so each mapped path is checked, not only ``dst``.
+                for _source, destination_path in destinations:
+                    _require_public_destination(destination_path)
+                occupants = []
+                for _source, destination_path in destinations:
+                    occupant = await self._meta.get_file(namespace_id, destination_path)
+                    if occupant is not None and occupant.id not in source_ids:
+                        occupants.append(occupant)
+                await self._meta.lock_files_for_update(
+                    [file.id for file in source_files] + [occupant.id for occupant in occupants]
+                )
+                plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
+                plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
+                for occupant in occupants:
+                    if not occupant.is_deleted and not replace:
+                        raise DestinationExistsError(f"Destination already exists: {occupant.path}")
+                    trashed = await self._meta.displace_to_trash(occupant.id)
+                    displaced.append((occupant.id, occupant.path, trashed.path))
+                moved = await self._meta.rename_prefix(namespace_id, src, dst)
+            else:
+                source_file = await self._meta.get_file(namespace_id, src)
+                # A trash entry is movable out even when tombstoned (TrashPrefix); it keeps
+                # its deleted state, and a later write to its new path revives it.
+                if source_file is None or (source_file.is_deleted and not src.startswith("/.trash/")):
+                    raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+                occupant = await self._meta.get_file(namespace_id, dst)
+                lock_ids = [source_file.id]
+                if occupant is not None and occupant.id != source_file.id:
+                    lock_ids.append(occupant.id)
+                await self._meta.lock_files_for_update(lock_ids)
+                source_file = await self._meta.get_file(namespace_id, src)
+                if source_file is None:
+                    raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+                occupant = await self._meta.get_file(namespace_id, dst)
+                plan.renames = [(source_file.id, src, dst)]
+                if occupant is not None and occupant.id != source_file.id:
+                    if not occupant.is_deleted and not replace:
+                        raise DestinationExistsError(f"Destination already exists: {dst}")
+                    plan.occupants = [(occupant.id, dst)]
+                    trashed = await self._meta.displace_to_trash(occupant.id)
+                    displaced.append((occupant.id, dst, trashed.path))
+                if src.startswith("/.trash/"):
+                    await self._meta.restore_from_trash(source_file.id, src, dst)
+                else:
+                    await self._meta.rename_file(source_file.id, src, dst)
+                moved = [(source_file.id, src, dst)]
+        return moved, displaced
+
+    async def _audit_partial_move(
+        self,
+        namespace_id: str,
+        principal_id: str,
+        plan: _MovePlan,
+        *,
+        replace: bool,
+    ) -> None:
+        """Audit the part of a failed move that persisted, if any did.
+
+        A transactional store rolled the attempt back, so nothing matches and no event is
+        written; a best-effort store may have kept some renames and displacements.
+        """
+        moved = []
+        for file_id, src, dst in plan.renames:
+            file = await self._meta.get_file_by_id(file_id)
+            if file is not None and file.path == dst:
+                moved.append((file_id, src, dst))
+        displaced = []
+        for file_id, former_path in plan.occupants:
+            file = await self._meta.get_file_by_id(file_id)
+            if file is not None and file.path.startswith("/.trash/") and file.former_path == former_path:
+                displaced.append((file_id, former_path, file.path))
+        if moved or displaced:
+            await audit_move(
+                self._meta,
+                namespace_id=namespace_id,
+                principal_id=principal_id,
+                moved=moved,
+                displaced=displaced,
+                replace=replace,
+                audit_log_enabled=self._config.audit_log_enabled,
+                partial=True,
+            )
+
     async def move(
         self,
         namespace_id: str,
@@ -573,100 +994,70 @@ class VFS:
         dst: str,
         *,
         principal_id: str,
+        replace: bool = False,
     ) -> VersionMeta:
-        """Atomically tombstone src and create dst with the same content hash."""
+        """Rename a file or subtree without creating a version."""
         _require_canonical(src)
         _require_canonical(dst)
+        _require_public_destination(dst)
+        if src.endswith("/") != dst.endswith("/"):
+            raise ValueError(
+                "move source and destination must both be directory prefixes (ending in '/') "
+                f"or both be file paths: {src!r} -> {dst!r}"
+            )
+        # POSIX ``mv`` refuses this too; from ``/`` it would also carry ``/.trash/`` entries
+        # out of the reserved prefix with their former paths still recorded.
+        if src.endswith("/") and dst.startswith(src):
+            raise ValueError(f"move destination is inside its own source: {src!r} -> {dst!r}")
+        # A trash entry is governed by its former path, which a grants-only subtree check
+        # cannot see, so entries leave the trash one file at a time.
+        if src.endswith("/") and src.startswith("/.trash/"):
+            raise ValueError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
         t0 = time.monotonic()
         with vfs_span(
             "move",
             {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id},
             otel_enabled=self._config.otel_enabled,
         ):
-            await self._check_perm(principal_id, namespace_id, src, "read")
-            await self._check_perm(principal_id, namespace_id, src, "delete")
-            await self._check_perm(principal_id, namespace_id, dst, "write")
+            if src.endswith("/"):
+                await self._check_subtree_move_perm(principal_id, namespace_id, src, dst)
+            else:
+                await self._check_perm(principal_id, namespace_id, src, "read")
+                await self._check_perm(principal_id, namespace_id, src, "delete")
+                await self._check_perm(principal_id, namespace_id, dst, "write")
 
-            src_version = await self._meta.get_version(namespace_id, src)
-            if src_version is None or src_version.is_tombstone:
-                raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-
-            new_version: VersionMeta | None = None
-            _new: VersionMeta | None = None
-            # Tracks the dst version_number we attempted on the last iteration so we can
-            # detect whether dst committed on a best-effort (Mongo) store before the
-            # tombstone write failed — avoiding a double-insert of the destination on retry.
-            _last_dst_attempt: int | None = None
-
-            for attempt in range(_MAX_WRITE_RETRIES):
-                # Re-read src_file inside the loop so the tombstone version_number is always
-                # fresh.  Without this, a collision on the tombstone write causes every
-                # subsequent attempt to re-use the same stale version_number and re-collide.
-                src_file = await self._meta.get_file(namespace_id, src)
-                dst_file = await self._meta.get_file(namespace_id, dst)
-
-                # On best-effort stores (standalone Mongo) dst may have committed on a prior
-                # attempt while the tombstone write collided.  Detect this by checking whether
-                # dst advanced to the version_number we last tried; if so, skip re-inserting it.
-                dst_committed = (
-                    _last_dst_attempt is not None
-                    and dst_file is not None
-                    and dst_file.current_version_number >= _last_dst_attempt
-                )
-                if not dst_committed:
-                    dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
-                    _last_dst_attempt = dst_version_number
-                    now = datetime.now(timezone.utc)
-                    _new = VersionMeta(
-                        id=str(ULID()),
-                        file_path=dst,
-                        namespace_id=namespace_id,
-                        version_number=dst_version_number,
-                        content_hash=src_version.content_hash,
-                        size=src_version.size,
-                        created_at=now,
-                        created_by=principal_id,
-                        # Carry search_meta to the destination: content-addressed by content_hash
-                        # (shared with the source), so the moved file is searchable without reindex.
-                        search_meta=src_version.search_meta,
-                    )
-                else:
-                    now = datetime.now(timezone.utc)
-
-                _tombstone = VersionMeta(
-                    id=str(ULID()),
-                    file_path=src,
-                    namespace_id=namespace_id,
-                    version_number=src_file.current_version_number + 1,
-                    content_hash="",
-                    size=0,
-                    created_at=now,
-                    created_by=principal_id,
-                    is_tombstone=True,
-                )
+            for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
+                plan = _MovePlan()
                 try:
-                    async with self._meta.transaction():
-                        # Create at destination FIRST. On a best-effort no-op transaction()
-                        # (standalone Mongo) each put_version commits on its own, so writing the
-                        # destination before the source tombstone makes a mid-move failure
-                        # non-destructive (a duplicate, never a loss) per the MoveFile spec; on a
-                        # transactional store the whole block still rolls back atomically.
-                        if not dst_committed:
-                            await self._meta.put_version(_new)
-                        await self._meta.put_version(_tombstone)
-                    new_version = _new
+                    moved, displaced = await self._move_metadata_once(
+                        namespace_id,
+                        src,
+                        dst,
+                        replace=replace,
+                        plan=plan,
+                    )
                     break
-                except VersionCollisionError:
-                    if attempt == _MAX_WRITE_RETRIES - 1:
-                        raise
+                except Exception as exc:
+                    retryable = _is_retryable_move_transaction_error(exc)
+                    if retryable and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
+                        await asyncio.sleep(0)
+                        continue
+                    await self._audit_partial_move(namespace_id, principal_id, plan, replace=replace)
+                    if retryable:
+                        raise ConflictError("move transaction failed after three attempts") from exc
+                    raise
 
+            moved_file = await self._meta.get_file_by_id(moved[0][0])
+            current_version = await self._meta.get_version(moved_file.id)
+            if current_version is None:
+                raise NotFoundError(f"Source version not found after move: {namespace_id}:{dst}")
             await audit_move(
                 self._meta,
                 namespace_id=namespace_id,
                 principal_id=principal_id,
-                src_path=src,
-                dst_path=dst,
-                version_id=new_version.id,
+                moved=moved,
+                displaced=displaced,
+                replace=replace,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
             record_op(
@@ -675,7 +1066,7 @@ class VFS:
                 {"vfs.namespace": namespace_id},
                 otel_enabled=self._config.otel_enabled,
             )
-            return new_version
+            return current_version
 
     # --- versions / rollback ---
 
@@ -697,7 +1088,10 @@ class VFS:
             otel_enabled=self._config.otel_enabled,
         ):
             await self._check_perm(principal_id, namespace_id, path, "read")
-            result = await self._meta.list_versions(namespace_id, path, limit=limit, before=before)
+            file_meta = await self._meta.get_file(namespace_id, path)
+            if file_meta is None:
+                return []
+            result = await self._meta.list_versions(file_meta.id, limit=limit, before=before)
             record_op(
                 "versions",
                 (time.monotonic() - t0) * 1000,
@@ -723,30 +1117,41 @@ class VFS:
             otel_enabled=self._config.otel_enabled,
         ):
             await self._check_perm(principal_id, namespace_id, path, "write")
-            target = await self._meta.get_version(namespace_id, path, target_version)
+            existing = await self._meta.get_file(namespace_id, path)
+            target = None if existing is None else await self._meta.get_version(existing.id, target_version)
             if target is None:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
+            await self._touch_existing_blob(target.content_hash)
 
-            existing = await self._meta.get_file(namespace_id, path)
             next_num = (existing.current_version_number + 1) if existing else 1
 
             now = datetime.now(timezone.utc)
-            new_version = VersionMeta(
-                id=str(ULID()),
-                file_path=path,
-                namespace_id=namespace_id,
-                version_number=next_num,
-                content_hash=target.content_hash,
-                size=target.size,
-                created_at=now,
-                created_by=principal_id,
-                parent_version_id=target.id,
-                # Copy search_meta from target: content-addressed external artifacts
-                # still resolve because the text record is keyed by content_hash, not
-                # version_id — so the copied artifact_ref remains valid after rollback.
-                search_meta=target.search_meta,
-            )
-            await self._meta.put_version(new_version)
+            version_id = str(ULID())
+            for attempt in range(_MAX_WRITE_RETRIES):
+                try:
+                    async with self._meta.transaction():
+                        await self._retouch_blob_or_raise(target.content_hash)
+                        search_meta = await self._propagate_search_meta(target, version_id)
+                        new_version = VersionMeta(
+                            id=version_id,
+                            file_id=existing.id,
+                            namespace_id=namespace_id,
+                            version_number=next_num,
+                            content_hash=target.content_hash,
+                            size=target.size,
+                            created_at=now,
+                            created_by=principal_id,
+                            parent_version_id=target.id,
+                            search_meta=search_meta,
+                        )
+                        await self._meta.put_version(new_version)
+                    break
+                except _BlobFenceConflictError as exc:
+                    if attempt == _MAX_WRITE_RETRIES - 1:
+                        raise ConflictError(
+                            f"content hash remained fenced during publication: {target.content_hash}"
+                        ) from exc
+                    await self._touch_existing_blob(target.content_hash)
 
             await audit_rollback(
                 self._meta,
@@ -777,7 +1182,9 @@ class VFS:
         principal_id: str,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
-    ) -> list[SearchResult]:
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> list[SearchResult] | tuple[list[SearchResult], str | None]:
         """Search files in scope, silently pruning results the principal cannot read.
 
         ``match_mode`` applies only to ``FULLTEXT`` searches (``ALL`` = strict-AND,
@@ -807,6 +1214,10 @@ class VFS:
         implemented: fulltext → unsupported; regex → brute-force.
         """
         _require_canonical(scope)
+        paged = limit is not None or cursor is not None
+        page_limit = self._config.list_page_size if limit is None else limit
+        if page_limit < 1 or page_limit > self._config.list_page_max:
+            raise ValueError(f"limit must be between 1 and {self._config.list_page_max}")
         t0 = time.monotonic()
         with vfs_span(
             "search",
@@ -833,10 +1244,17 @@ class VFS:
                         f"refine the query to at most {_MAX_FULLTEXT_TERMS} whitespace-separated terms."
                     )
 
-            # List all files in scope and permission-prune (invisible)
+            # List all files in scope and permission-prune (invisible).
             all_files = await self._meta.list_dir(namespace_id, scope, recursive=True)
+            rules = await self._meta.get_permissions(principal_id, namespace_id)
             pruned_files = [
-                f for f in all_files if await self._meta.check_permission(principal_id, namespace_id, f.path, "read")
+                file
+                for file in all_files
+                if allowed(
+                    rules,
+                    file.former_path if file.path.startswith("/.trash/") and file.former_path else file.path,
+                    "read",
+                )
             ]
             record_search_candidates(
                 len(pruned_files),
@@ -848,8 +1266,12 @@ class VFS:
             # Each entry carries the current version's content_hash (for the guarded
             # reader) and its search_meta manifest (for artifact usability checks).
             entries: list[SearchMetaEntry] = []
+            current_versions = await self._meta.get_current_versions(
+                namespace_id,
+                [file.id for file in pruned_files],
+            )
             for f in pruned_files:
-                ver = await self._meta.get_version(namespace_id, f.path)
+                ver = current_versions.get(f.id)
                 if ver is None or ver.is_tombstone:
                     continue
                 entries.append(
@@ -859,6 +1281,7 @@ class VFS:
                         content_hash=ver.content_hash,
                         size=ver.size,
                         updated_at=f.updated_at,
+                        version_number=ver.version_number,
                         is_deleted=f.is_deleted,
                         search_meta=ver.search_meta,
                     )
@@ -892,6 +1315,7 @@ class VFS:
                         entries=entries,
                         request=request,
                         namespace_id=namespace_id,
+                        read_rules=rules,
                     )
                 elif search_type == SearchType.FULLTEXT:
                     raise SearchTypeUnsupportedError(
@@ -911,7 +1335,37 @@ class VFS:
                 {"vfs.namespace": namespace_id},
                 otel_enabled=self._config.otel_enabled,
             )
-            return response.results
+            if not paged:
+                return response.results
+            if search_type == SearchType.FULLTEXT:
+                ordered = sorted(response.results, key=lambda result: (-result.score, result.path))
+                keys = [[-result.score, result.path] for result in ordered]
+            else:
+                ordered = sorted(
+                    response.results,
+                    key=lambda result: (result.path, result.line_number or 0, result.match_context or ""),
+                )
+                keys = [[result.path, result.line_number or 0, result.match_context or ""] for result in ordered]
+            after_key = None
+            if cursor is not None:
+                try:
+                    after_key = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+                except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError("invalid search cursor") from exc
+            # The cursor is a position in the result order, not a row: the page starts at the
+            # first key after it, so a cursor row that stopped matching or changed score never
+            # ends paging early.
+            try:
+                start = 0 if after_key is None else bisect.bisect_right(keys, after_key)
+            except TypeError as exc:
+                raise ValueError("invalid search cursor") from exc
+            page = ordered[start : start + page_limit]
+            has_more = start + page_limit < len(ordered)
+            next_cursor = None
+            if has_more and page:
+                key = keys[start + len(page) - 1]
+                next_cursor = base64.urlsafe_b64encode(json.dumps(key).encode()).decode()
+            return page, next_cursor
 
     # --- execute ---
 
@@ -1009,6 +1463,12 @@ class VFS:
                 )
             except NotFoundError:
                 result = ExecutionResult(success=False, error_type="not_found", error_message="File not found")
+            except DestinationExistsError:
+                result = ExecutionResult(
+                    success=False,
+                    error_type="destination_exists",
+                    error_message="Destination already exists",
+                )
             except ConflictError:
                 result = ExecutionResult(
                     success=False,
@@ -1084,6 +1544,7 @@ class VFS:
         entries,
         request,
         namespace_id: str,
+        read_rules: list,
     ):
         """Serve a REGEX/FULLTEXT search via the NativeTextSearch capability.
 
@@ -1108,30 +1569,36 @@ class VFS:
         """
         # Classify: fresh (ready + identity-current), confirmed non-match (identity-current
         # unsupported/failed), or straggler (artifact absent or identity-drifted).
+        accepted_params_hashes = await nts.accepted_params_hashes()
+        straggler_count = await self._meta.count_search_stragglers(
+            namespace_id,
+            request.scope,
+            read_rules,
+            nts.provider_key,
+            accepted_params_hashes,
+        )
         fresh_entries = []
-        straggler_count = 0
         for entry in entries:
             artifact_dict = entry.search_meta.get(nts.provider_key)
             if artifact_dict is None:
-                straggler_count += 1
                 continue
             try:
                 artifact = SearchArtifact.from_dict(artifact_dict)
             except Exception:  # noqa: BLE001 — malformed artifact is a straggler
-                straggler_count += 1
+                _log.debug("Ignoring malformed search artifact for version %s", entry.version_id, exc_info=True)
                 continue
-            identity_current = artifact.content_hash == entry.content_hash and artifact.params_hash == nts.params_hash
+            identity_current = (
+                artifact.content_hash == entry.content_hash and artifact.params_hash in accepted_params_hashes
+            )
             if identity_current and artifact.status in ("unsupported", "failed"):
                 # Decided non-match: binary or otherwise un-indexable content cannot satisfy
                 # a text predicate.  Excluded without a blob read; not a straggler.
                 continue
             if artifact.is_usable(
                 current_content_hash=entry.content_hash,
-                active_params_hash=nts.params_hash,
+                accepted_params_hashes=accepted_params_hashes,
             ):
                 fresh_entries.append(entry)
-            else:
-                straggler_count += 1
 
         # Any straggler fails loud — a fresh index is authoritative; a stale one is repaired by
         # reindex over the search scope, not verified or approximated at query time.
@@ -1186,42 +1653,106 @@ class VFS:
         """
         _require_canonical(scope)
         nts = self._meta.native_text_search()
-        files = await self._meta.list_dir(namespace_id, scope, recursive=True)
+        profile = await self._meta.get_index_profile(nts.provider_key) if nts is not None else None
+        serving_params_hash = (
+            nts.params_hash if nts is not None and profile is None else profile[0] if profile else None
+        )
+        # Reindex converges on the serving profile: an artifact under an accepted previous
+        # profile still serves searches, but reindex rewrites it so the old profile can retire.
+        serving_only = {serving_params_hash}
+        # A saved position is only valid for the profile it was indexing toward: after the
+        # serving profile changes, files before it may be stale again.
+        cursor_key = f"{namespace_id}:{scope}:{provider_name}:{serving_params_hash}"
+        cursor = await self._meta.get_reindex_cursor(cursor_key)
         count = 0
-        for f in files:
-            ver = await self._meta.get_version(namespace_id, f.path)
-            if ver is None or ver.is_tombstone:
-                continue
-            content = await self._blob.get(ver.content_hash)
-            if nts is not None:
-                try:
-                    text = content.decode("utf-8")
-                    async with self._meta.transaction():
-                        artifact = await nts.index_text(ver.id, ver.content_hash, nts.params_hash, text)
-                        await self._meta.update_search_artifact(ver.id, nts.provider_key, artifact)
-                except UnicodeDecodeError:
-                    # Content-level: persist an unsupported artifact so future searches
-                    # know this file cannot be text-indexed.
-                    unsupported = SearchArtifact(
-                        status="unsupported",
-                        schema_version=1,
-                        provider_key=nts.provider_key,
-                        provider_version="2",
-                        params_hash=nts.params_hash,
-                        content_hash=ver.content_hash,
-                        created_at=datetime.now(timezone.utc),
-                        storage="inline",
-                        error_code="decode_error",
-                        error_message="content is not valid UTF-8",
-                    )
-                    await self._meta.update_search_artifact(ver.id, nts.provider_key, unsupported)
-                count += 1
-            else:
-                artifact = await self._search.index(f.path, content, f)
-                if artifact is not None:
-                    await self._meta.update_search_artifact(ver.id, artifact.provider_key, artifact)
+        while True:
+            files = await self._meta.list_files_for_reindex(
+                namespace_id,
+                scope,
+                after=cursor,
+                limit=200,
+            )
+            if not files:
+                await self._meta.clear_reindex_cursor(cursor_key)
+                return count
+            for file in files:
+                ver = await self._meta.get_version(file.id)
+                if ver is None or ver.is_tombstone:
+                    continue
+                if nts is not None:
+                    artifact_dict = ver.search_meta.get(nts.provider_key)
+                    if artifact_dict is not None:
+                        try:
+                            existing_artifact = SearchArtifact.from_dict(artifact_dict)
+                        except (TypeError, ValueError):
+                            pass
+                        else:
+                            if existing_artifact.is_usable(
+                                current_content_hash=ver.content_hash,
+                                accepted_params_hashes=serving_only,
+                            ):
+                                continue
+                content = await self._blob.get(ver.content_hash)
+                if nts is not None:
+                    try:
+                        text = content.decode("utf-8")
+                        async with self._meta.transaction():
+                            artifact = await nts.index_text(ver.id, ver.content_hash, serving_params_hash, text)
+                            await self._meta.update_search_artifact(ver.id, nts.provider_key, artifact)
+                    except UnicodeDecodeError:
+                        _log.warning(
+                            "Content is not valid UTF-8; indexed as unsupported: namespace=%s path=%s content_hash=%s",
+                            namespace_id,
+                            file.path,
+                            ver.content_hash,
+                        )
+                        unsupported = SearchArtifact(
+                            status="unsupported",
+                            schema_version=1,
+                            provider_key=nts.provider_key,
+                            provider_version="2",
+                            params_hash=serving_params_hash,
+                            content_hash=ver.content_hash,
+                            created_at=datetime.now(timezone.utc),
+                            storage="inline",
+                            error_code="decode_error",
+                            error_message="content is not valid UTF-8",
+                        )
+                        await self._meta.update_search_artifact(ver.id, nts.provider_key, unsupported)
                     count += 1
-        return count
+                else:
+                    artifact = await self._search.index(file.path, content, file)
+                    if artifact is not None:
+                        await self._meta.update_search_artifact(ver.id, artifact.provider_key, artifact)
+                        count += 1
+            cursor = files[-1].id
+            await self._meta.set_reindex_cursor(cursor_key, cursor)
+            if len(files) < 200:
+                await self._meta.clear_reindex_cursor(cursor_key)
+                return count
+
+    async def index_profile_migrate(self, provider_key: str, new_params_hash: str) -> None:
+        """Begin a dual-profile migration with ``new_params_hash`` serving new writes."""
+        nts = self._meta.native_text_search()
+        if nts is None or nts.provider_key != provider_key:
+            raise ValueError(f"native search provider is unavailable: {provider_key}")
+        profile = await self._meta.get_index_profile(provider_key)
+        serving, accepted = (nts.params_hash, set()) if profile is None else profile
+        # The accepted set holds only previously serving profiles still honored; readers add
+        # the serving profile themselves, so an empty set means no migration is in progress.
+        await self._meta.set_index_profile(provider_key, new_params_hash, (accepted | {serving}) - {new_params_hash})
+
+    async def index_profile_retire(self, provider_key: str, params_hash: str) -> None:
+        """Retire a non-serving profile and sweep its derived text artifacts."""
+        nts = self._meta.native_text_search()
+        if nts is None or nts.provider_key != provider_key:
+            raise ValueError(f"native search provider is unavailable: {provider_key}")
+        profile = await self._meta.get_index_profile(provider_key)
+        serving, accepted = (nts.params_hash, set()) if profile is None else profile
+        if params_hash == serving:
+            raise ValueError("cannot retire the serving index profile")
+        await self._meta.set_index_profile(provider_key, serving, accepted - {params_hash})
+        await nts.delete_text_artifacts([], [params_hash])
 
     # --- Namespace / permission helpers ---
 

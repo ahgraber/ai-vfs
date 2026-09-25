@@ -18,9 +18,12 @@ Covers:
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timezone
 import importlib.util
+import logging
 import re
+from unittest.mock import AsyncMock
 
 import blake3 as _blake3
 import pytest
@@ -29,7 +32,7 @@ from ulid import ULID
 
 from vfs.config import VFSConfig
 from vfs.gc import GarbageCollector
-from vfs.models import FullTextMatchMode, SearchType, VersionMeta
+from vfs.models import FileMeta, FullTextMatchMode, SearchType, VersionMeta
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 from vfs.vfs import VFS
@@ -47,10 +50,10 @@ def _hash(text: str) -> str:
     return _blake3.blake3(text.encode()).hexdigest()
 
 
-def _version(ns: str, path: str, num: int, content_hash: str = "hash1") -> VersionMeta:
+def _version(ns: str, file_id: str, num: int, content_hash: str = "hash1") -> VersionMeta:
     return VersionMeta(
         id=str(ULID()),
-        file_path=path,
+        file_id=file_id,
         namespace_id=ns,
         version_number=num,
         content_hash=content_hash,
@@ -58,6 +61,21 @@ def _version(ns: str, path: str, num: int, content_hash: str = "hash1") -> Versi
         created_at=_now(),
         created_by="p1",
     )
+
+
+async def _create_file(store, ns: str, path: str) -> FileMeta:
+    """Create the file row that versions attach to, before its first version."""
+    now = _now()
+    file_meta = FileMeta(
+        namespace_id=ns,
+        path=path,
+        current_version_id="",
+        current_version_number=0,
+        created_at=now,
+        updated_at=now,
+    )
+    await store.put_file(file_meta)
+    return file_meta
 
 
 class _CountingBlobStore:
@@ -139,6 +157,33 @@ async def vfs_nts(tmp_path):
 
 
 class TestNativeTextSearchStorage:
+    @pytest.mark.asyncio
+    async def test_straggler_check_is_one_query(self, vfs_instance, monkeypatch):
+        principal = await vfs_instance.create_principal("straggler-admin")
+        namespace = await vfs_instance.create_namespace("straggler-namespace", principal.id)
+        await vfs_instance.bootstrap_admin(principal.id, namespace.id)
+        await vfs_instance.grant(principal.id, principal.id, namespace.id, "/", {"read", "write"})
+        for index in range(20):
+            await vfs_instance.write(
+                namespace.id,
+                f"/file-{index}.txt",
+                b"needle",
+                principal_id=principal.id,
+            )
+        count = AsyncMock(wraps=vfs_instance._meta.count_search_stragglers)
+        monkeypatch.setattr(vfs_instance._meta, "count_search_stragglers", count)
+
+        results = await vfs_instance.search(
+            namespace.id,
+            "needle",
+            "/",
+            SearchType.REGEX,
+            principal_id=principal.id,
+        )
+
+        assert len(results) == 20
+        count.assert_awaited_once()
+
     """Storage-level behavior: dedup, transaction atomicity, GC."""
 
     @pytest.mark.asyncio
@@ -165,13 +210,14 @@ class TestNativeTextSearchStorage:
         nts = nts_store.native_text_search()
         content_hash = _hash("rolled back content")
         version_id = str(ULID())
+        file_meta = await _create_file(nts_store, "ns", "/rb.txt")
 
         # Wrap in a transaction that we force to roll back.
         with pytest.raises(RuntimeError):
             async with nts_store.transaction():
                 await nts.index_text(version_id, content_hash, nts.params_hash, "rolled back content")
                 # Also write a version row to verify both are rolled back together.
-                v = _version("ns", "/rb.txt", 1, content_hash)
+                v = _version("ns", file_meta.id, 1, content_hash)
                 await nts_store.put_version(v)
                 raise RuntimeError("force rollback")
 
@@ -183,7 +229,7 @@ class TestNativeTextSearchStorage:
         assert rows[0][0] == 0, "text artifact must not persist after transaction rollback"
 
         # After rollback: no version row either.
-        ver = await nts_store.get_version("ns", "/rb.txt")
+        ver = await nts_store.get_version(file_meta.id)
         assert ver is None, "version must not persist after transaction rollback"
 
     @pytest.mark.asyncio
@@ -198,11 +244,13 @@ class TestNativeTextSearchStorage:
         content_hash = _blake3.blake3(content).hexdigest()
 
         # Write blob and index text.
+        await nts_store.touch_blob(content_hash)
         await blob_store.put(content_hash, content)
         await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
 
         # Write and immediately remove the only version reference.
-        v = _version("ns", "/orphan.txt", 1, content_hash)
+        file_meta = await _create_file(nts_store, "ns", "/orphan.txt")
+        v = _version("ns", file_meta.id, 1, content_hash)
         await nts_store.put_version(v)
         assert await nts_store.has_version_references(content_hash)
 
@@ -210,7 +258,7 @@ class TestNativeTextSearchStorage:
         assert not await nts_store.has_version_references(content_hash)
 
         # Run GC.
-        config = VFSConfig(audit_log_enabled=False)
+        config = VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False)
         gc = GarbageCollector(nts_store, blob_store, config)
         result = await gc.run()
         assert result.blobs_reclaimed == 1
@@ -244,7 +292,8 @@ class TestNativeTextSearchStorage:
         await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
 
         # A live (non-tombstone) version references the content at check time.
-        v = _version("ns", "/live.txt", 1, content_hash)
+        file_meta = await _create_file(nts_store, "ns", "/live.txt")
+        v = _version("ns", file_meta.id, 1, content_hash)
         await nts_store.put_version(v)
         assert await nts_store.has_version_references(content_hash)
 
@@ -542,8 +591,8 @@ class TestNativeTextSearchCapability:
     async def test_alternation_no_false_negatives(self, vfs_nts):
         """Regression: alternation in pattern must not cause false negatives.
 
-        Before the fix, ``_fts5_literal_from_pattern("foo|barbaz")`` extracted "barbaz"
-        as the FTS5 prune literal.  Documents matching only the "foo" branch were never
+        Before the fix, ``mandatory_literal("foo|barbaz")`` extracted "barbaz" as the
+        FTS5 prune literal.  Documents matching only the "foo" branch were never
         examined by ``re.search`` — a confirmed false negative.
         """
         ns, agent = await _setup_vfs(vfs_nts)
@@ -706,6 +755,151 @@ class TestNativeTextSearchCapability:
                 ns.id, "hello", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
             )
 
+    @pytest.mark.asyncio
+    async def test_straggler_count_covers_the_visible_scope_without_listing_ids(self, vfs_nts):
+        """AggregatePermissionEvaluation: the straggler count is one query over the scope the
+        principal can see (compiled predicate), with no per-file bind parameters."""
+        from vfs.models import SearchArtifact
+
+        ns = await vfs_nts.create_namespace("ns", "admin")
+        admin = await vfs_nts.create_principal("admin")
+        await vfs_nts.bootstrap_admin(admin.id, ns.id)
+        await vfs_nts.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write", "delete"})
+        reader = await vfs_nts.create_principal("reader")
+        await vfs_nts.grant(admin.id, reader.id, ns.id, "/pub/", {"read"})
+        nts = vfs_nts._meta.native_text_search()
+
+        async def make_stale(path: str) -> None:
+            version = await vfs_nts.write(ns.id, path, f"text of {path}".encode(), principal_id=admin.id)
+            stale = dataclasses.replace(
+                SearchArtifact.from_dict(version.search_meta[nts.provider_key]), params_hash="STALE"
+            )
+            async with vfs_nts._meta.transaction():
+                await vfs_nts._meta.update_search_artifact(version.id, nts.provider_key, stale)
+
+        await vfs_nts.write(ns.id, "/pub/fresh.txt", b"fresh", principal_id=admin.id)
+        await make_stale("/pub/stale.txt")
+        await make_stale("/secret/stale.txt")
+        await make_stale("/pub/deleted.txt")
+        await vfs_nts.delete(ns.id, "/pub/deleted.txt", principal_id=admin.id)
+        accepted = await nts.accepted_params_hashes()
+
+        async def count(principal_id: str, scope: str) -> int:
+            rules = await vfs_nts._meta.get_permissions(principal_id, ns.id)
+            return await vfs_nts._meta.count_search_stragglers(ns.id, scope, rules, nts.provider_key, accepted)
+
+        assert await count(reader.id, "/") == 1
+        assert await count(reader.id, "/pub/") == 1
+        assert await count(admin.id, "/") == 2
+        assert await count(admin.id, "/pub/") == 1
+
+    @pytest.mark.asyncio
+    async def test_sqlite_regex_without_literal_handles_scopes_past_the_bind_limit(self, vfs_nts):
+        """A regex with no mandatory literal scans the visible hashes in bounded chunks, so a
+        scope larger than SQLite's 32 766 bound parameters still searches."""
+        from vfs.protocols.search import SearchMetaEntry, SearchRequest
+
+        nts = vfs_nts._meta.native_text_search()
+        content_hash = _hash("12 apples")
+        await nts.index_text(str(ULID()), content_hash, nts.params_hash, "12 apples")
+        entries = [
+            SearchMetaEntry(
+                version_id=str(ULID()),
+                path=f"/file-{index:05}.txt",
+                content_hash=content_hash if index == 0 else f"missing-{index}",
+                size=1,
+                updated_at=_now(),
+                version_number=1,
+            )
+            for index in range(40_000)
+        ]
+        request = SearchRequest(
+            query="[0-9]+", scope="/", search_type=SearchType.REGEX, search_metas=entries, read_content=None
+        )
+
+        response = await nts.search_text(request, [])
+
+        assert [result.path for result in response.results] == ["/file-00000.txt"]
+
+    @pytest.mark.asyncio
+    async def test_restricted_principal_is_not_blocked_by_a_hidden_straggler(self, vfs_nts):
+        """ColdIndexFailsLoud + InvisiblePruning: the straggler check covers only what the
+        principal can see, so a stale file it cannot read neither fails its search nor leaks."""
+        from vfs.models import SearchArtifact
+
+        ns = await vfs_nts.create_namespace("ns", "admin")
+        admin = await vfs_nts.create_principal("admin")
+        await vfs_nts.bootstrap_admin(admin.id, ns.id)
+        await vfs_nts.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write"})
+        reader = await vfs_nts.create_principal("reader")
+        await vfs_nts.grant(admin.id, reader.id, ns.id, "/pub/", {"read"})
+        await vfs_nts.write(ns.id, "/pub/a.txt", b"needle here", principal_id=admin.id)
+        hidden = await vfs_nts.write(ns.id, "/secret/b.txt", b"needle there", principal_id=admin.id)
+        nts = vfs_nts._meta.native_text_search()
+        stale = dataclasses.replace(
+            SearchArtifact.from_dict(hidden.search_meta[nts.provider_key]), params_hash="STALE_HASH_DOES_NOT_MATCH"
+        )
+        async with vfs_nts._meta.transaction():
+            await vfs_nts._meta.update_search_artifact(hidden.id, nts.provider_key, stale)
+
+        results = await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=reader.id)
+
+        assert {result.path for result in results} == {"/pub/a.txt"}
+
+    @pytest.mark.asyncio
+    async def test_sqlite_stored_text_reads_bounded_by_candidates(self, vfs_nts, monkeypatch):
+        """StoredTextReadsBoundedByCandidates on SQLite: the trigram prune reads the literal's rows."""
+        ns, agent = await _setup_vfs(vfs_nts)
+        for index in range(300):
+            await vfs_nts.write(ns.id, f"/filler-{index:03}.txt", f"filler {index}".encode(), principal_id=agent.id)
+        for index in range(5):
+            await vfs_nts.write(ns.id, f"/match-{index}.txt", f"xyzzy {index}".encode(), principal_id=agent.id)
+        original_fetchall = vfs_nts._meta._execute_fetchall
+        text_rows_read = 0
+
+        async def count_text_rows(sql, params=()):
+            nonlocal text_rows_read
+            rows = await original_fetchall(sql, params)
+            if "raw_text" in sql:
+                text_rows_read += len(rows)
+            return rows
+
+        monkeypatch.setattr(vfs_nts._meta, "_execute_fetchall", count_text_rows)
+
+        results = await vfs_nts.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=agent.id)
+
+        assert len(results) == 5
+        assert text_rows_read == 5
+
+    @pytest.mark.asyncio
+    async def test_write_without_native_text_search_is_readable_and_searchable(self, vfs_nts, monkeypatch):
+        """The write path for stores without the capability: no artifact, brute-force search."""
+        ns, agent = await _setup_vfs(vfs_nts)
+        provider_key = vfs_nts._meta.native_text_search().provider_key
+        monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: None)
+
+        version = await vfs_nts.write(ns.id, "/plain.txt", b"plain needle", principal_id=agent.id)
+        results = await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=agent.id)
+
+        assert await vfs_nts.read(ns.id, "/plain.txt", principal_id=agent.id) == b"plain needle"
+        assert provider_key not in version.search_meta
+        assert [result.path for result in results] == ["/plain.txt"]
+
+    @pytest.mark.asyncio
+    async def test_index_profile_retire_sweeps_the_retired_profiles_text(self, vfs_nts):
+        """RetireRemovesFromAccepted: retiring a profile deletes its derived text rows."""
+        ns, agent = await _setup_vfs(vfs_nts)
+        nts = vfs_nts._meta.native_text_search()
+        await vfs_nts.write(ns.id, "/old.txt", b"old profile text", principal_id=agent.id)
+        await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+
+        await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+
+        remaining = await vfs_nts._meta._execute_fetchall(
+            "SELECT COUNT(*) FROM search_text_artifacts WHERE params_hash = ?", (nts.params_hash,)
+        )
+        assert remaining[0][0] == 0
+
 
 class TestFulltextWordRepresentation:
     """FulltextWordRepresentation: word tokens for FULLTEXT, trigram for REGEX, on SQLite."""
@@ -783,9 +977,10 @@ class TestFulltextWordRepresentation:
             storage="external",
             artifact_ref=None,
         )
-        assert old_marker.is_usable(current_content_hash=ver.content_hash, active_params_hash=nts.params_hash), (
-            "provider_version must not participate in is_usable"
-        )
+        assert old_marker.is_usable(
+            current_content_hash=ver.content_hash,
+            accepted_params_hashes={nts.params_hash},
+        ), "provider_version must not participate in is_usable"
 
 
 class TestDerivedIndexRebuild:
@@ -805,16 +1000,16 @@ class TestDerivedIndexRebuild:
         await vfs_nts.write(ns.id, "/doc.txt", b"hello s3 bucket", principal_id=agent.id)
         store = vfs_nts._meta
         nts = store.native_text_search()
-        ch = (await store.get_version(ns.id, "/doc.txt")).content_hash
+        file_meta = await store.get_file(ns.id, "/doc.txt")
+        ch = (await store.get_version(file_meta.id)).content_hash
 
         # Simulate content indexed before the word table existed: drop its word rows,
         # leaving the content-addressed raw_text record in place.
-        async with store._lock:
-            await store._conn.exec_driver_sql(
+        async with store._operation():
+            await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",
                 (nts.provider_key, ch),
             )
-            await store._conn.commit()
         assert await self._word_row_count(store, ch) == 0
 
         # Re-run the init-time backfill: it rebuilds from raw_text only.
@@ -836,8 +1031,10 @@ class TestDerivedIndexRebuild:
         await vfs_nts.write(ns.id, "/b.txt", b"beta unique", principal_id=agent.id)
         store = vfs_nts._meta
         nts = store.native_text_search()
-        ch_a = (await store.get_version(ns.id, "/a.txt")).content_hash
-        ch_b = (await store.get_version(ns.id, "/b.txt")).content_hash
+        file_a = await store.get_file(ns.id, "/a.txt")
+        file_b = await store.get_file(ns.id, "/b.txt")
+        ch_a = (await store.get_version(file_a.id)).content_hash
+        ch_b = (await store.get_version(file_b.id)).content_hash
 
         # A re-run with everything already present inserts nothing (idempotent).
         await store._backfill_word_index()
@@ -845,12 +1042,11 @@ class TestDerivedIndexRebuild:
         assert await self._word_row_count(store, ch_b) == 1
 
         # Simulate a partially-built index: drop only /a.txt's word row, then resume.
-        async with store._lock:
-            await store._conn.exec_driver_sql(
+        async with store._operation():
+            await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",
                 (nts.provider_key, ch_a),
             )
-            await store._conn.commit()
         await store._backfill_word_index()
         # Only the missing row is filled; the present row is not duplicated.
         assert await self._word_row_count(store, ch_a) == 1
@@ -898,12 +1094,11 @@ class TestDerivedIndexRebuild:
         ch = _hash("hello s3 bucket")
         await nts.index_text(str(ULID()), ch, nts.params_hash, "hello s3 bucket")
         # Simulate content indexed before the word table existed: drop its word rows only.
-        async with store._lock:
-            await store._conn.exec_driver_sql(
+        async with store._operation():
+            await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",
                 (nts.provider_key, ch),
             )
-            await store._conn.commit()
         await store.close()
 
         # A fresh store over the same DB runs the rebuild during initialize().
@@ -947,3 +1142,56 @@ class TestFulltextTermCap:
         over = " ".join(f"term{i}" for i in range(200))
         results = await vfs_nts.search(ns.id, over, "/", SearchType.REGEX, principal_id=agent.id)
         assert isinstance(results, list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["write", "reindex"])
+async def test_undecodable_content_logs_a_warning(vfs_nts, caplog, path):
+    """UndecodableContentIsUnsupported: the unsupported artifact is recorded and a warning
+    names the version and content hash."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    content = b"\xff\xfe binary"
+    if path == "reindex":
+        await vfs_nts.write(ns.id, "/bin.dat", content, principal_id=agent.id)
+        file = await vfs_nts._meta.get_file(ns.id, "/bin.dat")
+        await vfs_nts._meta.update_search_meta((await vfs_nts._meta.get_version(file.id)).id, {})
+        caplog.clear()
+
+    with caplog.at_level(logging.WARNING, logger="vfs.vfs"):
+        if path == "write":
+            await vfs_nts.write(ns.id, "/bin.dat", content, principal_id=agent.id)
+        else:
+            await vfs_nts.reindex(ns.id, scope="/")
+
+    version = await vfs_nts._meta.get_version((await vfs_nts._meta.get_file(ns.id, "/bin.dat")).id)
+    assert version.search_meta[nts.provider_key]["status"] == "unsupported"
+    [record] = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert version.content_hash in record.getMessage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("search_type", "query", "native"),
+    [
+        (SearchType.GLOB, "*.py", True),
+        (SearchType.FIND, "a.py", True),
+        (SearchType.REGEX, "alpha", True),
+        (SearchType.FULLTEXT, "alpha", True),
+        (SearchType.REGEX, "alpha", False),
+    ],
+    ids=["glob", "find", "native-regex", "native-fulltext", "brute-force-regex"],
+)
+async def test_search_result_reports_the_visible_version_number(vfs_nts, monkeypatch, search_type, query, native):
+    """IdentityFromVisibleVersionAfterRollback: version 3 reuses version 1's content, and
+    every search path reports the visible occurrence, version 3."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    await vfs_nts.write(ns.id, "/a.py", b"alpha", principal_id=agent.id)
+    await vfs_nts.write(ns.id, "/a.py", b"beta", principal_id=agent.id)
+    await vfs_nts.rollback(ns.id, "/a.py", 1, principal_id=agent.id)
+    if not native:
+        monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: None)
+
+    results = await vfs_nts.search(ns.id, query, "/", search_type, principal_id=agent.id)
+
+    assert {(result.path, result.version_number) for result in results} == {("/a.py", 3)}

@@ -16,7 +16,7 @@ from vfs import VFS, Session
 async def tree(vfs: VFS, ns_id: str, principal_id: str, prefix: str = "/") -> list[str]:
     """Every path under `prefix`, sorted."""
     session = Session(vfs, ns_id, principal_id)
-    metas = await session.list(prefix, recursive=True)
+    metas = await session.list_all(prefix, recursive=True)
     return sorted(m.path for m in metas)
 
 

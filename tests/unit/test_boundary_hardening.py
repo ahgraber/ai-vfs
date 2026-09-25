@@ -45,12 +45,12 @@ def _perm(ns: str, principal: str, prefix: str, ops: set[str], pid: str = "pid1"
     )
 
 
-def _version(ns: str, path: str, num: int, *, content_hash: str = "h1") -> VersionMeta:
+def _version(ns: str, file_id: str, num: int, *, content_hash: str = "h1") -> VersionMeta:
     from ulid import ULID
 
     return VersionMeta(
         id=str(ULID()),
-        file_path=path,
+        file_id=file_id,
         namespace_id=ns,
         version_number=num,
         content_hash=content_hash,
@@ -58,6 +58,21 @@ def _version(ns: str, path: str, num: int, *, content_hash: str = "h1") -> Versi
         created_at=_now(),
         created_by="writer",
     )
+
+
+async def _create_file(store, ns: str, path: str) -> FileMeta:
+    """Create the file row that versions attach to, before its first version."""
+    now = _now()
+    file_meta = FileMeta(
+        namespace_id=ns,
+        path=path,
+        current_version_id="",
+        current_version_number=0,
+        created_at=now,
+        updated_at=now,
+    )
+    await store.put_file(file_meta)
+    return file_meta
 
 
 @pytest_asyncio.fixture
@@ -314,27 +329,10 @@ class TestHelperParity:
         ],
     )
     def test_prefix_matches_parity(self, prefix: str, path: str, expected: bool):
-        """Both _prefix_matches copies return the same result.
+        """The shared evaluator preserves segment-aware prefix behavior."""
+        from vfs.access.evaluate import prefix_matches
 
-        The mongo copy requires motor; when not installed only the sql copy is checked
-        against the expected value.
-        """
-        import importlib.util
-
-        from vfs.stores.sql_metadata import _prefix_matches as pm_sql
-
-        sql_result = pm_sql(prefix, path)
-        assert sql_result == expected, (
-            f"sql _prefix_matches({prefix!r}, {path!r}): expected {expected}, got {sql_result}"
-        )
-
-        if importlib.util.find_spec("motor") is not None:
-            from vfs.stores.mongo_metadata import _prefix_matches as pm_mongo
-
-            mongo_result = pm_mongo(prefix, path)
-            assert mongo_result == sql_result, (
-                f"_prefix_matches({prefix!r}, {path!r}): sql={sql_result}, mongo={mongo_result}"
-            )
+        assert prefix_matches(prefix, path) is expected
 
 
 # ---------------------------------------------------------------------------
@@ -568,7 +566,7 @@ class _InjectRaceStore(SQLiteMetadataStore):
         if path == self._inject_path and not self._injected and result is not None:
             self._injected = True
             # Insert the next version so the caller will collide on version_number.
-            competing = _version(namespace_id, path, result.current_version_number + 1, content_hash="race")
+            competing = _version(namespace_id, result.id, result.current_version_number + 1, content_hash="race")
             await super().put_version(competing)
         return result
 
@@ -608,7 +606,8 @@ class TestVersionCollisionError:
     async def test_store_raises_version_collision_on_duplicate_version_number(self, sqlite_store):
         """BaseSqlMetadataStore.put_version must raise VersionCollisionError (not
         IntegrityError) when two no-CAS writes collide on the same version_number."""
-        v1 = _version("ns", "/a.txt", 1)
+        file_meta = await _create_file(sqlite_store, "ns", "/a.txt")
+        v1 = _version("ns", file_meta.id, 1)
         await sqlite_store.put_version(v1)
 
         # Simulate a racing writer: insert a version with the same number using
@@ -617,7 +616,7 @@ class TestVersionCollisionError:
 
         v2 = VersionMeta(
             id=str(ULID()),
-            file_path="/a.txt",
+            file_id=file_meta.id,
             namespace_id="ns",
             version_number=2,
             content_hash="h_racer",
@@ -632,7 +631,7 @@ class TestVersionCollisionError:
 
         duplicate = VersionMeta(
             id=str(_ULID()),
-            file_path="/a.txt",
+            file_id=file_meta.id,
             namespace_id="ns",
             version_number=2,
             content_hash="h_duplicate",
@@ -646,9 +645,10 @@ class TestVersionCollisionError:
     @pytest.mark.asyncio
     async def test_cas_conflict_still_raises_conflict_error(self, sqlite_store):
         """expected_version mismatch must still raise ConflictError, not VersionCollisionError."""
-        v1 = _version("ns", "/b.txt", 1)
+        file_meta = await _create_file(sqlite_store, "ns", "/b.txt")
+        v1 = _version("ns", file_meta.id, 1)
         await sqlite_store.put_version(v1)
-        v2 = _version("ns", "/b.txt", 2)
+        v2 = _version("ns", file_meta.id, 2)
         with pytest.raises(ConflictError):
             await sqlite_store.put_version(v2, expected_version=99)
 
@@ -712,145 +712,3 @@ class TestVersionCollisionError:
         assert all(v > seed_version for v in version_numbers), (
             f"Both results must have version numbers > seed ({seed_version}), got {version_numbers}"
         )
-
-
-# ---------------------------------------------------------------------------
-# Issue 3 (move) — retry bugs: stale src_file and dst double-insert
-# ---------------------------------------------------------------------------
-
-
-class _InjectMoveSrcCollisionStore(SQLiteMetadataStore):
-    """Injects a competing tombstone at src on the first move() attempt, forcing
-    a VersionCollisionError on the src tombstone write.  The retry must re-read
-    src_file to get a fresh version_number (bug 1 fix verification)."""
-
-    def __init__(self, db_path: str, *, src_path: str) -> None:
-        super().__init__(db_path)
-        self._src_path = src_path
-        self._injected = False
-
-    async def get_file(self, namespace_id: str, path: str):
-        result = await super().get_file(namespace_id, path)
-        # Inject a competing tombstone at src on the first get_file call for src
-        # that returns a non-None file (i.e., src exists and the move is about to start).
-        if path == self._src_path and not self._injected and result is not None:
-            self._injected = True
-            from ulid import ULID
-
-            competing_tombstone = VersionMeta(
-                id=str(ULID()),
-                file_path=self._src_path,
-                namespace_id=namespace_id,
-                version_number=result.current_version_number + 1,
-                content_hash="",
-                size=0,
-                created_at=_now(),
-                created_by="racer",
-                is_tombstone=True,
-            )
-            # Insert directly via the parent to bypass our hook.
-            await super().put_version(competing_tombstone)
-        return result
-
-
-class _InjectMoveDstCollisionStore(SQLiteMetadataStore):
-    """Injects a competing version at dst on the first move() attempt, forcing
-    a VersionCollisionError on the dst write.  The retry must correctly re-read
-    dst_file and advance the version_number (bug 2 / general dst collision)."""
-
-    def __init__(self, db_path: str, *, dst_path: str) -> None:
-        super().__init__(db_path)
-        self._dst_path = dst_path
-        self._injected = False
-
-    async def get_file(self, namespace_id: str, path: str):
-        await super().get_file(namespace_id, path)
-        # Inject on the first get_file call for dst when the file doesn't yet exist
-        # (version_number 1 is about to be written) so the dst write will collide.
-        if path == self._dst_path and not self._injected:
-            self._injected = True
-            from ulid import ULID
-
-            # A racing writer already wrote dst at version 1.
-            competing = VersionMeta(
-                id=str(ULID()),
-                file_path=self._dst_path,
-                namespace_id=namespace_id,
-                version_number=1,
-                content_hash="race_content_hash_xxxxxxxxxx",
-                size=5,
-                created_at=_now(),
-                created_by="racer",
-            )
-            await super().put_version(competing)
-        return await super().get_file(namespace_id, path)
-
-
-class TestMoveRetryBugs:
-    """MoveRetryBugs: move() re-reads src_file inside the retry loop and
-    handles dst-side collision without duplicating the destination."""
-
-    @pytest.mark.asyncio
-    async def test_move_retries_on_src_tombstone_collision(self, tmp_path):
-        """SrcTombstoneCollision: when a competing writer takes the src tombstone
-        version_number, move() re-reads src_file and uses the fresh version_number
-        so the retry succeeds rather than re-colliding on the same stale number."""
-        from vfs.stores.local_blob import LocalFSBlobStore
-
-        store = _InjectMoveSrcCollisionStore(str(tmp_path / "move_src.db"), src_path="/src.txt")
-        await store.initialize()
-        blob = LocalFSBlobStore(str(tmp_path / "blobs"))
-        config = VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path / 'move_src.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
-            otel_enabled=False,
-            audit_log_enabled=False,
-        )
-        vfs = VFS(config)
-        vfs._meta = store
-        vfs._blob = blob
-
-        admin = await vfs.create_principal("move_src_admin")
-        ns = await vfs.create_namespace("ns-move-src", admin.id)
-        await vfs.bootstrap_admin(admin.id, ns.id)
-        await vfs.grant(admin.id, admin.id, ns.id, "/", {"read", "write", "delete"})
-
-        await vfs.write(ns.id, "/src.txt", b"content", principal_id=admin.id)
-        # move() should retry past the injected src tombstone collision.
-        result = await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=admin.id)
-        assert result.file_path == "/dst.txt"
-        # src must be tombstoned.
-        src_ver = await store.get_version(ns.id, "/src.txt")
-        assert src_ver is not None and src_ver.is_tombstone
-        await store.close()
-
-    @pytest.mark.asyncio
-    async def test_move_retries_on_dst_version_collision(self, tmp_path):
-        """DstVersionCollision: when a racing writer takes dst version 1,
-        move() re-reads dst_file and succeeds at version 2."""
-        from vfs.stores.local_blob import LocalFSBlobStore
-
-        store = _InjectMoveDstCollisionStore(str(tmp_path / "move_dst.db"), dst_path="/dst.txt")
-        await store.initialize()
-        blob = LocalFSBlobStore(str(tmp_path / "blobs"))
-        config = VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path / 'move_dst.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
-            otel_enabled=False,
-            audit_log_enabled=False,
-        )
-        vfs = VFS(config)
-        vfs._meta = store
-        vfs._blob = blob
-
-        admin = await vfs.create_principal("move_dst_admin")
-        ns = await vfs.create_namespace("ns-move-dst", admin.id)
-        await vfs.bootstrap_admin(admin.id, ns.id)
-        await vfs.grant(admin.id, admin.id, ns.id, "/", {"read", "write", "delete"})
-
-        await vfs.write(ns.id, "/src.txt", b"content", principal_id=admin.id)
-        # move() must retry past the injected dst collision and land at dst version 2.
-        result = await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=admin.id)
-        assert result.file_path == "/dst.txt"
-        assert result.version_number == 2  # racer took v1, we land at v2
-        await store.close()

@@ -125,6 +125,25 @@ class TestFileMeta:
         )
         assert meta.is_deleted is False
 
+    def test_file_meta_carries_id_and_former_path(self):
+        """Validates: file identity is stable data and ordinary files have no former path."""
+        from vfs.models import FileMeta
+
+        now = datetime.now(timezone.utc)
+
+        meta = FileMeta(
+            id="01JQXYZ_FILE",
+            namespace_id="ns",
+            path="/f",
+            current_version_id="v",
+            current_version_number=1,
+            created_at=now,
+            updated_at=now,
+        )
+
+        assert meta.id == "01JQXYZ_FILE"
+        assert meta.former_path is None
+
 
 class TestVersionMeta:
     """VersionMeta construction."""
@@ -135,7 +154,7 @@ class TestVersionMeta:
         now = datetime.now(timezone.utc)
         ver = VersionMeta(
             id="01JQXYZ_V1",
-            file_path="/src/main.py",
+            file_id="01JQXYZ_FILE",
             namespace_id="01JQXYZ",
             version_number=1,
             content_hash="abc123",
@@ -147,6 +166,7 @@ class TestVersionMeta:
         assert ver.is_tombstone is False
         assert ver.search_meta == {}
         assert ver.parent_version_id is None
+        assert "file_path" not in VersionMeta.model_fields
 
 
 class TestPermission:

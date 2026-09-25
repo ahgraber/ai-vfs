@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from tests.integration._mongo import mongo_database
 
+from vfs.config import VFSConfig
 from vfs.models import SearchType
 from vfs.session import Session
+from vfs.vfs import VFS
 
 
 async def _setup_session(vfs, *, cwd: str = "/workspace") -> tuple[Session, str, str]:
@@ -46,7 +49,7 @@ class TestSessionProxiesVFS:
         session, ns_id, p_id = await _setup_session(vfs_instance)
         for path in ("/workspace/src/a.py", "/workspace/src/b.py"):
             await vfs_instance.write(ns_id, path, b"x", principal_id=p_id)
-        results = await session.list("src/")
+        results, _ = await session.list("src/")
         paths = {r.path for r in results}
         assert paths == {"/workspace/src/a.py", "/workspace/src/b.py"}
 
@@ -78,11 +81,18 @@ class TestSessionProxiesVFS:
 
     @pytest.mark.asyncio
     async def test_session_move_relative_both(self, vfs_instance):
+        from vfs.errors import NotFoundError
+
         session, ns_id, p_id = await _setup_session(vfs_instance)
         await vfs_instance.write(ns_id, "/workspace/a.py", b"data", principal_id=p_id)
-        await session.move("a.py", "../archive/a.py")
         src_meta = await vfs_instance.stat(ns_id, "/workspace/a.py", principal_id=p_id)
-        assert src_meta.is_deleted is True
+
+        await session.move("a.py", "../archive/a.py")
+
+        with pytest.raises(NotFoundError):
+            await vfs_instance.stat(ns_id, "/workspace/a.py", principal_id=p_id)
+        dst_meta = await vfs_instance.stat(ns_id, "/archive/a.py", principal_id=p_id)
+        assert dst_meta.id == src_meta.id
         dst_content = await vfs_instance.read(ns_id, "/archive/a.py", principal_id=p_id)
         assert dst_content == b"data"
 
@@ -118,8 +128,9 @@ class TestSessionProxiesVFS:
         await vfs_instance.write(ns_id, "/workspace/file.txt", b"v1", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/file.txt", b"v2", principal_id=p_id)
         history = await session.versions("file.txt")
+        file = await session.stat("file.txt")
         assert {v.version_number for v in history} == {1, 2}
-        assert all(v.file_path == "/workspace/file.txt" for v in history)
+        assert all(v.file_id == file.id for v in history)
 
     @pytest.mark.asyncio
     async def test_session_rollback_relative(self, vfs_instance):
@@ -127,7 +138,8 @@ class TestSessionProxiesVFS:
         await vfs_instance.write(ns_id, "/workspace/file.txt", b"v1", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/file.txt", b"v2", principal_id=p_id)
         new_ver = await session.rollback("file.txt", 1)
-        assert new_ver.file_path == "/workspace/file.txt"
+        file = await session.stat("file.txt")
+        assert new_ver.file_id == file.id
         assert new_ver.version_number == 3
         content = await vfs_instance.read(ns_id, "/workspace/file.txt", principal_id=p_id)
         assert content == b"v1"
@@ -155,3 +167,46 @@ class TestSessionCdScopedGrant:
         # _check_perm raises PermissionDeniedError.
         await session.cd("..")
         assert session.pwd() == "/workspace/"
+
+
+@pytest.mark.asyncio
+async def test_subtree_move_partial_on_mongo_is_never_lossy(tmp_path, monkeypatch):
+    """SubtreeMovePartialOnBestEffortStore end to end on standalone MongoDB.
+
+    The second rename fails after the first persisted.  Every file stays reachable, at its
+    source or its destination, with its history, and the audit event lists what completed.
+    """
+    async with mongo_database("partial_move") as uri:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            session, _namespace_id, principal_id = await _setup_session(vfs, cwd="/")
+            for name in ("1", "2"):
+                await session.write(f"/src/{name}.md", f"{name}-v1".encode())
+                await session.write(f"/src/{name}.md", f"{name}-v2".encode())
+            second = await session.stat("/src/2.md")
+            original_rename = vfs._meta.rename_file
+
+            async def fail_on_second(file_id, src_path, dst_path):
+                if file_id == second.id:
+                    raise RuntimeError("store failed mid-move")
+                await original_rename(file_id, src_path, dst_path)
+
+            monkeypatch.setattr(vfs._meta, "rename_file", fail_on_second)
+            with pytest.raises(RuntimeError, match="mid-move"):
+                await session.move("/src/", "/dst/")
+
+            moved_history = await session.versions("/dst/1.md")
+            unmoved_history = await session.versions("/src/2.md")
+            move_events = [doc async for doc in vfs._meta._db.audit_events.find({"operation": "move"})]
+        finally:
+            await vfs.close()
+
+    assert [version.version_number for version in moved_history] == [2, 1]
+    assert [version.version_number for version in unmoved_history] == [2, 1]
+    [move_event] = move_events
+    assert move_event["principal_id"] == principal_id
+    assert move_event["detail"]["partial"] is True
+    assert [entry["dst"] for entry in move_event["detail"]["moved"]] == ["/dst/1.md"]

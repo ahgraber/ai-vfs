@@ -43,6 +43,7 @@ class SearchMetaEntry:
     content_hash: str
     size: int
     updated_at: datetime
+    version_number: int
     is_deleted: bool = False
     search_meta: dict[str, Any] = field(default_factory=dict)
 
@@ -125,6 +126,10 @@ class NativeTextSearch(Protocol):
 
     provider_key: str
     params_hash: str
+
+    async def accepted_params_hashes(self) -> set[str]:
+        """Return every params hash currently accepted for serving."""
+        ...
 
     async def index_text(
         self,

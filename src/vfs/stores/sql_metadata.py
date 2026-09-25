@@ -19,7 +19,7 @@ import abc
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import posixpath
 from typing import Any, AsyncIterator, Callable, Mapping, Sequence
@@ -27,8 +27,11 @@ from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 import sqlalchemy as sa
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from ulid import ULID
 
-from vfs.errors import ConflictError, VersionCollisionError
+from vfs.access.evaluate import allowed
+from vfs.access.predicate import sql_visible_predicate
+from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
 from vfs.models import (
     AuditEvent,
     FileMeta,
@@ -39,22 +42,41 @@ from vfs.models import (
     SearchArtifact,
     VersionMeta,
 )
+from vfs.stores._gc_cursor import (
+    format_file_gc_cursor,
+    format_version_gc_cursor,
+    parse_file_gc_cursor,
+    parse_version_gc_cursor,
+)
 from vfs.stores.schema import (
     audit_events,
+    blobs,
+    database_utc_iso,
     files,
+    gc_leases,
+    gc_progress,
+    index_profiles,
     metadata,
     names,
     namespaces,
+    path_startswith,
     permissions,
     principals,
+    reindex_progress,
     versions,
 )
 
-# Task-local marker for "this coroutine is currently inside transaction()". It MUST be a
-# ContextVar, not an instance bool: a plain bool is shared across concurrent tasks, so a
-# task that has *not* entered transaction() could observe another task's True and wrongly
-# skip the lock/commit. ContextVar scopes the flag to the task that owns the transaction.
-_in_txn: ContextVar[bool] = ContextVar("aivfs_sql_in_txn", default=False)
+_ConnectionBinding = tuple[asyncio.Task[Any], "BaseSqlMetadataStore", AsyncConnection]
+
+#: Rows per statement when ``iter_versions_for_gc`` pages through one file's history.
+_GC_VERSION_PAGE_SIZE = 1000
+
+
+# Context is copied into child tasks, so consumers must also compare the owning task before
+# reusing a bound connection. A child task gets its own pooled connection. The binding also
+# names its store: one task may hold transactions on several stores, and a call to one store
+# must never run on another store's connection.
+_connection_binding: ContextVar[_ConnectionBinding | None] = ContextVar("aivfs_sql_connection_binding", default=None)
 
 
 def _require_canonical(path: str) -> None:
@@ -66,49 +88,45 @@ def _require_canonical(path: str) -> None:
         raise ValueError(f"path_prefix must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
-def _prefix_matches(path_prefix: str, path: str) -> bool:
-    """Return True if path falls under path_prefix at a segment boundary.
+def _fence_released() -> Any:
+    """Return the predicate "no live reclaim fence holds this blob row", on the database clock."""
+    return sa.or_(
+        blobs.c.reclaim_owner.is_(None),
+        blobs.c.reclaim_expires_at.is_(None),
+        blobs.c.reclaim_expires_at <= database_utc_iso(),
+    )
 
-    A prefix P matches path X when:
-      - X == P (exact match — single-file grant), or
-      - X starts with P + "/" when P does not end with "/", or
-      - X starts with P when P already ends with "/".
-    This prevents "/work" from matching "/workspace/file".
+
+def _scope_is_trash(scope: str) -> bool:
+    """Return whether ``scope`` is the trash prefix or below it, where trash entries are listed."""
+    return scope == "/.trash" or scope.startswith("/.trash/")
+
+
+def _permission_path() -> Any:
+    """Return the per-row path that read visibility is evaluated against.
+
+    A trash entry is governed by the path it owned before displacement; every other row,
+    and a trash row with no recorded former path, by its own path.
     """
-    if path == path_prefix:
-        return True
-    dir_prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
-    return path.startswith(dir_prefix)
-
-
-def _like_escape(value: str) -> str:
-    r"""Escape SQL LIKE special characters so the value is matched literally.
-
-    Escapes ``\``, ``%``, and ``_`` (in that order) so callers can safely pass arbitrary
-    path strings into a ``LIKE`` pattern without them acting as wildcards.  The returned
-    value must be paired with an ``ESCAPE '\\'`` clause.
-    """
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return sa.case(
+        (
+            sa.and_(path_startswith(files.c.path, "/.trash/"), files.c.former_path.is_not(None)),
+            files.c.former_path,
+        ),
+        else_=files.c.path,
+    )
 
 
 class BaseSqlMetadataStore(abc.ABC):
     """Dialect-agnostic MetadataStore backed by SQLAlchemy Core.
 
-    Holds a single long-lived :class:`AsyncConnection` for the store's lifetime so an
-    in-memory database and explicit transactions both work against one connection.
-
-    Concurrency model: the single connection cannot be shared safely by concurrent
-    coroutines, so every operation runs under ``self._lock`` and is given a
-    commit/rollback boundary by :meth:`_operation`. This serializes all operations on one
-    store instance. A per-instance connection pool that would allow true concurrency is a
-    deliberate future optimization, not built now.
+    Each operation checks out a connection from the engine pool. Explicit transactions bind
+    one connection to the current task so nested store calls share the same commit boundary.
     """
 
     def __init__(self) -> None:
         self._engine: AsyncEngine | None = None
-        self._conn: AsyncConnection | None = None
-        # Serializes access to the single shared connection across concurrent coroutines.
-        self._lock = asyncio.Lock()
+        self._last_connection: AsyncConnection | None = None
 
     # --- Dialect hooks (subclass responsibilities) ---
 
@@ -131,56 +149,55 @@ class BaseSqlMetadataStore(abc.ABC):
     # --- Lifecycle ---
 
     async def initialize(self) -> None:
-        """Open the connection, run the post-connect hook, and create tables and indexes.
+        """Create the engine and initialize the SQLite development schema.
 
         ``metadata.create_all`` keeps the store self-contained for tests and the
         default profile; production schema evolution is owned by the Alembic migrations.
         """
-        async with self._lock:
-            self._engine = self._create_engine()
-            self._conn = await self._engine.connect()
-            await self._post_connect(self._conn)
-            await self._conn.run_sync(metadata.create_all)
-            await self._conn.commit()
+        self._engine = self._create_engine()
+        async with self._engine.begin() as conn:
+            await self._post_connect(conn)
+            await conn.run_sync(metadata.create_all)
+            self._last_connection = conn
 
     async def close(self) -> None:
-        """Close the held connection and dispose the engine."""
-        if self._conn is not None:
-            await self._conn.close()
-            self._conn = None
+        """Dispose the connection pool."""
         if self._engine is not None:
             await self._engine.dispose()
             self._engine = None
+        self._last_connection = None
 
     @property
     def _db(self) -> AsyncConnection:
-        if self._conn is None:
-            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
-        return self._conn
+        binding = _connection_binding.get()
+        current = asyncio.current_task()
+        if binding is not None and binding[0] is current and binding[1] is self:
+            return binding[2]
+        if self._last_connection is not None and self._last_connection.closed:
+            # Compatibility for callers that only inspect transaction state outside an
+            # operation. Executing against this closed connection still fails normally.
+            return self._last_connection
+        raise RuntimeError("no SQL connection is bound to the current operation")
 
     # --- Internal helpers ---
 
     @asynccontextmanager
     async def _operation(self) -> AsyncIterator[None]:
-        """Give a single store operation a commit/rollback boundary on the shared connection.
-
-        Outside :meth:`transaction`, acquires ``self._lock`` (serializing concurrent
-        coroutines on the one connection), runs the operation, then commits on success or
-        rolls back on any exception — ending the connection's transaction so reads do not
-        leave it idle-in-transaction. Inside :meth:`transaction` (detected via the
-        task-local ``_in_txn`` ContextVar) the held connection is reused without an extra
-        lock or commit: the surrounding ``transaction()`` owns commit/rollback.
-        """
-        if _in_txn.get():
+        """Bind one pooled transaction to the current operation or reuse its task transaction."""
+        binding = _connection_binding.get()
+        current = asyncio.current_task()
+        if binding is not None and binding[0] is current and binding[1] is self:
             yield
-        else:
-            async with self._lock:
-                try:
-                    yield
-                    await self._db.commit()
-                except Exception:
-                    await self._db.rollback()
-                    raise
+            return
+        if self._engine is None:
+            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
+        async with self._engine.begin() as conn:
+            token = _connection_binding.set((current, self, conn))
+            try:
+                yield
+            finally:
+                self._last_connection = conn
+                _connection_binding.reset(token)
 
     def _upsert(
         self,
@@ -203,34 +220,54 @@ class BaseSqlMetadataStore(abc.ABC):
         return stmt
 
     async def _execute_fetchall(self, sql: str, params: tuple = ()) -> Sequence[sa.Row]:
-        result = await self._db.exec_driver_sql(sql, params)
-        return result.fetchall()
+        async with self._operation():
+            result = await self._db.exec_driver_sql(sql, params)
+            return result.fetchall()
 
     async def _execute_fetchone(self, sql: str, params: tuple = ()) -> sa.Row | None:
-        result = await self._db.exec_driver_sql(sql, params)
-        return result.fetchone()
+        async with self._operation():
+            result = await self._db.exec_driver_sql(sql, params)
+            return result.fetchone()
 
     # --- File operations ---
 
     async def put_file(self, file_meta: FileMeta) -> None:
-        """Insert or replace a file record."""
-        async with self._operation():
-            await self._db.execute(
-                self._upsert(
-                    files,
-                    {
-                        "namespace_id": file_meta.namespace_id,
-                        "path": file_meta.path,
-                        "current_version_id": file_meta.current_version_id,
-                        "current_version_number": file_meta.current_version_number,
-                        "created_at": file_meta.created_at.isoformat(),
-                        "updated_at": file_meta.updated_at.isoformat(),
-                        "is_deleted": file_meta.is_deleted,
-                    },
-                    index_elements=["namespace_id", "path"],
-                    set_=["current_version_id", "current_version_number", "updated_at", "is_deleted"],
+        """Insert or replace a file record.
+
+        The update on a path conflict applies only when the path's owner is this same file,
+        in the one statement, so a concurrent creator that read the path as free is refused
+        instead of overwriting the winner's row.
+        """
+        statement = self._dialect_insert(files).values(
+            id=file_meta.id,
+            namespace_id=file_meta.namespace_id,
+            path=file_meta.path,
+            parent_path=posixpath.dirname(file_meta.path),
+            former_path=file_meta.former_path,
+            current_version_id=file_meta.current_version_id,
+            current_version_number=file_meta.current_version_number,
+            created_at=file_meta.created_at.isoformat(),
+            updated_at=file_meta.updated_at.isoformat(),
+            is_deleted=file_meta.is_deleted,
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["namespace_id", "path"],
+            set_={
+                column: getattr(statement.excluded, column)
+                for column in (
+                    "current_version_id",
+                    "current_version_number",
+                    "updated_at",
+                    "is_deleted",
+                    "former_path",
                 )
-            )
+            },
+            where=files.c.id == statement.excluded.id,
+        )
+        async with self._operation():
+            result = await self._db.execute(statement)
+        if result.rowcount == 0:
+            raise DestinationExistsError(f"path is owned by another file: {file_meta.namespace_id}:{file_meta.path}")
 
     async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
         """Return the file record for namespace_id/path, or None if absent."""
@@ -242,33 +279,178 @@ class BaseSqlMetadataStore(abc.ABC):
             return None
         return self._row_to_file(row)
 
+    async def get_file_by_id(self, file_id: str) -> FileMeta | None:
+        """Return a file by its stable identity, including tombstoned files."""
+        async with self._operation():
+            row = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
+        return None if row is None else self._row_to_file(row)
+
+    async def lock_files_for_update(self, file_ids: list[str]) -> list[FileMeta]:
+        """Lock files in stable identity order for a relational move transaction."""
+        if not file_ids:
+            return []
+        async with self._operation():
+            rows = (
+                await self._db.execute(
+                    select(files).where(files.c.id.in_(file_ids)).order_by(files.c.id).with_for_update()
+                )
+            ).fetchall()
+        return [self._row_to_file(row) for row in rows]
+
     async def delete_file(self, namespace_id: str, path: str) -> None:
         """Hard-delete the file record (use put_version with is_tombstone for soft delete)."""
         async with self._operation():
             await self._db.execute(delete(files).where(files.c.namespace_id == namespace_id, files.c.path == path))
 
-    async def list_dir(self, namespace_id: str, path_prefix: str, *, recursive: bool = False) -> list[FileMeta]:
-        """List live (non-deleted) files under path_prefix; recurse into subdirectories when recursive=True."""
+    async def rename_file(self, file_id: str, src_path: str, dst_path: str) -> None:
+        """Move one file with a compare-and-swap on its observed source path."""
+        async with self._operation():
+            try:
+                result = await self._db.execute(
+                    update(files)
+                    .where(files.c.id == file_id, files.c.path == src_path)
+                    .values(path=dst_path, parent_path=posixpath.dirname(dst_path))
+                )
+            except sa.exc.IntegrityError as exc:
+                raise DestinationExistsError(f"destination is already owned: {dst_path}") from exc
+            if result.rowcount == 0:
+                raise ConflictError(f"rename source changed for file {file_id}")
+
+    async def rename_prefix(self, namespace_id: str, src_prefix: str, dst_prefix: str) -> list[tuple[str, str, str]]:
+        """Rename every live file below a prefix inside the caller's transaction."""
         async with self._operation():
             rows = (
                 await self._db.execute(
-                    select(files).where(
+                    select(files.c.id, files.c.path)
+                    .where(
                         files.c.namespace_id == namespace_id,
-                        files.c.path.like(_like_escape(path_prefix) + "%", escape="\\"),
-                        files.c.is_deleted == False,  # noqa: E712 — SQL boolean comparison, not a Python identity check
+                        path_startswith(files.c.path, src_prefix),
+                        files.c.is_deleted == False,  # noqa: E712
                     )
+                    .order_by(files.c.path)
                 )
             ).fetchall()
-        results = []
-        for row in rows:
-            path = row.path
-            if not recursive:
-                # Non-recursive: exclude paths with additional '/' after prefix
-                remainder = path[len(path_prefix) :]
-                if "/" in remainder:
-                    continue
-            results.append(self._row_to_file(row))
-        return results
+            moved = [(row.id, row.path, dst_prefix + row.path[len(src_prefix) :]) for row in rows]
+            destinations = {dst for _, _, dst in moved}
+            if destinations:
+                occupied = (
+                    await self._db.execute(
+                        select(files.c.path).where(
+                            files.c.namespace_id == namespace_id,
+                            files.c.path.in_(destinations),
+                            files.c.id.not_in([file_id for file_id, _, _ in moved]),
+                        )
+                    )
+                ).first()
+                if occupied is not None:
+                    raise DestinationExistsError(f"destination is already owned: {occupied.path}")
+            for file_id, src, dst in moved:
+                await self.rename_file(file_id, src, dst)
+            return moved
+
+    async def displace_to_trash(self, file_id: str) -> FileMeta:
+        """Move an existing owner to its identity-scoped trash path."""
+        async with self._operation():
+            row = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
+            if row is None:
+                raise ConflictError(f"file identity {file_id!r} does not exist")
+            trash_path = f"/.trash/{file_id}/{posixpath.basename(row.path)}"
+            await self._db.execute(
+                update(files)
+                .where(files.c.id == file_id, files.c.path == row.path)
+                .values(
+                    path=trash_path,
+                    parent_path=posixpath.dirname(trash_path),
+                    former_path=row.path,
+                )
+            )
+            displaced = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
+        return self._row_to_file(displaced)
+
+    async def restore_from_trash(self, file_id: str, src_path: str, dst_path: str) -> None:
+        """Restore a displaced file from its observed trash path and clear its former path."""
+        async with self._operation():
+            await self.rename_file(file_id, src_path, dst_path)
+            await self._db.execute(update(files).where(files.c.id == file_id).values(former_path=None))
+
+    async def list_dir(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        recursive: bool = False,
+        after: str | None = None,
+        limit: int | None = None,
+        include_trash: bool = False,
+        include_child_prefixes: bool = False,
+        read_rules: list[Permission] | None = None,
+    ) -> list[FileMeta] | tuple[list[FileMeta], str | None] | tuple[list[FileMeta], list[str]]:
+        """List live files in path order, optionally as a bounded keyset page."""
+        if include_child_prefixes:
+            if recursive or after is not None or limit is not None:
+                raise ValueError("child-prefix listing cannot be recursive or paged")
+            prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
+            suffix = sa.func.substr(files.c.path, len(prefix) + 1)
+            if self._engine is not None and self._engine.dialect.name == "postgresql":
+                slash_position = sa.func.strpos(suffix, "/")
+            else:
+                slash_position = sa.func.instr(suffix, "/")
+            child_segment = sa.case(
+                (slash_position > 0, sa.func.substr(suffix, 1, slash_position - 1)),
+                else_=None,
+            ).label("_child_segment")
+            child_predicates: list[Any] = [
+                files.c.namespace_id == namespace_id,
+                files.c.is_deleted == False,  # noqa: E712
+                path_startswith(files.c.path, prefix),
+            ]
+            scope_is_trash = prefix.startswith("/.trash/")
+            if not include_trash and not scope_is_trash:
+                child_predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+            if read_rules is not None:
+                child_predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+            scoped = select(*files.c, child_segment).where(*child_predicates).cte("ls_scoped")
+            partition_key = sa.func.coalesce(scoped.c._child_segment, scoped.c.path)
+            ranked = select(
+                *scoped.c,
+                sa.func.row_number().over(partition_by=partition_key, order_by=scoped.c.path).label("_child_rank"),
+            ).cte("ls_ranked")
+            async with self._operation():
+                rows = (
+                    await self._db.execute(select(ranked).where(ranked.c._child_rank == 1).order_by(ranked.c.path))
+                ).fetchall()
+            direct_files = [self._row_to_file(row) for row in rows if row._child_segment is None]
+            child_prefixes = [f"{prefix}{row._child_segment}/" for row in rows if row._child_segment is not None]
+            return direct_files, child_prefixes
+
+        legacy_unpaged = limit is None
+        page_limit = limit if limit is not None else 10_000_000
+        scope_is_trash = path_prefix == "/.trash" or path_prefix.startswith("/.trash/")
+        predicates: list[Any] = [
+            files.c.namespace_id == namespace_id,
+            files.c.is_deleted == False,  # noqa: E712 — SQL boolean comparison
+        ]
+        if recursive:
+            predicates.append(path_startswith(files.c.path, path_prefix))
+        else:
+            parent_path = path_prefix.rstrip("/") or "/"
+            predicates.append(files.c.parent_path == parent_path)
+        if not include_trash and not scope_is_trash:
+            predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+        if read_rules is not None:
+            predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+        if after is not None:
+            predicates.append(files.c.path > after)
+        async with self._operation():
+            rows = (
+                await self._db.execute(select(files).where(*predicates).order_by(files.c.path).limit(page_limit + 1))
+            ).fetchall()
+        has_more = len(rows) > page_limit
+        entries = [self._row_to_file(row) for row in rows[:page_limit]]
+        if legacy_unpaged:
+            return entries
+        next_cursor = entries[-1].path if has_more and entries else None
+        return entries, next_cursor
 
     # --- Version operations ---
 
@@ -282,22 +464,26 @@ class BaseSqlMetadataStore(abc.ABC):
         back, leaving no orphan version row. The CAS update precedes the version insert so a
         mismatch inserts nothing.
         """
-        now = version.created_at.isoformat()
-        version_values = {
-            "id": version.id,
-            "file_path": version.file_path,
-            "namespace_id": version.namespace_id,
-            "version_number": version.version_number,
-            "content_hash": version.content_hash,
-            "size": version.size,
-            "created_at": now,
-            "created_by": version.created_by,
-            "is_tombstone": version.is_tombstone,
-            "search_meta": version.search_meta,
-            "parent_version_id": version.parent_version_id,
-        }
-
         async with self._operation():
+            now = version.created_at.isoformat()
+            file_row = (await self._db.execute(select(files).where(files.c.id == version.file_id))).first()
+            if file_row is None:
+                raise ConflictError(f"file identity {version.file_id!r} does not exist")
+            file_id = file_row.id
+
+            version_values = {
+                "id": version.id,
+                "file_id": file_id,
+                "namespace_id": version.namespace_id,
+                "version_number": version.version_number,
+                "content_hash": version.content_hash,
+                "size": version.size,
+                "created_at": now,
+                "created_by": version.created_by,
+                "is_tombstone": version.is_tombstone,
+                "search_meta": version.search_meta,
+                "parent_version_id": version.parent_version_id,
+            }
             if expected_version is None:
                 # New file or unconditional upsert: insert the version, then upsert the pointer.
                 # A UNIQUE constraint violation on (namespace_id, file_path, version_number) means
@@ -307,23 +493,16 @@ class BaseSqlMetadataStore(abc.ABC):
                     await self._db.execute(insert(versions).values(**version_values))
                 except sa.exc.IntegrityError as exc:
                     raise VersionCollisionError(
-                        f"version_number collision: {version.namespace_id}:{version.file_path} "
-                        f"version {version.version_number}"
+                        f"version_number collision: file {file_id} version {version.version_number}"
                     ) from exc
                 await self._db.execute(
-                    self._upsert(
-                        files,
-                        {
-                            "namespace_id": version.namespace_id,
-                            "path": version.file_path,
-                            "current_version_id": version.id,
-                            "current_version_number": version.version_number,
-                            "created_at": now,
-                            "updated_at": now,
-                            "is_deleted": version.is_tombstone,
-                        },
-                        index_elements=["namespace_id", "path"],
-                        set_=["current_version_id", "current_version_number", "updated_at", "is_deleted"],
+                    update(files)
+                    .where(files.c.id == file_id)
+                    .values(
+                        current_version_id=version.id,
+                        current_version_number=version.version_number,
+                        updated_at=now,
+                        is_deleted=version.is_tombstone,
                     )
                 )
             else:
@@ -332,8 +511,7 @@ class BaseSqlMetadataStore(abc.ABC):
                 result = await self._db.execute(
                     update(files)
                     .where(
-                        files.c.namespace_id == version.namespace_id,
-                        files.c.path == version.file_path,
+                        files.c.id == file_id,
                         files.c.current_version_number == expected_version,
                     )
                     .values(
@@ -346,19 +524,22 @@ class BaseSqlMetadataStore(abc.ABC):
                 if result.rowcount == 0:
                     # Raise inside _operation(): the wrapper rolls back the (empty) CAS write,
                     # so no orphan version row is left behind.
-                    raise ConflictError(
-                        f"CAS conflict: expected version {expected_version} "
-                        f"for {version.namespace_id}:{version.file_path}"
-                    )
+                    raise ConflictError(f"CAS conflict: expected version {expected_version} for file {file_id}")
                 await self._db.execute(insert(versions).values(**version_values))
 
-    async def get_version(self, namespace_id: str, path: str, version_number: int | None = None) -> VersionMeta | None:
-        """Return the specified version, or the latest when version_number is None."""
-        stmt = select(versions).where(versions.c.namespace_id == namespace_id, versions.c.file_path == path)
-        if version_number is None:
+    async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
+        """Return the specified version, or the latest, for a stable file identity."""
+        file_predicate = files.c.id == file_id
+        requested_version = version_number
+        stmt = (
+            select(versions, files.c.path.label("_resolved_path"))
+            .join(files, files.c.id == versions.c.file_id)
+            .where(file_predicate)
+        )
+        if requested_version is None:
             stmt = stmt.order_by(versions.c.version_number.desc()).limit(1)
         else:
-            stmt = stmt.where(versions.c.version_number == version_number)
+            stmt = stmt.where(versions.c.version_number == requested_version)
         async with self._operation():
             row = (await self._db.execute(stmt)).first()
         if row is None:
@@ -367,14 +548,18 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def list_versions(
         self,
-        namespace_id: str,
-        path: str,
+        file_id: str,
         *,
         limit: int = 50,
         before: int | None = None,
     ) -> list[VersionMeta]:
         """Return up to limit versions, newest-first; cursor-paginate with before."""
-        stmt = select(versions).where(versions.c.namespace_id == namespace_id, versions.c.file_path == path)
+        file_predicate = files.c.id == file_id
+        stmt = (
+            select(versions, files.c.path.label("_resolved_path"))
+            .join(files, files.c.id == versions.c.file_id)
+            .where(file_predicate)
+        )
         if before is not None:
             stmt = stmt.where(versions.c.version_number < before)
         stmt = stmt.order_by(versions.c.version_number.desc()).limit(limit)
@@ -382,31 +567,132 @@ class BaseSqlMetadataStore(abc.ABC):
             rows = (await self._db.execute(stmt)).fetchall()
         return [self._row_to_version(row) for row in rows]
 
+    async def get_current_versions(
+        self,
+        namespace_id: str,
+        file_ids: list[str],
+    ) -> dict[str, VersionMeta]:
+        """Fetch current versions for file identities in chunks below common bind limits."""
+        result: dict[str, VersionMeta] = {}
+        for offset in range(0, len(file_ids), 500):
+            chunk = file_ids[offset : offset + 500]
+            if not chunk:
+                continue
+            statement = (
+                select(versions, files.c.path.label("_resolved_path"))
+                .join(files, files.c.current_version_id == versions.c.id)
+                .where(files.c.namespace_id == namespace_id, files.c.id.in_(chunk))
+            )
+            async with self._operation():
+                rows = (await self._db.execute(statement)).fetchall()
+            for row in rows:
+                version = self._row_to_version(row)
+                result[version.file_id] = version
+        return result
+
+    async def list_files_for_reindex(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> list[FileMeta]:
+        """Return live files in stable identity order for resumable reindexing.
+
+        Trash entries are included exactly when ``scope`` is in the trash, matching the set
+        ``count_search_stragglers`` checks for the same scope.
+        """
+        predicates = [
+            files.c.namespace_id == namespace_id,
+            path_startswith(files.c.path, scope),
+            files.c.is_deleted == False,  # noqa: E712
+            *([] if _scope_is_trash(scope) else [sa.not_(path_startswith(files.c.path, "/.trash/"))]),
+        ]
+        if after is not None:
+            predicates.append(files.c.id > after)
+        async with self._operation():
+            rows = (
+                await self._db.execute(select(files).where(*predicates).order_by(files.c.id).limit(limit))
+            ).fetchall()
+        return [self._row_to_file(row) for row in rows]
+
+    async def count_search_stragglers(
+        self,
+        namespace_id: str,
+        scope: str,
+        read_rules: list[Permission],
+        provider_key: str,
+        accepted_params_hashes: set[str],
+    ) -> int:
+        """Count stale current artifacts in the visible scope with one set-based query."""
+        if self._engine is None:
+            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
+        if self._engine.dialect.name == "postgresql":
+            status = sa.func.jsonb_extract_path_text(versions.c.search_meta, provider_key, "status")
+            artifact_hash = sa.func.jsonb_extract_path_text(
+                versions.c.search_meta,
+                provider_key,
+                "content_hash",
+            )
+            params_hash = sa.func.jsonb_extract_path_text(
+                versions.c.search_meta,
+                provider_key,
+                "params_hash",
+            )
+        else:
+            json_path = f'$."{provider_key}"'
+            status = sa.func.json_extract(versions.c.search_meta, json_path + ".status")
+            artifact_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".content_hash")
+            params_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".params_hash")
+        decided = sa.and_(
+            artifact_hash == versions.c.content_hash,
+            params_hash.in_(accepted_params_hashes),
+            status.in_(["ready", "failed", "unsupported"]),
+        )
+        statement = (
+            select(sa.func.count())
+            .select_from(files.join(versions, versions.c.id == files.c.current_version_id))
+            .where(
+                files.c.namespace_id == namespace_id,
+                files.c.is_deleted == False,  # noqa: E712 — SQL boolean comparison
+                path_startswith(files.c.path, scope),
+                *([] if _scope_is_trash(scope) else [sa.not_(path_startswith(files.c.path, "/.trash/"))]),
+                sql_visible_predicate(read_rules, _permission_path()),
+                sa.not_(sa.func.coalesce(decided, False)),
+            )
+        )
+        async with self._operation():
+            return int(await self._db.scalar(statement) or 0)
+
     # --- Permissions ---
 
     async def check_permission(self, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
+        return allowed(await self.get_permissions(principal_id, namespace_id), path, operation)
+
+    async def get_permissions(self, principal_id: str, namespace_id: str) -> list[Permission]:
+        """Return all permission rules for one principal and namespace."""
         async with self._operation():
             rows = (
                 await self._db.execute(
-                    select(permissions.c.path_prefix, permissions.c.operations).where(
+                    select(permissions).where(
                         permissions.c.principal_id == principal_id,
                         permissions.c.namespace_id == namespace_id,
                     )
                 )
             ).fetchall()
-        if not rows:
-            return False
-        # The VFS boundary (_require_canonical) already rejects non-canonical paths before
-        # any store call, so no normpath is applied here.  Applying normpath would strip a
-        # trailing slash from the requested path (e.g. "/team/" → "/team"), breaking exact
-        # matches against trailing-slash grants ("/team/") used by VFS.grant().
-        # Sort by path_prefix length descending (most-specific first)
-        rows = sorted(rows, key=lambda r: len(r.path_prefix), reverse=True)
-        for row in rows:
-            if _prefix_matches(row.path_prefix, path):
-                return operation in set(row.operations)
-        return False
+        return [
+            Permission(
+                id=row.id,
+                principal_id=row.principal_id,
+                namespace_id=row.namespace_id,
+                path_prefix=row.path_prefix,
+                operations=set(row.operations),
+                created_at=datetime.fromisoformat(row.created_at),
+            )
+            for row in rows
+        ]
 
     async def set_permission(self, permission: Permission) -> None:
         """Insert or replace the permission entry for the given (principal, namespace, path_prefix) scope."""
@@ -557,59 +843,145 @@ class BaseSqlMetadataStore(abc.ABC):
     # --- GC ---
 
     async def list_reclaimable_versions(
-        self, policy: RetentionPolicy, namespace_id: str | None = None
-    ) -> list[VersionMeta]:
-        """Return non-tombstone versions exceeding the retention policy, excluding version 1 and the current version."""
-        file_select = select(files.c.namespace_id, files.c.path)
+        self,
+        policy: RetentionPolicy,
+        namespace_id: str | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
+        """Return reclaimable versions in pages of at most ``limit`` versions.
+
+        Files are visited in ``(namespace_id, id)`` order and each file's excess versions
+        newest-first, so a page may stop inside one file's history; the cursor then names
+        that file and the last version returned. A call also visits at most ``limit`` files,
+        so a page's work is bounded whatever the length of any one history.
+        """
+        if limit is None:
+            reclaimable: list[VersionMeta] = []
+            cursor = None
+            while True:
+                page, cursor = await self.list_reclaimable_versions(
+                    policy, namespace_id, after=cursor, limit=_GC_VERSION_PAGE_SIZE
+                )
+                reclaimable.extend(page)
+                if cursor is None:
+                    return reclaimable
+        # Versions only append, so the newest content version is the current one, or the last
+        # content of a deleted file; keeping at least one honors ``keep_current_version``.
+        keep_recent = max(policy.max_recent_versions, 1 if policy.keep_current_version else 0)
+        resume_namespace, resume_file_id, below_version = parse_version_gc_cursor(after)
+        file_select = select(files.c.namespace_id, files.c.id)
         if namespace_id:
             file_select = file_select.where(files.c.namespace_id == namespace_id)
+        if resume_namespace is not None:
+            # An unfinished file is visited again, from below its last returned version.
+            file_after = (
+                sa.tuple_(files.c.namespace_id, files.c.id) >= (resume_namespace, resume_file_id)
+                if below_version is not None
+                else sa.tuple_(files.c.namespace_id, files.c.id) > (resume_namespace, resume_file_id)
+            )
+            file_select = file_select.where(file_after)
+        file_select = file_select.order_by(files.c.namespace_id, files.c.id).limit(limit + 1)
 
-        reclaimable: list[VersionMeta] = []
+        reclaimable = []
         async with self._operation():
             file_rows = (await self._db.execute(file_select)).fetchall()
-            for file_row in file_rows:
-                version_rows = (
+            for file_row in file_rows[:limit]:
+                content = sa.and_(
+                    versions.c.namespace_id == file_row.namespace_id,
+                    versions.c.file_id == file_row.id,
+                    versions.c.is_tombstone == False,  # noqa: E712 — SQL boolean comparison
+                )
+                predicates = [content]
+                if keep_recent > 0:
+                    # The oldest of the N most recent content versions; everything below it is excess.
+                    threshold = (
+                        await self._db.execute(
+                            select(versions.c.version_number)
+                            .where(content)
+                            .order_by(versions.c.version_number.desc())
+                            .offset(keep_recent - 1)
+                            .limit(1)
+                        )
+                    ).scalar()
+                    if threshold is None:
+                        continue
+                    predicates.append(versions.c.version_number < threshold)
+                if policy.keep_first_version:
+                    predicates.append(versions.c.version_number != 1)
+                if (file_row.namespace_id, file_row.id) == (
+                    resume_namespace,
+                    resume_file_id,
+                ) and below_version is not None:
+                    predicates.append(versions.c.version_number < below_version)
+                rows = (
                     await self._db.execute(
                         select(versions)
-                        .where(
-                            versions.c.namespace_id == file_row.namespace_id,
-                            versions.c.file_path == file_row.path,
-                            versions.c.is_tombstone == False,  # noqa: E712 — SQL boolean comparison
-                        )
+                        .where(*predicates)
                         .order_by(versions.c.version_number.desc())
+                        .limit(limit - len(reclaimable))
                     )
                 ).fetchall()
-                if len(version_rows) <= policy.max_recent_versions:
-                    continue
-                # Keep the N most recent
-                excess = version_rows[policy.max_recent_versions :]
-                for row in excess:
-                    ver = self._row_to_version(row)
-                    # Always keep first version if configured
-                    if policy.keep_first_version and ver.version_number == 1:
-                        continue
-                    reclaimable.append(ver)
-        return reclaimable
+                reclaimable.extend(self._row_to_version(row) for row in rows)
+                if len(reclaimable) == limit:
+                    last = reclaimable[-1]
+                    return reclaimable, format_version_gc_cursor(last.namespace_id, last.file_id, last.version_number)
+        if len(file_rows) <= limit:
+            return reclaimable, None
+        last_file = file_rows[limit - 1]
+        return reclaimable, format_version_gc_cursor(last_file.namespace_id, last_file.id, None)
 
-    async def iter_versions_for_gc(self, namespace_id: str, file_path: str) -> AsyncIterator[VersionMeta]:
-        """Yield all non-tombstone versions for a file ordered by (created_at, version_number).
+    async def list_files_for_gc(
+        self,
+        namespace_id: str | None,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> tuple[list[FileMeta], str | None]:
+        """Return files, live or deleted, in ``(namespace_id, id)`` order for resumable GC."""
+        stmt = select(files)
+        if namespace_id:
+            stmt = stmt.where(files.c.namespace_id == namespace_id)
+        if after is not None:
+            after_namespace, after_file_id = parse_file_gc_cursor(after)
+            stmt = stmt.where(sa.tuple_(files.c.namespace_id, files.c.id) > (after_namespace, after_file_id))
+        async with self._operation():
+            rows = (await self._db.execute(stmt.order_by(files.c.namespace_id, files.c.id).limit(limit))).fetchall()
+        page = [self._row_to_file(row) for row in rows]
+        cursor = format_file_gc_cursor(page[-1].namespace_id, page[-1].id) if len(page) == limit else None
+        return page, cursor
 
-        Designed as a coarse enumerator for the tier-window evaluator in
-        :class:`~vfs.gc.GarbageCollector`; adapters stay agnostic about tier semantics.
+    async def iter_versions_for_gc(
+        self,
+        namespace_id: str,
+        file_id: str,
+        *,
+        after: tuple[datetime, int] | None = None,
+    ) -> AsyncIterator[VersionMeta]:
+        """Yield a file's non-tombstone versions ordered by (created_at, version_number).
+
+        ``after`` resumes strictly after that position. Designed as a coarse enumerator for
+        the tier-window evaluator in :class:`~vfs.gc.GarbageCollector`; adapters stay
+        agnostic about tier semantics.
         """
-        stmt = (
-            select(versions)
-            .where(
+        position: tuple[str, int] | None = None if after is None else (after[0].isoformat(), after[1])
+        while True:
+            stmt = select(versions).where(
                 versions.c.namespace_id == namespace_id,
-                versions.c.file_path == file_path,
+                versions.c.file_id == file_id,
                 versions.c.is_tombstone == False,  # noqa: E712 — SQL boolean comparison
             )
-            .order_by(versions.c.created_at, versions.c.version_number)
-        )
-        async with self._operation():
-            rows = (await self._db.execute(stmt)).fetchall()
-        for row in rows:
-            yield self._row_to_version(row)
+            if position is not None:
+                stmt = stmt.where(sa.tuple_(versions.c.created_at, versions.c.version_number) > position)
+            stmt = stmt.order_by(versions.c.created_at, versions.c.version_number).limit(_GC_VERSION_PAGE_SIZE)
+            async with self._operation():
+                rows = (await self._db.execute(stmt)).fetchall()
+            for row in rows:
+                yield self._row_to_version(row)
+            if len(rows) < _GC_VERSION_PAGE_SIZE:
+                return
+            position = (rows[-1].created_at, rows[-1].version_number)
 
     async def delete_versions(self, version_ids: list[str]) -> None:
         """Hard-delete version records by ID."""
@@ -625,6 +997,225 @@ class BaseSqlMetadataStore(abc.ABC):
                 await self._db.execute(select(versions.c.id).where(versions.c.content_hash == content_hash).limit(1))
             ).first()
         return row is not None
+
+    async def touch_blob(self, content_hash: str) -> bool:
+        """Register or refresh a blob unless a live reclaim fence owns it."""
+        statement = self._dialect_insert(blobs).values(
+            content_hash=content_hash,
+            first_seen_at=database_utc_iso(),
+            last_touched_at=database_utc_iso(),
+            reclaim_owner=None,
+            reclaim_expires_at=None,
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["content_hash"],
+            set_={
+                "last_touched_at": database_utc_iso(),
+                "reclaim_owner": None,
+                "reclaim_expires_at": None,
+            },
+            where=_fence_released(),
+        )
+        async with self._operation():
+            result = await self._db.execute(statement)
+        return result.rowcount > 0
+
+    async def retouch_blob_in_txn(self, content_hash: str) -> bool:
+        """Refresh an already registered blob inside the caller's transaction."""
+        async with self._operation():
+            result = await self._db.execute(
+                update(blobs)
+                .where(blobs.c.content_hash == content_hash, _fence_released())
+                .values(
+                    last_touched_at=database_utc_iso(),
+                    reclaim_owner=None,
+                    reclaim_expires_at=None,
+                )
+            )
+        return result.rowcount > 0
+
+    async def list_reclaimable_blobs(
+        self,
+        grace: timedelta,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> list[str]:
+        """Return unreferenced, old, unfenced hashes in stable keyset order."""
+        predicates = [
+            blobs.c.last_touched_at < database_utc_iso(-grace),
+            _fence_released(),
+            ~sa.exists(select(versions.c.id).where(versions.c.content_hash == blobs.c.content_hash)),
+        ]
+        if after is not None:
+            predicates.append(blobs.c.content_hash > after)
+        async with self._operation():
+            rows = (
+                await self._db.execute(
+                    select(blobs.c.content_hash).where(*predicates).order_by(blobs.c.content_hash).limit(limit)
+                )
+            ).fetchall()
+        return [row.content_hash for row in rows]
+
+    async def claim_blob_for_reclaim(
+        self,
+        content_hash: str,
+        owner: str,
+        ttl: timedelta,
+        *,
+        grace: timedelta,
+    ) -> bool:
+        """Claim an old unreferenced blob when no live fence exists."""
+        async with self._operation():
+            result = await self._db.execute(
+                update(blobs)
+                .where(
+                    blobs.c.content_hash == content_hash,
+                    blobs.c.last_touched_at < database_utc_iso(-grace),
+                    _fence_released(),
+                    ~sa.exists(select(versions.c.id).where(versions.c.content_hash == blobs.c.content_hash)),
+                )
+                .values(reclaim_owner=owner, reclaim_expires_at=database_utc_iso(ttl))
+            )
+        return result.rowcount > 0
+
+    async def verify_and_renew_reclaim(self, content_hash: str, owner: str, ttl: timedelta) -> bool:
+        """Renew a still-live reclaim fence owned by ``owner``."""
+        async with self._operation():
+            result = await self._db.execute(
+                update(blobs)
+                .where(
+                    blobs.c.content_hash == content_hash,
+                    blobs.c.reclaim_owner == owner,
+                    blobs.c.reclaim_expires_at > database_utc_iso(),
+                )
+                .values(reclaim_expires_at=database_utc_iso(ttl))
+            )
+        return result.rowcount > 0
+
+    async def clear_reclaim(self, content_hash: str, owner: str) -> None:
+        """Clear a reclaim fence only when it is still owned by ``owner``."""
+        async with self._operation():
+            await self._db.execute(
+                update(blobs)
+                .where(blobs.c.content_hash == content_hash, blobs.c.reclaim_owner == owner)
+                .values(reclaim_owner=None, reclaim_expires_at=None)
+            )
+
+    async def delete_blob_row_if_owner(self, content_hash: str, owner: str) -> bool:
+        """Delete a registry row only while its reclaim fence is owned by ``owner``."""
+        async with self._operation():
+            result = await self._db.execute(
+                delete(blobs).where(blobs.c.content_hash == content_hash, blobs.c.reclaim_owner == owner)
+            )
+        return result.rowcount > 0
+
+    async def list_registered_blob_hashes(self) -> list[str]:
+        """Return every blob-registry hash for consistency repair."""
+        async with self._operation():
+            rows = (await self._db.execute(select(blobs.c.content_hash).order_by(blobs.c.content_hash))).fetchall()
+        return [row.content_hash for row in rows]
+
+    async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+        """Acquire an absent, expired, or already-owned GC lease."""
+        statement = self._dialect_insert(gc_leases).values(
+            name=name,
+            owner=owner,
+            expires_at=database_utc_iso(ttl),
+        )
+        statement = statement.on_conflict_do_update(
+            index_elements=["name"],
+            set_={"owner": owner, "expires_at": database_utc_iso(ttl)},
+            where=sa.or_(gc_leases.c.expires_at <= database_utc_iso(), gc_leases.c.owner == owner),
+        )
+        async with self._operation():
+            result = await self._db.execute(statement)
+        return result.rowcount > 0
+
+    async def renew_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+        """Renew a GC lease while it remains owned and unexpired."""
+        async with self._operation():
+            result = await self._db.execute(
+                update(gc_leases)
+                .where(
+                    gc_leases.c.name == name,
+                    gc_leases.c.owner == owner,
+                    gc_leases.c.expires_at > database_utc_iso(),
+                )
+                .values(expires_at=database_utc_iso(ttl))
+            )
+        return result.rowcount > 0
+
+    async def release_gc_lease(self, name: str, owner: str) -> None:
+        """Release a GC lease only when it is owned by ``owner``."""
+        async with self._operation():
+            await self._db.execute(delete(gc_leases).where(gc_leases.c.name == name, gc_leases.c.owner == owner))
+
+    async def get_gc_cursor(self, name: str) -> str | None:
+        """Return a persisted GC cursor."""
+        async with self._operation():
+            return await self._db.scalar(select(gc_progress.c.cursor).where(gc_progress.c.name == name))
+
+    async def set_gc_cursor(self, name: str, cursor: str | None) -> None:
+        """Persist a GC cursor."""
+        async with self._operation():
+            await self._db.execute(
+                self._upsert(
+                    gc_progress,
+                    {"name": name, "cursor": cursor},
+                    index_elements=["name"],
+                    set_=["cursor"],
+                )
+            )
+
+    async def get_reindex_cursor(self, key: str) -> str | None:
+        """Return a persisted reindex cursor."""
+        async with self._operation():
+            return await self._db.scalar(select(reindex_progress.c.cursor).where(reindex_progress.c.key == key))
+
+    async def set_reindex_cursor(self, key: str, cursor: str | None) -> None:
+        """Persist a reindex cursor."""
+        async with self._operation():
+            await self._db.execute(
+                self._upsert(
+                    reindex_progress,
+                    {"key": key, "cursor": cursor},
+                    index_elements=["key"],
+                    set_=["cursor"],
+                )
+            )
+
+    async def clear_reindex_cursor(self, key: str) -> None:
+        """Remove a completed reindex cursor."""
+        async with self._operation():
+            await self._db.execute(delete(reindex_progress).where(reindex_progress.c.key == key))
+
+    async def get_index_profile(self, provider_key: str) -> tuple[str, set[str]] | None:
+        """Return the serving and accepted parameter hashes for a provider."""
+        async with self._operation():
+            row = (
+                await self._db.execute(select(index_profiles).where(index_profiles.c.provider_key == provider_key))
+            ).first()
+        if row is None:
+            return None
+        return row.serving_params_hash, set(row.accepted_params_hashes)
+
+    async def set_index_profile(self, provider_key: str, serving: str, accepted: set[str]) -> None:
+        """Persist the serving and accepted parameter hashes for a provider."""
+        values = {
+            "provider_key": provider_key,
+            "serving_params_hash": serving,
+            "accepted_params_hashes": sorted(accepted),
+        }
+        async with self._operation():
+            await self._db.execute(
+                self._upsert(
+                    index_profiles,
+                    values,
+                    index_elements=["provider_key"],
+                    set_=["serving_params_hash", "accepted_params_hashes"],
+                )
+            )
 
     # --- Entity persistence ---
 
@@ -670,35 +1261,28 @@ class BaseSqlMetadataStore(abc.ABC):
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        """Async context manager for atomic multi-step operations; rolls back on exception.
-
-        Holds ``self._lock`` for the whole block, so all writes share one transaction on the
-        held connection and the transaction is exclusive: operations issued from *other*
-        tasks block on the lock until this transaction commits or rolls back, so no write
-        leaks across tasks. The task-local ``_in_txn`` ContextVar tells :meth:`_operation`
-        to reuse the held connection without re-locking or committing.
-
-        Because the single connection + lock serialize operations per store instance, the
-        operations *within* a transaction must run sequentially in the same task; spawning
-        concurrent store operations inside a ``transaction()`` block is unsupported (they
-        would deadlock on the held lock).
-        """
-        async with self._lock:
-            token = _in_txn.set(True)
+        """Bind a pooled connection to the current task for one atomic unit of work."""
+        binding = _connection_binding.get()
+        current = asyncio.current_task()
+        if binding is not None and binding[0] is current and binding[1] is self:
+            yield
+            return
+        if self._engine is None:
+            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
+        async with self._engine.begin() as conn:
+            token = _connection_binding.set((current, self, conn))
             try:
                 yield
-                await self._db.commit()
-            except Exception:
-                await self._db.rollback()
-                raise
             finally:
-                _in_txn.reset(token)
+                self._last_connection = conn
+                _connection_binding.reset(token)
 
     # --- Row mapping helpers ---
 
     @staticmethod
     def _row_to_file(row: sa.Row) -> FileMeta:
         return FileMeta(
+            id=row.id,
             namespace_id=row.namespace_id,
             path=row.path,
             current_version_id=row.current_version_id,
@@ -706,13 +1290,14 @@ class BaseSqlMetadataStore(abc.ABC):
             created_at=datetime.fromisoformat(row.created_at),
             updated_at=datetime.fromisoformat(row.updated_at),
             is_deleted=bool(row.is_deleted),
+            former_path=row.former_path,
         )
 
     @staticmethod
     def _row_to_version(row: sa.Row) -> VersionMeta:
-        return VersionMeta(
+        version = VersionMeta(
             id=row.id,
-            file_path=row.file_path,
+            file_id=row.file_id,
             namespace_id=row.namespace_id,
             version_number=row.version_number,
             content_hash=row.content_hash,
@@ -723,3 +1308,4 @@ class BaseSqlMetadataStore(abc.ABC):
             search_meta=row.search_meta if row.search_meta else {},
             parent_version_id=row.parent_version_id,
         )
+        return version

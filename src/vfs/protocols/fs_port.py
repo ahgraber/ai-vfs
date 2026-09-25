@@ -59,6 +59,10 @@ class FsPort(Protocol):
         """Tombstone the file at ``path``."""
         ...
 
+    async def move(self, src: str, dst: str, replace: bool = False) -> int:
+        """Rename a file and return its unchanged current version number."""
+        ...
+
     async def mkdir(self, path: str) -> None:
         """No-op: directories are implicit prefixes in the VFS."""
         ...

@@ -70,6 +70,7 @@ def _entry(path: str) -> SearchMetaEntry:
         content_hash="00",
         size=0,
         updated_at=_now(),
+        version_number=1,
     )
 
 
@@ -82,25 +83,25 @@ class TestSearchArtifactUsability:
     def test_ready_matching_is_usable(self):
         """ReadyArtifactUsable: ready + matching hashes → is_usable() is True."""
         art = _artifact(status="ready", content_hash="abc", params_hash="p1")
-        assert art.is_usable(current_content_hash="abc", active_params_hash="p1") is True
+        assert art.is_usable(current_content_hash="abc", accepted_params_hashes={"p1"}) is True
 
     def test_content_hash_mismatch_is_stale(self):
         """ContentHashMismatchIsStale: ready but wrong content_hash → is_usable() is False."""
         art = _artifact(status="ready", content_hash="old", params_hash="p1")
-        assert art.is_usable(current_content_hash="new", active_params_hash="p1") is False
+        assert art.is_usable(current_content_hash="new", accepted_params_hashes={"p1"}) is False
 
     def test_params_hash_mismatch_is_stale(self):
         """ParamsHashMismatchIsStale: ready but wrong params_hash → is_usable() is False."""
         art = _artifact(status="ready", content_hash="abc", params_hash="old-params")
-        assert art.is_usable(current_content_hash="abc", active_params_hash="new-params") is False
+        assert art.is_usable(current_content_hash="abc", accepted_params_hashes={"new-params"}) is False
 
     def test_failed_status_is_not_usable(self):
         art = _artifact(status="failed")
-        assert art.is_usable(current_content_hash="abcdef", active_params_hash="params1") is False
+        assert art.is_usable(current_content_hash="abcdef", accepted_params_hashes={"params1"}) is False
 
     def test_unsupported_status_is_not_usable(self):
         art = _artifact(status="unsupported")
-        assert art.is_usable(current_content_hash="abcdef", active_params_hash="params1") is False
+        assert art.is_usable(current_content_hash="abcdef", accepted_params_hashes={"params1"}) is False
 
     def test_external_ready_matching_is_usable(self):
         """An external `ready` artifact with matching hashes is usable.
@@ -111,7 +112,29 @@ class TestSearchArtifactUsability:
         (blob GC never sweeps a live-referenced content_hash).
         """
         art = _artifact(status="ready", storage="external", artifact_ref="sha256:abc")
-        assert art.is_usable(current_content_hash="abcdef", active_params_hash="params1") is True
+        assert art.is_usable(current_content_hash="abcdef", accepted_params_hashes={"params1"}) is True
+
+    def test_accepted_previous_profile_is_fresh(self):
+        art = _artifact(content_hash="abcdef", params_hash="previous")
+
+        assert (
+            art.is_usable(
+                current_content_hash="abcdef",
+                accepted_params_hashes={"serving", "previous"},
+            )
+            is True
+        )
+
+    def test_retired_profile_is_stale(self):
+        art = _artifact(content_hash="abcdef", params_hash="retired")
+
+        assert (
+            art.is_usable(
+                current_content_hash="abcdef",
+                accepted_params_hashes={"serving"},
+            )
+            is False
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -45,6 +45,7 @@ def _entry(path: str, content_hash: str, *, version_id: str | None = None) -> Se
         content_hash=content_hash,
         size=0,
         updated_at=_now(),
+        version_number=1,
     )
 
 

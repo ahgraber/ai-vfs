@@ -46,6 +46,9 @@ class _CountingBlobStore:
         self.get_count += 1
         return await self._inner.get(content_hash)
 
+    async def exists(self, content_hash: str) -> bool:
+        return await self._inner.exists(content_hash)
+
     async def list_hashes(self):  # noqa: ANN201
         async for h in self._inner.list_hashes():
             yield h
@@ -90,11 +93,204 @@ async def _setup_vfs(vfs: VFS):
     return ns, agent
 
 
+async def _get_version(vfs: VFS, ns_id: str, path: str):
+    """Look up a version by path via the file's stable identity."""
+    file = await vfs._meta.get_file(ns_id, path)
+    return await vfs._meta.get_version(file.id) if file else None
+
+
 async def _clear_search_meta(vfs: VFS, ns_id: str, path: str) -> None:
     """Remove all search artifacts from a version's search_meta (simulates un-indexed state)."""
-    ver = await vfs._meta.get_version(ns_id, path)
+    ver = await _get_version(vfs, ns_id, path)
     if ver:
         await vfs._meta.update_search_meta(ver.id, {})
+
+
+@pytest.mark.asyncio
+async def test_migration_in_progress_serves_both_profiles(vfs_nts):
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    await vfs_nts.write(ns.id, "/old.txt", b"migration old", principal_id=agent.id)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.write(ns.id, "/new.txt", b"migration new", principal_id=agent.id)
+
+    results = await vfs_nts.search(
+        ns.id,
+        "migration",
+        "/",
+        SearchType.REGEX,
+        principal_id=agent.id,
+    )
+
+    assert {result.path for result in results} == {"/old.txt", "/new.txt"}
+
+
+@pytest.mark.asyncio
+async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatch):
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    for index in range(201):
+        await vfs_nts.write(
+            ns.id,
+            f"/files/{index:03}.txt",
+            f"content-{index}".encode(),
+            principal_id=agent.id,
+        )
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    counting = _CountingBlobStore(vfs_nts._blob)
+    vfs_nts._blob = counting
+    original_list = vfs_nts._meta.list_files_for_reindex
+    calls = 0
+
+    async def interrupt_second_batch(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("interrupted")
+        return await original_list(*args, **kwargs)
+
+    monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", interrupt_second_batch)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await vfs_nts.reindex(ns.id, scope="/files/")
+    assert counting.get_count == 200
+
+    monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", original_list)
+    assert await vfs_nts.reindex(ns.id, scope="/files/") == 1
+    assert counting.get_count == 201
+
+
+@pytest.mark.asyncio
+async def test_accepted_set_holds_only_previous_profiles(vfs_nts):
+    """ServingAndAcceptedPersisted + RetireRemovesFromAccepted: the accepted set lists the
+    previously serving profiles still honored, never the serving one, so an empty set means
+    no migration is in progress."""
+    nts = vfs_nts._meta.native_text_search()
+    original = nts.params_hash
+
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    after_migrate = await vfs_nts._meta.get_index_profile(nts.provider_key)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v3")
+    after_second_migrate = await vfs_nts._meta.get_index_profile(nts.provider_key)
+    await vfs_nts.index_profile_retire(nts.provider_key, original)
+    await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
+    after_retire = await vfs_nts._meta.get_index_profile(nts.provider_key)
+
+    assert after_migrate == ("profile-v2", {original})
+    assert after_second_migrate == ("profile-v3", {original, "profile-v2"})
+    assert after_retire == ("profile-v3", set())
+    assert await nts.accepted_params_hashes() == {"profile-v3"}
+
+
+@pytest.mark.asyncio
+async def test_migrate_reindex_retire_runbook_keeps_search_up(vfs_nts):
+    """SearchMetaReindex: during a migration, reindex moves accepted-profile artifacts to the
+    serving profile, so retiring the old profile afterwards leaves no straggler."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    old_profile = nts.params_hash
+    await vfs_nts.write(ns.id, "/old.txt", b"runbook content", principal_id=agent.id)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+
+    reindexed = await vfs_nts.reindex(ns.id, scope="/")
+    await vfs_nts.index_profile_retire(nts.provider_key, old_profile)
+    results = await vfs_nts.search(ns.id, "runbook", "/", SearchType.REGEX, principal_id=agent.id)
+
+    assert reindexed == 1
+    assert [result.path for result in results] == ["/old.txt"]
+    version = await _get_version(vfs_nts, ns.id, "/old.txt")
+    assert SearchArtifact.from_dict(version.search_meta[nts.provider_key]).params_hash == "profile-v2"
+
+
+@pytest.mark.asyncio
+async def test_trash_scoped_reindex_clears_trash_stragglers(vfs_nts):
+    """A search scoped to the trash counts trash entries as stragglers, so a reindex over the
+    same scope must repair them."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    await vfs_nts.write(ns.id, "/b.txt", b"displaced content", principal_id=agent.id)
+    occupant = await vfs_nts.stat(ns.id, "/b.txt", principal_id=agent.id)
+    await vfs_nts._meta.displace_to_trash(occupant.id)
+    trash_path = f"/.trash/{occupant.id}/b.txt"
+    await _clear_search_meta(vfs_nts, ns.id, trash_path)
+
+    await vfs_nts.reindex(ns.id, scope="/.trash/")
+    results = await vfs_nts.search(ns.id, "displaced", "/.trash/", SearchType.REGEX, principal_id=agent.id)
+
+    assert [result.path for result in results] == [trash_path]
+
+
+@pytest.mark.asyncio
+async def test_reindex_under_a_new_serving_profile_ignores_the_old_profiles_cursor(vfs_nts, monkeypatch):
+    """ResumableReindex: a saved position belongs to the profile it was indexing for.
+
+    A reindex under P2 is interrupted after one batch; P3 then serves and P2 is retired, so
+    every file is stale again.  The next reindex must start over, not skip the files the
+    interrupted run had reached.
+    """
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    for index in range(201):
+        await vfs_nts.write(ns.id, f"/files/{index:03}.txt", f"content-{index}".encode(), principal_id=agent.id)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    original_list = vfs_nts._meta.list_files_for_reindex
+    calls = 0
+
+    async def interrupt_second_batch(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("interrupted")
+        return await original_list(*args, **kwargs)
+
+    monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", interrupt_second_batch)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await vfs_nts.reindex(ns.id, scope="/files/")
+    monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", original_list)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v3")
+    await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
+
+    assert await vfs_nts.reindex(ns.id, scope="/files/") == 201
+
+
+@pytest.mark.asyncio
+async def test_rollback_to_stale_profile_version_derives_fresh_artifact(vfs_nts):
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    await vfs_nts.write(ns.id, "/file.txt", b"old content", principal_id=agent.id)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.write(ns.id, "/file.txt", b"new content", principal_id=agent.id)
+    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    counting = _CountingBlobStore(vfs_nts._blob)
+    vfs_nts._blob = counting
+
+    rolled_back = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
+
+    artifact = SearchArtifact.from_dict(rolled_back.search_meta[nts.provider_key])
+    assert artifact.params_hash == "profile-v2"
+    assert counting.get_count == 1
+
+
+@pytest.mark.asyncio
+async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts):
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    await vfs_nts.write(ns.id, "/source.txt", b"old content", principal_id=agent.id)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    counting = _CountingBlobStore(vfs_nts._blob)
+    vfs_nts._blob = counting
+
+    copied = await vfs_nts.copy(
+        ns.id,
+        "/source.txt",
+        "/copied.txt",
+        principal_id=agent.id,
+    )
+
+    artifact = SearchArtifact.from_dict(copied.search_meta[nts.provider_key])
+    assert artifact.params_hash == "profile-v2"
+    assert counting.get_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +595,7 @@ class TestBatchReindex:
 
         nts = vfs_nts._meta.native_text_search()
         for path in paths:
-            ver = await vfs_nts._meta.get_version(ns.id, path)
+            ver = await _get_version(vfs_nts, ns.id, path)
             assert nts.provider_key in ver.search_meta, f"{path}: NTS key absent after reindex"
             artifact = SearchArtifact.from_dict(ver.search_meta[nts.provider_key])
             assert artifact.status == "ready", f"{path}: expected ready artifact, got {artifact.status}"
@@ -433,7 +629,7 @@ class TestBatchReindex:
 
         assert count == 1
         nts = vfs_nts._meta.native_text_search()
-        ver = await vfs_nts._meta.get_version(ns.id, "/binary.bin")
+        ver = await _get_version(vfs_nts, ns.id, "/binary.bin")
         artifact = SearchArtifact.from_dict(ver.search_meta[nts.provider_key])
         assert artifact.status == "unsupported"
 
@@ -451,8 +647,8 @@ class TestBatchReindex:
         assert count == 1
 
         nts = vfs_nts._meta.native_text_search()
-        ver_in = await vfs_nts._meta.get_version(ns.id, "/src/a.txt")
-        ver_out = await vfs_nts._meta.get_version(ns.id, "/other/b.txt")
+        ver_in = await _get_version(vfs_nts, ns.id, "/src/a.txt")
+        ver_out = await _get_version(vfs_nts, ns.id, "/other/b.txt")
         assert nts.provider_key in ver_in.search_meta, "/src/a.txt should be reindexed"
         assert nts.provider_key not in ver_out.search_meta, "/other/b.txt must not be reindexed"
 
@@ -476,7 +672,7 @@ class TestSearchPerformsNoLazyBackfill:
             await vfs_nts.search(ns.id, "recoverable", "/", SearchType.REGEX, principal_id=agent.id)
 
         nts = vfs_nts._meta.native_text_search()
-        ver = await vfs_nts._meta.get_version(ns.id, "/doc.txt")
+        ver = await _get_version(vfs_nts, ns.id, "/doc.txt")
         assert nts.provider_key not in ver.search_meta, "fail-loud search must not backfill an artifact"
 
         # A second search before reindex still fails loud (no self-healing happened).

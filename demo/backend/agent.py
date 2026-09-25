@@ -142,7 +142,7 @@ def _collapse_listing(paths: list[str], path: str) -> list[str]:
 
 async def list_dir(ctx: RunContext[AgentDeps], path: str = "/", recursive: bool = False) -> str:
     """List a directory, like `ls`. Returns the entries directly under `path`: files as their name, subdirectories with a trailing `/`. Pass `recursive=True` to instead list every file path beneath `path` as full paths (like `ls -R`)."""
-    metas = await _session(ctx.deps).list(path, recursive=True)
+    metas = await _session(ctx.deps).list_all(path, recursive=True)
     if recursive:
         paths = sorted(m.path for m in metas)[:200]
         return "\n".join(paths) if paths else f"(empty under {path})"

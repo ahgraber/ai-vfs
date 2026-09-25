@@ -26,10 +26,11 @@ import os
 
 import pytest
 import pytest_asyncio
+from tests.integration._postgres import migrate_to_head
 from ulid import ULID
 
 from vfs.errors import VersionCollisionError
-from vfs.models import VersionMeta
+from vfs.models import FileMeta, VersionMeta
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 _POSTGRES_DSN = os.environ.get("AIVFS_TEST_POSTGRES_DSN")
@@ -45,10 +46,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _version(ns: str, path: str, num: int, content_hash: str = "h1") -> VersionMeta:
+def _version(ns: str, file_id: str, num: int, content_hash: str = "h1") -> VersionMeta:
     return VersionMeta(
         id=str(ULID()),
-        file_path=path,
+        file_id=file_id,
         namespace_id=ns,
         version_number=num,
         content_hash=content_hash,
@@ -100,12 +101,11 @@ async def postgres_store():
     finally:
         await engine.dispose()
 
+    # The server is reachable from here on, so a migration or startup failure is a real
+    # failure, not a skip.
+    await migrate_to_head(worker_dsn)
     store = PostgresMetadataStore(worker_dsn)
-    try:
-        await store.initialize()
-    except Exception as exc:
-        await store.close()
-        pytest.skip(f"Postgres store initialization failed: {exc}")
+    await store.initialize()
 
     yield store
 
@@ -165,12 +165,21 @@ async def _assert_version_collision_translation(store) -> None:
     """Seed a file at version 1, insert version 2, then attempt to insert
     another version 2 — verifying the store translates the unique-constraint
     violation into VersionCollisionError, not a raw driver exception."""
-    await store.put_version(_version("ns", "/a.txt", 1, "h1"), expected_version=None)
-    await store.put_version(_version("ns", "/a.txt", 2, "h2"), expected_version=None)
+    file_meta = FileMeta(
+        namespace_id="ns",
+        path="/a.txt",
+        current_version_id="",
+        current_version_number=0,
+        created_at=_now(),
+        updated_at=_now(),
+    )
+    await store.put_file(file_meta)
+    await store.put_version(_version("ns", file_meta.id, 1, "h1"), expected_version=None)
+    await store.put_version(_version("ns", file_meta.id, 2, "h2"), expected_version=None)
 
     duplicate = VersionMeta(
         id=str(ULID()),
-        file_path="/a.txt",
+        file_id=file_meta.id,
         namespace_id="ns",
         version_number=2,
         content_hash="h_dup",

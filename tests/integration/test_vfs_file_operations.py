@@ -58,7 +58,7 @@ class TestVFSList:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         for path in ["/src/a.py", "/src/b.py", "/src/c.py", "/src/sub/d.py"]:
             await vfs_instance.write(ns.id, path, b"x", principal_id=p.id)
-        results = await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=False)
+        results, _ = await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=False)
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py", "/src/c.py"}
 
@@ -67,7 +67,7 @@ class TestVFSList:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         for path in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
             await vfs_instance.write(ns.id, path, b"x", principal_id=p.id)
-        results = await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=True)
+        results, _ = await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=True)
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py", "/src/sub/c.py"}
 
@@ -79,7 +79,7 @@ class TestVFSList:
         # Create limited principal with read on /public/ only
         limited = await vfs_instance.create_principal("limited")
         await vfs_instance.grant(admin.id, limited.id, ns.id, "/public/", {"read"})
-        results = await vfs_instance.list(ns.id, "/", principal_id=limited.id, recursive=True)
+        results, _ = await vfs_instance.list(ns.id, "/", principal_id=limited.id, recursive=True)
         paths = {r.path for r in results}
         assert paths == {"/public/a.py"}
 
@@ -96,7 +96,7 @@ class TestVFSList:
         await vfs_instance.grant(admin_b.id, p.id, ns_b.id, "/", {"read", "write"})
         await vfs_instance.write(ns_a.id, "/a.py", b"a", principal_id=p.id)
         await vfs_instance.write(ns_b.id, "/b.py", b"b", principal_id=p.id)
-        results_a = await vfs_instance.list(ns_a.id, "/", principal_id=p.id, recursive=True)
+        results_a, _ = await vfs_instance.list(ns_a.id, "/", principal_id=p.id, recursive=True)
         assert len(results_a) == 1
         assert results_a[0].path == "/a.py"
 
@@ -109,8 +109,9 @@ class TestVFSWrite:
     async def test_write_returns_version_meta(self, vfs_instance):
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         ver = await vfs_instance.write(ns.id, "/a.py", b"hello", principal_id=p.id)
+        file = await vfs_instance.stat(ns.id, "/a.py", principal_id=p.id)
         assert ver.version_number == 1
-        assert ver.file_path == "/a.py"
+        assert ver.file_id == file.id
 
     @pytest.mark.asyncio
     async def test_write_creates_new_version(self, vfs_instance):
@@ -196,7 +197,7 @@ class TestVFSWrite:
         assert "test_provider" in ver.search_meta
         assert SearchArtifact.from_dict(ver.search_meta["test_provider"]).status == "ready"
         # Verify persisted in DB
-        stored = await vfs_instance._meta.get_version(ns.id, "/a.py")
+        stored = await vfs_instance._meta.get_version(ver.file_id)
         assert "test_provider" in stored.search_meta
 
 
@@ -244,8 +245,8 @@ class TestVFSRead:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         # Clear audit events from write
-        await vfs_instance._meta._conn.exec_driver_sql("DELETE FROM audit_events WHERE namespace_id=?", (ns.id,))
-        await vfs_instance._meta._conn.commit()
+        async with vfs_instance._meta._operation():
+            await vfs_instance._meta._db.exec_driver_sql("DELETE FROM audit_events WHERE namespace_id=?", (ns.id,))
         # Read should not create audit
         await vfs_instance.read(ns.id, "/a.py", principal_id=p.id)
         rows = await vfs_instance._meta._execute_fetchall("SELECT * FROM audit_events WHERE namespace_id=?", (ns.id,))
@@ -361,25 +362,36 @@ class TestVFSCopy:
 class TestVFSMove:
     @pytest.mark.asyncio
     async def test_move_to_new_path(self, vfs_instance):
+        from vfs.errors import NotFoundError
+
         ns, p, admin = await _setup_ns_principal(vfs_instance)
-        await vfs_instance.write(ns.id, "/src/a.py", b"content", principal_id=p.id)
+        original_version = await vfs_instance.write(ns.id, "/src/a.py", b"content", principal_id=p.id)
+        original_file = await vfs_instance.stat(ns.id, "/src/a.py", principal_id=p.id)
+
         ver = await vfs_instance.move(ns.id, "/src/a.py", "/dst/a.py", principal_id=p.id)
-        assert ver.version_number == 1
-        # Source is tombstoned
-        src = await vfs_instance.stat(ns.id, "/src/a.py", principal_id=p.id)
-        assert src.is_deleted is True
-        # Dest readable
-        content = await vfs_instance.read(ns.id, "/dst/a.py", principal_id=p.id)
-        assert content == b"content"
+
+        with pytest.raises(NotFoundError):
+            await vfs_instance.stat(ns.id, "/src/a.py", principal_id=p.id)
+        moved_file = await vfs_instance.stat(ns.id, "/dst/a.py", principal_id=p.id)
+        versions = await vfs_instance.versions(ns.id, "/dst/a.py", principal_id=p.id)
+        assert moved_file.id == original_file.id
+        assert ver.id == original_version.id
+        assert [version.id for version in versions] == [original_version.id]
+        assert await vfs_instance.read(ns.id, "/dst/a.py", principal_id=p.id) == b"content"
 
     @pytest.mark.asyncio
-    async def test_move_to_existing_path(self, vfs_instance):
+    async def test_move_to_existing_path_is_refused(self, vfs_instance):
+        from vfs.errors import DestinationExistsError
+
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"orig", principal_id=p.id)
         await vfs_instance.write(ns.id, "/b.py", b"moved", principal_id=p.id)
-        await vfs_instance.move(ns.id, "/b.py", "/a.py", principal_id=p.id)
-        content = await vfs_instance.read(ns.id, "/a.py", principal_id=p.id)
-        assert content == b"moved"
+
+        with pytest.raises(DestinationExistsError):
+            await vfs_instance.move(ns.id, "/b.py", "/a.py", principal_id=p.id)
+
+        assert await vfs_instance.read(ns.id, "/a.py", principal_id=p.id) == b"orig"
+        assert await vfs_instance.read(ns.id, "/b.py", principal_id=p.id) == b"moved"
 
     @pytest.mark.asyncio
     async def test_move_nonexistent_source(self, vfs_instance):
@@ -401,86 +413,31 @@ class TestVFSMove:
             await vfs_instance.move(ns.id, "/a.py", "/b.py", principal_id=read_only.id)
 
     @pytest.mark.asyncio
-    async def test_move_atomic_on_transactional_store(self, vfs_instance):
-        """MoveAtomicOnTransactionalStore: on the default SQLite store (real transaction), a
-        failure on the 2nd put_version (the source tombstone, issued after the destination
-        write) must roll back the whole block — neither a partial destination nor an
-        unintended source tombstone is observable."""
-        from vfs.errors import NotFoundError
-
+    async def test_move_atomic_on_transactional_store(self, vfs_instance, monkeypatch):
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/src.py", b"data", principal_id=p.id)
+        await vfs_instance.write(ns.id, "/dst.py", b"occupied", principal_id=p.id)
+        src_before = await vfs_instance.stat(ns.id, "/src.py", principal_id=p.id)
+        dst_before = await vfs_instance.stat(ns.id, "/dst.py", principal_id=p.id)
 
-        # After the destination-before-source reorder, the 2nd put_version is the source
-        # tombstone. Inject a failure there; the SQLite transaction must roll back the
-        # already-issued destination write too.
-        original_put = vfs_instance._meta.put_version
-        call_count = 0
+        original_rename = vfs_instance._meta.rename_file
 
-        async def failing_put(version, *, expected_version=None):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 2:
-                raise RuntimeError("Simulated tombstone failure")
-            return await original_put(version, expected_version=expected_version)
+        async def failing_rename(file_id, src_path, dst_path):
+            await original_rename(file_id, src_path, dst_path)
+            raise RuntimeError("Simulated rename failure")
 
-        vfs_instance._meta.put_version = failing_put
+        monkeypatch.setattr(vfs_instance._meta, "rename_file", failing_rename)
 
-        with pytest.raises(RuntimeError, match="Simulated tombstone failure"):
-            await vfs_instance.move(ns.id, "/src.py", "/dst.py", principal_id=p.id)
+        with pytest.raises(RuntimeError, match="Simulated rename failure"):
+            await vfs_instance.move(ns.id, "/src.py", "/dst.py", principal_id=p.id, replace=True)
 
-        vfs_instance._meta.put_version = original_put
-
-        # Source must NOT be tombstoned — the transaction rolled back.
-        src = await vfs_instance.stat(ns.id, "/src.py", principal_id=p.id)
-        assert src.is_deleted is False
-        assert src.current_version_number == 1
-        # Destination must NOT have been created — the already-issued dst write rolled back.
-        assert await vfs_instance._meta.get_file(ns.id, "/dst.py") is None
-        with pytest.raises(NotFoundError):
-            await vfs_instance.stat(ns.id, "/dst.py", principal_id=p.id)
-
-    @pytest.mark.asyncio
-    async def test_move_non_destructive_on_best_effort_store(self, vfs_instance):
-        """MoveNonDestructiveOnBestEffortStore: with a best-effort no-op transaction(), each
-        put_version commits on its own. A failure on the 2nd put_version (the source
-        tombstone, after the destination is created) must leave the file readable at BOTH
-        source and destination — no version is lost."""
-        from contextlib import asynccontextmanager
-
-        ns, p, admin = await _setup_ns_principal(vfs_instance)
-        await vfs_instance.write(ns.id, "/src.py", b"data", principal_id=p.id)
-
-        # Simulate a best-effort store: transaction() becomes a no-op, so each put_version
-        # commits via the store's own per-operation boundary rather than as one unit.
-        @asynccontextmanager
-        async def _noop_txn():
-            yield
-
-        vfs_instance._meta.transaction = _noop_txn
-
-        # Fail on the 2nd put_version (the source tombstone) — after the destination is
-        # already created and committed.
-        original_put = vfs_instance._meta.put_version
-        call_count = 0
-
-        async def failing_put(version, *, expected_version=None):
-            nonlocal call_count
-            call_count += 1
-            if call_count == 2:
-                raise RuntimeError("Simulated tombstone failure")
-            return await original_put(version, expected_version=expected_version)
-
-        vfs_instance._meta.put_version = failing_put
-
-        with pytest.raises(RuntimeError, match="Simulated tombstone failure"):
-            await vfs_instance.move(ns.id, "/src.py", "/dst.py", principal_id=p.id)
-
-        vfs_instance._meta.put_version = original_put
-
-        # No version lost: the file is readable at BOTH source and destination.
+        src_after = await vfs_instance.stat(ns.id, "/src.py", principal_id=p.id)
+        dst_after = await vfs_instance.stat(ns.id, "/dst.py", principal_id=p.id)
+        assert src_after.id == src_before.id
+        assert dst_after.id == dst_before.id
+        assert dst_after.former_path is None
         assert await vfs_instance.read(ns.id, "/src.py", principal_id=p.id) == b"data"
-        assert await vfs_instance.read(ns.id, "/dst.py", principal_id=p.id) == b"data"
+        assert await vfs_instance.read(ns.id, "/dst.py", principal_id=p.id) == b"occupied"
 
     @pytest.mark.asyncio
     async def test_move_creates_audit_event(self, vfs_instance):
@@ -616,7 +573,7 @@ class TestImmutableVersionHistory:
         # Subsequent writes must not touch v1's record.
         await vfs_instance.write(ns.id, "/a.py", b"v2-content", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v3-content", principal_id=p.id)
-        v1_after = await vfs_instance._meta.get_version(ns.id, "/a.py", version_number=1)
+        v1_after = await vfs_instance._meta.get_version(v1.file_id, version_number=1)
         for field, value in snapshot.items():
             assert getattr(v1_after, field) == value, f"v1 {field} mutated"
 

@@ -15,6 +15,7 @@ import pytest_asyncio
 
 from vfs.config import VFSConfig
 from vfs.errors import (
+    DestinationExistsError,
     NotFoundError,
     OperationBudgetExceededError,
     PermissionDeniedError,
@@ -56,7 +57,84 @@ async def env(vfs_inst):
     return vfs_inst, ns, admin, agent, port
 
 
+@pytest.fixture
+def audit_events(vfs_inst, monkeypatch):
+    """Enable auditing on ``vfs_inst`` and return the list every appended audit event lands in."""
+    monkeypatch.setattr(vfs_inst._config, "audit_log_enabled", True)
+    events: list = []
+    original_append = vfs_inst._meta.append_audit_event
+
+    async def capture(event):
+        events.append(event)
+        await original_append(event)
+
+    monkeypatch.setattr(vfs_inst._meta, "append_audit_event", capture)
+    return events
+
+
 class TestFsPortContract:
+    @pytest.mark.asyncio
+    async def test_fs_port_move_keeps_history_and_charges_budget(self, env, audit_events):
+        vfs_inst, ns, _, agent, _ = env
+        session = Session(vfs_inst, ns.id, agent.id)
+        unmetered = SessionFsPort(session)
+        await unmetered.write("/src.txt", b"v1")
+        await unmetered.write("/src.txt", b"v2")
+        source = await session.stat("/src.txt")
+        counter = OperationCounter(1)
+        port = SessionFsPort(session, ResourceLimits(max_operations=1), counter)
+
+        assert await port.move("/src.txt", "/dst.txt") == 2
+        history = await session.versions("/dst.txt")
+        assert [version.version_number for version in history] == [2, 1]
+        [event] = [event for event in audit_events if event.operation == "move"]
+        assert event.principal_id == agent.id
+        assert event.detail["moved"] == [{"file_id": source.id, "src": "/src.txt", "dst": "/dst.txt"}]
+        assert event.detail["displaced"] == []
+        with pytest.raises(OperationBudgetExceededError):
+            await port.stat("/dst.txt")
+
+    @pytest.mark.asyncio
+    async def test_fs_port_delete_tombstones_audits_and_charges_budget(self, env, audit_events):
+        vfs_inst, ns, _, agent, _ = env
+        session = Session(vfs_inst, ns.id, agent.id)
+        await SessionFsPort(session).write("/doomed.txt", b"bytes")
+        port = SessionFsPort(session, ResourceLimits(max_operations=1), OperationCounter(1))
+
+        await port.delete("/doomed.txt")
+
+        history = await session.versions("/doomed.txt")
+        assert [(version.version_number, version.is_tombstone) for version in history] == [(2, True), (1, False)]
+        [event] = [event for event in audit_events if event.operation == "delete"]
+        assert (event.path, event.principal_id, event.version_id) == ("/doomed.txt", agent.id, history[0].id)
+        with pytest.raises(OperationBudgetExceededError):
+            await port.exists("/doomed.txt")
+
+    @pytest.mark.asyncio
+    async def test_fs_port_delete_requires_delete_permission(self, env):
+        vfs_inst, ns, admin, _, _ = env
+        writer = await vfs_inst.create_principal("no-delete")
+        await vfs_inst.grant(admin.id, writer.id, ns.id, "/", {"read", "write"})
+        port = SessionFsPort(Session(vfs_inst, ns.id, writer.id))
+        await port.write("/kept.txt", b"bytes")
+
+        with pytest.raises(PermissionDeniedError):
+            await port.delete("/kept.txt")
+
+        assert await port.read("/kept.txt") == b"bytes"
+
+    @pytest.mark.asyncio
+    async def test_fs_port_move_refuses_occupied(self, env):
+        _, _, _, _, port = env
+        await port.write("/src.txt", b"source")
+        await port.write("/dst.txt", b"occupant")
+
+        with pytest.raises(DestinationExistsError):
+            await port.move("/src.txt", "/dst.txt")
+
+        assert await port.read("/src.txt") == b"source"
+        assert await port.read("/dst.txt") == b"occupant"
+
     @pytest.mark.asyncio
     async def test_read_write_route_through_session(self, env):
         _, _, _, _, port = env

@@ -51,6 +51,30 @@ class TestVFSConfigDefaults:
 
         assert VFSConfig().retention_max_recent == RetentionPolicy().max_recent_versions
 
+    def test_negative_retention_max_recent_rejected(self):
+        """A negative count of recent versions has no meaning; zero keeps only first and current."""
+        from pydantic import ValidationError
+
+        from vfs.config import VFSConfig
+
+        assert VFSConfig(retention_max_recent=0).retention_max_recent == 0
+        with pytest.raises(ValidationError):
+            VFSConfig(retention_max_recent=-1)
+
+    def test_scale_hardening_defaults(self):
+        """Validates: bounded storage operations have safe default limits."""
+        from vfs.config import VFSConfig
+
+        config = VFSConfig()
+
+        assert config.gc_blob_grace_seconds == 86400
+        assert config.gc_batch_size == 1000
+        assert config.gc_claim_ttl_seconds == 300
+        assert config.gc_blob_delete_timeout_seconds == 10
+        assert config.metadata_pool_size == 10
+        assert config.list_page_size == 1000
+        assert config.list_page_max == 10000
+
 
 class TestVFSConfigEnvOverride:
     """Environment variable overrides."""

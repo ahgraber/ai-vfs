@@ -58,6 +58,7 @@ def _stub_nts(real_nts=None) -> MagicMock:
     stub = MagicMock()
     stub.provider_key = real_nts.provider_key if real_nts is not None else "test"
     stub.params_hash = real_nts.params_hash if real_nts is not None else "test"
+    stub.accepted_params_hashes = AsyncMock(return_value={stub.params_hash})
     return stub
 
 
@@ -90,6 +91,7 @@ def _entry(
         content_hash=ch,
         size=size if size is not None else len(content),
         updated_at=updated_at or _now(),
+        version_number=1,
         is_deleted=is_deleted,
     )
 
@@ -112,6 +114,7 @@ def _reader_for(path_content: dict[str, bytes], max_reads: int = 100) -> tuple[l
                 content_hash=ch,
                 size=len(content),
                 updated_at=_now(),
+                version_number=1,
             )
         )
     reader = ContentReader(entries=entries, blob=_MockBlob(blobs), max_reads=max_reads)

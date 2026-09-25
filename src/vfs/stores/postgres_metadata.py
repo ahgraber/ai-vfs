@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 import sqlalchemy as sa
@@ -18,13 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from vfs.models import FullTextMatchMode, SearchArtifact, SearchResult, SearchType
 from vfs.protocols.search import SearchResponse
+from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.stores.schema import like_escape
 from vfs.stores.sql_metadata import BaseSqlMetadataStore
 
 if TYPE_CHECKING:
     from vfs.protocols.search import SearchRequest
-
-_log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # PostgreSQL NativeTextSearch constants
@@ -33,12 +32,20 @@ _log = logging.getLogger(__name__)
 #: Stable provider key stored in ``search_meta`` manifests and ``search_text_artifacts``.
 _PG_PROVIDER_KEY: str = "vfs.postgres_fts"
 
+#: The Alembic revision the schema must be at before the store starts: the head of the
+#: packaged scripts (``vfs:migrations``), named here so startup need not load them;
+#: ``tests/unit/test_migrations.py`` fails when a new migration lands without updating it.
+REQUIRED_SCHEMA_REVISION: str = "0005_postgres_indexes"
+
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
 #: Deliberately frozen across the FULLTEXT ``'english'``→``'simple'`` switch: ``params_hash``
 #: keys the tokenizer-independent ``raw_text`` and is shared with the trigram REGEX
 #: representation, so the seed string is left as-is to avoid re-keying stored records (the
 #: tsvector is computed inline, so the config change needs no stored-state migration).
 _PG_PARAMS_HASH: str = hashlib.sha256(b"postgres:tsvector+trgm:english:v1").hexdigest()[:16]
+
+#: Candidate hashes bound per query, so a wide scope never builds an unbounded array.
+_CANDIDATE_CHUNK_SIZE: int = 500
 
 
 def _build_fulltext_tsquery(query: str, mode: FullTextMatchMode) -> tuple[str, dict[str, str]] | None:
@@ -104,6 +111,14 @@ class _PostgresNativeTextSearch:
 
     def __init__(self, store: "PostgresMetadataStore") -> None:
         self._store = store
+
+    async def accepted_params_hashes(self) -> set[str]:
+        """Return serving and transition profiles from durable metadata."""
+        profile = await self._store.get_index_profile(self.provider_key)
+        if profile is None:
+            return {self.params_hash}
+        serving, accepted = profile
+        return {serving, *accepted}
 
     async def index_text(
         self,
@@ -184,9 +199,13 @@ class _PostgresNativeTextSearch:
         ``^import``) would prune out rows whose match is on a non-first line —
         a false negative versus the per-line brute-force contract.
 
-        TODO(perf): reintroduce a *newline-insensitive* prune (e.g. a GIN-trigram
-        ``raw_text LIKE '%literal%'`` on the longest mandatory literal, mirroring
-        the SQLite FTS5 prefilter) to avoid fetching every visible row's text.
+        The prune is instead a newline-insensitive ``raw_text LIKE '%literal%'`` on the
+        longest mandatory literal (`vfs.search._literal`), served by the ``gin_trgm_ops``
+        index on ``raw_text``.  ``LIKE`` has no line semantics, so it cannot drop a row
+        whose match sits on a later line, and the literal is mandatory for every match, so
+        a pruned row could not have matched.  Patterns with no such literal fall back to
+        fetching every visible row, as before.  Candidates are fetched in bounded chunks
+        so one query never carries an unbounded hash array.
         """
         try:
             compiled = compile_line_regex(pattern)
@@ -194,26 +213,41 @@ class _PostgresNativeTextSearch:
             return SearchResponse()
 
         visible_hashes = list(ch_to_entries.keys())
+        accepted = sorted(await self.accepted_params_hashes())
+        profile = await self._store.get_index_profile(self.provider_key)
+        serving = self.params_hash if profile is None else profile[0]
         results: list[SearchResult] = []
 
+        literal = mandatory_literal(pattern)
+        literal_clause = "AND raw_text LIKE :literal ESCAPE '\\'" if literal is not None else ""
+        # Mid-migration a content hash can hold one text row per accepted profile, and the
+        # profiles' extractors may disagree; read one row per hash, preferring the serving
+        # profile's, so each matching line is reported once.
+        statement = sa.text(
+            f"""
+            SELECT DISTINCT ON (content_hash) content_hash, raw_text
+            FROM search_text_artifacts
+            WHERE provider_key = :pk
+              AND params_hash  = ANY(:profiles)
+              AND content_hash = ANY(:hashes)
+              {literal_clause}
+            ORDER BY content_hash, (params_hash = :serving) DESC
+            """  # noqa: S608 — literal_clause is a fixed string, the literal itself is bound
+        )
+
+        rows: list[Any] = []
         async with self._store._operation():
-            rows = (
-                await self._store._db.execute(
-                    sa.text(
-                        """
-                        SELECT content_hash, raw_text
-                        FROM search_text_artifacts
-                        WHERE provider_key = :pk
-                          AND params_hash  = :ph
-                          AND content_hash = ANY(:hashes)
-                        """
-                    ).bindparams(
-                        pk=self.provider_key,
-                        ph=self.params_hash,
-                        hashes=visible_hashes,
-                    )
-                )
-            ).fetchall()
+            for start in range(0, len(visible_hashes), _CANDIDATE_CHUNK_SIZE):
+                chunk = visible_hashes[start : start + _CANDIDATE_CHUNK_SIZE]
+                bindings: dict[str, Any] = {
+                    "pk": self.provider_key,
+                    "profiles": accepted,
+                    "hashes": chunk,
+                    "serving": serving,
+                }
+                if literal is not None:
+                    bindings["literal"] = f"%{like_escape(literal)}%"
+                rows.extend((await self._store._db.execute(statement.bindparams(**bindings))).fetchall())
 
         for row in rows:
             ch, raw_text = row[0], row[1]
@@ -222,7 +256,12 @@ class _PostgresNativeTextSearch:
                     if compiled.search(line):
                         for entry in ch_to_entries[ch]:
                             results.append(
-                                SearchResult(path=entry.path, line_number=line_num, match_context=line.strip())
+                                SearchResult(
+                                    path=entry.path,
+                                    version_number=entry.version_number,
+                                    line_number=line_num,
+                                    match_context=line.strip(),
+                                )
                             )
 
         return SearchResponse(results=results)
@@ -267,6 +306,7 @@ class _PostgresNativeTextSearch:
         tsquery_fragment, term_binds = built
 
         visible_hashes = list(ch_to_entries.keys())
+        accepted = sorted(await self.accepted_params_hashes())
         results: list[SearchResult] = []
 
         async with self._store._operation():
@@ -277,19 +317,20 @@ class _PostgresNativeTextSearch:
                         # referencing :tN / :query placeholders — never user text.
                         f"""
                         SELECT content_hash,
-                               ts_rank(to_tsvector('simple', raw_text),
-                                       {tsquery_fragment}) AS score
+                               MAX(ts_rank(to_tsvector('simple', raw_text),
+                                           {tsquery_fragment})) AS score
                         FROM search_text_artifacts
                         WHERE provider_key = :pk
-                          AND params_hash  = :ph
+                          AND params_hash  = ANY(:profiles)
                           AND content_hash = ANY(:hashes)
                           AND to_tsvector('simple', raw_text)
                               @@ ({tsquery_fragment})
+                        GROUP BY content_hash
                         ORDER BY score DESC
                         """  # noqa: S608 — fragment is module-built placeholders only; terms are bound params
                     ).bindparams(
                         pk=self.provider_key,
-                        ph=self.params_hash,
+                        profiles=accepted,
                         hashes=visible_hashes,
                         **term_binds,
                     )
@@ -300,7 +341,7 @@ class _PostgresNativeTextSearch:
             ch, score = row[0], float(row[1]) if row[1] is not None else 0.0
             if ch in ch_to_entries:
                 for entry in ch_to_entries[ch]:
-                    results.append(SearchResult(path=entry.path, score=score))
+                    results.append(SearchResult(path=entry.path, version_number=entry.version_number, score=score))
 
         return SearchResponse(results=results)
 
@@ -359,7 +400,7 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
     this class is only importable when ``asyncpg`` is installed).
     """
 
-    def __init__(self, uri: str) -> None:
+    def __init__(self, uri: str, *, pool_size: int = 10) -> None:
         """Store the connection URI, translating it to the asyncpg driver for SQLAlchemy.
 
         The resolver passes the full URI (e.g. ``postgresql://user:pass@host:5432/db``);
@@ -372,59 +413,47 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
         """
         super().__init__()
         self._url = make_url(uri).set(drivername="postgresql+asyncpg")
+        self._pool_size = pool_size
         self._nts = _PostgresNativeTextSearch(self)
 
     def _create_engine(self) -> AsyncEngine:
-        return create_async_engine(self._url)
+        return create_async_engine(
+            self._url,
+            pool_size=self._pool_size,
+            max_overflow=self._pool_size,
+        )
 
     @property
     def _dialect_insert(self) -> Callable[..., Any]:
         return postgresql_insert
 
     async def initialize(self) -> None:
-        """Initialize the base schema, then attempt to set up the pg_trgm GIN index.
+        """Create the pool and fail closed unless the schema is at ``REQUIRED_SCHEMA_REVISION``.
 
-        After ``metadata.create_all`` the store tries to create the ``pg_trgm`` extension
-        and a GIN index on ``search_text_artifacts.raw_text`` (``gin_trgm_ops``).  Both
-        operations succeed when the connected role has ``CREATE EXTENSION`` and ``CREATE
-        INDEX`` privileges; if they fail (e.g. the role is unprivileged), a warning is
-        logged and the store remains functional — regex searches fall back to a sequential
-        scan of ``search_text_artifacts`` rather than the accelerated trigram path.
-
-        Note on schema drift: the Alembic migration 0002 creates the same extension and
-        GIN index; production deployments that apply migrations first will already have
-        them.  ``initialize()`` uses ``CREATE EXTENSION IF NOT EXISTS`` and
-        ``CREATE INDEX IF NOT EXISTS`` so duplicate creation is a no-op.
-
-        Superuser requirement: ``CREATE EXTENSION pg_trgm`` requires superuser or
-        ``pg_extension_owner_transfer`` privilege in standard PostgreSQL.  If the connected
-        role is unprivileged, grant the privilege out-of-band or accept the sequential-scan
-        fallback.  See also: migration 0002 docstring.
+        Startup creates and alters nothing: schema changes are Alembic's.  A database that was
+        never migrated (no ``alembic_version`` table) is refused the same way as one at an
+        older revision.
         """
-        await super().initialize()
-        await self._setup_trgm()
-
-    async def _setup_trgm(self) -> None:
-        """Create the pg_trgm extension and GIN index; log and skip on privilege errors."""
-        async with self._lock:
-            try:
-                await self._conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-                await self._conn.exec_driver_sql(
-                    "CREATE INDEX IF NOT EXISTS idx_sta_trgm ON search_text_artifacts USING gin(raw_text gin_trgm_ops)"
+        self._engine = self._create_engine()
+        try:
+            async with self._engine.connect() as conn:
+                has_version_table = await conn.scalar(sa.text("SELECT to_regclass('alembic_version') IS NOT NULL"))
+                revision = (
+                    await conn.scalar(sa.text("SELECT version_num FROM alembic_version"))
+                    if has_version_table
+                    else None
                 )
-                await self._conn.commit()
-            except Exception as exc:  # noqa: BLE001 — best-effort, privilege error is common
-                try:
-                    await self._conn.rollback()
-                except Exception as rollback_exc:
-                    _log.debug("Rollback after pg_trgm setup failure also failed: %s", rollback_exc)
-                _log.warning(
-                    "pg_trgm extension or GIN index creation failed (insufficient privilege?); "
-                    "regex searches will use a sequential scan. "
-                    "Grant CREATE EXTENSION privilege or run migration 0002 as a superuser. "
-                    "Error: %s",
-                    exc,
-                )
+        except Exception:
+            await self._engine.dispose()
+            self._engine = None
+            raise
+        if revision != REQUIRED_SCHEMA_REVISION:
+            await self._engine.dispose()
+            self._engine = None
+            raise RuntimeError(
+                "PostgreSQL metadata schema is not at the revision this package requires "
+                f"({REQUIRED_SCHEMA_REVISION!r}; found {revision!r}); run `ai-vfs-migrate`"
+            )
 
     def native_text_search(self) -> _PostgresNativeTextSearch:
         """Return the PostgreSQL NativeTextSearch capability (always available)."""

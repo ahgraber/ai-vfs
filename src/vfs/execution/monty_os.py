@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic_monty import AbstractOS, MontyFileHandle, StatResult
 from pydantic_monty.os_access import path_from_arg
 
-from vfs.errors import UnsupportedOperationError, VFSError
+from vfs.errors import VFSError
 
 if TYPE_CHECKING:
     from vfs.protocols.fs_port import FsPort
@@ -177,11 +177,14 @@ class MontyVfsOS(AbstractOS):
         """Tombstone the file at ``path``."""
         self._await(self._fs.delete(str(path)))
 
-    def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:  # noqa: ARG002
-        """Reject rename: unsupported by the FS-port mount."""
-        raise UnsupportedOperationError(
-            "rename is not supported by the FS-port mount; use the VFS move API outside the sandbox."
-        )
+    def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:
+        """Rename without replacing an occupied destination.
+
+        ``Path.rename`` is the sandbox's only rename verb: the interpreter provides no
+        ``Path.replace``, ``os.rename`` or ``os.replace``.  The replacing form is reached
+        through ``FsPort.move(replace=True)`` or ``mv -f`` instead.
+        """
+        self._await(self._fs.move(str(path), str(target), replace=False))
 
     # --- path normalization ----------------------------------------------------
 

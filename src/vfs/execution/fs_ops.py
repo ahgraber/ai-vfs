@@ -144,7 +144,7 @@ async def _check_size_before_read(
     if resource_limits.max_read_bytes is None:
         return None
     file_meta = await session.stat(resolved)
-    ver_meta = await session._vfs._meta.get_version(file_meta.namespace_id, file_meta.path)
+    ver_meta = await session._vfs._meta.get_version(file_meta.id)
     if ver_meta is not None and ver_meta.size > resource_limits.max_read_bytes:
         _log.debug(
             "stat: oversized (%d bytes > %d limit) for %s",
@@ -176,7 +176,7 @@ async def _build_ls_entry(fm: Any, session: Session, *, long: bool) -> dict:
         "updated_at": fm.updated_at,
     }
     if long:
-        ver = await session._vfs._meta.get_version(fm.namespace_id, fm.path)
+        ver = await session._vfs._meta.get_version(fm.id)
         entry["size"] = ver.size if ver is not None else None
     return entry
 
@@ -301,28 +301,10 @@ async def _op_ls(
       ``version_number``, ``updated_at``; ``size`` added when ``long=True``.
     - ``truncated``: True when result count was capped by ``max_result_items``.
 
-    Directory synthesis
-    -------------------
-    ``session.list`` returns file paths only; there are no explicit directory
-    objects in the VFS.  To satisfy the spec's promise of synthesized ``is_dir``
-    entries for implicit directory prefixes, ``_op_ls`` uses a recursive listing
-    internally and then divides results into:
-
-    - Depth-1 files (no additional ``/`` segment after the resolved prefix):
-      built via ``_build_ls_entry`` as normal file entries (``is_dir=False``).
-    - Deeper paths: one synthesized directory entry per distinct first segment,
-      e.g. ``{"name": "sub", "path": "/src/sub/", "is_dir": True,
-      "version_number": None, "updated_at": None}``.  Synthesized entries carry
-      ``None`` for version/size/updated_at because they have no canonical version
-      in the VFS.
-
-    ``max_result_items`` is applied to the combined list (synthesized dirs first,
-    then files — stable ordering).
-
-    TODO(perf): the recursive listing is a correctness-first approach.  If ``ls``
-    proves hot on large namespaces, add a dedicated ``list_immediate_children``
-    store method that returns both file rows and distinct prefix segments in a
-    single query.
+    The metadata store returns direct files and distinct immediate child prefixes
+    in one aggregate query. Synthesized directory entries carry ``None`` for
+    version, size, and update time because directories have no canonical version.
+    ``max_result_items`` applies to the combined list, with directories first.
     """
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
@@ -333,33 +315,22 @@ async def _op_ls(
     # suffix stripping below (e.g. "/" → length 1).
     prefix = resolved if resolved.endswith("/") else resolved + "/"
 
-    # Recursive listing to discover all descendant paths for directory synthesis.
-    all_file_metas = await session.list(prefix, recursive=True)
-
-    file_entries: list[dict] = []
-    dir_entries: dict[str, dict] = {}  # dir_path → entry; insertion-ordered dedup
-
-    for fm in all_file_metas:
-        remainder = fm.path[len(prefix) :]
-        slash_pos = remainder.find("/")
-        if slash_pos == -1:
-            # Depth-1 file — normal entry.
-            file_entries.append(await _build_ls_entry(fm, session, long=long))
-        else:
-            # Deeper path — synthesize a dir entry for the immediate segment.
-            seg = remainder[:slash_pos]
-            dir_path = prefix + seg + "/"
-            if dir_path not in dir_entries:
-                dir_entries[dir_path] = {
-                    "name": seg,
-                    "path": dir_path,
-                    "is_dir": True,
-                    "version_number": None,
-                    "updated_at": None,
-                }
-
-    # Synthesized dirs first (stable), then files.
-    entries = list(dir_entries.values()) + file_entries
+    direct_files, child_prefixes = await session.list_children(prefix)
+    file_entries = [await _build_ls_entry(file_meta, session, long=long) for file_meta in direct_files]
+    dir_entries = [
+        {
+            "name": posixpath.basename(child_prefix.rstrip("/")),
+            "path": child_prefix,
+            "is_dir": True,
+            "version_number": None,
+            "updated_at": None,
+        }
+        for child_prefix in child_prefixes
+    ]
+    if long:
+        for entry in dir_entries:
+            entry["size"] = None
+    entries = dir_entries + file_entries
     entries, truncated = _truncated(entries, max_result_items)
     return {"entries": entries, "truncated": truncated}
 

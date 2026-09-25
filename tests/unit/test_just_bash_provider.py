@@ -252,6 +252,73 @@ class TestBashNonZeroExitReportsFailure:
         assert "oops" in (result.error_message or "")
 
 
+class TestBashMove:
+    @skip_no_just_bash
+    @pytest.mark.asyncio
+    async def test_mv_refuses_occupied(self, env):
+        vfs, ns, _, agent = env
+        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+
+        async with no_task_leaks(action="raise"):
+            result = await vfs.execute("mv /src.txt /dst.txt", ns.id, agent.id, "just-bash")
+
+        assert result.success is False
+        assert "destination" in (result.error_message or "").lower()
+        assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
+        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"occupant"
+
+    @skip_no_just_bash
+    @pytest.mark.asyncio
+    async def test_mv_force_replaces(self, env):
+        vfs, ns, _, agent = env
+        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+
+        async with no_task_leaks(action="raise"):
+            result = await vfs.execute("mv -f /src.txt /dst.txt", ns.id, agent.id, "just-bash")
+
+        assert result.success is True
+        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"source"
+        assert (
+            await vfs.read(
+                ns.id,
+                f"/.trash/{occupant.id}/dst.txt",
+                principal_id=agent.id,
+            )
+            == b"occupant"
+        )
+
+    @skip_no_just_bash
+    @pytest.mark.asyncio
+    async def test_mv_resolves_relative_paths_against_shell_cwd(self, env):
+        vfs, ns, _, agent = env
+        await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
+
+        result = await vfs.execute("cd /ws && mv src.txt dst.txt", ns.id, agent.id, "just-bash")
+
+        assert result.success is True
+        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"source"
+
+    @skip_no_just_bash
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "command",
+        ["mv /missing.txt /dst.txt", "mv /src.txt /.trash/x/src.txt"],
+        ids=["missing-source", "trash-destination"],
+    )
+    async def test_mv_failure_is_a_nonzero_exit_with_message(self, env, command):
+        vfs, ns, _, agent = env
+        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+
+        result = await vfs.execute(f"{command}; echo exit=$?", ns.id, agent.id, "just-bash")
+
+        assert result.success is True
+        assert "exit=1" in (result.output or "")
+        assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
+
+
 # ---------------------------------------------------------------------------
 # JustBashProvider capabilities / registry resolution
 # ---------------------------------------------------------------------------

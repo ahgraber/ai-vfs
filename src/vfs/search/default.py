@@ -63,7 +63,7 @@ class DefaultSearchProvider:
                 collapsed = pattern.replace("**/", "")
                 matched = fnmatch.fnmatch(relative, collapsed)
             if matched:
-                results.append(SearchResult(path=entry.path))
+                results.append(SearchResult(path=entry.path, version_number=entry.version_number))
         return results
 
     def _find_search(
@@ -105,7 +105,7 @@ class DefaultSearchProvider:
                         continue
                     if find_predicates.type == "tombstone" and not entry.is_deleted:
                         continue
-            results.append(SearchResult(path=entry.path))
+            results.append(SearchResult(path=entry.path, version_number=entry.version_number))
         return results
 
     async def _regex_search(
@@ -129,6 +129,7 @@ class DefaultSearchProvider:
                     results.append(
                         SearchResult(
                             path=entry.path,
+                            version_number=entry.version_number,
                             line_number=line_num,
                             match_context=line.strip(),
                         )

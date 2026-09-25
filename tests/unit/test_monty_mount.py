@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+from pathlib import PurePosixPath
 
 import pytest
 import pytest_asyncio
@@ -55,6 +56,54 @@ async def env(vfs_inst):
 
 
 class TestNativeFilesystemMount:
+    @skip_no_monty
+    @pytest.mark.asyncio
+    async def test_native_rename_refuses_occupied_and_translates(self, env):
+        vfs, ns, _, agent = env
+        await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/ws/dst.txt", b"occupant", principal_id=agent.id)
+
+        result = await vfs.execute(
+            "from pathlib import Path\nPath('/ws/src.txt').rename('/ws/dst.txt')",
+            ns.id,
+            agent.id,
+            "monty",
+            cwd="/ws/",
+        )
+
+        assert result.success is False
+        assert result.error_type == "destination_exists"
+        assert await vfs.read(ns.id, "/ws/src.txt", principal_id=agent.id) == b"source"
+        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"occupant"
+
+    @skip_no_monty
+    @pytest.mark.asyncio
+    async def test_native_replace_is_not_available_in_sandbox(self, env):
+        """NativeReplaceIsNotAvailableInSandbox: the replacing form is refused, not silent.
+
+        The interpreter provides no ``Path.replace``, ``os.rename`` or ``os.replace``, so the
+        mount cannot offer a replacing verb.  What matters for the contract is that the attempt
+        fails loudly and displaces nobody; ``mv -f`` and ``FsPort.move(replace=True)`` remain
+        the replacing path.
+        """
+        vfs, ns, _, agent = env
+        await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
+        await vfs.write(ns.id, "/ws/dst.txt", b"occupant", principal_id=agent.id)
+
+        result = await vfs.execute(
+            "from pathlib import Path\nPath('/ws/src.txt').replace('/ws/dst.txt')",
+            ns.id,
+            agent.id,
+            "monty",
+            cwd="/ws/",
+        )
+
+        assert result.success is False
+        assert await vfs.read(ns.id, "/ws/src.txt", principal_id=agent.id) == b"source"
+        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"occupant"
+        entries, _ = await vfs.list(ns.id, "/.trash/", principal_id=agent.id, recursive=True, limit=10)
+        assert entries == []
+
     @skip_no_monty
     @pytest.mark.asyncio
     async def test_native_pathlib_read(self, env):

@@ -142,7 +142,7 @@ class TestOptionalAdapterResolution:
         vfs = VFS(config)
         assert isinstance(vfs._meta, PostgresMetadataStore)
         # No connection opened at construction time.
-        assert vfs._meta._conn is None
+        assert vfs._meta._engine is None
 
     @pytest.mark.skipif(
         importlib.util.find_spec("motor") is None,

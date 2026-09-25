@@ -23,6 +23,7 @@ import re
 
 import pytest
 import pytest_asyncio
+from tests.integration._postgres import migrate_to_head
 from ulid import ULID
 
 from vfs.errors import ConflictError
@@ -38,6 +39,21 @@ pytestmark = pytest.mark.skipif(
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def _create_file(store, ns: str, path: str) -> FileMeta:
+    """Create the file row that versions attach to, before its first version."""
+    now = _now()
+    file_meta = FileMeta(
+        namespace_id=ns,
+        path=path,
+        current_version_id="",
+        current_version_number=0,
+        created_at=now,
+        updated_at=now,
+    )
+    await store.put_file(file_meta)
+    return file_meta
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -77,7 +93,9 @@ async def worker_dsn():
 
     # str(URL) masks the password as "***"; render_as_string(hide_password=False) exposes it
     # for the adapter so asyncpg does not receive a literal three-asterisk password string.
-    yield base_url.set(database=test_db).render_as_string(hide_password=False)
+    dsn = base_url.set(database=test_db).render_as_string(hide_password=False)
+    await migrate_to_head(dsn)
+    yield dsn
 
     try:
         async with maint_engine.connect() as conn:
@@ -90,28 +108,23 @@ async def worker_dsn():
 
 @pytest_asyncio.fixture
 async def pg_store(worker_dsn):
-    """A connected PostgresMetadataStore with freshly recreated tables in the worker's DB.
+    """A connected PostgresMetadataStore over emptied tables in the worker's migrated DB.
 
-    Dropping and recreating all tables before each test isolates reruns. This is safe
-    because each worker owns its own ``aivfs_test_<worker>`` database (see ``worker_dsn``);
-    we never touch the tables of the original DSN's database. Skips cleanly if the worker
-    database is unreachable.
+    The schema comes from ``alembic upgrade head`` once per worker database (see
+    ``worker_dsn``), so the PostgreSQL-only indexes exist; truncating every table before each
+    test isolates reruns. This is safe because each worker owns its own
+    ``aivfs_test_<worker>`` database; we never touch the tables of the original DSN's database.
     """
-    from sqlalchemy.exc import SQLAlchemyError
+    from sqlalchemy import text
 
     from vfs.stores.postgres_metadata import PostgresMetadataStore
     from vfs.stores.schema import metadata
 
     store = PostgresMetadataStore(worker_dsn)
-    try:
-        store._engine = store._create_engine()
-        store._conn = await store._engine.connect()
-        await store._conn.run_sync(metadata.drop_all)
-        await store._conn.run_sync(metadata.create_all)
-        await store._conn.commit()
-    except (SQLAlchemyError, OSError) as exc:  # unreachable server / auth failure
-        await store.close()
-        pytest.skip(f"PostgreSQL worker database unreachable: {exc}")
+    await store.initialize()
+    table_names = ", ".join(f'"{table.name}"' for table in metadata.sorted_tables)
+    async with store._engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {table_names} CASCADE"))
 
     yield store
     await store.close()
@@ -143,9 +156,10 @@ async def test_round_trip_jsonb(pg_store):
     with non-empty detail, and a permission with operations all round-trip via JSONB."""
     now = _now()
     search_meta = {"lang": "python", "tags": ["a", "b"], "nested": {"score": 0.5}}
+    file_meta = await _create_file(pg_store, "ns1", "/src/a.py")
     version = VersionMeta(
         id=str(ULID()),
-        file_path="/src/a.py",
+        file_id=file_meta.id,
         namespace_id="ns1",
         version_number=1,
         content_hash="hash1",
@@ -161,7 +175,7 @@ async def test_round_trip_jsonb(pg_store):
     assert file_meta.path == "/src/a.py"
     assert file_meta.current_version_number == 1
 
-    fetched_version = await pg_store.get_version("ns1", "/src/a.py", 1)
+    fetched_version = await pg_store.get_version(file_meta.id, 1)
     assert fetched_version is not None
     assert fetched_version.search_meta == search_meta
 
@@ -183,9 +197,10 @@ async def test_round_trip_jsonb(pg_store):
 
     from vfs.stores.schema import audit_events
 
-    detail_row = (
-        await pg_store._db.execute(select(audit_events.c.detail).where(audit_events.c.event_id == event.event_id))
-    ).first()
+    async with pg_store._operation():
+        detail_row = (
+            await pg_store._db.execute(select(audit_events.c.detail).where(audit_events.c.event_id == event.event_id))
+        ).first()
     assert detail_row is not None
     assert detail_row[0] == detail
 
@@ -225,10 +240,11 @@ async def test_read_leaves_no_open_transaction(pg_store):
 async def test_cas_conflict_at_write_site(pg_store):
     """CASConflictDetected: a file advanced to version 5 rejects put_version(expected=3),
     leaves the pointer at 5, and inserts no orphan version row."""
+    file_meta = await _create_file(pg_store, "ns1", "/a.py")
     for i in range(1, 6):
         version = VersionMeta(
             id=str(ULID()),
-            file_path="/a.py",
+            file_id=file_meta.id,
             namespace_id="ns1",
             version_number=i,
             content_hash=f"h{i}",
@@ -240,7 +256,7 @@ async def test_cas_conflict_at_write_site(pg_store):
 
     stale = VersionMeta(
         id=str(ULID()),
-        file_path="/a.py",
+        file_id=file_meta.id,
         namespace_id="ns1",
         version_number=6,
         content_hash="h6",
@@ -251,9 +267,9 @@ async def test_cas_conflict_at_write_site(pg_store):
     with pytest.raises(ConflictError):
         await pg_store.put_version(stale, expected_version=3)
 
-    file_meta = await pg_store.get_file("ns1", "/a.py")
-    assert file_meta.current_version_number == 5
-    versions = await pg_store.list_versions("ns1", "/a.py", limit=100)
+    refreshed_file = await pg_store.get_file("ns1", "/a.py")
+    assert refreshed_file.current_version_number == 5
+    versions = await pg_store.list_versions(file_meta.id, limit=100)
     assert len(versions) == 5
     assert stale.id not in {v.id for v in versions}
 
@@ -332,6 +348,7 @@ def _search_meta_entry(path: str, content_hash: str):
         content_hash=content_hash,
         size=len(content_hash),
         updated_at=_now(),
+        version_number=1,
     )
 
 
@@ -653,9 +670,10 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
 
         # A live (non-tombstone) version references the content.
+        file_meta = await _create_file(pg_store, "ns", "/live.txt")
         v = VersionMeta(
             id=str(ULID()),
-            file_path="/live.txt",
+            file_id=file_meta.id,
             namespace_id="ns",
             version_number=1,
             content_hash=content_hash,
@@ -814,3 +832,424 @@ class TestPostgresNativeTextSearch:
             assert paths.index("/both.txt") < paths.index("/s3.txt"), (
                 f"{label}: both-terms doc must rank above the s3-only doc; got {paths}"
             )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "pattern",
+        ["abcd{0,3}", "abcd{,3}", r"\x61bcd", "a{1,3}bcd", "abc|zzz", "[0-9]+ apples", r"[\]x]abc"],
+    )
+    async def test_regex_result_set_equals_brute_force_after_prune(self, pg_store, pattern):
+        """ResultSetEquivalentToBruteForce with the literal prune, on the known regressions."""
+        from vfs.search._regex import compile_line_regex
+
+        nts = pg_store.native_text_search()
+        documents = {
+            "/abc.txt": "abc",
+            "/abcd.txt": "abcddd",
+            "/aaabcd.txt": "aaabcd",
+            "/zzz.txt": "zzz",
+            "/apples.txt": "12 apples",
+            "/bracket.txt": "]abc",
+            "/other.txt": "unrelated",
+        }
+        entries = []
+        for path, text in documents.items():
+            ch = _ch(text)
+            await nts.index_text(str(ULID()), ch, nts.params_hash, text)
+            entries.append(_search_meta_entry(path, ch))
+        compiled = compile_line_regex(pattern)
+        brute_force = {
+            path for path, text in documents.items() if any(compiled.search(line) for line in text.splitlines())
+        }
+
+        response = await nts.search_text(_req(pattern, SearchType.REGEX, entries), [])
+
+        assert {result.path for result in response.results} == brute_force
+
+
+# --- scale-hardening: pooling, fail-closed startup, rename CAS, blob fence, indexes, moves ---
+
+
+def _file_meta(path: str) -> FileMeta:
+    return FileMeta(
+        namespace_id="ns1",
+        path=path,
+        current_version_id="",
+        current_version_number=0,
+        created_at=_now(),
+        updated_at=_now(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_creators_of_one_path_cannot_overwrite_the_winner(pg_store):
+    """PathOwnedByOneFile under concurrency: B's ownership read runs before A commits, and
+    B's insert then meets A's row; B must be refused, not update A's row with its values."""
+    import asyncio
+
+    from vfs.errors import DestinationExistsError
+
+    winner = _file_meta("/x.md")
+    loser = _file_meta("/x.md").model_copy(update={"current_version_id": "loser-version"})
+    outcome: list[BaseException | None] = []
+
+    async def second_creator():
+        try:
+            await pg_store.put_file(loser)
+            outcome.append(None)
+        except BaseException as exc:  # noqa: BLE001 — the test inspects the exception type
+            outcome.append(exc)
+
+    async with pg_store.transaction():
+        await pg_store.put_file(winner)
+        racer = asyncio.create_task(second_creator())
+        await asyncio.sleep(0.5)  # B reads no owner, then waits on A's uncommitted row
+    await racer
+
+    assert isinstance(outcome[0], DestinationExistsError)
+    stored = await pg_store.get_file("ns1", "/x.md")
+    assert (stored.id, stored.current_version_id) == (winner.id, "")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_operations_use_multiple_connections(pg_store):
+    """PooledConnections: one open transaction does not serialize other operations."""
+    import asyncio
+
+    await pg_store.put_file(_file_meta("/a.md"))
+    transaction_open, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_transaction():
+        async with pg_store.transaction():
+            await pg_store.get_file("ns1", "/a.md")
+            transaction_open.set()
+            await release.wait()
+
+    holder = asyncio.create_task(hold_transaction())
+    await transaction_open.wait()
+    async with asyncio.timeout(10):
+        stats = await asyncio.gather(*(pg_store.get_file("ns1", "/a.md") for _ in range(20)))
+    release.set()
+    await holder
+
+    assert all(stat is not None for stat in stats)
+
+
+@pytest.mark.asyncio
+async def test_initialize_does_not_run_ddl_on_postgres():
+    """MetadataStoreProtocol: PostgreSQL startup verifies the migrated schema and creates nothing."""
+    from sqlalchemy import text
+    from tests.integration._postgres import migrated_database
+
+    from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+    async with migrated_database("no_ddl") as dsn:
+        setup = PostgresMetadataStore(dsn)
+        await setup.initialize()
+        async with setup._engine.begin() as conn:
+            await conn.execute(text("DROP TABLE index_profiles"))
+        await setup.close()
+
+        store = PostgresMetadataStore(dsn)
+        await store.initialize()
+        async with store._engine.connect() as conn:
+            recreated = await conn.scalar(text("SELECT to_regclass('index_profiles')"))
+        await store.close()
+
+    assert recreated is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "downgrade_sql",
+    ["UPDATE alembic_version SET version_num = '0004_gc_and_index_tables'", "DROP TABLE alembic_version"],
+    ids=["older-revision", "never-migrated"],
+)
+async def test_initialize_refuses_an_unmigrated_database(downgrade_sql):
+    """MigratedSchemaRequired: PostgreSQL startup fails closed, with the migration command,
+    when the schema is behind the required revision or was never migrated."""
+    from sqlalchemy import text
+    from tests.integration._postgres import migrated_database
+
+    from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+    async with migrated_database("unmigrated") as dsn:
+        setup = PostgresMetadataStore(dsn)
+        await setup.initialize()
+        async with setup._engine.begin() as conn:
+            await conn.execute(text(downgrade_sql))
+        await setup.close()
+
+        store = PostgresMetadataStore(dsn)
+        with pytest.raises(RuntimeError, match="ai-vfs-migrate"):
+            await store.initialize()
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_revision", [None, "0004_gc_and_index_tables"], ids=["empty", "earlier-revision"])
+async def test_ai_vfs_migrate_brings_postgres_to_the_required_revision(monkeypatch, start_revision):
+    """PackagedMigrationsUpgradeDatabase: the migrate command upgrades an empty or older
+    PostgreSQL database named by ``AIFS_METADATA_STORE_URI``, and the store then starts."""
+    import asyncio
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.engine import make_url
+    from tests.integration._postgres import migrated_database
+
+    from vfs.migrate import main
+    from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+    async with migrated_database("migrate_cmd", migrate=False) as dsn:
+        if start_revision is not None:
+            older = Config()
+            older.set_main_option("script_location", "vfs:migrations")
+            older.attributes["database_url"] = (
+                make_url(dsn).set(drivername="postgresql+asyncpg").render_as_string(hide_password=False)
+            )
+            await asyncio.to_thread(command.upgrade, older, start_revision)
+        monkeypatch.setenv("AIFS_METADATA_STORE_URI", dsn)
+        monkeypatch.delenv("ALEMBIC_DB_URL", raising=False)
+
+        with pytest.raises(SystemExit) as exit_info:
+            await asyncio.to_thread(main, [])
+
+        store = PostgresMetadataStore(dsn)
+        await store.initialize()
+        await store.close()
+
+    assert exit_info.value.code == 0
+
+
+@pytest.mark.asyncio
+async def test_ai_vfs_migrate_refuses_an_unversioned_postgres_schema(monkeypatch, capsys):
+    """UnversionedSchemaRefused: tables built without Alembic are left unchanged."""
+    import asyncio
+
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from tests.integration._postgres import migrated_database
+
+    from vfs.migrate import main
+    from vfs.stores.schema import metadata
+
+    async with migrated_database("migrate_unversioned", migrate=False) as dsn:
+        engine = create_async_engine(make_url(dsn).set(drivername="postgresql+asyncpg"))
+        async with engine.begin() as conn:
+            await conn.run_sync(metadata.create_all)
+        monkeypatch.setenv("AIFS_METADATA_STORE_URI", dsn)
+        monkeypatch.delenv("ALEMBIC_DB_URL", raising=False)
+
+        with pytest.raises(SystemExit) as exit_info:
+            await asyncio.to_thread(main, [])
+
+        async with engine.connect() as conn:
+            stamped = await conn.scalar(text("SELECT to_regclass('alembic_version')"))
+        await engine.dispose()
+
+    assert exit_info.value.code == 1
+    assert stamped is None
+    assert "alembic stamp 0002_search_text_artifacts" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_rename_cas_and_destination_exists(pg_store):
+    """RenameCASOnSourcePath and RenameOntoOwnedPathIsDistinctError on PostgreSQL."""
+    from vfs.errors import DestinationExistsError
+
+    moving = _file_meta("/a.md")
+    await pg_store.put_file(moving)
+    await pg_store.put_file(_file_meta("/b.md"))
+
+    with pytest.raises(ConflictError):
+        async with pg_store.transaction():
+            await pg_store.rename_file(moving.id, "/not-its-path.md", "/c.md")
+    with pytest.raises(DestinationExistsError):
+        async with pg_store.transaction():
+            await pg_store.rename_file(moving.id, "/a.md", "/b.md")
+
+    assert (await pg_store.get_file_by_id(moving.id)).path == "/a.md"
+
+
+@pytest.mark.asyncio
+async def test_retouch_fails_under_live_fence_and_succeeds_after_expiry(pg_store, worker_dsn):
+    """ReviveDuringSweepNeverLoses write-sites: a fence owned by another store instance."""
+    from datetime import timedelta
+
+    from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+    collector = PostgresMetadataStore(worker_dsn)
+    await collector.initialize()
+    try:
+        assert await pg_store.touch_blob("hash") is True
+        assert await collector.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(seconds=-1))
+        async with pg_store.transaction():
+            assert await pg_store.retouch_blob_in_txn("hash") is False
+
+        # The owner's renewal with a negative ttl stands in for the fence running out.
+        assert await collector.verify_and_renew_reclaim("hash", "gc", timedelta(seconds=-1))
+        async with pg_store.transaction():
+            assert await pg_store.retouch_blob_in_txn("hash") is True
+        assert await collector.verify_and_renew_reclaim("hash", "gc", timedelta(minutes=5)) is False
+    finally:
+        await collector.close()
+
+
+@pytest.mark.asyncio
+async def test_fence_survives_gc_transaction_abort(pg_store):
+    """BlobClaimFence: the fence is durable, so an aborted GC transaction leaves it in place."""
+    from datetime import timedelta
+
+    assert await pg_store.touch_blob("hash") is True
+    assert await pg_store.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(seconds=-1))
+
+    with pytest.raises(RuntimeError, match="abort"):
+        async with pg_store.transaction():
+            await pg_store.native_text_search().delete_text_artifacts(["hash"], [])
+            raise RuntimeError("abort the GC transaction")
+
+    assert await pg_store.touch_blob("hash") is False
+
+
+@pytest.mark.asyncio
+async def test_claim_cas_rejects_recently_touched_hash(pg_store):
+    """BlobClaimFence step 1: the claim re-checks the grace window atomically."""
+    from datetime import timedelta
+
+    assert await pg_store.touch_blob("hash") is True
+
+    claimed = await pg_store.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(hours=1))
+
+    assert claimed is False
+    assert await pg_store.touch_blob("hash") is True
+
+
+@pytest.mark.asyncio
+async def test_list_dir_prefix_like_uses_text_pattern_ops_index(pg_store):
+    """ParentPathColumnAndPaging: the recursive prefix match is served by the pattern index."""
+    import json
+
+    from sqlalchemy import text
+
+    async with pg_store._operation():
+        await pg_store._db.execute(
+            text(
+                "INSERT INTO files (id, namespace_id, path, parent_path, current_version_id, "
+                "current_version_number, created_at, updated_at, is_deleted) "
+                "SELECT 'f' || n, 'ns1', '/dir-' || (n % 100) || '/file-' || n, '/dir-' || (n % 100), "
+                "'', 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', false "
+                "FROM generate_series(1, 20000) AS n"
+            )
+        )
+        await pg_store._db.execute(text("ANALYZE files"))
+    captured: list[tuple[str, object]] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "FROM files" in statement:
+            captured.append((statement, parameters))
+
+    from sqlalchemy import event
+
+    event.listen(pg_store._engine.sync_engine, "before_cursor_execute", record)
+    entries, _cursor = await pg_store.list_dir("ns1", "/dir-7/", recursive=True, limit=50)
+    event.remove(pg_store._engine.sync_engine, "before_cursor_execute", record)
+
+    [(statement, parameters)] = captured
+    async with pg_store._engine.connect() as conn:
+        raw = await conn.exec_driver_sql(f"EXPLAIN (FORMAT JSON) {statement}", parameters)
+        plan = raw.scalar()
+    assert len(entries) == 50
+    assert "idx_files_ns_path_pattern" in json.dumps(plan)
+
+
+@pytest.mark.asyncio
+async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
+    """RenameIsPathCAS: concurrent ``/a -> /b`` and ``/b -> /a`` replace moves both finish.
+
+    The identity-ordered pre-lock removes the lock cycle; a serialization failure is retried.
+    Afterwards every file owns exactly one path.
+    """
+    import asyncio
+
+    from tests.integration._postgres import migrated_database
+
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    async with migrated_database("opposite_moves") as dsn:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            admin = await vfs.create_principal("mover")
+            namespace = await vfs.create_namespace("moves", admin.id)
+            await vfs.bootstrap_admin(admin.id, namespace.id)
+            await vfs.grant(admin.id, admin.id, namespace.id, "/", {"read", "write", "delete"})
+            for round_index in range(10):
+                a, b = f"/r{round_index}/a.md", f"/r{round_index}/b.md"
+                await vfs.write(namespace.id, a, b"a", principal_id=admin.id)
+                await vfs.write(namespace.id, b, b"b", principal_id=admin.id)
+                async with asyncio.timeout(30):
+                    outcomes = await asyncio.gather(
+                        vfs.move(namespace.id, a, b, principal_id=admin.id, replace=True),
+                        vfs.move(namespace.id, b, a, principal_id=admin.id, replace=True),
+                        return_exceptions=True,
+                    )
+                assert not [outcome for outcome in outcomes if isinstance(outcome, Exception)], outcomes
+            listed = await vfs._meta.list_dir(namespace.id, "/", recursive=True, include_trash=True)
+        finally:
+            await vfs.close()
+
+    paths_by_id: dict[str, list[str]] = {}
+    for file in listed:
+        paths_by_id.setdefault(file.id, []).append(file.path)
+    assert all(len(paths) == 1 for paths in paths_by_id.values())
+    assert len(listed) == 20
+
+
+@pytest.mark.asyncio
+async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_path):
+    """AnyStragglerFailsLoud, MigrationInProgressServesBothProfiles, RetiredProfileIsStale on PostgreSQL.
+
+    Drives ``vfs.search`` so the PostgreSQL branch of ``count_search_stragglers`` (JSONB
+    extraction) decides freshness: a version indexed under an accepted previous profile is
+    served, retiring that profile makes it a straggler, and a version with no artifact fails loud.
+    """
+    from tests.integration._postgres import migrated_database
+
+    from vfs.config import VFSConfig
+    from vfs.errors import ReindexRequiredError
+    from vfs.vfs import VFS
+
+    async with migrated_database("straggler_fails_loud") as dsn:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            admin = await vfs.create_principal("searcher")
+            namespace = await vfs.create_namespace("stragglers", admin.id)
+            await vfs.bootstrap_admin(admin.id, namespace.id)
+            await vfs.grant(admin.id, admin.id, namespace.id, "/", {"read", "write"})
+            nts = vfs._meta.native_text_search()
+
+            await vfs.write(namespace.id, "/old.txt", b"shared phrase old", principal_id=admin.id)
+            await vfs.index_profile_migrate(nts.provider_key, "profile-v2")
+            during = await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+            assert [result.path for result in during] == ["/old.txt"]
+
+            await vfs.index_profile_retire(nts.provider_key, nts.params_hash)
+            with pytest.raises(ReindexRequiredError, match="reindex"):
+                await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+
+            await vfs.reindex(namespace.id)
+            await vfs.write(namespace.id, "/straggler.txt", b"shared phrase new", principal_id=admin.id)
+            straggler = await vfs._meta.get_file(namespace.id, "/straggler.txt")
+            await vfs._meta.update_search_meta(straggler.current_version_id, {})
+            with pytest.raises(ReindexRequiredError, match="reindex"):
+                await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+        finally:
+            await vfs.close()

@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field
+from ulid import ULID
 
 
 class SearchType(Enum):
@@ -62,6 +63,7 @@ class RetentionPolicy(BaseModel):
 class FileMeta(BaseModel):
     """Metadata for a file entry."""
 
+    id: str = Field(default_factory=lambda: str(ULID()))
     namespace_id: str
     path: str
     current_version_id: str
@@ -69,13 +71,14 @@ class FileMeta(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_deleted: bool = False
+    former_path: str | None = None
 
 
 class VersionMeta(BaseModel):
     """Metadata for a single version of a file."""
 
     id: str
-    file_path: str
+    file_id: str
     namespace_id: str
     version_number: int
     content_hash: str
@@ -113,9 +116,14 @@ class AuditEvent(BaseModel):
 
 
 class SearchResult(BaseModel):
-    """A single search hit."""
+    """A single search hit.
+
+    ``version_number`` names the visible version the hit was found in: the file's current
+    version at search time, never the version that first stored the matching content.
+    """
 
     path: str
+    version_number: int | None = None
     line_number: int | None = None
     match_context: str | None = None
     score: float = 1.0
@@ -145,6 +153,8 @@ class GCResult(BaseModel):
 
     versions_reclaimed: int
     blobs_reclaimed: int
+    skipped: bool = False
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -181,7 +191,7 @@ class SearchArtifact:
         self,
         *,
         current_content_hash: str,
-        active_params_hash: str,
+        accepted_params_hashes: set[str],
     ) -> bool:
         """Return True iff the artifact can answer a search without re-indexing.
 
@@ -194,7 +204,7 @@ class SearchArtifact:
             return False
         if self.content_hash != current_content_hash:
             return False
-        return self.params_hash == active_params_hash
+        return self.params_hash in accepted_params_hashes
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-safe dict for storage in the ``search_meta`` manifest.

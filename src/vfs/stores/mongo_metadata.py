@@ -30,16 +30,20 @@ session through operations or use replica-set transactions.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import posixpath
 import re
 from typing import Any, AsyncIterator
 
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from vfs.errors import ConflictError, VersionCollisionError
+from vfs.access.evaluate import allowed
+from vfs.access.predicate import mongo_visible_predicate
+from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
 from vfs.models import (
     AuditEvent,
     FileMeta,
@@ -49,6 +53,12 @@ from vfs.models import (
     RetentionPolicy,
     SearchArtifact,
     VersionMeta,
+)
+from vfs.stores._gc_cursor import (
+    format_file_gc_cursor,
+    format_version_gc_cursor,
+    parse_file_gc_cursor,
+    parse_version_gc_cursor,
 )
 
 #: Database name used when the URI path is empty (e.g. ``mongodb://localhost``).
@@ -64,19 +74,50 @@ def _require_canonical(path: str) -> None:
         raise ValueError(f"path_prefix must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
-def _prefix_matches(path_prefix: str, path: str) -> bool:
-    """Return True if path falls under path_prefix at a segment boundary.
+def _server_utc_iso(offset: timedelta = timedelta(0)) -> dict[str, Any]:
+    """Return an aggregation expression for the server's UTC time plus ``offset`` as ISO text.
 
-    A prefix P matches path X when:
-      - X == P (exact match — single-file grant), or
-      - X starts with P + "/" when P does not end with "/", or
-      - X starts with P when P already ends with "/".
-    This prevents "/work" from matching "/workspace/file".
+    Coordination timestamps (blob touches, reclaim fences, GC leases) use the MongoDB
+    server clock (``$$NOW``), not the application clock, so replicas whose host clocks drift
+    still agree on grace windows and expiries.  The text has the same shape as
+    ``datetime.isoformat()`` so it sorts against values these fields already hold.
     """
-    if path == path_prefix:
-        return True
-    dir_prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
-    return path.startswith(dir_prefix)
+    return {
+        "$dateToString": {
+            "date": {"$add": ["$$NOW", int(offset.total_seconds() * 1000)]},
+            "format": "%Y-%m-%dT%H:%M:%S.%L000+00:00",
+            "timezone": "UTC",
+        }
+    }
+
+
+def _fence_released() -> list[dict[str, Any]]:
+    """Return ``$or`` branches for "no live reclaim fence holds this blob", on the server clock."""
+    return [
+        {"reclaim_owner": None},
+        {"reclaim_owner": {"$exists": False}},
+        {"$expr": {"$lte": ["$reclaim_expires_at", _server_utc_iso()]}},
+    ]
+
+
+def _scope_is_trash(scope: str) -> bool:
+    """Return whether ``scope`` is the trash prefix or below it, where trash entries are listed."""
+    return scope == "/.trash" or scope.startswith("/.trash/")
+
+
+def _visible_files(read_rules: list[Permission]) -> dict[str, Any]:
+    """Return a query matching files readable under ``read_rules``.
+
+    A trash entry with a recorded former path is governed by it, every other file by its
+    own path — the same per-row rule as the SQL adapter's ``_permission_path``.
+    """
+    trash_with_former = {"path": {"$regex": "^/\\.trash/"}, "former_path": {"$type": "string"}}
+    return {
+        "$or": [
+            {"$and": [{"$nor": [trash_with_former]}, mongo_visible_predicate(read_rules, "path")]},
+            {"$and": [trash_with_former, mongo_visible_predicate(read_rules, "former_path")]},
+        ]
+    }
 
 
 class MongoMetadataStore:
@@ -109,8 +150,10 @@ class MongoMetadataStore:
         self._database = self._client.get_default_database(default=_DEFAULT_DB_NAME)
         db = self._db
         await db.files.create_index([("namespace_id", 1), ("path", 1)], unique=True)
-        await db.versions.create_index([("namespace_id", 1), ("file_path", 1), ("version_number", 1)], unique=True)
-        await db.versions.create_index([("namespace_id", 1), ("file_path", 1), ("version_number", -1)])
+        await db.files.create_index([("id", 1)], unique=True)
+        await db.files.create_index([("namespace_id", 1), ("parent_path", 1)])
+        await db.versions.create_index([("file_id", 1), ("version_number", 1)], unique=True)
+        await db.versions.create_index([("file_id", 1), ("version_number", -1)])
         await db.versions.create_index([("content_hash", 1)])
         await db.permissions.create_index([("principal_id", 1), ("namespace_id", 1), ("path_prefix", 1)], unique=True)
         await db.names.create_index([("entity_type", 1), ("entity_id", 1)], unique=True)
@@ -122,6 +165,11 @@ class MongoMetadataStore:
         await db.namespaces.create_index([("id", 1)], unique=True)
         await db.principals.create_index([("id", 1)], unique=True)
         await db.permissions.create_index([("id", 1)], unique=True)
+        await db.blobs.create_index([("content_hash", 1)], unique=True)
+        await db.gc_leases.create_index([("name", 1)], unique=True)
+        await db.gc_progress.create_index([("name", 1)], unique=True)
+        await db.reindex_progress.create_index([("key", 1)], unique=True)
+        await db.index_profiles.create_index([("provider_key", 1)], unique=True)
 
     async def close(self) -> None:
         """Close the Motor client; safe to call when never initialized."""
@@ -146,18 +194,27 @@ class MongoMetadataStore:
         creation time. This mirrors the SQL base store, whose upsert ``set_`` list excludes
         ``created_at``.
         """
-        await self._db.files.update_one(
+        owner = await self._db.files.find_one(
             {"namespace_id": file_meta.namespace_id, "path": file_meta.path},
+            {"id": 1},
+        )
+        if owner is not None and owner["id"] != file_meta.id:
+            raise DestinationExistsError(f"path is owned by another file: {file_meta.namespace_id}:{file_meta.path}")
+        await self._db.files.update_one(
+            {"id": file_meta.id},
             {
                 "$set": {
+                    "namespace_id": file_meta.namespace_id,
+                    "path": file_meta.path,
+                    "parent_path": posixpath.dirname(file_meta.path),
+                    "former_path": file_meta.former_path,
                     "current_version_id": file_meta.current_version_id,
                     "current_version_number": file_meta.current_version_number,
                     "updated_at": file_meta.updated_at.isoformat(),
                     "is_deleted": file_meta.is_deleted,
                 },
                 "$setOnInsert": {
-                    "namespace_id": file_meta.namespace_id,
-                    "path": file_meta.path,
+                    "id": file_meta.id,
                     "created_at": file_meta.created_at.isoformat(),
                 },
             },
@@ -171,29 +228,212 @@ class MongoMetadataStore:
             return None
         return self._doc_to_file(doc)
 
+    async def get_file_by_id(self, file_id: str) -> FileMeta | None:
+        """Return a file by stable identity, including tombstones."""
+        doc = await self._db.files.find_one({"id": file_id})
+        return None if doc is None else self._doc_to_file(doc)
+
+    async def lock_files_for_update(self, file_ids: list[str]) -> list[FileMeta]:
+        """Return files in identity order; Mongo uses document-level atomic CAS on writes."""
+        cursor = self._db.files.find({"id": {"$in": file_ids}}).sort("id", 1)
+        return [self._doc_to_file(doc) async for doc in cursor]
+
+    async def rename_file(self, file_id: str, src_path: str, dst_path: str) -> None:
+        """Rename one file with a compare-and-swap on the observed source path."""
+        try:
+            result = await self._db.files.update_one(
+                {"id": file_id, "path": src_path},
+                {"$set": {"path": dst_path, "parent_path": posixpath.dirname(dst_path)}},
+            )
+        except DuplicateKeyError as exc:
+            raise DestinationExistsError(f"destination is already owned: {dst_path}") from exc
+        if result.matched_count == 0:
+            raise ConflictError(f"rename source changed for file {file_id}")
+
+    async def rename_prefix(self, namespace_id: str, src_prefix: str, dst_prefix: str) -> list[tuple[str, str, str]]:
+        """Rename live prefix members in destination order on the best-effort store."""
+        cursor = self._db.files.find(
+            {
+                "namespace_id": namespace_id,
+                "path": {"$regex": f"^{re.escape(src_prefix)}"},
+                "is_deleted": False,
+            }
+        )
+        moved = [(doc["id"], doc["path"], dst_prefix + doc["path"][len(src_prefix) :]) async for doc in cursor]
+        moved.sort(key=lambda item: item[2])
+        source_ids = [file_id for file_id, _, _ in moved]
+        destinations = [dst for _, _, dst in moved]
+        occupied = await self._db.files.find_one(
+            {
+                "namespace_id": namespace_id,
+                "path": {"$in": destinations},
+                "id": {"$nin": source_ids},  # typos:disable
+            }
+        )
+        if occupied is not None:
+            raise DestinationExistsError(f"destination is already owned: {occupied['path']}")
+        completed = []
+        for file_id, src, dst in moved:
+            await self.rename_file(file_id, src, dst)
+            completed.append((file_id, src, dst))
+        return completed
+
+    async def displace_to_trash(self, file_id: str) -> FileMeta:
+        """Move an owner to its collision-free trash path."""
+        doc = await self._db.files.find_one({"id": file_id})
+        if doc is None:
+            raise ConflictError(f"file identity {file_id!r} does not exist")
+        trash_path = f"/.trash/{file_id}/{posixpath.basename(doc['path'])}"
+        updated = await self._db.files.find_one_and_update(
+            {"id": file_id, "path": doc["path"]},
+            {
+                "$set": {
+                    "path": trash_path,
+                    "parent_path": posixpath.dirname(trash_path),
+                    "former_path": doc["path"],
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated is None:
+            raise ConflictError(f"displacement source changed for file {file_id}")
+        return self._doc_to_file(updated)
+
+    async def restore_from_trash(self, file_id: str, src_path: str, dst_path: str) -> None:
+        """Restore a displaced file from its observed trash path and clear its former path.
+
+        One conditional update on ``(id, src_path)``, so a concurrent move of the entry
+        raises ``ConflictError`` instead of being overridden.
+        """
+        try:
+            result = await self._db.files.update_one(
+                {"id": file_id, "path": src_path},
+                {"$set": {"path": dst_path, "parent_path": posixpath.dirname(dst_path), "former_path": None}},
+            )
+        except DuplicateKeyError as exc:
+            raise DestinationExistsError(f"destination is already owned: {dst_path}") from exc
+        if result.matched_count == 0:
+            raise ConflictError(f"restore source changed for file {file_id}")
+
     async def delete_file(self, namespace_id: str, path: str) -> None:
         """Hard-delete the file record (use put_version with is_tombstone for soft delete)."""
         await self._db.files.delete_one({"namespace_id": namespace_id, "path": path})
 
-    async def list_dir(self, namespace_id: str, path_prefix: str, *, recursive: bool = False) -> list[FileMeta]:
-        """List live (non-deleted) files under path_prefix; recurse into subdirectories when recursive=True."""
-        cursor = self._db.files.find(
-            {
+    async def list_dir(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        recursive: bool = False,
+        after: str | None = None,
+        limit: int | None = None,
+        include_trash: bool = False,
+        include_child_prefixes: bool = False,
+        read_rules: list[Permission] | None = None,
+    ) -> list[FileMeta] | tuple[list[FileMeta], str | None] | tuple[list[FileMeta], list[str]]:
+        """List live files in path order, optionally as a bounded keyset page."""
+        if include_child_prefixes:
+            if recursive or after is not None or limit is not None:
+                raise ValueError("child-prefix listing cannot be recursive or paged")
+            prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
+            scope_is_trash = prefix.startswith("/.trash/")
+            match: dict[str, Any] = {
                 "namespace_id": namespace_id,
                 "is_deleted": False,
-                "path": {"$regex": f"^{re.escape(path_prefix)}"},
+                "path": {"$regex": f"^{re.escape(prefix)}"},
             }
-        )
-        results: list[FileMeta] = []
-        async for doc in cursor:
-            path = doc["path"]
-            if not recursive:
-                # Non-recursive: exclude paths with an additional '/' after the prefix.
-                remainder = path[len(path_prefix) :]
-                if "/" in remainder:
-                    continue
-            results.append(self._doc_to_file(doc))
-        return results
+            clauses: list[dict[str, Any]] = [match]
+            if not include_trash and not scope_is_trash:
+                clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+            query = clauses[0] if len(clauses) == 1 else {"$and": clauses}
+            pipeline: list[dict[str, Any]] = [{"$match": query}]
+            if read_rules is not None:
+                # A trash entry is visible per the path it owned before displacement, falling
+                # back to its own path when none was recorded — the per-row rule the relational
+                # adapter applies (see ``sql_metadata`` ``permission_path``).
+                pipeline.append(
+                    {
+                        "$addFields": {
+                            "_ls_permission_path": {
+                                "$cond": [
+                                    {
+                                        "$and": [
+                                            {"$eq": [{"$indexOfCP": ["$path", "/.trash/"]}, 0]},
+                                            {"$ne": [{"$ifNull": ["$former_path", None]}, None]},
+                                        ]
+                                    },
+                                    "$former_path",
+                                    "$path",
+                                ]
+                            }
+                        }
+                    }
+                )
+                pipeline.append({"$match": mongo_visible_predicate(read_rules, "_ls_permission_path")})
+            pipeline += [
+                {
+                    "$addFields": {
+                        "_ls_remainder": {
+                            "$substrCP": [
+                                "$path",
+                                len(prefix),
+                                {"$subtract": [{"$strLenCP": "$path"}, len(prefix)]},
+                            ]
+                        }
+                    }
+                },
+                {"$addFields": {"_ls_slash": {"$indexOfCP": ["$_ls_remainder", "/"]}}},
+                {
+                    "$addFields": {
+                        "_ls_segment": {
+                            "$cond": [
+                                {"$gte": ["$_ls_slash", 0]},
+                                {"$substrCP": ["$_ls_remainder", 0, "$_ls_slash"]},
+                                None,
+                            ]
+                        }
+                    }
+                },
+                {"$sort": {"path": 1}},
+                {
+                    "$group": {
+                        "_id": {
+                            "$cond": [
+                                {"$eq": ["$_ls_segment", None]},
+                                {"$concat": ["file:", "$path"]},
+                                {"$concat": ["dir:", "$_ls_segment"]},
+                            ]
+                        },
+                        "entry": {"$first": "$$ROOT"},
+                    }
+                },
+                {"$replaceRoot": {"newRoot": "$entry"}},
+                {"$sort": {"path": 1}},
+            ]
+            docs = [doc async for doc in self._db.files.aggregate(pipeline)]
+            direct_files = [self._doc_to_file(doc) for doc in docs if doc["_ls_segment"] is None]
+            child_prefixes = [f"{prefix}{doc['_ls_segment']}/" for doc in docs if doc["_ls_segment"] is not None]
+            return direct_files, child_prefixes
+
+        legacy = limit is None
+        query: dict[str, Any] = {"namespace_id": namespace_id, "is_deleted": False}
+        if recursive:
+            query["path"] = {"$regex": f"^{re.escape(path_prefix)}"}
+        else:
+            query["parent_path"] = path_prefix.rstrip("/") or "/"
+        if not include_trash and not _scope_is_trash(path_prefix):
+            query.setdefault("$and", []).append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+        if read_rules is not None:
+            query.setdefault("$and", []).append(_visible_files(read_rules))
+        if after is not None:
+            query.setdefault("$and", []).append({"path": {"$gt": after}})
+        page_limit = limit if limit is not None else 10_000_000
+        docs = [doc async for doc in self._db.files.find(query).sort("path", 1).limit(page_limit + 1)]
+        entries = [self._doc_to_file(doc) for doc in docs[:page_limit]]
+        if legacy:
+            return entries
+        next_cursor = entries[-1].path if len(docs) > page_limit and entries else None
+        return entries, next_cursor
 
     # --- Version operations ---
 
@@ -226,108 +466,150 @@ class MongoMetadataStore:
             "is_deleted": version.is_tombstone,
         }
 
-        if expected_version is None:
-            # New file or unconditional upsert: insert the version, then upsert the pointer.
-            # A DuplicateKeyError on the unique (namespace_id, file_path, version_number) index
-            # means a concurrent no-CAS writer took the same version number; translate to
-            # VersionCollisionError so the VFS retry loop can recover.
-            try:
-                await self._db.versions.insert_one(version_doc)
-            except DuplicateKeyError as exc:
-                raise VersionCollisionError(
-                    f"version_number collision: {version.namespace_id}:{version.file_path} "
-                    f"version {version.version_number}"
-                ) from exc
-            now = version.created_at.isoformat()
-            await self._db.files.update_one(
-                {"namespace_id": version.namespace_id, "path": version.file_path},
-                {
-                    "$set": {**pointer, "updated_at": now},
-                    "$setOnInsert": {
-                        "namespace_id": version.namespace_id,
-                        "path": version.file_path,
-                        "created_at": now,
-                    },
-                },
-                upsert=True,
-            )
-        else:
-            # Insert the version first so the pointer can never reference a missing version
-            # (there is no transaction to roll back a failed insert on standalone MongoDB).
-            # A DuplicateKeyError here is also a version_number collision; translate it.
-            try:
-                await self._db.versions.insert_one(version_doc)
-            except DuplicateKeyError as exc:
-                raise VersionCollisionError(
-                    f"version_number collision: {version.namespace_id}:{version.file_path} "
-                    f"version {version.version_number}"
-                ) from exc
-            # Compare-and-swap: advance the pointer only while the file is still at
-            # expected_version. No matching document => conflict.
-            updated = await self._db.files.find_one_and_update(
-                {
-                    "namespace_id": version.namespace_id,
-                    "path": version.file_path,
-                    "current_version_number": expected_version,
-                },
-                {"$set": pointer},
-            )
-            if updated is None:
-                # CAS conflict: remove the version we just inserted so no orphan remains,
-                # matching the SQL adapter's no-orphan-on-conflict contract.
-                await self._db.versions.delete_one({"id": version.id})
-                raise ConflictError(
-                    f"CAS conflict: expected version {expected_version} for {version.namespace_id}:{version.file_path}"
-                )
+        try:
+            await self._db.versions.insert_one(version_doc)
+        except DuplicateKeyError as exc:
+            raise VersionCollisionError(
+                f"version_number collision: file {version.file_id} version {version.version_number}"
+            ) from exc
+        file_query: dict[str, Any] = {"id": version.file_id}
+        if expected_version is not None:
+            file_query["current_version_number"] = expected_version
+        result = await self._db.files.update_one(file_query, {"$set": pointer})
+        if result.matched_count == 0:
+            await self._db.versions.delete_one({"id": version.id})
+            raise ConflictError(f"CAS conflict for file {version.file_id}")
 
-    async def get_version(self, namespace_id: str, path: str, version_number: int | None = None) -> VersionMeta | None:
-        """Return the specified version, or the latest when version_number is None."""
-        if version_number is None:
-            doc = await self._db.versions.find_one(
-                {"namespace_id": namespace_id, "file_path": path},
-                sort=[("version_number", -1)],
-            )
-        else:
-            doc = await self._db.versions.find_one(
-                {"namespace_id": namespace_id, "file_path": path, "version_number": version_number}
-            )
+    async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
+        """Return the specified version, or the latest for a stable file identity."""
+        query: dict[str, Any] = {"file_id": file_id}
+        if version_number is not None:
+            query["version_number"] = version_number
+        doc = await self._db.versions.find_one(query, sort=[("version_number", -1)])
         if doc is None:
             return None
         return self._doc_to_version(doc)
 
     async def list_versions(
         self,
-        namespace_id: str,
-        path: str,
+        file_id: str,
         *,
         limit: int = 50,
         before: int | None = None,
     ) -> list[VersionMeta]:
         """Return up to limit versions, newest-first; cursor-paginate with before (exclusive)."""
-        query: dict[str, Any] = {"namespace_id": namespace_id, "file_path": path}
+        query: dict[str, Any] = {"file_id": file_id}
         if before is not None:
             query["version_number"] = {"$lt": before}
         cursor = self._db.versions.find(query).sort("version_number", -1).limit(limit)
         return [self._doc_to_version(doc) async for doc in cursor]
 
+    async def get_current_versions(
+        self,
+        namespace_id: str,
+        file_ids: list[str],
+    ) -> dict[str, VersionMeta]:
+        """Fetch current versions for file identities in chunks of 500."""
+        result: dict[str, VersionMeta] = {}
+        for offset in range(0, len(file_ids), 500):
+            chunk = file_ids[offset : offset + 500]
+            files_cursor = self._db.files.find(
+                {"namespace_id": namespace_id, "id": {"$in": chunk}},
+                {"id": 1, "path": 1, "current_version_id": 1},
+            )
+            file_docs = [doc async for doc in files_cursor]
+            by_version = {doc["current_version_id"]: doc for doc in file_docs}
+            version_cursor = self._db.versions.find({"id": {"$in": list(by_version)}})
+            async for doc in version_cursor:
+                version = self._doc_to_version(doc)
+                file_doc = by_version[version.id]
+                result[file_doc["id"]] = version
+        return result
+
+    async def list_files_for_reindex(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> list[FileMeta]:
+        """Return live files in stable identity order for resumable reindexing.
+
+        Trash entries are included exactly when ``scope`` is in the trash, matching the set
+        ``count_search_stragglers`` checks for the same scope.
+        """
+        path_match: dict[str, Any] = {"$regex": f"^{re.escape(scope)}"}
+        if not _scope_is_trash(scope):
+            path_match["$not"] = {"$regex": "^/\\.trash/"}
+        query: dict[str, Any] = {"namespace_id": namespace_id, "path": path_match, "is_deleted": False}
+        if after is not None:
+            query["id"] = {"$gt": after}
+        cursor = self._db.files.find(query).sort("id", 1).limit(limit)
+        return [self._doc_to_file(doc) async for doc in cursor]
+
+    async def count_search_stragglers(
+        self,
+        namespace_id: str,
+        scope: str,
+        read_rules: list[Permission],
+        provider_key: str,
+        accepted_params_hashes: set[str],
+    ) -> int:
+        """Count stale current artifacts in the visible scope with one aggregation."""
+        clauses: list[dict[str, Any]] = [
+            {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(scope)}"}},
+            _visible_files(read_rules),
+        ]
+        if not _scope_is_trash(scope):
+            clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+        pipeline: list[dict[str, Any]] = [
+            {"$match": {"$and": clauses}},
+            {
+                "$lookup": {
+                    "from": "versions",
+                    "localField": "current_version_id",
+                    "foreignField": "id",
+                    "as": "current",
+                }
+            },
+            {"$unwind": "$current"},
+            {
+                "$project": {
+                    "content_hash": "$current.content_hash",
+                    "artifact": {"$getField": {"field": provider_key, "input": "$current.search_meta"}},
+                }
+            },
+            {
+                "$match": {
+                    "$nor": [
+                        {
+                            "$expr": {
+                                "$and": [
+                                    {"$eq": ["$artifact.content_hash", "$content_hash"]},
+                                    {"$in": ["$artifact.params_hash", sorted(accepted_params_hashes)]},
+                                    {"$in": ["$artifact.status", ["ready", "failed", "unsupported"]]},
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {"$count": "stragglers"},
+        ]
+        result = [doc async for doc in self._db.files.aggregate(pipeline)]
+        return result[0]["stragglers"] if result else 0
+
     # --- Permissions ---
 
     async def check_permission(self, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
+        return allowed(await self.get_permissions(principal_id, namespace_id), path, operation)
+
+    async def get_permissions(self, principal_id: str, namespace_id: str) -> list[Permission]:
+        """Return all permission rules for one principal and namespace."""
         cursor = self._db.permissions.find({"principal_id": principal_id, "namespace_id": namespace_id})
-        rows = [doc async for doc in cursor]
-        if not rows:
-            return False
-        # The VFS boundary (_require_canonical) already rejects non-canonical paths before
-        # any store call, so no normpath is applied here.  Applying normpath would strip a
-        # trailing slash from the requested path (e.g. "/team/" → "/team"), breaking exact
-        # matches against trailing-slash grants ("/team/") used by VFS.grant().
-        # Most-specific (longest prefix) first.
-        rows.sort(key=lambda r: len(r["path_prefix"]), reverse=True)
-        for row in rows:
-            if _prefix_matches(row["path_prefix"], path):
-                return operation in set(row["operations"])
-        return False
+        return [self._doc_to_permission(doc) async for doc in cursor]
 
     async def set_permission(self, permission: Permission) -> None:
         """Insert or replace the permission entry for the (principal, namespace, path_prefix) scope."""
@@ -446,47 +728,131 @@ class MongoMetadataStore:
     # --- GC ---
 
     async def list_reclaimable_versions(
-        self, policy: RetentionPolicy, namespace_id: str | None = None
-    ) -> list[VersionMeta]:
-        """Return non-tombstone versions exceeding the retention policy, excluding version 1 when configured."""
+        self,
+        policy: RetentionPolicy,
+        namespace_id: str | None = None,
+        *,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
+        """Return reclaimable versions in pages of at most ``limit`` versions.
+
+        Files are visited in ``(namespace_id, id)`` order and each file's excess versions
+        newest-first, so a page may stop inside one file's history; the cursor then names
+        that file and the last version returned. A call also visits at most ``limit`` files,
+        so a page's work is bounded whatever the length of any one history.
+        """
+        if limit is None:
+            reclaimable: list[VersionMeta] = []
+            cursor = None
+            while True:
+                page, cursor = await self.list_reclaimable_versions(policy, namespace_id, after=cursor, limit=1000)
+                reclaimable.extend(page)
+                if cursor is None:
+                    return reclaimable
+        # Versions only append, so the newest content version is the current one, or the last
+        # content of a deleted file; keeping at least one honors ``keep_current_version``.
+        keep_recent = max(policy.max_recent_versions, 1 if policy.keep_current_version else 0)
+        resume_namespace, resume_file_id, below_version = parse_version_gc_cursor(after)
         file_query: dict[str, Any] = {}
         if namespace_id:
             file_query["namespace_id"] = namespace_id
+        if resume_namespace is not None:
+            # An unfinished file is visited again, from below its last returned version.
+            same_file = {"$gte" if below_version is not None else "$gt": resume_file_id}
+            file_query["$or"] = [
+                {"namespace_id": {"$gt": resume_namespace}},
+                {"namespace_id": resume_namespace, "id": same_file},
+            ]
+        file_docs = [
+            doc
+            async for doc in self._db.files.find(file_query, projection=["namespace_id", "id"])
+            .sort([("namespace_id", 1), ("id", 1)])
+            .limit(limit + 1)
+        ]
 
-        reclaimable: list[VersionMeta] = []
-        async for file_doc in self._db.files.find(file_query, projection=["namespace_id", "path"]):
-            version_cursor = self._db.versions.find(
-                {
-                    "namespace_id": file_doc["namespace_id"],
-                    "file_path": file_doc["path"],
-                    "is_tombstone": False,
-                }
-            ).sort("version_number", -1)
-            version_docs = [doc async for doc in version_cursor]
-            if len(version_docs) <= policy.max_recent_versions:
-                continue
-            # Keep the N most recent; the excess is candidate for reclamation.
-            excess = version_docs[policy.max_recent_versions :]
-            for doc in excess:
-                ver = self._doc_to_version(doc)
-                if policy.keep_first_version and ver.version_number == 1:
+        reclaimable = []
+        for file_doc in file_docs[:limit]:
+            content = {"namespace_id": file_doc["namespace_id"], "file_id": file_doc["id"], "is_tombstone": False}
+            clauses: list[dict[str, Any]] = [content]
+            if keep_recent > 0:
+                # The oldest of the N most recent content versions; everything below it is excess.
+                newest = [
+                    doc
+                    async for doc in self._db.versions.find(content, projection=["version_number"])
+                    .sort("version_number", -1)
+                    .skip(keep_recent - 1)
+                    .limit(1)
+                ]
+                if not newest:
                     continue
-                reclaimable.append(ver)
-        return reclaimable
+                clauses.append({"version_number": {"$lt": newest[0]["version_number"]}})
+            if policy.keep_first_version:
+                clauses.append({"version_number": {"$ne": 1}})
+            if (file_doc["namespace_id"], file_doc["id"]) == (
+                resume_namespace,
+                resume_file_id,
+            ) and below_version is not None:
+                clauses.append({"version_number": {"$lt": below_version}})
+            reclaimable.extend(
+                [
+                    self._doc_to_version(doc)
+                    async for doc in self._db.versions.find({"$and": clauses})
+                    .sort("version_number", -1)
+                    .limit(limit - len(reclaimable))
+                ]
+            )
+            if len(reclaimable) == limit:
+                last = reclaimable[-1]
+                return reclaimable, format_version_gc_cursor(last.namespace_id, last.file_id, last.version_number)
+        if len(file_docs) <= limit:
+            return reclaimable, None
+        last_file = file_docs[limit - 1]
+        return reclaimable, format_version_gc_cursor(last_file["namespace_id"], last_file["id"], None)
 
-    async def iter_versions_for_gc(self, namespace_id: str, file_path: str) -> AsyncIterator[VersionMeta]:
-        """Yield all non-tombstone versions for a file ordered by (created_at, version_number).
+    async def list_files_for_gc(
+        self,
+        namespace_id: str | None,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> tuple[list[FileMeta], str | None]:
+        """Return files, live or deleted, in ``(namespace_id, id)`` order for resumable GC."""
+        query: dict[str, Any] = {}
+        if namespace_id:
+            query["namespace_id"] = namespace_id
+        if after is not None:
+            after_namespace, after_file_id = parse_file_gc_cursor(after)
+            query["$or"] = [
+                {"namespace_id": {"$gt": after_namespace}},
+                {"namespace_id": after_namespace, "id": {"$gt": after_file_id}},
+            ]
+        docs = [doc async for doc in self._db.files.find(query).sort([("namespace_id", 1), ("id", 1)]).limit(limit)]
+        page = [self._doc_to_file(doc) for doc in docs]
+        cursor = format_file_gc_cursor(page[-1].namespace_id, page[-1].id) if len(page) == limit else None
+        return page, cursor
 
-        Designed as a coarse enumerator for the tier-window evaluator in
-        :class:`~vfs.gc.GarbageCollector`; adapters stay agnostic about tier semantics.
+    async def iter_versions_for_gc(
+        self,
+        namespace_id: str,
+        file_id: str,
+        *,
+        after: tuple[datetime, int] | None = None,
+    ) -> AsyncIterator[VersionMeta]:
+        """Yield a file's non-tombstone versions ordered by (created_at, version_number).
+
+        ``after`` resumes strictly after that position. Designed as a coarse enumerator for
+        the tier-window evaluator in :class:`~vfs.gc.GarbageCollector`; adapters stay
+        agnostic about tier semantics.
         """
-        cursor = self._db.versions.find(
-            {
-                "namespace_id": namespace_id,
-                "file_path": file_path,
-                "is_tombstone": False,
-            }
-        ).sort([("created_at", 1), ("version_number", 1)])
+        query: dict[str, Any] = {"namespace_id": namespace_id, "file_id": file_id, "is_tombstone": False}
+        if after is not None:
+            created_at = after[0].isoformat()
+            query["$or"] = [
+                {"created_at": {"$gt": created_at}},
+                {"created_at": created_at, "version_number": {"$gt": after[1]}},
+            ]
+        cursor = self._db.versions.find(query).sort([("created_at", 1), ("version_number", 1)])
         async for doc in cursor:
             yield self._doc_to_version(doc)
 
@@ -500,6 +866,228 @@ class MongoMetadataStore:
         """Return True if any version record references the given content hash."""
         doc = await self._db.versions.find_one({"content_hash": content_hash})
         return doc is not None
+
+    async def touch_blob(self, content_hash: str) -> bool:
+        """Register or refresh a blob unless a live reclaim claim owns it.
+
+        MongoDB rejects ``$expr`` in an upsert's filter, so the server-clock fence check and
+        the registration are two statements: refresh the row if no live fence holds it;
+        otherwise insert the row if it is absent.  The insert leaves an existing (fenced)
+        row unchanged, so a live fence is never overwritten; a race with a concurrent
+        writer or an expiring fence returns ``False`` and the caller retries.
+        """
+        if await self._refresh_unfenced_blob(content_hash):
+            return True
+        try:
+            result = await self._db.blobs.update_one(
+                {"content_hash": content_hash},
+                [
+                    {
+                        "$set": {
+                            "first_seen_at": {"$ifNull": ["$first_seen_at", _server_utc_iso()]},
+                            "last_touched_at": {"$ifNull": ["$last_touched_at", _server_utc_iso()]},
+                        }
+                    }
+                ],
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            return False
+        return result.upserted_id is not None
+
+    async def retouch_blob_in_txn(self, content_hash: str) -> bool:
+        """Refresh an existing blob unless a live reclaim claim owns it."""
+        return await self._refresh_unfenced_blob(content_hash)
+
+    async def _refresh_unfenced_blob(self, content_hash: str) -> bool:
+        """Refresh an existing blob row and clear an expired fence; false if a live fence holds it."""
+        result = await self._db.blobs.update_one(
+            {"content_hash": content_hash, "$or": _fence_released()},
+            [
+                {
+                    "$set": {
+                        "last_touched_at": _server_utc_iso(),
+                        "reclaim_owner": None,
+                        "reclaim_expires_at": None,
+                    }
+                }
+            ],
+        )
+        return result.matched_count > 0
+
+    async def list_reclaimable_blobs(
+        self,
+        grace: timedelta,
+        *,
+        after: str | None,
+        limit: int,
+    ) -> list[str]:
+        """Return unreferenced, old, unfenced hashes in stable keyset order."""
+        match: dict[str, Any] = {
+            "$expr": {"$lt": ["$last_touched_at", _server_utc_iso(-grace)]},
+            "$or": _fence_released(),
+        }
+        if after is not None:
+            match["content_hash"] = {"$gt": after}
+        pipeline = [
+            {"$match": match},
+            {"$sort": {"content_hash": 1}},
+            {
+                "$lookup": {
+                    "from": "versions",
+                    "localField": "content_hash",
+                    "foreignField": "content_hash",
+                    "as": "references",
+                }
+            },
+            {"$match": {"references": {"$size": 0}}},
+            {"$limit": limit},
+            {"$project": {"content_hash": 1}},
+        ]
+        return [doc["content_hash"] async for doc in self._db.blobs.aggregate(pipeline)]
+
+    async def claim_blob_for_reclaim(
+        self,
+        content_hash: str,
+        owner: str,
+        ttl: timedelta,
+        *,
+        grace: timedelta,
+    ) -> bool:
+        """Claim a hash when its touch is outside grace and no live claim exists."""
+        result = await self._db.blobs.update_one(
+            {
+                "content_hash": content_hash,
+                "$expr": {"$lt": ["$last_touched_at", _server_utc_iso(-grace)]},
+                "$or": _fence_released(),
+            },
+            [{"$set": {"reclaim_owner": {"$literal": owner}, "reclaim_expires_at": _server_utc_iso(ttl)}}],
+        )
+        return result.matched_count > 0
+
+    async def verify_and_renew_reclaim(self, content_hash: str, owner: str, ttl: timedelta) -> bool:
+        """Renew a still-live reclaim claim owned by ``owner``."""
+        result = await self._db.blobs.update_one(
+            {
+                "content_hash": content_hash,
+                "reclaim_owner": owner,
+                "$expr": {"$gt": ["$reclaim_expires_at", _server_utc_iso()]},
+            },
+            [{"$set": {"reclaim_expires_at": _server_utc_iso(ttl)}}],
+        )
+        return result.matched_count > 0
+
+    async def clear_reclaim(self, content_hash: str, owner: str) -> None:
+        """Clear a reclaim claim only when owned by ``owner``."""
+        await self._db.blobs.update_one(
+            {"content_hash": content_hash, "reclaim_owner": owner},
+            {"$set": {"reclaim_owner": None, "reclaim_expires_at": None}},
+        )
+
+    async def delete_blob_row_if_owner(self, content_hash: str, owner: str) -> bool:
+        """Delete a registry row only while its claim is owned by ``owner``."""
+        result = await self._db.blobs.delete_one({"content_hash": content_hash, "reclaim_owner": owner})
+        return result.deleted_count > 0
+
+    async def list_registered_blob_hashes(self) -> list[str]:
+        """Return every blob-registry hash for consistency repair."""
+        cursor = self._db.blobs.find({}, {"content_hash": 1}).sort("content_hash", 1)
+        return [doc["content_hash"] async for doc in cursor]
+
+    async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+        """Acquire an absent, expired, or already-owned GC lease.
+
+        As in :meth:`touch_blob`, the server-clock expiry check cannot sit in an upsert's
+        filter: take over an expired or owned lease first, then create an absent one.
+        """
+        taken = await self._db.gc_leases.update_one(
+            {
+                "name": name,
+                "$or": [{"$expr": {"$lte": ["$expires_at", _server_utc_iso()]}}, {"owner": owner}],
+            },
+            [{"$set": {"owner": {"$literal": owner}, "expires_at": _server_utc_iso(ttl)}}],
+        )
+        if taken.matched_count > 0:
+            return True
+        try:
+            created = await self._db.gc_leases.update_one(
+                {"name": name},
+                [
+                    {
+                        "$set": {
+                            "owner": {"$ifNull": ["$owner", {"$literal": owner}]},
+                            "expires_at": {"$ifNull": ["$expires_at", _server_utc_iso(ttl)]},
+                        }
+                    }
+                ],
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            return False
+        return created.upserted_id is not None
+
+    async def renew_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+        """Renew an owned, live GC lease."""
+        result = await self._db.gc_leases.update_one(
+            {"name": name, "owner": owner, "$expr": {"$gt": ["$expires_at", _server_utc_iso()]}},
+            [{"$set": {"expires_at": _server_utc_iso(ttl)}}],
+        )
+        return result.matched_count > 0
+
+    async def release_gc_lease(self, name: str, owner: str) -> None:
+        """Release an owned GC lease."""
+        await self._db.gc_leases.delete_one({"name": name, "owner": owner})
+
+    async def get_gc_cursor(self, name: str) -> str | None:
+        """Return a persisted GC cursor."""
+        doc = await self._db.gc_progress.find_one({"name": name})
+        return None if doc is None else doc.get("cursor")
+
+    async def set_gc_cursor(self, name: str, cursor: str | None) -> None:
+        """Persist a GC cursor."""
+        await self._db.gc_progress.update_one(
+            {"name": name},
+            {"$set": {"cursor": cursor}, "$setOnInsert": {"name": name}},
+            upsert=True,
+        )
+
+    async def get_reindex_cursor(self, key: str) -> str | None:
+        """Return a persisted reindex cursor."""
+        doc = await self._db.reindex_progress.find_one({"key": key})
+        return None if doc is None else doc.get("cursor")
+
+    async def set_reindex_cursor(self, key: str, cursor: str | None) -> None:
+        """Persist a reindex cursor."""
+        await self._db.reindex_progress.update_one(
+            {"key": key},
+            {"$set": {"cursor": cursor}, "$setOnInsert": {"key": key}},
+            upsert=True,
+        )
+
+    async def clear_reindex_cursor(self, key: str) -> None:
+        """Remove a completed reindex cursor."""
+        await self._db.reindex_progress.delete_one({"key": key})
+
+    async def get_index_profile(self, provider_key: str) -> tuple[str, set[str]] | None:
+        """Return serving and accepted hashes for a provider."""
+        doc = await self._db.index_profiles.find_one({"provider_key": provider_key})
+        if doc is None:
+            return None
+        return doc["serving_params_hash"], set(doc["accepted_params_hashes"])
+
+    async def set_index_profile(self, provider_key: str, serving: str, accepted: set[str]) -> None:
+        """Persist serving and accepted hashes for a provider."""
+        await self._db.index_profiles.update_one(
+            {"provider_key": provider_key},
+            {
+                "$set": {
+                    "serving_params_hash": serving,
+                    "accepted_params_hashes": sorted(accepted),
+                },
+                "$setOnInsert": {"provider_key": provider_key},
+            },
+            upsert=True,
+        )
 
     # --- Entity persistence ---
 
@@ -539,13 +1127,12 @@ class MongoMetadataStore:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        """Best-effort no-op transaction on standalone MongoDB.
+        """Best-effort no-op transaction on every MongoDB deployment.
 
-        MongoDB provides true atomicity only on replica-set deployments; on standalone
-        MongoDB this yields without opening a session, so multi-document writes are not
-        rolled back as a unit. Callers performing multi-document mutations MUST NOT rely on
-        rollback for non-destructiveness; they MUST order writes so partial failure is
-        non-destructive (see the file-operations ``MoveFile`` design). This is the
+        This yields without opening a session, so multi-document writes are not rolled back
+        as a unit, even on a replica set that could support a transaction. Callers performing
+        multi-document mutations MUST NOT rely on rollback for non-destructiveness; they MUST
+        order writes so partial failure is non-destructive (see the file-operations ``MoveFile`` design). This is the
         deliberate Phase 2 design decision — no session is threaded through operations.
         """
         yield
@@ -555,6 +1142,7 @@ class MongoMetadataStore:
     @staticmethod
     def _doc_to_file(doc: dict[str, Any]) -> FileMeta:
         return FileMeta(
+            id=doc["id"],
             namespace_id=doc["namespace_id"],
             path=doc["path"],
             current_version_id=doc["current_version_id"],
@@ -562,13 +1150,14 @@ class MongoMetadataStore:
             created_at=datetime.fromisoformat(doc["created_at"]),
             updated_at=datetime.fromisoformat(doc["updated_at"]),
             is_deleted=bool(doc["is_deleted"]),
+            former_path=doc.get("former_path"),
         )
 
     @staticmethod
     def _version_to_doc(version: VersionMeta) -> dict[str, Any]:
         return {
             "id": version.id,
-            "file_path": version.file_path,
+            "file_id": version.file_id,
             "namespace_id": version.namespace_id,
             "version_number": version.version_number,
             "content_hash": version.content_hash,
@@ -584,7 +1173,7 @@ class MongoMetadataStore:
     def _doc_to_version(doc: dict[str, Any]) -> VersionMeta:
         return VersionMeta(
             id=doc["id"],
-            file_path=doc["file_path"],
+            file_id=doc["file_id"],
             namespace_id=doc["namespace_id"],
             version_number=doc["version_number"],
             content_hash=doc["content_hash"],
@@ -594,4 +1183,15 @@ class MongoMetadataStore:
             is_tombstone=bool(doc["is_tombstone"]),
             search_meta=doc["search_meta"] if doc.get("search_meta") else {},
             parent_version_id=doc.get("parent_version_id"),
+        )
+
+    @staticmethod
+    def _doc_to_permission(doc: dict[str, Any]) -> Permission:
+        return Permission(
+            id=doc["id"],
+            principal_id=doc["principal_id"],
+            namespace_id=doc["namespace_id"],
+            path_prefix=doc["path_prefix"],
+            operations=set(doc["operations"]),
+            created_at=datetime.fromisoformat(doc["created_at"]),
         )

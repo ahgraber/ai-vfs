@@ -76,7 +76,7 @@ class SessionFsPort:
         if self._limits is None or self._limits.max_read_bytes is None:
             return
         file_meta = await self._session.stat(resolved)
-        ver = await self._session._vfs._meta.get_version(file_meta.namespace_id, file_meta.path)
+        ver = await self._session._vfs._meta.get_version(file_meta.id)
         if ver is not None and ver.size > self._limits.max_read_bytes:
             raise ResourceLimitExceededError(
                 f"File exceeds max_read_bytes limit ({self._limits.max_read_bytes} bytes)"
@@ -115,7 +115,7 @@ class SessionFsPort:
 
     async def _list(self, resolved: str) -> list[str]:
         prefix = resolved if resolved.endswith("/") else resolved + "/"
-        metas = await self._session.list(prefix, recursive=False)
+        metas = await self._session.list_all(prefix, recursive=False)
         return [m.path for m in metas]
 
     async def stat(self, path: str) -> FsStat:
@@ -128,14 +128,13 @@ class SessionFsPort:
             file_meta = await self._session.stat(resolved)
         except NotFoundError:
             # Not a file — it may be an implicit directory prefix (has children).
-            # TODO(perf): a ``has_descendants(prefix)`` store method would replace
-            # this recursive scan (hit only on the not-a-file path) with a LIMIT 1.
+            # One entry settles it, so ask for a single-row page rather than the subtree.
             prefix = resolved if resolved.endswith("/") else resolved + "/"
-            children = await self._session.list(prefix, recursive=True)
+            children, _ = await self._session.list(prefix, recursive=True, limit=1)
             if children:
                 return FsStat(size=0, is_dir=True, version_number=None)
             raise
-        version = await self._session._vfs._meta.get_version(file_meta.namespace_id, file_meta.path)
+        version = await self._session._vfs._meta.get_version(file_meta.id)
         return FsStat(
             size=version.size if version is not None else 0,
             is_dir=False,
@@ -155,6 +154,16 @@ class SessionFsPort:
         """Tombstone the file at ``path``."""
         self._account()
         await self._session.delete(self._resolve(path))
+
+    async def move(self, src: str, dst: str, replace: bool = False) -> int:
+        """Rename a file, charging one operation against the shared budget."""
+        self._account()
+        version = await self._session.move(
+            self._resolve(src),
+            self._resolve(dst),
+            replace=replace,
+        )
+        return version.version_number
 
     async def mkdir(self, path: str) -> None:  # noqa: ARG002 — directories are implicit
         """No-op (directories are implicit prefixes); charged against the budget."""

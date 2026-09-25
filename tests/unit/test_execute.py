@@ -609,6 +609,29 @@ class TestErrorTranslationTable:
         # Confirmed: none of the exception arguments (e.g. "denied /secret/path") leak through
         assert str(exc) not in msg, f"Raw exception message leaked into error_message: {msg!r}"
 
+    @pytest.mark.asyncio
+    async def test_destination_exists_translated(self, env):
+        """Validates: occupied destinations retain a distinct structured execution error."""
+        from vfs import errors
+        from vfs.execution import registry
+
+        vfs, ns, admin, agent = env
+        await vfs.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+        provider = FakeProvider(raise_exc=errors.DestinationExistsError("MARKER_destination /private/path"))
+
+        with patch.object(registry, "resolve_execution_provider", return_value=provider):
+            result = await vfs.execute(
+                "pass",
+                ns.id,
+                agent.id,
+                "fake",
+                resource_limits=ResourceLimits(timeout_seconds=5.0),
+            )
+
+        assert result.success is False
+        assert result.error_type == "destination_exists"
+        assert "MARKER_destination" not in (result.error_message or "")
+
 
 # ---------------------------------------------------------------------------
 # VfsExecuteErrorTranslation/TimeoutReturnsStructuredResult
