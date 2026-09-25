@@ -7,16 +7,16 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 1. Contract types and configuration
 
-- [ ] Add `DirectoryEntry` (frozen model: `path` ending in `/`, `name` property) to `src/vfs/models.py`.
-- [ ] Create `src/vfs/paging.py` with `Page[T]` (frozen dataclass: `items`, `next_cursor`, `truncated_by`) and the cursor codec `encode_cursor(op, bind, key) -> str` / `decode_cursor(token, op, bind) -> key` per design `PageAndCursor`.
-- [ ] Test `tests/unit/test_paging.py::test_cursor_round_trips_key` — encode then decode with the same `op` and `bind` returns the key.
-- [ ] Test `tests/unit/test_paging.py::test_cursor_refused_for_other_op_or_bind` — a different `op`, namespace, principal, or argument raises `ValueError` whose message names the minting `op` and arguments — evidence for `CursorRefusedForOtherArguments`, `CursorRefusedForOtherPrincipal` (codec level).
-- [ ] Test `tests/unit/test_paging.py::test_malformed_and_legacy_cursors_refused` — non-base64 input, JSON without `v`, and a legacy bare-path list cursor each raise `ValueError`.
-- [ ] Rename `VFSConfig.list_page_size`/`list_page_max` to `page_size` (1000) / `page_max` (10000) in `src/vfs/config.py`; update every reader.
-- [ ] Test `tests/unit/test_config.py::test_page_size_settings` — defaults and env overrides (`AIFS_PAGE_SIZE`, `AIFS_PAGE_MAX`).
-- [ ] Add `stderr: str = ""` and `output_truncated: bool = False` to `ExecutionResult`; set `ResourceLimits.max_result_items` default to `200` (`src/vfs/protocols/execution.py`).
-- [ ] Test `tests/unit/test_execution_protocol.py::test_execution_result_fields` and `::test_resource_limits_defaults` — evidence for `ExecutionResultFields`, `ResourceLimitsDefaults`.
-- [ ] Add `RunDiagnostics` (`output_truncated: bool`, `listing_refused: bool`) to `src/vfs/execution/` per design `ExecutionDiagnostics`.
+- [x] Add `DirectoryEntry` (frozen model: `path` ending in `/`, `name` property) to `src/vfs/models.py`.
+- [x] Create `src/vfs/paging.py` with `Page[T]` (frozen dataclass: `items`, `next_cursor`, `truncated_by`) and the cursor codec `encode_cursor(op, bind, key) -> str` / `decode_cursor(token, op, bind) -> key` per design `PageAndCursor`.
+- [x] Test `tests/unit/test_paging.py::test_cursor_round_trips_key` — encode then decode with the same `op` and `bind` returns the key.
+- [x] Test `tests/unit/test_paging.py::test_cursor_refused_for_other_op_or_bind` — a different `op`, namespace, principal, or argument raises `ValueError` whose message names the minting `op` and arguments — evidence for `CursorRefusedForOtherArguments`, `CursorRefusedForOtherPrincipal` (codec level).
+- [x] Test `tests/unit/test_paging.py::test_malformed_and_legacy_cursors_refused` — non-base64 input, JSON without `v`, and a legacy bare-path list cursor each raise `ValueError`.
+- [x] Rename `VFSConfig.list_page_size`/`list_page_max` to `page_size` (1000) / `page_max` (10000) in `src/vfs/config.py`; update every reader.
+- [x] Test `tests/unit/test_config.py::test_page_size_settings` — defaults and env overrides (`AIFS_PAGE_SIZE`, `AIFS_PAGE_MAX`).
+- [x] Add `stderr: str = ""` and `output_truncated: bool = False` to `ExecutionResult`; set `ResourceLimits.max_result_items` default to `200` (`src/vfs/protocols/execution.py`).
+- [x] Test `tests/unit/test_execution_protocol.py::TestExecutionResult::test_success_fields` and `::TestResourceLimitsDefaults::test_defaults` — evidence for `ExecutionResultFields`, `ResourceLimitsDefaults`.
+- [x] Add `RunDiagnostics` (`output_truncated: bool`, `listing_refused: bool`) to `src/vfs/execution/` per design `ExecutionDiagnostics`.
 
 ## 2. Storage: byte-order paths
 

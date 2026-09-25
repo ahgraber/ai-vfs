@@ -473,12 +473,12 @@ class VFS:
         Always paged, and always a ``(entries, next_cursor)`` pair: a caller that ignores
         the cursor can still tell a full scope from a first page, which a bare list could
         not express.  ``next_cursor`` is ``None`` exactly when the page is the last one.
-        Use ``limit`` to size the page; it defaults to ``VFSConfig.list_page_size``.
+        Use ``limit`` to size the page; it defaults to ``VFSConfig.page_size``.
         """
         _require_canonical(path_prefix)
-        page_limit = self._config.list_page_size if limit is None else limit
-        if page_limit < 1 or page_limit > self._config.list_page_max:
-            raise ValueError(f"limit must be between 1 and {self._config.list_page_max}")
+        page_limit = self._config.page_size if limit is None else limit
+        if page_limit < 1 or page_limit > self._config.page_max:
+            raise ValueError(f"limit must be between 1 and {self._config.page_max}")
         after = _decode_list_cursor(cursor)
         t0 = time.monotonic()
         with vfs_span(
@@ -1215,9 +1215,9 @@ class VFS:
         """
         _require_canonical(scope)
         paged = limit is not None or cursor is not None
-        page_limit = self._config.list_page_size if limit is None else limit
-        if page_limit < 1 or page_limit > self._config.list_page_max:
-            raise ValueError(f"limit must be between 1 and {self._config.list_page_max}")
+        page_limit = self._config.page_size if limit is None else limit
+        if page_limit < 1 or page_limit > self._config.page_max:
+            raise ValueError(f"limit must be between 1 and {self._config.page_max}")
         t0 = time.monotonic()
         with vfs_span(
             "search",

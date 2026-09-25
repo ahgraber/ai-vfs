@@ -173,7 +173,7 @@ class TestSessionListAll:
                 metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
                 blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
                 otel_enabled=False,
-                list_page_size=2,
+                page_size=2,
             )
         )
         await vfs.initialize()

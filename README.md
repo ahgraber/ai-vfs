@@ -67,15 +67,15 @@ Use `Session.list_all` when you need every entry under a prefix; it pages to exh
 Garbage collection uses a durable lease, bounded batches, restart cursors, and a grace period for newly published blobs.
 These settings use the `AIFS_` environment-variable prefix:
 
-| Setting                          | Default | Purpose                                             |
-| -------------------------------- | ------: | --------------------------------------------------- |
-| `metadata_pool_size`             |    `10` | Base PostgreSQL pool size and overflow limit        |
-| `list_page_size`                 |  `1000` | Page size when a cursor is supplied without a limit |
-| `list_page_max`                  | `10000` | Maximum accepted list or search limit               |
-| `gc_batch_size`                  |  `1000` | Candidate and deletion batch size                   |
-| `gc_blob_grace_seconds`          | `86400` | Minimum blob age before orphan reclamation          |
-| `gc_claim_ttl_seconds`           |   `300` | Reclamation fence and sweep-lease lifetime          |
-| `gc_blob_delete_timeout_seconds` |    `10` | Timeout for one blob-store deletion                 |
+| Setting                          | Default | Purpose                                          |
+| -------------------------------- | ------: | ------------------------------------------------ |
+| `metadata_pool_size`             |    `10` | Base PostgreSQL pool size and overflow limit     |
+| `page_size`                      |  `1000` | Page size when a collection call omits `limit`   |
+| `page_max`                       | `10000` | Maximum accepted `limit` for any collection call |
+| `gc_batch_size`                  |  `1000` | Candidate and deletion batch size                |
+| `gc_blob_grace_seconds`          | `86400` | Minimum blob age before orphan reclamation       |
+| `gc_claim_ttl_seconds`           |   `300` | Reclamation fence and sweep-lease lifetime       |
+| `gc_blob_delete_timeout_seconds` |    `10` | Timeout for one blob-store deletion              |
 
 When a native text index changes its extraction or tokenization parameters, migrate it in this order:
 

@@ -62,6 +62,20 @@ class OperationCounter:
 
 
 @dataclass
+class RunDiagnostics:
+    """Per-run flags the sandbox surfaces set and ``vfs.execute`` reads after the run.
+
+    ``output_truncated`` is set when a listing builtin wrote fewer results than existed
+    because of ``max_result_items``.  ``listing_refused`` is set when the FS-port refused a
+    directory listing for exceeding ``max_result_items``; ``vfs.execute`` fails a just-bash
+    run that set it even if a command caught the refusal.
+    """
+
+    output_truncated: bool = False
+    listing_refused: bool = False
+
+
+@dataclass
 class FsOperations:
     """Session-bound shell-operation callables for sandboxed execution.
 

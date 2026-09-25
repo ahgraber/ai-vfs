@@ -18,12 +18,14 @@ class TestExecutionResult:
     """ExecutionProtocol/ExecutionResultFields and ExecutionResultFailureFields."""
 
     def test_success_fields(self):
-        """ExecutionResultFields: success=True with output; optional fields default to None."""
+        """ExecutionResultFields: success=True with output; optional fields take their defaults."""
         result = ExecutionResult(success=True, output=42)
         assert result.success is True
         assert result.output == 42
         assert result.error_type is None
         assert result.error_message is None
+        assert result.stderr == ""
+        assert result.output_truncated is False
 
     def test_failure_fields(self):
         """ExecutionResultFailureFields: all failure fields populated."""
@@ -77,13 +79,13 @@ class TestResourceLimitsDefaults:
     """ExecutionProtocol/ResourceLimitsDefaults: defaults match §8.3."""
 
     def test_defaults(self):
-        """ResourceLimitsDefaults: timeout_seconds=30.0, max_operations=1000."""
+        """ResourceLimitsDefaults: timeout_seconds=30.0, max_operations=1000, max_result_items=200."""
         limits = ResourceLimits()
         assert limits.timeout_seconds == 30.0
         assert limits.max_operations == 1000
         assert limits.max_memory_bytes is None
         assert limits.max_read_bytes is None
-        assert limits.max_result_items is None
+        assert limits.max_result_items == 200
 
     def test_override(self):
         limits = ResourceLimits(timeout_seconds=5.0, max_operations=50, max_read_bytes=1024)

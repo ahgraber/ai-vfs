@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ulid import ULID
 
 
@@ -72,6 +72,30 @@ class FileMeta(BaseModel):
     updated_at: datetime
     is_deleted: bool = False
     former_path: str | None = None
+
+
+class DirectoryEntry(BaseModel):
+    """A child directory in a ``list_children`` page.
+
+    ``path`` is the directory's full path and ends in ``/``; ``name`` is its last segment,
+    the key by which directories interleave with files in a child listing.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+
+    @field_validator("path")
+    @classmethod
+    def _path_ends_in_slash(cls, value: str) -> str:
+        if not value.endswith("/"):
+            raise ValueError("directory entry path must end in '/'")
+        return value
+
+    @property
+    def name(self) -> str:
+        """The directory's last path segment, without the trailing ``/``."""
+        return self.path.rstrip("/").rsplit("/", 1)[-1]
 
 
 class VersionMeta(BaseModel):

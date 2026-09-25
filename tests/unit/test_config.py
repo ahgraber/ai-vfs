@@ -72,8 +72,20 @@ class TestVFSConfigDefaults:
         assert config.gc_claim_ttl_seconds == 300
         assert config.gc_blob_delete_timeout_seconds == 10
         assert config.metadata_pool_size == 10
-        assert config.list_page_size == 1000
-        assert config.list_page_max == 10000
+
+    def test_page_size_settings(self, monkeypatch):
+        """Validates: one page-size pair governs every collection operation."""
+        from vfs.config import VFSConfig
+
+        config = VFSConfig()
+        assert config.page_size == 1000
+        assert config.page_max == 10000
+
+        monkeypatch.setenv("AIFS_PAGE_SIZE", "25")
+        monkeypatch.setenv("AIFS_PAGE_MAX", "500")
+        config = VFSConfig()
+        assert config.page_size == 25
+        assert config.page_max == 500
 
 
 class TestVFSConfigEnvOverride:

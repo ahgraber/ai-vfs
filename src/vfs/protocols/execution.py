@@ -14,12 +14,19 @@ class ExecutionResult:
     ``success=False`` means a structured failure; ``error_type`` identifies the
     failure class and ``error_message`` carries an actionable string (no host paths
     or raw tracebacks).
+
+    ``stderr`` carries the run's standard error on success as well as on failure.
+    ``output_truncated`` is ``True`` when a command in the run delivered fewer results
+    than existed because of ``max_result_items`` and had no cursor to continue, so a
+    caller learns of truncation that a pipeline or a zero exit status hides.
     """
 
     success: bool
     output: Any = None
     error_type: str | None = None
     error_message: str | None = None
+    stderr: str = ""
+    output_truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,8 +64,9 @@ class ResourceLimits:
     caps the content returned by a single direct read (``cat``/``head``/``tail`` or
     a native-mount read); ``max_write_bytes`` caps the bytes accepted by a single
     write; an oversized read/write is refused rather than causing a host OOM.
-    ``max_result_items`` caps items returned by ``grep``/``find``/``ls``.  ``None``
-    means unlimited.
+    ``max_result_items`` caps the items one call returns from the injected
+    ``ls``/``grep``/``find``/``glob`` verbs, the output of the just-bash listing
+    builtins, and a directory listing through the FS-port.  ``None`` removes the cap.
     """
 
     timeout_seconds: float = 30.0
@@ -66,7 +74,7 @@ class ResourceLimits:
     max_operations: int = 1000
     max_read_bytes: int | None = None
     max_write_bytes: int | None = None
-    max_result_items: int | None = None
+    max_result_items: int | None = 200
 
 
 @runtime_checkable
