@@ -124,9 +124,41 @@ def path_startswith(column: sa.sql.expression.ColumnElement, prefix: str) -> sa.
     matches ``/NOTES/``.  SQLite therefore compiles to ``GLOB`` (case-sensitive, and still
     index-eligible on the default ``BINARY`` collation) with ``*``, ``?`` and ``[`` bracketed
     to match literally; other dialects compile to an escaped ``LIKE``, which PostgreSQL
-    evaluates case-sensitively and serves from the ``text_pattern_ops`` index.
+    evaluates case-sensitively and serves as a range on the ``COLLATE "C"`` path index.
     """
     return _PathStartsWith(column, prefix)
+
+
+class _PathOrder(sa.sql.expression.ColumnElement):
+    """A path column compared in byte order."""
+
+    type = sa.Text()
+    inherit_cache = True
+    _traverse_internals = [("column", InternalTraversal.dp_clauseelement)]
+
+    def __init__(self, column: sa.sql.expression.ColumnElement) -> None:
+        self.column = column
+
+
+@compiles(_PathOrder)
+def _compile_path_order_collate_c(element: _PathOrder, compiler: Any, **kw: Any) -> str:
+    return f'{compiler.process(element.column, **kw)} COLLATE "C"'
+
+
+@compiles(_PathOrder, "sqlite")
+def _compile_path_order_sqlite(element: _PathOrder, compiler: Any, **kw: Any) -> str:
+    return compiler.process(element.column, **kw)
+
+
+def path_order(column: sa.sql.expression.ColumnElement) -> sa.sql.expression.ColumnElement:
+    """Return ``column`` as an expression that orders and compares paths byte for byte.
+
+    Use it in every path ``ORDER BY`` and every path keyset predicate, so paging order is
+    the same on every backend and every database locale.  PostgreSQL compiles to
+    ``COLLATE "C"`` (served by the ``*_c`` path indexes); SQLite's default ``BINARY``
+    collation already compares bytes, so the column is used unchanged.
+    """
+    return _PathOrder(column)
 
 
 def _bool() -> sa.types.TypeEngine:

@@ -825,3 +825,24 @@ async def test_straggler_count_covers_the_visible_scope(mongo_store):
     count = await mongo_store.count_search_stragglers("ns1", "/", rules, provider, {"accepted"})
 
     assert count == 2
+
+
+async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
+    """Follow ``list_dir`` one entry per page, so every page after the first uses the keyset."""
+    paths: list[str] = []
+    after = None
+    while True:
+        entries, after = await store.list_dir(ns, prefix, after=after, limit=1)
+        paths.extend(entry.path for entry in entries)
+        if after is None:
+            return paths
+
+
+@pytest.mark.asyncio
+async def test_path_order_is_byte_order(mongo_store):
+    """ListDirectoryContents/PathOrderIsByteOrder: paths page in byte (code-point) order."""
+    for path in ("/d/a.txt", "/d/B.txt", "/d/_x.txt", "/p/é.txt", "/p/z.txt", "/p/Z.txt"):
+        await _create_file(mongo_store, "ns1", path)
+
+    assert await _page_through_list_dir(mongo_store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
+    assert await _page_through_list_dir(mongo_store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]

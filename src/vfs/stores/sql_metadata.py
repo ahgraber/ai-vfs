@@ -59,6 +59,7 @@ from vfs.stores.schema import (
     metadata,
     names,
     namespaces,
+    path_order,
     path_startswith,
     permissions,
     principals,
@@ -327,7 +328,7 @@ class BaseSqlMetadataStore(abc.ABC):
                         path_startswith(files.c.path, src_prefix),
                         files.c.is_deleted == False,  # noqa: E712
                     )
-                    .order_by(files.c.path)
+                    .order_by(path_order(files.c.path))
                 )
             ).fetchall()
             moved = [(row.id, row.path, dst_prefix + row.path[len(src_prefix) :]) for row in rows]
@@ -413,11 +414,15 @@ class BaseSqlMetadataStore(abc.ABC):
             partition_key = sa.func.coalesce(scoped.c._child_segment, scoped.c.path)
             ranked = select(
                 *scoped.c,
-                sa.func.row_number().over(partition_by=partition_key, order_by=scoped.c.path).label("_child_rank"),
+                sa.func.row_number()
+                .over(partition_by=partition_key, order_by=path_order(scoped.c.path))
+                .label("_child_rank"),
             ).cte("ls_ranked")
             async with self._operation():
                 rows = (
-                    await self._db.execute(select(ranked).where(ranked.c._child_rank == 1).order_by(ranked.c.path))
+                    await self._db.execute(
+                        select(ranked).where(ranked.c._child_rank == 1).order_by(path_order(ranked.c.path))
+                    )
                 ).fetchall()
             direct_files = [self._row_to_file(row) for row in rows if row._child_segment is None]
             child_prefixes = [f"{prefix}{row._child_segment}/" for row in rows if row._child_segment is not None]
@@ -440,10 +445,12 @@ class BaseSqlMetadataStore(abc.ABC):
         if read_rules is not None:
             predicates.append(sql_visible_predicate(read_rules, _permission_path()))
         if after is not None:
-            predicates.append(files.c.path > after)
+            predicates.append(path_order(files.c.path) > after)
         async with self._operation():
             rows = (
-                await self._db.execute(select(files).where(*predicates).order_by(files.c.path).limit(page_limit + 1))
+                await self._db.execute(
+                    select(files).where(*predicates).order_by(path_order(files.c.path)).limit(page_limit + 1)
+                )
             ).fetchall()
         has_more = len(rows) > page_limit
         entries = [self._row_to_file(row) for row in rows[:page_limit]]

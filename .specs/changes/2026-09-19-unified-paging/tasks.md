@@ -20,12 +20,12 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 2. Storage: byte-order paths
 
-- [ ] Write Alembic migration `src/vfs/migrations/versions/0006_byte_order_path_indexes.py` (PostgreSQL only): `idx_files_ns_path_c ON files (namespace_id, path COLLATE "C")`, `idx_files_ns_parent_path_c ON files (namespace_id, parent_path, path COLLATE "C")`; move `REQUIRED_SCHEMA_REVISION` to `0006`.
-- [ ] Add a `path_order(column)` helper in `src/vfs/stores/schema.py` that applies `COLLATE "C"` on PostgreSQL and is the identity on SQLite; use it in every `ORDER BY path` and every path keyset predicate in `sql_metadata.py`.
-- [ ] Test `tests/unit/test_migrations.py::test_postgres_store_expects_the_latest_migration` still passes with `0006` (existing pin test).
-- [ ] Test `tests/integration/test_postgres_metadata.py::test_path_order_is_byte_order_under_non_c_locale` — a database created with a non-C `LC_COLLATE` lists `/d/B.txt`, `/d/_x.txt`, `/d/a.txt` in that order — evidence for `PathOrderIsByteOrder` (Postgres).
-- [ ] Test `tests/unit/test_sqlite_metadata.py::test_path_order_is_byte_order` and `tests/integration/test_mongo_metadata.py::test_path_order_is_byte_order` — evidence for `PathOrderIsByteOrder` (SQLite, MongoDB).
-- [ ] Run `EXPLAIN ANALYZE` for the `list_dir` keyset query on a 10^5-file Postgres corpus; confirm an index scan on `idx_files_ns_path_c`; record the plan in `design.md` Risks.
+- [x] Write Alembic migration `src/vfs/migrations/versions/0006_byte_order_path_indexes.py` (PostgreSQL only): `idx_files_ns_path_c ON files (namespace_id, path COLLATE "C")`, `idx_files_ns_parent_path_c ON files (namespace_id, parent_path, path COLLATE "C")`; drop the redundant `idx_files_ns_path_pattern`; move `REQUIRED_SCHEMA_REVISION` to `0006`.
+- [x] Add a `path_order(column)` helper in `src/vfs/stores/schema.py` that applies `COLLATE "C"` on PostgreSQL and is the identity on SQLite; use it in every `ORDER BY path` and every path keyset predicate in `sql_metadata.py`.
+- [x] Test `tests/unit/test_migrations.py::test_postgres_store_expects_the_latest_migration` still passes with `0006` (existing pin test).
+- [x] Test `tests/integration/test_postgres_metadata.py::test_path_order_is_byte_order_under_non_c_locale` — a database created with a non-C `LC_COLLATE` lists `/d/B.txt`, `/d/_x.txt`, `/d/a.txt` in that order — evidence for `PathOrderIsByteOrder` (Postgres).
+- [x] Test `tests/unit/test_sqlite_metadata.py::test_path_order_is_byte_order` and `tests/integration/test_mongo_metadata.py::test_path_order_is_byte_order` — evidence for `PathOrderIsByteOrder` (SQLite, MongoDB).
+- [x] Run `EXPLAIN ANALYZE` for the `list_dir` keyset query on a 10^5-file Postgres corpus; confirm an index scan on `idx_files_ns_path_c`; record the plan in `design.md` Risks.
 
 ## 3. Storage: collection queries (relational and document)
 

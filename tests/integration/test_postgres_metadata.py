@@ -1127,8 +1127,8 @@ async def test_claim_cas_rejects_recently_touched_hash(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_list_dir_prefix_like_uses_text_pattern_ops_index(pg_store):
-    """ParentPathColumnAndPaging: the recursive prefix match is served by the pattern index."""
+async def test_list_dir_prefix_page_uses_byte_order_path_index(pg_store):
+    """ParentPathColumnAndPaging: the byte-order path index serves the prefix range, the order, and the keyset."""
     import json
 
     from sqlalchemy import text
@@ -1161,7 +1161,7 @@ async def test_list_dir_prefix_like_uses_text_pattern_ops_index(pg_store):
         raw = await conn.exec_driver_sql(f"EXPLAIN (FORMAT JSON) {statement}", parameters)
         plan = raw.scalar()
     assert len(entries) == 50
-    assert "idx_files_ns_path_pattern" in json.dumps(plan)
+    assert "idx_files_ns_path_c" in json.dumps(plan)
 
 
 @pytest.mark.asyncio
@@ -1253,3 +1253,39 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
                 await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
         finally:
             await vfs.close()
+
+
+async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
+    """Follow ``list_dir`` one entry per page, so every page after the first uses the keyset."""
+    paths: list[str] = []
+    after = None
+    while True:
+        entries, after = await store.list_dir(ns, prefix, after=after, limit=1)
+        paths.extend(entry.path for entry in entries)
+        if after is None:
+            return paths
+
+
+@pytest.mark.asyncio
+async def test_path_order_is_byte_order_under_non_c_locale():
+    """ListDirectoryContents/PathOrderIsByteOrder: an ICU-collated database pages paths in byte order.
+
+    The default collation of the test image (musl ``en_US.utf8``) already compares bytes, so
+    the database is created with an ICU locale, which orders ``_x`` before ``a`` before ``B``.
+    """
+    from tests.integration._postgres import migrated_database
+
+    from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+    icu = "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US' LOCALE 'C'"
+    async with migrated_database("byte_order", create_options=icu) as dsn:
+        store = PostgresMetadataStore(dsn)
+        await store.initialize()
+        try:
+            for path in ("/d/a.txt", "/d/B.txt", "/d/_x.txt", "/p/é.txt", "/p/z.txt", "/p/Z.txt"):
+                await _create_file(store, "ns1", path)
+
+            assert await _page_through_list_dir(store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
+            assert await _page_through_list_dir(store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]
+        finally:
+            await store.close()

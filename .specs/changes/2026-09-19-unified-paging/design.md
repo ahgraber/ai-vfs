@@ -34,6 +34,7 @@ SQLite and MongoDB need no change: `BINARY` and the simple collation compare UTF
 Locale order differs between databases and between PostgreSQL installs, so the same files would page differently per backend.
 Byte order is what `LC_ALL=C ls` prints, which is what agents see in most containers.
 The existing `text_pattern_ops` index serves `LIKE` prefixes but not a `COLLATE "C"` `ORDER BY`, so an index is needed to keep keyset seeks cheap.
+A `COLLATE "C"` btree also serves `LIKE 'prefix%'` as an index range, so `0006` drops the `text_pattern_ops` index (`idx_files_ns_path_pattern`) instead of keeping two indexes on the same columns.
 
 **Alternatives considered:**
 
@@ -282,6 +283,10 @@ decode cursor ─► stragglers? ─yes─► ReindexRequiredError
 
 ## Risks
 
+- **Byte-order path queries on PostgreSQL:** `COLLATE "C"` comparisons cannot use a default-collation index.
+  Mitigation: migration `0006` adds the `*_c` indexes.
+  Measured 2026-09-25 on 10^5 files in 100 directories, page 50: the recursive page and its keyset seek use an index scan on `idx_files_ns_path_c`, with the `LIKE` prefix turned into an index range; the non-recursive keyset seek uses `idx_files_ns_parent_path_c`.
+  Each page reads 51 rows and runs in under 0.2 ms. With `idx_files_ns_path_pattern` present, every other path-prefix query (`rename_prefix`, the child listing, `list_files_for_reindex`, `count_search_stragglers`) also chose `idx_files_ns_path_c`, and dropping the pattern index changed no plan.
 - **Whole-scope freshness count on every page:** `count_search_stragglers` is one aggregate, but its database cost grows with the scope.
   Mitigation: it is one indexed query, not a transfer of rows; a per-namespace freshness watermark is a possible later change.
 - **`list_children` scans the subtree in the database:** each page ranks every row under the prefix.

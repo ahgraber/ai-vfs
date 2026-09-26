@@ -3,7 +3,7 @@
 ``PostgresMetadataStore.initialize()`` refuses a database that is not at the Alembic head, so a
 test database is brought to head the way an operator would: ``alembic upgrade head``.  Running
 the real migrations also gives the tests the PostgreSQL-only indexes (trigram, ``tsvector``,
-``text_pattern_ops``) that ``metadata.create_all`` cannot express.
+``COLLATE "C"`` path) that ``metadata.create_all`` cannot express.
 """
 
 from __future__ import annotations
@@ -41,10 +41,11 @@ async def migrate_to_head(dsn: str) -> None:
 
 
 @asynccontextmanager
-async def migrated_database(suite: str, *, migrate: bool = True) -> AsyncIterator[str]:
+async def migrated_database(suite: str, *, migrate: bool = True, create_options: str = "") -> AsyncIterator[str]:
     """Create ``aivfs_<suite>_<worker>``, migrate it to head, yield a ``postgresql://`` DSN, drop it.
 
-    With ``migrate=False`` the database is yielded empty.
+    With ``migrate=False`` the database is yielded empty.  ``create_options`` is appended to
+    ``CREATE DATABASE``, for example to give the database a non-C collation.
 
     Skips the calling test when ``asyncpg`` or the server is unavailable; once the server is
     reachable, a migration failure is a test failure.
@@ -63,7 +64,7 @@ async def migrated_database(suite: str, *, migrate: bool = True) -> AsyncIterato
     try:
         async with maintenance.connect() as conn:
             await conn.execute(text(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)'))
-            await conn.execute(text(f'CREATE DATABASE "{database}"'))
+            await conn.execute(text(f'CREATE DATABASE "{database}" {create_options}'))
     except (SQLAlchemyError, OSError) as exc:
         await maintenance.dispose()
         pytest.skip(f"cannot provision PostgreSQL database {database}: {exc}")

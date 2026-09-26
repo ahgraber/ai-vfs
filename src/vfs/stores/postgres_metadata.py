@@ -35,7 +35,7 @@ _PG_PROVIDER_KEY: str = "vfs.postgres_fts"
 #: The Alembic revision the schema must be at before the store starts: the head of the
 #: packaged scripts (``vfs:migrations``), named here so startup need not load them;
 #: ``tests/unit/test_migrations.py`` fails when a new migration lands without updating it.
-REQUIRED_SCHEMA_REVISION: str = "0005_postgres_indexes"
+REQUIRED_SCHEMA_REVISION: str = "0006_byte_order_path_indexes"
 
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
 #: Deliberately frozen across the FULLTEXT ``'english'``→``'simple'`` switch: ``params_hash``
