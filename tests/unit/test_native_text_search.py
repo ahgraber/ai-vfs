@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock
 import blake3 as _blake3
 import pytest
 import pytest_asyncio
+from tests import native_candidate_contract
 from ulid import ULID
 
 from vfs.config import VFSConfig
@@ -1195,3 +1196,26 @@ async def test_search_result_reports_the_visible_version_number(vfs_nts, monkeyp
     results = await vfs_nts.search(ns.id, query, "/", search_type, principal_id=agent.id)
 
     assert {(result.path, result.version_number) for result in results} == {("/a.py", 3)}
+
+
+# --- Native candidate contract (shared with the other relational store suite) ---
+
+
+@pytest.mark.asyncio
+async def test_regex_candidates_batched_in_stable_order(nts_store):
+    await native_candidate_contract.check_regex_candidates_batched_in_stable_order(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_fulltext_candidates_paged_in_rank_order(nts_store):
+    await native_candidate_contract.check_fulltext_candidates_paged_in_rank_order(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_candidates_limited_to_visible_scope(nts_store):
+    await native_candidate_contract.check_candidates_limited_to_visible_scope(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_candidates_prefer_serving_profile_and_accept_previous(nts_store):
+    await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(nts_store)

@@ -71,8 +71,12 @@ Joining the current version inside `list_search_files` replaces the whole-scope 
 
 **Chosen:** `NativeTextSearch.search_text` is replaced by two methods:
 
-- `regex_candidates(namespace_id, scope, literal, *, read_rules, parent_path, after, batch) -> list[(content_hash, raw_text)]`: content the trigram representation admits for the mandatory literal (all content when there is none), in `content_hash` order, starting at `after` (inclusive, so the VFS can resume inside a content group).
-- `fulltext_candidates(namespace_id, scope, query, mode, *, read_rules, parent_path, after, limit) -> list[(content_hash, score)]`: content that matches the terms, ranked in the store, in `(score DESC, content_hash)` order starting at `after` (inclusive, for the same reason: several paths can share one content, and a page can end between them).
+- `regex_candidates(namespace_id, scope, literal, *, read_rules, parent_path, start_at, batch) -> list[(content_hash, raw_text)]`: content the trigram representation admits for the mandatory literal (all content when there is none), in `content_hash` order, starting at `start_at` (inclusive, so the VFS can resume inside a content group).
+- `fulltext_candidates(namespace_id, scope, query, mode, *, read_rules, parent_path, start_at, limit) -> list[(content_hash, score)]`: content that matches the terms, ranked in the store, in `(score DESC, content_hash)` order starting at `start_at` (inclusive, for the same reason: several paths can share one content, and a page can end between them).
+
+The inclusive start is the seek method's index-friendly form: the result key is `(content_hash, path, line)`, the candidate query sees only its leading column, so it seeks with `>=` on that column and the VFS drops the results at or before the cursor key.
+Within one call the VFS resumes a batch walk the same way, at the last content of the previous batch.
+The parameter is named `start_at`, not `after`, because every other store collection query uses `after` as an exclusive position.
 
 Both queries semi-join the text artifacts to the current, non-tombstone versions of visible files in scope, under accepted profiles, and prefer the serving profile's row for a content hash.
 `accepted_params_hashes`, `index_text`, and `delete_text_artifacts` are unchanged.
@@ -291,8 +295,10 @@ decode cursor ─► stragglers? ─yes─► ReindexRequiredError
   Mitigation: it is one indexed query, not a transfer of rows; a per-namespace freshness watermark is a possible later change.
 - **`list_children` scans the subtree in the database:** each page ranks every row under the prefix.
   Mitigation: acceptable for directory-shaped trees; a skip-scan (recursive CTE) is the upgrade path and needs no contract change.
-- **PostgreSQL plans for the candidate semi-join:** the trigram GIN scan joined to visible versions may be planned as a scan of either side.
-  Mitigation: a task runs `EXPLAIN ANALYZE` on a 10^5-file corpus and records the plan; the index on `(namespace_id, path COLLATE "C")` supports the version side.
+- **PostgreSQL plans for the candidate semi-join:** the planner estimates the visible scope from the permission predicate, a `CASE` expression it gives a default selectivity, so it expects about 1% of the scope's rows and may drive the semi-join from the scope.
+  Mitigation: the visible-content subquery and `visible_occurrences` join a version to its file through `files.id = versions.file_id` as well as the current-version pointer, so a plan can start from the candidates and reach each file by primary key.
+  Measured 2026-09-25 on 10^5 visible files (plus 10^5 in another namespace), per batch: a literal held by 1 file in 1,000 takes 1.5 ms for `regex_candidates` (trigram GIN, then a nested-loop semi-join) and 3.9 ms for `fulltext_candidates` (tsvector GIN); `visible_occurrences` for 64 hashes takes 0.5 ms (version hash index, then file primary key).
+  Before the join change the same queries scanned the whole scope: 146 ms, 358 ms, and 13 ms. A literal that every file holds costs about 340 ms for REGEX and 590 ms for FULLTEXT, proportional to the matches in scope; `SearchResultPaging` allows this, since work follows the query's selectivity and FULLTEXT ranks every match on each page.
 - **Look-ahead cost on sparse matches:** proving that a page is the last can examine the rest of the scope, and the next page repeats the scan up to the result the look-ahead found.
   Mitigation: the work-bound contract states this cost; the repeat is at most the previous look-ahead.
 - **FULLTEXT rank drift under writes:** BM25 corpus statistics change as content is written, so an item's rank position can move between pages and it can repeat or be skipped.

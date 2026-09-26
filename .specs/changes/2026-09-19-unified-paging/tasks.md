@@ -48,15 +48,14 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 4. Storage: native candidate queries
 
-- [ ] Replace `NativeTextSearch.search_text` with `regex_candidates` and `fulltext_candidates` in `src/vfs/protocols/search.py` per design `NativeCandidateQueries` (both resume inclusively at `after`).
-- [ ] SQLite: implement both in `src/vfs/stores/sqlite_metadata.py` — FTS5 trigram / `unicode61` `MATCH` semi-joined to visible current versions in scope under accepted profiles, serving profile preferred, `content_hash` order (REGEX) and `(score DESC, content_hash)` order (FULLTEXT).
-- [ ] Postgres: implement both in `src/vfs/stores/postgres_metadata.py` — `pg_trgm` `LIKE` / `tsvector @@`, same semi-join, order, and profile preference; no unchunked hash list parameter.
-- [ ] Delete `_SQLiteNativeTextSearch.search_text`, `_PostgresNativeTextSearch.search_text`, and the unused `visible_version_ids` parameter.
-- [ ] Test `tests/unit/test_native_text_search.py::test_regex_candidates_batched_in_stable_order` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_candidates_batched_in_stable_order` — 1,000 admitted contents, batch 100 → ten batches, each content once, no batch over 100 — evidence for `RegexCandidatesBatchedInStableOrder`.
-- [ ] Test `::test_fulltext_candidates_paged_in_rank_order` (SQLite, Postgres) — evidence for `FulltextCandidatesPagedInRankOrder`.
-- [ ] Test `::test_candidates_limited_to_visible_scope` (SQLite, Postgres) — content held only in another namespace or under a hidden prefix is never a candidate — evidence for `CandidatesLimitedToVisibleScope`.
-- [ ] Test `::test_candidates_prefer_serving_profile_and_accept_previous` (SQLite, Postgres) — a content indexed under P1 (accepted) and P2 (serving) is returned once; one indexed only under P1 is returned — keeps `MigrationInProgressServesBothProfiles` covered at store level.
-- [ ] Run `EXPLAIN ANALYZE` for `regex_candidates` and `fulltext_candidates` on a 10^5-file Postgres corpus; record the plans in `design.md` Risks.
+- [x] Add `regex_candidates` and `fulltext_candidates` to `NativeTextSearch` in `src/vfs/protocols/search.py` per design `NativeCandidateQueries` (both start inclusively at `start_at`); `search_text` stays until the search pipeline stops calling it.
+- [x] SQLite: implement both in `src/vfs/stores/sqlite_metadata.py` — FTS5 trigram / `unicode61` `MATCH` semi-joined to visible current versions in scope under accepted profiles, serving profile preferred, `content_hash` order (REGEX) and `(score DESC, content_hash)` order (FULLTEXT).
+- [x] Postgres: implement both in `src/vfs/stores/postgres_metadata.py` — `pg_trgm` `LIKE` / `tsvector @@`, same semi-join, order, and profile preference; no unchunked hash list parameter.
+- [x] Test `tests/unit/test_native_text_search.py::test_regex_candidates_batched_in_stable_order` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_candidates_batched_in_stable_order` — 1,000 admitted contents, batch 100 → each batch starts at the previous batch's last content, every content returned, no batch over 100 — evidence for `RegexCandidatesBatchedInStableOrder`.
+- [x] Test `::test_fulltext_candidates_paged_in_rank_order` (SQLite, Postgres) — evidence for `FulltextCandidatesPagedInRankOrder`.
+- [x] Test `::test_candidates_limited_to_visible_scope` (SQLite, Postgres) — content held only in another namespace or under a hidden prefix is never a candidate — evidence for `CandidatesLimitedToVisibleScope`.
+- [x] Test `::test_candidates_prefer_serving_profile_and_accept_previous` (SQLite, Postgres) — a content indexed under P1 (accepted) and P2 (serving) is returned once; one indexed only under P1 is returned — keeps `MigrationInProgressServesBothProfiles` covered at store level.
+- [x] Run `EXPLAIN ANALYZE` for `regex_candidates` and `fulltext_candidates` on a 10^5-file Postgres corpus; record the plans in `design.md` Risks.
 
 ## 5. Access control
 
@@ -92,6 +91,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 - [ ] Change `VFS.search` to `(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` (`op="search"`, bind: namespace, principal, query, scope, search type, match mode, find predicates, recursive; FULLTEXT adds the serving `params_hash`).
 - [ ] Remove the whole-scope prelude from `VFS.search`: the unpaged `list_dir`, in-process `allowed()` pruning, the whole-scope `get_current_versions`, the Python straggler classification loop, and the final sort-and-slice.
+- [ ] Delete `NativeTextSearch.search_text` and its SQLite and Postgres implementations (with their private match helpers, `_build_fulltext_tsquery`, and the `_CANDIDATE_CHUNK_SIZE` constants), once the native REGEX and FULLTEXT loops call `regex_candidates` and `fulltext_candidates`.
 - [ ] Update `SearchRequest.search_metas` documentation to "one batch of visible files in path order" (`src/vfs/protocols/search.py`).
 - [ ] Implement the GLOB/FIND loop over `list_search_files` batches through `DefaultSearchProvider` per design `WorkBoundSearchPipeline`.
 - [ ] Implement the brute-force REGEX loop: one file per provider call, one shared read counter per call, `ReadBudgetExceededError` when no result is held, budget-stop page with a scan-position cursor when at least one result is held.

@@ -7,6 +7,7 @@ guards the import and raises an actionable error otherwise.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import functools
 import hashlib
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -15,11 +16,11 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from vfs.models import FullTextMatchMode, SearchArtifact, SearchResult, SearchType
+from vfs.models import FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
 from vfs.protocols.search import SearchResponse
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
-from vfs.stores.schema import like_escape
+from vfs.stores.schema import like_escape, search_text_artifacts
 from vfs.stores.sql_metadata import BaseSqlMetadataStore
 
 if TYPE_CHECKING:
@@ -344,6 +345,123 @@ class _PostgresNativeTextSearch:
                     results.append(SearchResult(path=entry.path, version_number=entry.version_number, score=score))
 
         return SearchResponse(results=results)
+
+    async def _profiles(self) -> tuple[list[str], str]:
+        """Return the accepted params hashes (sorted) and the serving one."""
+        profile = await self._store.get_index_profile(self.provider_key)
+        serving = self.params_hash if profile is None else profile[0]
+        return sorted(await self.accepted_params_hashes()), serving
+
+    def _candidate_predicates(
+        self,
+        namespace_id: str,
+        scope: str,
+        parent_path: str | None,
+        read_rules: list[Permission] | None,
+        accepted: list[str],
+    ) -> list[Any]:
+        """Return the profile and visible-scope predicates every candidate query applies."""
+        return [
+            search_text_artifacts.c.provider_key == self.provider_key,
+            search_text_artifacts.c.params_hash.in_(accepted),
+            search_text_artifacts.c.content_hash.in_(
+                self._store._visible_content_hashes(namespace_id, scope, parent_path, read_rules)
+            ),
+        ]
+
+    async def regex_candidates(
+        self,
+        namespace_id: str,
+        scope: str,
+        literal: str | None,
+        *,
+        read_rules: list[Permission] | None = None,
+        parent_path: str | None = None,
+        start_at: str | None = None,
+        batch: int,
+    ) -> list[tuple[str, str]]:
+        """Return REGEX candidates in ``content_hash`` order, pruned by ``raw_text LIKE '%literal%'``.
+
+        ``LIKE`` is served by the ``gin_trgm_ops`` index and has no line semantics, so it
+        never drops a content whose match sits on a later line (see :meth:`_regex_search`).
+        """
+        accepted, serving = await self._profiles()
+        sta = search_text_artifacts
+        predicates = self._candidate_predicates(namespace_id, scope, parent_path, read_rules, accepted)
+        if literal is not None:
+            predicates.append(sta.c.raw_text.like(f"%{like_escape(literal)}%", escape="\\"))
+        if start_at is not None:
+            predicates.append(sta.c.content_hash >= start_at)
+        statement = (
+            sa.select(sta.c.content_hash, sta.c.raw_text)
+            .where(*predicates)
+            .distinct(sta.c.content_hash)
+            .order_by(sta.c.content_hash, (sta.c.params_hash == serving).desc())
+            .limit(batch)
+        )
+        async with self._store._operation():
+            rows = (await self._store._db.execute(statement)).fetchall()
+        return [(row.content_hash, row.raw_text) for row in rows]
+
+    async def fulltext_candidates(
+        self,
+        namespace_id: str,
+        scope: str,
+        query: str,
+        mode: FullTextMatchMode,
+        *,
+        read_rules: list[Permission] | None = None,
+        parent_path: str | None = None,
+        start_at: tuple[float, str] | None = None,
+        limit: int,
+    ) -> list[tuple[str, float]]:
+        """Return FULLTEXT candidates ranked by ``ts_rank`` over the ``'simple'`` config.
+
+        Terms are bound parameters of ``plainto_tsquery``, combined as in
+        :func:`_build_fulltext_tsquery`.  The score is cast to double precision, so a
+        ``start_at`` score read from one page compares equal to the same score on the next.
+        """
+        terms = query.split()
+        if not terms:
+            return []
+        simple = sa.literal_column("'simple'")
+        if mode == FullTextMatchMode.ANY:
+            tsquery = functools.reduce(
+                lambda left, right: left.op("||")(right), [sa.func.plainto_tsquery(simple, term) for term in terms]
+            )
+        else:
+            tsquery = sa.func.plainto_tsquery(simple, query)
+        accepted, serving = await self._profiles()
+        sta = search_text_artifacts
+        tsvector = sa.func.to_tsvector(simple, sta.c.raw_text)
+        ranked = (
+            sa.select(sta.c.content_hash, sa.cast(sa.func.ts_rank(tsvector, tsquery), sa.Double).label("score"))
+            .where(
+                *self._candidate_predicates(namespace_id, scope, parent_path, read_rules, accepted),
+                tsvector.op("@@")(tsquery),
+            )
+            .distinct(sta.c.content_hash)
+            .order_by(sta.c.content_hash, (sta.c.params_hash == serving).desc())
+            .subquery("fulltext_candidates")
+        )
+        predicates: list[Any] = []
+        if start_at is not None:
+            start_score, start_hash = start_at
+            predicates.append(
+                sa.or_(
+                    ranked.c.score < start_score,
+                    sa.and_(ranked.c.score == start_score, ranked.c.content_hash >= start_hash),
+                )
+            )
+        statement = (
+            sa.select(ranked.c.content_hash, ranked.c.score)
+            .where(*predicates)
+            .order_by(ranked.c.score.desc(), ranked.c.content_hash)
+            .limit(limit)
+        )
+        async with self._store._operation():
+            rows = (await self._store._db.execute(statement)).fetchall()
+        return [(row.content_hash, float(row.score)) for row in rows]
 
     async def delete_text_artifacts(
         self,

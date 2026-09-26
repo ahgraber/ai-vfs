@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from vfs.models import FileMeta, FullTextMatchMode, SearchArtifact, SearchResult, SearchType
+from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
 
 if TYPE_CHECKING:
     from vfs.search.reader import ContentReader
@@ -158,6 +158,48 @@ class NativeTextSearch(Protocol):
         Verifies matches against stored raw text (no blob reads for fresh artifacts), then
         joins each match through ``visible_version_ids`` to emit one result per visible
         occurrence with the occurrence's path and version number.
+        """
+        ...
+
+    async def regex_candidates(
+        self,
+        namespace_id: str,
+        scope: str,
+        literal: str | None,
+        *,
+        read_rules: list[Permission] | None = None,
+        parent_path: str | None = None,
+        start_at: str | None = None,
+        batch: int,
+    ) -> list[tuple[str, str]]:
+        """Return up to ``batch`` ``(content_hash, raw_text)`` REGEX candidates in ``content_hash`` order.
+
+        A candidate is content the trigram representation admits for ``literal`` (every
+        content when ``literal`` is ``None``) and that a visible, live, non-tombstone current
+        version in ``scope`` holds.  ``start_at`` is inclusive: a caller resumes at the last
+        content it did not finish, and drops what it already emitted.  Under several accepted
+        profiles a content is returned once, with the serving profile's text when it has one.
+        """
+        ...
+
+    async def fulltext_candidates(
+        self,
+        namespace_id: str,
+        scope: str,
+        query: str,
+        mode: FullTextMatchMode,
+        *,
+        read_rules: list[Permission] | None = None,
+        parent_path: str | None = None,
+        start_at: tuple[float, str] | None = None,
+        limit: int,
+    ) -> list[tuple[str, float]]:
+        """Return up to ``limit`` ``(content_hash, score)`` FULLTEXT candidates, best first.
+
+        Candidates are ranked in the store and ordered by ``(score DESC, content_hash)``;
+        ``start_at`` is an inclusive ``(score, content_hash)`` position in that order.  Scope,
+        visibility, and profile rules match :meth:`regex_candidates`.  Ranking may examine
+        every matching content on each call.
         """
         ...
 

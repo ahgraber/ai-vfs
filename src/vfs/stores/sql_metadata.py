@@ -110,6 +110,18 @@ def _parent_key(directory: str) -> str:
     return directory.rstrip("/") or "/"
 
 
+def _current_version_of_file() -> Any:
+    """Return the join condition "this version is its file's current version".
+
+    Joining through ``files.id = versions.file_id`` as well as the current-version pointer
+    lets a query that starts from a few versions (found by content hash) reach their files
+    through the primary key, instead of scanning every file in scope.  On PostgreSQL this
+    keeps the native search candidate queries and the occurrence expansion bounded by the
+    candidates rather than by the scope.
+    """
+    return sa.and_(files.c.id == versions.c.file_id, files.c.current_version_id == versions.c.id)
+
+
 def _prefixed_version_columns() -> list[Any]:
     """Return every ``versions`` column labeled ``v_<name>``, for queries that also select ``files``."""
     return [column.label(f"v_{column.name}") for column in versions.c]
@@ -540,7 +552,7 @@ class BaseSqlMetadataStore(abc.ABC):
             )
         statement = (
             select(files, *_prefixed_version_columns())
-            .join(versions, versions.c.id == files.c.current_version_id)
+            .join(versions, _current_version_of_file())
             .where(*predicates)
             .order_by(versions.c.content_hash, path_order(files.c.path))
             .limit(limit + 1)
@@ -575,6 +587,26 @@ class BaseSqlMetadataStore(abc.ABC):
         if read_rules is not None:
             predicates.append(sql_visible_predicate(read_rules, _permission_path()))
         return predicates
+
+    @classmethod
+    def _visible_content_hashes(
+        cls,
+        namespace_id: str,
+        scope: str,
+        parent_path: str | None,
+        read_rules: list[Permission] | None,
+    ) -> sa.Select:
+        """Return a subquery of the content hashes that visible live current versions in ``scope`` hold.
+
+        Native text-search candidate queries semi-join to it, so content held only in
+        another namespace, under a hidden prefix, or by a superseded version is never a
+        candidate.
+        """
+        return (
+            select(versions.c.content_hash)
+            .select_from(versions.join(files, _current_version_of_file()))
+            .where(*cls._search_scope_predicates(namespace_id, scope, parent_path, read_rules))
+        )
 
     def _prefixed_row_to_version(self, row: sa.Row) -> VersionMeta:
         """Build a :class:`VersionMeta` from the ``v_``-prefixed version columns of a joined row."""

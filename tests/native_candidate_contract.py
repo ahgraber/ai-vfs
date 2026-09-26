@@ -1,0 +1,144 @@
+"""Native text-search candidate contract checks shared by the SQLite and Postgres suites.
+
+Each ``check_*`` coroutine takes an initialized, empty relational metadata store whose
+``native_text_search()`` is available, and asserts one scenario of storage
+``NativeTextSearchStorage`` or search ``NativeTextSearchCapability``.  Candidate batches
+start at a position inclusively, so a walk resumes at the last candidate of the previous
+batch and drops it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from tests.store_collection_contract import NS, put_file, read_rules
+from ulid import ULID
+
+from vfs.models import FullTextMatchMode, VersionMeta
+
+
+async def _index(store: Any, path: str, content_hash: str, text: str, *, params_hash: str | None = None, ns: str = NS):
+    """Create a file at ``path`` holding ``content_hash`` and index ``text`` for that content."""
+    nts = store.native_text_search()
+    await put_file(store, path, content_hash=content_hash, ns=ns)
+    await nts.index_text(str(ULID()), content_hash, params_hash or nts.params_hash, text)
+
+
+async def _walk(fetch: Any, key: Any, bound: int) -> list[list[Any]]:
+    """Read candidate batches to the end, each batch starting at the last candidate of the previous one."""
+    batches: list[list[Any]] = []
+    start_at = None
+    while True:
+        batch = await fetch(start_at=start_at, bound=bound)
+        assert len(batch) <= bound
+        if batches:
+            assert batch[:1] == batches[-1][-1:], "a batch starts at the previous batch's last candidate"
+        batches.append(batch)
+        if len(batch) < bound:
+            return batches
+        start_at = key(batch[-1])
+        assert len(batches) <= 1 + 10_000 // max(bound - 1, 1), "the walk makes progress"
+
+
+def _distinct(batches: list[list[Any]]) -> list[Any]:
+    """Return the candidates of a walk with each batch's repeated boundary candidate removed."""
+    return [candidate for index, batch in enumerate(batches) for candidate in (batch[1:] if index else batch)]
+
+
+async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
+    """RegexCandidatesBatchedInStableOrder: 1,000 admitted contents, batch bound 100."""
+    for i in range(1000):
+        await _index(store, f"/r/{i:04}.txt", f"c{i:04}", f"line one\nneedle {i}\n")
+    await _index(store, "/r/other.txt", "d0000", "haystack only\n")
+    rules = read_rules()
+    nts = store.native_text_search()
+
+    batches = await _walk(
+        lambda start_at, bound: nts.regex_candidates(
+            NS, "/r/", "needle", read_rules=rules, start_at=start_at, batch=bound
+        ),
+        lambda candidate: candidate[0],
+        100,
+    )
+
+    candidates = _distinct(batches)
+    assert [content_hash for content_hash, _ in candidates] == [f"c{i:04}" for i in range(1000)]
+    assert all(text == f"line one\nneedle {int(content_hash[1:])}\n" for content_hash, text in candidates)
+
+    everything = await nts.regex_candidates(NS, "/r/", None, read_rules=rules, batch=2000)
+    assert len(everything) == 1001
+
+
+async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
+    """FulltextCandidatesPagedInRankOrder: 300 matching contents with tied scores, page bound 100."""
+    texts = ["alpha beta gamma", "alpha delta", "beta epsilon zeta eta"]
+    for i in range(300):
+        await _index(store, f"/f/{i:03}.txt", f"c{i:03}", texts[i % 3])
+    await _index(store, "/f/none.txt", "d000", "omega")
+    rules = read_rules()
+    nts = store.native_text_search()
+
+    batches = await _walk(
+        lambda start_at, bound: nts.fulltext_candidates(
+            NS, "/f/", "alpha beta", FullTextMatchMode.ANY, read_rules=rules, start_at=start_at, limit=bound
+        ),
+        lambda candidate: (candidate[1], candidate[0]),
+        100,
+    )
+
+    candidates = _distinct(batches)
+    assert sorted(content_hash for content_hash, _ in candidates) == [f"c{i:03}" for i in range(300)]
+    assert candidates == sorted(candidates, key=lambda candidate: (-candidate[1], candidate[0]))
+    assert len({score for _, score in candidates}) < len(candidates), "the corpus has tied scores"
+
+
+async def check_candidates_limited_to_visible_scope(store: Any) -> None:
+    """CandidatesLimitedToVisibleScope: other namespaces, hidden prefixes, and old versions add no candidates."""
+    await _index(store, "/v/seen.txt", "c-seen", "needle seen")
+    await _index(store, "/v/deep/nested.txt", "c-nested", "needle nested")
+    await _index(store, "/v/hidden/secret.txt", "c-hidden", "needle hidden")
+    await _index(store, "/v/shared.txt", "c-shared", "needle shared")
+    await _index(store, "/v/hidden/shared.txt", "c-shared", "needle shared")
+    await _index(store, "/v/elsewhere.txt", "c-other-ns", "needle other", ns="ns2")
+    replaced = await put_file(store, "/v/replaced.txt", content_hash="c-old")
+    await store.native_text_search().index_text(
+        str(ULID()), "c-old", store.native_text_search().params_hash, "needle old"
+    )
+    await store.put_version(
+        VersionMeta(
+            id=str(ULID()),
+            file_id=replaced.id,
+            namespace_id=NS,
+            version_number=2,
+            content_hash="c-new",
+            size=1,
+            created_at=replaced.created_at,
+            created_by="p1",
+        )
+    )
+    rules = read_rules(denied=("/v/hidden/",))
+    nts = store.native_text_search()
+
+    regex = await nts.regex_candidates(NS, "/v/", "needle", read_rules=rules, batch=100)
+    fulltext = await nts.fulltext_candidates(NS, "/v/", "needle", FullTextMatchMode.ALL, read_rules=rules, limit=100)
+    direct = await nts.regex_candidates(NS, "/v/", "needle", read_rules=rules, parent_path="/v/", batch=100)
+
+    assert sorted(content_hash for content_hash, _ in regex) == ["c-nested", "c-seen", "c-shared"]
+    assert sorted(content_hash for content_hash, _ in fulltext) == ["c-nested", "c-seen", "c-shared"]
+    assert sorted(content_hash for content_hash, _ in direct) == ["c-seen", "c-shared"]
+
+
+async def check_candidates_prefer_serving_profile_and_accept_previous(store: Any) -> None:
+    """MigrationInProgressServesBothProfiles at store level: one row per content, serving text first."""
+    nts = store.native_text_search()
+    await store.set_index_profile(nts.provider_key, "p2", {"p1", "p2"})
+    await _index(store, "/m/both.txt", "c-both", "needle previous", params_hash="p1")
+    await nts.index_text(str(ULID()), "c-both", "p2", "needle serving")
+    await _index(store, "/m/old.txt", "c-old", "needle previous", params_hash="p1")
+    rules = read_rules()
+
+    regex = await nts.regex_candidates(NS, "/m/", "needle", read_rules=rules, batch=100)
+    fulltext = await nts.fulltext_candidates(NS, "/m/", "needle", FullTextMatchMode.ALL, read_rules=rules, limit=100)
+
+    assert regex == [("c-both", "needle serving"), ("c-old", "needle previous")]
+    assert sorted(content_hash for content_hash, _ in fulltext) == ["c-both", "c-old"]

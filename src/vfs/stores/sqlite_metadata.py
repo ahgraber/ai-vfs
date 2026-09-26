@@ -7,15 +7,17 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+import sqlalchemy as sa
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from ulid import ULID
 
-from vfs.models import FullTextMatchMode, SearchArtifact, SearchResult, SearchType
+from vfs.models import FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
 from vfs.protocols.search import SearchResponse
-from vfs.search._literal import mandatory_literal
+from vfs.search._literal import MIN_LITERAL_LENGTH, mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.stores.schema import search_text_artifacts
 from vfs.stores.sql_metadata import BaseSqlMetadataStore
 
 if TYPE_CHECKING:
@@ -36,6 +38,32 @@ _FTS5_PROVIDER_KEY: str = "vfs.sqlite_fts5"
 
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
 _FTS5_PARAMS_HASH: str = hashlib.sha256(b"sqlite:fts5:tokenize=trigram:v1").hexdigest()[:16]
+
+
+def _fts_table(name: str) -> sa.TableClause:
+    """Return a Core handle on an FTS5 table; ``rank`` is FTS5's hidden BM25 column."""
+    return sa.table(
+        name,
+        sa.column("provider_key"),
+        sa.column("params_hash"),
+        sa.column("content_hash"),
+        sa.column("raw_text"),
+        sa.column("rank", sa.Float),
+    )
+
+
+#: Trigram FTS5 table (REGEX) and word FTS5 table (FULLTEXT), both derived from ``raw_text``.
+_SEARCH_FTS = _fts_table("search_fts")
+_SEARCH_FTS_WORDS = _fts_table("search_fts_words")
+
+
+def _serving_first(source: Any, serving: str) -> sa.ColumnElement:
+    """Rank a content's rows so the serving profile's row, when present, is ``profile_rank`` 1."""
+    return (
+        sa.func.row_number()
+        .over(partition_by=source.c.content_hash, order_by=sa.case((source.c.params_hash == serving, 0), else_=1))
+        .label("profile_rank")
+    )
 
 
 class _SQLiteNativeTextSearch:
@@ -305,6 +333,114 @@ class _SQLiteNativeTextSearch:
                 for entry in ch_to_entries[ch]:
                     results.append(SearchResult(path=entry.path, version_number=entry.version_number, score=score))
         return SearchResponse(results=results)
+
+    async def _profiles(self) -> tuple[list[str], str]:
+        """Return the accepted params hashes (sorted) and the serving one."""
+        profile = await self._store.get_index_profile(self.provider_key)
+        serving = self.params_hash if profile is None else profile[0]
+        return sorted(await self.accepted_params_hashes()), serving
+
+    async def regex_candidates(
+        self,
+        namespace_id: str,
+        scope: str,
+        literal: str | None,
+        *,
+        read_rules: list[Permission] | None = None,
+        parent_path: str | None = None,
+        start_at: str | None = None,
+        batch: int,
+    ) -> list[tuple[str, str]]:
+        """Return REGEX candidates admitted by the trigram index, in ``content_hash`` order.
+
+        A literal the trigram phrase query cannot express (shorter than three characters,
+        or holding ``"``) admits every content, read from ``search_text_artifacts``.
+        """
+        accepted, serving = await self._profiles()
+        if literal is not None and len(literal) >= MIN_LITERAL_LENGTH and '"' not in literal:
+            source = _SEARCH_FTS
+            predicates: list[Any] = [source.c.raw_text.op("MATCH")(f'"{literal}"')]
+        else:
+            source = search_text_artifacts
+            predicates = []
+        predicates += [
+            source.c.provider_key == self.provider_key,
+            source.c.params_hash.in_(accepted),
+            source.c.content_hash.in_(
+                self._store._visible_content_hashes(namespace_id, scope, parent_path, read_rules)
+            ),
+        ]
+        if start_at is not None:
+            predicates.append(source.c.content_hash >= start_at)
+        ranked = (
+            sa.select(source.c.content_hash, source.c.raw_text, _serving_first(source, serving))
+            .where(*predicates)
+            .cte("regex_candidates")
+        )
+        statement = (
+            sa.select(ranked.c.content_hash, ranked.c.raw_text)
+            .where(ranked.c.profile_rank == 1)
+            .order_by(ranked.c.content_hash)
+            .limit(batch)
+        )
+        async with self._store._operation():
+            rows = (await self._store._db.execute(statement)).fetchall()
+        return [(row.content_hash, row.raw_text) for row in rows]
+
+    async def fulltext_candidates(
+        self,
+        namespace_id: str,
+        scope: str,
+        query: str,
+        mode: FullTextMatchMode,
+        *,
+        read_rules: list[Permission] | None = None,
+        parent_path: str | None = None,
+        start_at: tuple[float, str] | None = None,
+        limit: int,
+    ) -> list[tuple[str, float]]:
+        """Return FULLTEXT candidates ranked by FTS5 BM25 over the ``unicode61`` word index.
+
+        The score is ``-rank`` (higher is better).  Each token is quoted as an FTS5 phrase,
+        so user input never acts as an FTS5 operator; see :meth:`_fulltext_search`.
+        """
+        tokens = query.split()
+        if not tokens:
+            return []
+        phrases = ['"' + token.replace('"', '""') + '"' for token in tokens]
+        fts_query = (" OR " if mode == FullTextMatchMode.ANY else " ").join(phrases)
+        accepted, serving = await self._profiles()
+        source = _SEARCH_FTS_WORDS
+        ranked = (
+            sa.select(source.c.content_hash, (-source.c.rank).label("score"), _serving_first(source, serving))
+            .where(
+                source.c.raw_text.op("MATCH")(fts_query),
+                source.c.provider_key == self.provider_key,
+                source.c.params_hash.in_(accepted),
+                source.c.content_hash.in_(
+                    self._store._visible_content_hashes(namespace_id, scope, parent_path, read_rules)
+                ),
+            )
+            .cte("fulltext_candidates")
+        )
+        predicates: list[Any] = [ranked.c.profile_rank == 1]
+        if start_at is not None:
+            start_score, start_hash = start_at
+            predicates.append(
+                sa.or_(
+                    ranked.c.score < start_score,
+                    sa.and_(ranked.c.score == start_score, ranked.c.content_hash >= start_hash),
+                )
+            )
+        statement = (
+            sa.select(ranked.c.content_hash, ranked.c.score)
+            .where(*predicates)
+            .order_by(ranked.c.score.desc(), ranked.c.content_hash)
+            .limit(limit)
+        )
+        async with self._store._operation():
+            rows = (await self._store._db.execute(statement)).fetchall()
+        return [(row.content_hash, float(row.score)) for row in rows]
 
     async def delete_text_artifacts(
         self,

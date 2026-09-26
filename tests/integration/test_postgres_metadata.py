@@ -23,7 +23,7 @@ import re
 
 import pytest
 import pytest_asyncio
-from tests import store_collection_contract
+from tests import native_candidate_contract, store_collection_contract
 from tests.integration._postgres import migrate_to_head
 from ulid import ULID
 
@@ -1348,3 +1348,26 @@ async def test_count_stragglers_respects_parent_path(pg_store):
 @pytest.mark.asyncio
 async def test_search_files_byte_order(pg_store):
     await store_collection_contract.check_search_files_byte_order(pg_store)
+
+
+# --- Native candidate contract (shared with the other relational store suite) ---
+
+
+@pytest.mark.asyncio
+async def test_regex_candidates_batched_in_stable_order(pg_store):
+    await native_candidate_contract.check_regex_candidates_batched_in_stable_order(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_fulltext_candidates_paged_in_rank_order(pg_store):
+    await native_candidate_contract.check_fulltext_candidates_paged_in_rank_order(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_candidates_limited_to_visible_scope(pg_store):
+    await native_candidate_contract.check_candidates_limited_to_visible_scope(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_candidates_prefer_serving_profile_and_accept_previous(pg_store):
+    await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(pg_store)

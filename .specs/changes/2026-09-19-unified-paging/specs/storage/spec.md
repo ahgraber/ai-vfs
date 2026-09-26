@@ -110,8 +110,8 @@ Both representations SHALL be **non-stemming** (language-neutral) and derived fr
 The word-token representation SHALL impose no minimum token length, so sub-trigram terms (e.g. `s3`) are matchable in FULLTEXT.
 Introducing or rebuilding the word representation SHALL NOT change `params_hash` (the stored `raw_text` is tokenizer-independent and `params_hash` is shared with the trigram representation); see versioning `DerivedIndexRebuild`.
 
-The capability SHALL return REGEX candidates — the content the trigram representation admits for the query — in a stable content order from a given position, a bounded batch at a time.
-The capability SHALL return FULLTEXT candidates ranked by the store, in a stable order of descending rank from a given position, under a page bound.
+The capability SHALL return REGEX candidates — the content the trigram representation admits for the query — in a stable content order starting at a given position (inclusive), a bounded batch at a time.
+The capability SHALL return FULLTEXT candidates ranked by the store, in a stable order of descending rank starting at a given position (inclusive), under a page bound.
 The stored text returned for one batch or page SHALL be bounded by that batch or page, not by the number of candidates the query admits.
 Ranking MAY examine every content that matches the FULLTEXT terms, on each page; the store SHALL NOT keep ranking state between pages.
 
@@ -174,11 +174,11 @@ Serves: work-bound-search
 #### Scenario: RegexCandidatesBatchedInStableOrder
 
 - **GIVEN** 1,000 indexed contents that a REGEX literal admits, on SQLite and on Postgres, and a batch bound of 100
-- **WHEN** candidates are read batch by batch, each batch starting from the position after the previous one
-- **THEN** every admitted content is returned exactly once across ten batches, and no batch returns more than 100 text records
+- **WHEN** candidates are read batch by batch, each batch starting at the last content of the previous batch
+- **THEN** every admitted content is returned, consecutive batches share only that boundary content, and no batch returns more than 100 text records
 
 #### Scenario: FulltextCandidatesPagedInRankOrder
 
 - **GIVEN** 300 indexed contents that match a FULLTEXT ANY query, on SQLite and on Postgres, and a page bound of 100
-- **WHEN** candidates are read page by page from the position after the previous page
-- **THEN** every matching content is returned exactly once, every candidate on a page ranks at or above every candidate on the next page, and no page returns more than 100 text records
+- **WHEN** candidates are read page by page, each page starting at the last candidate of the previous page
+- **THEN** every matching content is returned, consecutive pages share only that boundary candidate, every candidate on a page ranks at or above every candidate on the next page, and no page returns more than 100 text records
