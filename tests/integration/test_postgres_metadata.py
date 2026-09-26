@@ -21,6 +21,7 @@ import importlib.util
 import os
 import re
 
+from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, store_collection_contract
@@ -1280,12 +1281,11 @@ async def test_path_order_is_byte_order_under_non_c_locale():
     Each collection query that orders by path is checked one entry per page, so its keyset
     comparison is exercised as well as its ``ORDER BY``.
     """
-    from tests.integration._postgres import migrated_database
+    from tests.integration._postgres import ICU_COLLATION, migrated_database
 
     from vfs.stores.postgres_metadata import PostgresMetadataStore
 
-    icu = "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US' LOCALE 'C'"
-    async with migrated_database("byte_order", create_options=icu) as dsn:
+    async with migrated_database("byte_order", create_options=ICU_COLLATION) as dsn:
         store = PostgresMetadataStore(dsn)
         await store.initialize()
         try:
@@ -1374,6 +1374,19 @@ async def test_candidates_limited_to_visible_scope(pg_store):
 @pytest.mark.asyncio
 async def test_candidates_prefer_serving_profile_and_accept_previous(pg_store):
     await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(pg_store)
+
+
+@settings(
+    max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
+)
+@given(
+    texts=native_candidate_contract.FULLTEXT_TIE_TEXTS,
+    mode=st.sampled_from(FullTextMatchMode),
+    bound=st.integers(min_value=2, max_value=6),
+)
+@pytest.mark.asyncio
+async def test_fulltext_walk_matches_one_shot(pg_store, texts, mode, bound):
+    await native_candidate_contract.check_fulltext_walk_matches_one_shot(pg_store, texts, mode, bound)
 
 
 @pytest_asyncio.fixture

@@ -22,6 +22,11 @@ from sqlalchemy.engine import make_url
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
+#: ``CREATE DATABASE`` options for a non-C collation that orders ``_x`` before ``a`` before
+#: ``B``.  The test image's default collation (musl ``en_US.utf8``) already compares bytes,
+#: so a byte-order check passes there even without ``COLLATE "C"``.
+ICU_COLLATION = "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US' LOCALE 'C'"
+
 
 def _upgrade_to_head(dsn: str) -> None:
     url = make_url(dsn).set(drivername="postgresql+asyncpg")

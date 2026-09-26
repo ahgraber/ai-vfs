@@ -82,6 +82,7 @@ async def _pages(fetch: Any, key: Any, limit: int) -> list[list[Any]]:
         items, has_more = await fetch(after=after, limit=limit)
         pages.append(items)
         if not has_more:
+            assert items or len(pages) == 1, "has_more was set before an empty final page"
             return pages
         assert items, "a non-final page is never empty"
         after = key(items[-1])
@@ -221,11 +222,22 @@ async def check_list_children_order(store: Any) -> None:
     The order is checked in one page and one entry per page, so the file ``x`` and the
     directory ``x/`` also fall on either side of a page boundary.
     """
-    for path in ("/p/é.txt", "/p/z.txt", "/p/Z.txt", "/p/x", "/p/x/inner.txt", "/p/a/1.txt", "/p/a/2.txt", "/p/m.txt"):
+    for path in (
+        "/p/é.txt",
+        "/p/z.txt",
+        "/p/Z.txt",
+        "/p/x",
+        "/p/x/inner.txt",
+        "/p/a.txt",
+        "/p/a/1.txt",
+        "/p/a/2.txt",
+        "/p/m.txt",
+    ):
         await put_file(store, path)
     expected = [
         ("FileMeta", "/p/Z.txt"),
         ("DirectoryEntry", "/p/a/"),
+        ("FileMeta", "/p/a.txt"),
         ("FileMeta", "/p/m.txt"),
         ("FileMeta", "/p/x"),
         ("DirectoryEntry", "/p/x/"),

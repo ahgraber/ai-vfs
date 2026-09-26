@@ -9,8 +9,10 @@ batch and drops it.
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
+from hypothesis import strategies as st
 from tests.store_collection_contract import NS, put_file, read_rules
 from ulid import ULID
 
@@ -40,6 +42,15 @@ async def _walk(fetch: Any, key: Any, bound: int) -> list[list[Any]]:
         assert len(batches) <= 1 + 10_000 // max(bound - 1, 1), "the walk makes progress"
 
 
+def _shuffled(count: int) -> list[int]:
+    """Return ``range(count)`` in a fixed shuffled order.
+
+    Seeding out of key order keeps a store's insertion order from standing in for the
+    ``ORDER BY`` a check asserts.
+    """
+    return random.Random(count).sample(range(count), count)
+
+
 def _distinct(batches: list[list[Any]]) -> list[Any]:
     """Return the candidates of a walk with each batch's repeated boundary candidate removed."""
     return [candidate for index, batch in enumerate(batches) for candidate in (batch[1:] if index else batch)]
@@ -47,7 +58,7 @@ def _distinct(batches: list[list[Any]]) -> list[Any]:
 
 async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
     """RegexCandidatesBatchedInStableOrder: 1,000 admitted contents, batch bound 100."""
-    for i in range(1000):
+    for i in _shuffled(1000):
         await _index(store, f"/r/{i:04}.txt", f"c{i:04}", f"line one\nneedle {i}\n")
     await _index(store, "/r/other.txt", "d0000", "haystack only\n")
     rules = read_rules()
@@ -72,7 +83,7 @@ async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
 async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
     """FulltextCandidatesPagedInRankOrder: 300 matching contents with tied scores, page bound 100."""
     texts = ["alpha beta gamma", "alpha delta", "beta epsilon zeta eta"]
-    for i in range(300):
+    for i in _shuffled(300):
         await _index(store, f"/f/{i:03}.txt", f"c{i:03}", texts[i % 3])
     await _index(store, "/f/none.txt", "d000", "omega")
     rules = read_rules()
@@ -90,6 +101,38 @@ async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
     assert sorted(content_hash for content_hash, _ in candidates) == [f"c{i:03}" for i in range(300)]
     assert candidates == sorted(candidates, key=lambda candidate: (-candidate[1], candidate[0]))
     assert len({score for _, score in candidates}) < len(candidates), "the corpus has tied scores"
+
+
+#: Documents over a two-word vocabulary, so many share a score.
+FULLTEXT_TIE_TEXTS = st.lists(
+    st.lists(st.sampled_from(["alpha", "beta"]), min_size=1, max_size=3).map(" ".join), min_size=1, max_size=25
+)
+
+
+async def check_fulltext_walk_matches_one_shot(
+    store: Any, texts: list[str], mode: FullTextMatchMode, bound: int
+) -> None:
+    """FulltextCandidatesPagedInRankOrder over one drawn corpus: a batched walk equals one ranked read.
+
+    Each call seeds a fresh namespace in shuffled order, so one store serves every example.
+    """
+    ns = f"ns-{ULID()}"
+    for i in _shuffled(len(texts)):
+        await _index(store, f"/t/{i:02}.txt", f"{ns}-{i:02}", texts[i], ns=ns)
+    rules = read_rules()
+    nts = store.native_text_search()
+
+    one_shot = await nts.fulltext_candidates(ns, "/t/", "alpha beta", mode, read_rules=rules, limit=1000)
+    batches = await _walk(
+        lambda start_at, bound: nts.fulltext_candidates(
+            ns, "/t/", "alpha beta", mode, read_rules=rules, start_at=start_at, limit=bound
+        ),
+        lambda candidate: (candidate[1], candidate[0]),
+        bound,
+    )
+
+    assert one_shot == sorted(one_shot, key=lambda candidate: (-candidate[1], candidate[0]))
+    assert _distinct(batches) == one_shot
 
 
 async def check_candidates_limited_to_visible_scope(store: Any) -> None:

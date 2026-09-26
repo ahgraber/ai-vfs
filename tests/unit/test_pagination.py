@@ -10,6 +10,8 @@ import tempfile
 
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 import pytest
+import sqlalchemy as sa
+from tests import paging_properties
 
 from vfs.access.evaluate import allowed
 from vfs.config import VFSConfig
@@ -361,6 +363,48 @@ async def test_list_pages_yield_visible_entries_exactly_once_and_cursor_names_on
     assert listed == expected
 
 
+#: One VFS serves every example: each case creates its own namespace.
+_MODEL_SETTINGS = settings(
+    max_examples=40,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
+
+
+@_MODEL_SETTINGS
+@given(case=paging_properties.LISTING_CASES)
+@example(
+    case=paging_properties.ListingCase(
+        paths=frozenset({"/a", "/a/x", "/a.txt", "/A", "/_", "/é", "/-"}),
+        rules={"/": frozenset({"read"})},
+        scope="/",
+        recursive=True,
+        page_size=1,
+    )
+)
+@example(
+    case=paging_properties.ListingCase(
+        paths=frozenset({"/a/x", "/a.txt/x", "/x/a/a"}),
+        rules={"/": frozenset({"read"}), "/a": frozenset(), "/x/a": frozenset({"read"})},
+        scope="/",
+        recursive=True,
+        page_size=1,
+    )
+)
+@pytest.mark.asyncio
+async def test_listings_match_model(vfs_instance, case):
+    """list and list_children page to the model's entries, in byte order, over arbitrary trees and grants."""
+    await paging_properties.check_listings_match_model(vfs_instance, case)
+
+
+@_MODEL_SETTINGS
+@given(case=paging_properties.VERSIONS_CASES)
+@pytest.mark.asyncio
+async def test_versions_match_model(vfs_instance, case):
+    """versions pages to the model's version numbers for any history length, version_before, and limit."""
+    await paging_properties.check_versions_match_model(vfs_instance, case)
+
+
 # --- CollectionPaging: list and list_children ---
 
 
@@ -424,9 +468,11 @@ async def _page_all(fetch, limit):
         page = await fetch(limit=limit, cursor=cursor)
         pages.append(page)
         if page.next_cursor is None:
+            assert page.items or len(pages) == 1, "a cursor was handed out before an empty final page"
             return pages, cursors
         assert page.items, "a page that is not the last holds at least one item"
         cursor = page.next_cursor
+        assert _cursor_key(cursor) not in [_cursor_key(seen) for seen in cursors], "paging made no progress"
         cursors.append(cursor)
 
 
@@ -468,12 +514,17 @@ async def test_default_page_size_applies(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_exact_multiple_has_no_empty_final_page(vfs_instance):
-    """ExactMultipleHasNoEmptyFinalPage: 200 files at limit=100 give exactly two pages."""
+@pytest.mark.parametrize("operation", sorted(_PAGED_OPERATIONS))
+async def test_exact_multiple_has_no_empty_final_page(vfs_instance, operation):
+    """ExactMultipleHasNoEmptyFinalPage: 200 items at limit=100 give exactly two pages."""
     namespace, principal = await _bootstrap(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i:03}.txt" for i in range(200)])
+    if operation == "versions":
+        await _write_history(vfs_instance, namespace, principal, 200)
+    else:
+        await _write_files(vfs_instance, namespace, principal, [f"/data/f{i:03}.txt" for i in range(200)])
+    fetch = _PAGED_OPERATIONS[operation]
 
-    pages, _ = await _page_all(lambda **kw: _list_page(vfs_instance, namespace, principal, **kw), 100)
+    pages, _ = await _page_all(lambda **kw: fetch(vfs_instance, namespace, principal, **kw), 100)
 
     assert [len(page.items) for page in pages] == [100, 100]
 
@@ -507,6 +558,42 @@ async def test_cursor_refused_for_other_arguments(vfs_instance):
     ]
     for misuse in misuses:
         with pytest.raises(ValueError, match=r"minted for list\(.*'/data/'"):
+            await misuse()
+
+
+@pytest.mark.asyncio
+async def test_children_and_versions_cursors_refused_for_other_arguments(vfs_instance):
+    """CursorRefusedForOtherArguments: list_children and versions cursors are bound to their path and namespace."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    other_namespace = await vfs_instance.create_namespace("pagination-other", principal.id)
+    await vfs_instance.bootstrap_admin(principal.id, other_namespace.id)
+    await vfs_instance.grant(principal.id, principal.id, other_namespace.id, "/", {"read", "write"})
+    for space in (namespace, other_namespace):
+        await _write_files(
+            vfs_instance, space, principal, [f"/{d}/f{i}.txt" for d in ("data", "other") for i in range(3)]
+        )
+        for path in (_HISTORY_PATH, "/data/other-history.txt"):
+            await _write_history(vfs_instance, space, principal, 3, path=path)
+    children_cursor = (await _children_page(vfs_instance, namespace, principal, limit=1)).next_cursor
+    versions_cursor = (await _versions_page(vfs_instance, namespace, principal, limit=1)).next_cursor
+
+    children_misuses = [
+        lambda: _children_page(vfs_instance, namespace, principal, path="/other/", cursor=children_cursor),
+        lambda: _children_page(vfs_instance, other_namespace, principal, cursor=children_cursor),
+        lambda: _list_page(vfs_instance, namespace, principal, recursive=False, cursor=children_cursor),
+    ]
+    versions_misuses = [
+        lambda: _versions_page(
+            vfs_instance, namespace, principal, path="/data/other-history.txt", cursor=versions_cursor
+        ),
+        lambda: _versions_page(vfs_instance, other_namespace, principal, cursor=versions_cursor),
+        lambda: _versions_page(vfs_instance, namespace, principal, version_before=3, cursor=versions_cursor),
+    ]
+    for misuse in children_misuses:
+        with pytest.raises(ValueError, match=r"minted for list_children\(.*'/data/'"):
+            await misuse()
+    for misuse in versions_misuses:
+        with pytest.raises(ValueError, match=rf"minted for versions\(.*'{_HISTORY_PATH}'"):
             await misuse()
 
 
@@ -571,7 +658,7 @@ async def test_cursor_does_not_disclose_hidden_path(vfs_instance, operation):
 
 @pytest.mark.asyncio
 async def test_list_children_paged(vfs_instance, monkeypatch):
-    """ChildrenPaged, ChildListingDoesNotScanSubtree: 250 children in pages of 100, one store query each."""
+    """ChildrenPaged, ChildListingDoesNotScanSubtree: 250 children in pages of 100, one SQL statement each."""
     namespace, principal = await _bootstrap(vfs_instance)
     await _write_files(
         vfs_instance,
@@ -579,37 +666,60 @@ async def test_list_children_paged(vfs_instance, monkeypatch):
         principal,
         [f"/p/f{i:03}.txt" for i in range(150)] + [f"/p/d{i:03}/deep/x.txt" for i in range(100)],
     )
-    calls = []
+    statements_per_call: list[int] = []
+    inside_call = False
     original = vfs_instance._meta.list_children
 
+    def record(*_args):
+        if inside_call:
+            statements_per_call[-1] += 1
+
     async def spy(*args, **kwargs):
-        calls.append(kwargs.get("limit"))
-        return await original(*args, **kwargs)
+        nonlocal inside_call
+        statements_per_call.append(0)
+        inside_call = True
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            inside_call = False
 
     monkeypatch.setattr(vfs_instance._meta, "list_children", spy)
-
-    pages, _ = await _page_all(lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), 100)
+    engine = vfs_instance._meta._engine.sync_engine
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        pages, _ = await _page_all(
+            lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), 100
+        )
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)
 
     assert [len(page.items) for page in pages] == [100, 100, 50]
     assert [item.path for page in pages for item in page.items] == (
         [f"/p/d{i:03}/" for i in range(100)] + [f"/p/f{i:03}.txt" for i in range(150)]
     )
-    assert len(calls) == len(pages)
+    assert statements_per_call == [1] * len(pages)
 
 
 @pytest.mark.asyncio
-async def test_children_interleave_by_name(vfs_instance):
-    """ChildrenInterleaveByName: files and directories share one name order."""
+@pytest.mark.parametrize("limit", [1, 2, 100])
+async def test_children_interleave_by_name(vfs_instance, limit):
+    """ChildrenInterleaveByName: files and directories share one name order, across page boundaries.
+
+    The name ``a`` sorts before ``a.txt``, although the path ``/p/a/`` sorts after
+    ``/p/a.txt`` (``/`` is 0x2F, ``.`` is 0x2E).
+    """
     namespace, principal = await _bootstrap(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, ["/p/b.txt", "/p/a/x.txt", "/p/c/y.txt", "/p/d.txt"])
+    await _write_files(vfs_instance, namespace, principal, ["/p/b.txt", "/p/a.txt", "/p/a/x.txt", "/p/c/y.txt"])
 
-    page = await _children_page(vfs_instance, namespace, principal, path="/p/")
+    pages, _ = await _page_all(
+        lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), limit
+    )
 
-    assert [(type(item).__name__, item.path) for item in page.items] == [
+    assert [(type(item).__name__, item.path) for page in pages for item in page.items] == [
         ("DirectoryEntry", "/p/a/"),
+        ("FileMeta", "/p/a.txt"),
         ("FileMeta", "/p/b.txt"),
         ("DirectoryEntry", "/p/c/"),
-        ("FileMeta", "/p/d.txt"),
     ]
 
 

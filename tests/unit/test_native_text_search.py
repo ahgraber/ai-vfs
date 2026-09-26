@@ -26,6 +26,7 @@ import re
 from unittest.mock import AsyncMock
 
 import blake3 as _blake3
+from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests import native_candidate_contract
@@ -1209,6 +1210,19 @@ async def test_candidates_limited_to_visible_scope(nts_store):
 @pytest.mark.asyncio
 async def test_candidates_prefer_serving_profile_and_accept_previous(nts_store):
     await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(nts_store)
+
+
+@settings(
+    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
+)
+@given(
+    texts=native_candidate_contract.FULLTEXT_TIE_TEXTS,
+    mode=st.sampled_from(FullTextMatchMode),
+    bound=st.integers(min_value=2, max_value=6),
+)
+@pytest.mark.asyncio
+async def test_fulltext_walk_matches_one_shot(nts_store, texts, mode, bound):
+    await native_candidate_contract.check_fulltext_walk_matches_one_shot(nts_store, texts, mode, bound)
 
 
 # ---------------------------------------------------------------------------

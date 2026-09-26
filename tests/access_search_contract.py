@@ -34,8 +34,10 @@ async def search_all(vfs: VFS, namespace_id: str, query: str, scope: str, search
 async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_types: list[SearchType]) -> None:
     """StorePrunedSearchMatchesPerPathCheck: paged search results equal the per-path read decision.
 
-    Grants: read on ``/``, no operations on ``/secret/``, read on ``/secret/shared/``, over
-    1000 paths spread across those prefixes.
+    Grants: read on ``/``, no operations on ``/secret/``, read on ``/secret/shared/``, and
+    two prefixes without a trailing slash (no operations on ``/pub/deep``, read on
+    ``/secret/open``), over 1000 paths spread across those prefixes and their string-prefix
+    siblings ``/secretive/``, ``/pub/deeper/``, and ``/secret/openly/``.
     """
     admin = await vfs.create_principal("visibility-admin")
     namespace = await vfs.create_namespace("visibility-namespace", admin.id)
@@ -45,14 +47,29 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     await vfs.grant(admin.id, reader.id, namespace.id, "/", {"read"})
     await vfs.grant(admin.id, reader.id, namespace.id, "/secret/", set())
     await vfs.grant(admin.id, reader.id, namespace.id, "/secret/shared/", {"read"})
+    await vfs.grant(admin.id, reader.id, namespace.id, "/pub/deep", set())
+    await vfs.grant(admin.id, reader.id, namespace.id, "/secret/open", {"read"})
 
-    prefixes = ("/pub/", "/secret/", "/secret/shared/", "/secretive/", "/pub/deep/")
+    prefixes = (
+        "/pub/",
+        "/secret/",
+        "/secret/shared/",
+        "/secretive/",
+        "/pub/deep/",
+        "/pub/deeper/",
+        "/secret/open/",
+        "/secret/openly/",
+    )
     paths = [f"{prefixes[i % len(prefixes)]}f{i:04}.md" for i in range(1000)]
     for path in paths:
         await vfs.write(namespace.id, path, _CONTENT, principal_id=admin.id)
     expected = {path for path in paths if await vfs._meta.check_permission(reader.id, namespace.id, path, "read")}
     assert any(path.startswith("/secret/shared/") for path in expected)
     assert not any(path.startswith("/secret/f") for path in expected)
+    assert any(path.startswith("/pub/deeper/") for path in expected)
+    assert not any(path.startswith("/pub/deep/") for path in expected)
+    assert any(path.startswith("/secret/open/") for path in expected)
+    assert not any(path.startswith("/secret/openly/") for path in expected)
 
     queries = {SearchType.GLOB: "**/*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
     for search_type in search_types:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 
+from hypothesis import given, strategies as st
 import pytest
 
 from vfs.models import DirectoryEntry
@@ -109,6 +110,65 @@ def test_malformed_and_legacy_cursors_refused(token):
     """Malformed cursors and cursors minted before the versioned format raise ValueError."""
     with pytest.raises(ValueError, match="cursor"):
         decode_cursor(token, "list", _BIND)
+
+
+_JSON_VALUES = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats(allow_nan=False, allow_infinity=False) | st.text(),
+    lambda children: st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=5), children, max_size=3),
+    max_leaves=10,
+)
+_BINDS = st.dictionaries(st.text(max_size=8), _JSON_VALUES, max_size=5)
+
+
+def _json(value) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+@given(op=st.text(max_size=8), bind=_BINDS, key=st.lists(_JSON_VALUES, max_size=4))
+def test_cursor_round_trips_any_json_key(op, bind, key):
+    """Any JSON bind and key survive the round trip when op and bind match."""
+    token = encode_cursor(op, bind, key)
+
+    assert _json(decode_cursor(token, op, json.loads(json.dumps(bind)))) == _json(key)
+
+
+@st.composite
+def _bind_and_other(draw):
+    """Draw a bind and a second bind: unrelated, equal, or differing in one argument."""
+    bind = draw(_BINDS)
+    other = draw(
+        st.one_of(
+            _BINDS,
+            st.just(dict(bind)),
+            st.tuples(st.sampled_from(sorted(bind)) if bind else st.text(max_size=8), _JSON_VALUES).map(
+                lambda change: {**bind, change[0]: change[1]}
+            ),
+        )
+    )
+    return bind, other
+
+
+@given(binds=_bind_and_other(), key=st.lists(_JSON_VALUES, max_size=4))
+def test_cursor_accepted_exactly_for_an_equal_bind(binds, key):
+    """A cursor decodes under a bind with the same JSON form and is refused under any other."""
+    bind, other = binds
+    token = encode_cursor("list", bind, key)
+
+    if _json(other) == _json(bind):
+        assert _json(decode_cursor(token, "list", other)) == _json(key)
+    else:
+        with pytest.raises(ValueError, match=r"cursor was minted for list\("):
+            decode_cursor(token, "list", other)
+
+
+@given(token=st.text() | st.binary().map(lambda raw: base64.urlsafe_b64encode(raw).decode()))
+def test_arbitrary_tokens_raise_only_value_error(token):
+    """Decoding arbitrary text or base64 input returns a key or raises ValueError, nothing else."""
+    try:
+        key = decode_cursor(token, "list", _BIND)
+    except ValueError:
+        return
+    assert isinstance(key, list)
 
 
 def test_page_is_frozen():

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from hypothesis import HealthCheck, given, settings
 import pytest
 import pytest_asyncio
-from tests import access_search_contract
+from tests import access_search_contract, paging_properties
 from tests.integration._mongo import mongo_database
-from tests.integration._postgres import migrated_database
+from tests.integration._postgres import ICU_COLLATION, migrated_database
 
 from vfs.config import VFSConfig
 from vfs.errors import ConflictError, PermissionDeniedError
@@ -232,9 +233,17 @@ _BACKEND_SEARCH_TYPES = {
 
 @pytest_asyncio.fixture(params=sorted(_BACKEND_SEARCH_TYPES))
 async def backend_vfs(request, tmp_path):
-    """A VFS over a fresh Postgres or MongoDB metadata database, with the backend's name."""
-    provision = migrated_database if request.param == "postgres" else mongo_database
-    async with provision("search_visibility") as uri:
+    """A VFS over a fresh Postgres or MongoDB metadata database, with the backend's name.
+
+    The Postgres database has a non-C collation, so a query that orders paths without
+    ``COLLATE "C"`` shows up as an ordering failure.
+    """
+    provision = (
+        migrated_database("search_visibility", create_options=ICU_COLLATION)
+        if request.param == "postgres"
+        else mongo_database("search_visibility")
+    )
+    async with provision as uri:
         vfs = VFS(
             VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
         )
@@ -251,3 +260,31 @@ async def test_store_pruned_search_matches_per_path_check(backend_vfs):
     backend, vfs = backend_vfs
 
     await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs, _BACKEND_SEARCH_TYPES[backend])
+
+
+#: One backend database serves every example: each case creates its own namespace.
+_MODEL_SETTINGS = settings(
+    max_examples=15,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
+)
+
+
+@_MODEL_SETTINGS
+@given(case=paging_properties.LISTING_CASES)
+@pytest.mark.asyncio
+async def test_listings_match_model(backend_vfs, case):
+    """list and list_children page to the model's entries, in byte order, on the server backends."""
+    _, vfs = backend_vfs
+
+    await paging_properties.check_listings_match_model(vfs, case)
+
+
+@_MODEL_SETTINGS
+@given(case=paging_properties.VERSIONS_CASES)
+@pytest.mark.asyncio
+async def test_versions_match_model(backend_vfs, case):
+    """versions pages to the model's version numbers on the server backends."""
+    _, vfs = backend_vfs
+
+    await paging_properties.check_versions_match_model(vfs, case)
