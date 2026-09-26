@@ -364,6 +364,22 @@ async def _children_page(vfs, namespace, principal, path="/data/", **kwargs):
 #: Every operation that pages a directory-shaped collection, keyed by name.
 _COLLECTION_OPERATIONS = {"list": _list_page, "list_children": _children_page}
 
+#: The file whose history the ``versions`` rows page through; ``_write_history`` creates it.
+_HISTORY_PATH = "/data/history.txt"
+
+
+async def _versions_page(vfs, namespace, principal, path=_HISTORY_PATH, **kwargs):
+    return await vfs.versions(namespace.id, path, principal_id=principal.id, **kwargs)
+
+
+async def _write_history(vfs, namespace, principal, count, path=_HISTORY_PATH):
+    for number in range(1, count + 1):
+        await vfs.write(namespace.id, path, f"v{number}".encode(), principal_id=principal.id)
+
+
+#: Every paged operation whose limit and cursor binding the shared tests check.
+_PAGED_OPERATIONS = {**_COLLECTION_OPERATIONS, "versions": _versions_page}
+
 
 async def _page_all(fetch, limit):
     """Follow ``fetch`` to its last page; return the pages and every cursor it handed out."""
@@ -427,14 +443,14 @@ async def test_exact_multiple_has_no_empty_final_page(vfs_instance):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", sorted(_COLLECTION_OPERATIONS))
+@pytest.mark.parametrize("operation", sorted(_PAGED_OPERATIONS))
 @pytest.mark.parametrize("limit", [0, 10_001])
 async def test_limit_out_of_range_refused(vfs_instance, operation, limit):
     """LimitOutOfRangeRefused: a limit below 1 or above page_max raises ValueError."""
     namespace, principal = await _bootstrap(vfs_instance)
 
     with pytest.raises(ValueError, match="limit"):
-        await _COLLECTION_OPERATIONS[operation](vfs_instance, namespace, principal, limit=limit)
+        await _PAGED_OPERATIONS[operation](vfs_instance, namespace, principal, limit=limit)
 
 
 @pytest.mark.asyncio
@@ -458,14 +474,15 @@ async def test_cursor_refused_for_other_arguments(vfs_instance):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", sorted(_COLLECTION_OPERATIONS))
+@pytest.mark.parametrize("operation", sorted(_PAGED_OPERATIONS))
 async def test_cursor_refused_for_other_principal(vfs_instance, operation):
     """CursorRefusedForOtherPrincipal: another principal cannot resume a cursor."""
     namespace, principal = await _bootstrap(vfs_instance)
     other = await vfs_instance.create_principal("pagination-other-reader")
     await vfs_instance.grant(principal.id, other.id, namespace.id, "/", {"read"})
     await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
-    fetch = _COLLECTION_OPERATIONS[operation]
+    await _write_history(vfs_instance, namespace, principal, 3)
+    fetch = _PAGED_OPERATIONS[operation]
     cursor = (await fetch(vfs_instance, namespace, principal, limit=1)).next_cursor
 
     with pytest.raises(ValueError, match=f"minted for {operation}"):
@@ -571,3 +588,42 @@ async def test_children_name_tie_file_first(vfs_instance):
         ("FileMeta", "/p/x"),
         ("DirectoryEntry", "/p/x/"),
     ]
+
+
+# --- CollectionPaging: versions ---
+
+
+@pytest.mark.asyncio
+async def test_history_paged_to_end(vfs_instance):
+    """HistoryPagedToEnd, ListVersionsNewestFirst: 5 versions at limit=3 give 5, 4, 3 then 2, 1."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_history(vfs_instance, namespace, principal, 5)
+
+    pages, _ = await _page_all(lambda **kw: _versions_page(vfs_instance, namespace, principal, **kw), 3)
+
+    assert [[version.version_number for version in page.items] for page in pages] == [[5, 4, 3], [2, 1]]
+
+
+@pytest.mark.asyncio
+async def test_version_before_filters(vfs_instance):
+    """VersionBeforeFilters: version_before=4 over 10 versions gives 3, 2, 1 and no cursor."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_history(vfs_instance, namespace, principal, 10)
+
+    page = await _versions_page(vfs_instance, namespace, principal, version_before=4)
+
+    assert [version.version_number for version in page.items] == [3, 2, 1]
+    assert page.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_versions_cursor_bound_to_version_before(vfs_instance):
+    """CursorBoundToVersionBefore: a cursor minted with version_before=8 is refused with 6."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_history(vfs_instance, namespace, principal, 10)
+    cursor = (await _versions_page(vfs_instance, namespace, principal, version_before=8, limit=2)).next_cursor
+
+    resumed = await _versions_page(vfs_instance, namespace, principal, version_before=8, limit=2, cursor=cursor)
+    assert [version.version_number for version in resumed.items] == [5, 4]
+    with pytest.raises(ValueError, match="minted for versions"):
+        await _versions_page(vfs_instance, namespace, principal, version_before=6, limit=2, cursor=cursor)

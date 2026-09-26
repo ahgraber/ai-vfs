@@ -53,7 +53,7 @@ async def test_write_revives_a_tombstoned_file_with_its_identity_and_history(vfs
     revived = await vfs.write(namespace.id, "/x.md", b"three", principal_id=principal.id)
 
     after = await vfs.stat(namespace.id, "/x.md", principal_id=principal.id)
-    history = await vfs.versions(namespace.id, "/x.md", principal_id=principal.id)
+    history = (await vfs.versions(namespace.id, "/x.md", principal_id=principal.id)).items
     assert (after.id, after.is_deleted, revived.version_number) == (before.id, False, 3)
     assert [version.version_number for version in history] == [3, 2, 1]
     assert await vfs.read(namespace.id, "/x.md", principal_id=principal.id) == b"three"

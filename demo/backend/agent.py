@@ -179,7 +179,7 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
 async def undo(ctx: RunContext[AgentDeps], path: str) -> str:
     """Undo the last change to a file, restoring the content of its previous version. This appends a new version rather than erasing history, so calling `undo` again returns the file to where it started (undo/redo toggle). Also brings back a file that was just deleted."""
     session = _session(ctx.deps)
-    history = await session.versions(path, limit=2)
+    history = (await session.versions(path, limit=2)).items
     if len(history) < 2:
         return f"nothing to undo for {path} (only one version)"
     target = history[1].version_number

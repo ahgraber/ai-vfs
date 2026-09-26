@@ -373,7 +373,7 @@ class TestVFSMove:
         with pytest.raises(NotFoundError):
             await vfs_instance.stat(ns.id, "/src/a.py", principal_id=p.id)
         moved_file = await vfs_instance.stat(ns.id, "/dst/a.py", principal_id=p.id)
-        versions = await vfs_instance.versions(ns.id, "/dst/a.py", principal_id=p.id)
+        versions = (await vfs_instance.versions(ns.id, "/dst/a.py", principal_id=p.id)).items
         assert moved_file.id == original_file.id
         assert ver.id == original_version.id
         assert [version.id for version in versions] == [original_version.id]

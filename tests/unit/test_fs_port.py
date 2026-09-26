@@ -85,7 +85,7 @@ class TestFsPortContract:
         port = SessionFsPort(session, ResourceLimits(max_operations=1), counter)
 
         assert await port.move("/src.txt", "/dst.txt") == 2
-        history = await session.versions("/dst.txt")
+        history = (await session.versions("/dst.txt")).items
         assert [version.version_number for version in history] == [2, 1]
         [event] = [event for event in audit_events if event.operation == "move"]
         assert event.principal_id == agent.id
@@ -103,7 +103,7 @@ class TestFsPortContract:
 
         await port.delete("/doomed.txt")
 
-        history = await session.versions("/doomed.txt")
+        history = (await session.versions("/doomed.txt")).items
         assert [(version.version_number, version.is_tombstone) for version in history] == [(2, True), (1, False)]
         [event] = [event for event in audit_events if event.operation == "delete"]
         assert (event.path, event.principal_id, event.version_id) == ("/doomed.txt", agent.id, history[0].id)

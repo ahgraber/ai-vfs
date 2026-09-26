@@ -21,7 +21,7 @@ class TestVFSVersions:
         ns, p, admin = await _setup(vfs_instance)
         for i in range(3):
             await vfs_instance.write(ns.id, "/a.py", f"v{i + 1}".encode(), principal_id=p.id)
-        versions = await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id)
+        versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id)).items
         assert len(versions) == 3
         assert versions[0].version_number == 3  # newest first
 
@@ -30,7 +30,7 @@ class TestVFSVersions:
         ns, p, admin = await _setup(vfs_instance)
         for i in range(5):
             await vfs_instance.write(ns.id, "/a.py", f"v{i + 1}".encode(), principal_id=p.id)
-        versions = await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id, limit=2, before=4)
+        versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id, limit=2, version_before=4)).items
         assert len(versions) == 2
         assert versions[0].version_number == 3
 
@@ -50,7 +50,7 @@ class TestVFSRollback:
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2", principal_id=p.id)
         await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
-        versions = await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id)
+        versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id)).items
         nums = {v.version_number for v in versions}
         assert nums == {1, 2, 3}  # all three exist; rollback created v3, did not mutate v1 or v2
 

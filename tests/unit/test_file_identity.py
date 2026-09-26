@@ -49,7 +49,7 @@ async def test_write_revives_tombstoned_file(vfs_instance):
     assert revived_version.version_number == 4
     assert [
         version.version_number
-        for version in await vfs_instance.versions(namespace.id, "/x.md", principal_id=principal.id)
+        for version in (await vfs_instance.versions(namespace.id, "/x.md", principal_id=principal.id)).items
     ] == [4, 3, 2, 1]
 
 
@@ -81,7 +81,7 @@ async def test_copy_creates_new_identity(vfs_instance):
             principal_id=principal.id,
         )
     source = await vfs_instance.stat(namespace.id, "/src/a.py", principal_id=principal.id)
-    source_version = await vfs_instance.versions(namespace.id, "/src/a.py", principal_id=principal.id)
+    source_version = (await vfs_instance.versions(namespace.id, "/src/a.py", principal_id=principal.id)).items
 
     copied_version = await vfs_instance.copy(
         namespace.id,

@@ -33,7 +33,7 @@ async def test_move_keeps_identity_history_and_version_numbers(vfs_instance):
             principal_id=principal.id,
         )
     before = await vfs_instance.stat(namespace.id, "/src/a.py", principal_id=principal.id)
-    before_versions = await vfs_instance.versions(namespace.id, "/src/a.py", principal_id=principal.id)
+    before_versions = (await vfs_instance.versions(namespace.id, "/src/a.py", principal_id=principal.id)).items
 
     moved = await vfs_instance.move(
         namespace.id,
@@ -43,7 +43,7 @@ async def test_move_keeps_identity_history_and_version_numbers(vfs_instance):
     )
 
     after = await vfs_instance.stat(namespace.id, "/dst/a.py", principal_id=principal.id)
-    after_versions = await vfs_instance.versions(namespace.id, "/dst/a.py", principal_id=principal.id)
+    after_versions = (await vfs_instance.versions(namespace.id, "/dst/a.py", principal_id=principal.id)).items
     assert after.id == before.id
     assert after.current_version_number == 5
     assert moved.id == before.current_version_id
@@ -93,7 +93,7 @@ async def test_move_replace_displaces_live_occupant_to_trash(vfs_instance):
     assert displaced.id == occupant.id
     assert displaced.former_path == "/b.md"
     assert displaced.is_deleted is False
-    assert len(await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)) == 3
+    assert len((await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)).items) == 3
 
 
 @pytest.mark.asyncio
@@ -112,7 +112,7 @@ async def test_move_onto_tombstoned_path_displaces_without_replace(vfs_instance)
     assert displaced.id == occupant.id
     assert displaced.is_deleted is True
     assert displaced.former_path == "/b.md"
-    assert len(await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)) == 2
+    assert len((await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)).items) == 2
 
 
 @pytest.mark.asyncio
@@ -133,7 +133,7 @@ async def test_subtree_move(vfs_instance):
         assert moved.id == identities[source_path]
         assert [
             version.version_number
-            for version in await vfs_instance.versions(namespace.id, destination, principal_id=principal.id)
+            for version in (await vfs_instance.versions(namespace.id, destination, principal_id=principal.id)).items
         ] == [2, 1]
         with pytest.raises(NotFoundError):
             await vfs_instance.stat(namespace.id, source_path, principal_id=principal.id)

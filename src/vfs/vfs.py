@@ -1101,11 +1101,21 @@ class VFS:
         path: str,
         *,
         principal_id: str,
-        limit: int = 50,
-        before: int | None = None,
-    ) -> list[VersionMeta]:
-        """Return version history for path, newest-first."""
+        limit: int | None = None,
+        cursor: str | None = None,
+        version_before: int | None = None,
+    ) -> Page[VersionMeta]:
+        """Return one page of the version history of the file at ``path``, newest first.
+
+        ``version_before`` keeps only versions numbered below it.  Paging and cursor binding
+        follow :meth:`list`; the cursor is bound to ``path`` and ``version_before`` and
+        holds the number of the last version returned.  A path no file owns has an empty
+        history.
+        """
         _require_canonical(path)
+        page_limit = self._page_limit(limit)
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": path, "version_before": version_before}
+        after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
         t0 = time.monotonic()
         with vfs_span(
             "versions",
@@ -1115,15 +1125,18 @@ class VFS:
             await self._check_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
-                return []
-            result, _ = await self._meta.list_versions(file_meta.id, version_before=before, limit=limit)
+                return Page(items=[], next_cursor=None)
+            result, has_more = await self._meta.list_versions(
+                file_meta.id, version_before=version_before, after=after, limit=page_limit
+            )
             record_op(
                 "versions",
                 (time.monotonic() - t0) * 1000,
                 {"vfs.namespace": namespace_id},
                 otel_enabled=self._config.otel_enabled,
             )
-            return result
+            next_cursor = encode_cursor("versions", bind, [result[-1].version_number]) if has_more else None
+            return Page(items=result, next_cursor=next_cursor)
 
     async def rollback(
         self,

@@ -81,12 +81,12 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 7. Versioning
 
-- [ ] Change `VFS.versions` to `(namespace_id, path, *, principal_id, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]` (`op="versions"`, bind includes `version_before`).
-- [ ] Test `tests/integration/test_vfs_versioning.py` and `tests/unit/test_move.py` version-history tests adapted to `Page` — evidence for `ListVersionsNewestFirst`, `HistoryVisibleUnderNewPath`.
-- [ ] Test `tests/unit/test_pagination.py::test_history_paged_to_end` — evidence for `HistoryPagedToEnd`.
-- [ ] Test `tests/unit/test_pagination.py::test_version_before_filters` — evidence for `VersionBeforeFilters`.
-- [ ] Test `tests/unit/test_pagination.py::test_versions_cursor_bound_to_version_before` — evidence for `CursorBoundToVersionBefore`.
-- [ ] Add `versions` to the operation tables of `test_limit_out_of_range_refused` and `test_cursor_refused_for_other_principal` in `tests/unit/test_pagination.py`.
+- [x] Change `VFS.versions` to `(namespace_id, path, *, principal_id, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]` (`op="versions"`, bind includes `version_before`).
+- [x] Test `tests/integration/test_vfs_versioning.py` and `tests/unit/test_move.py` version-history tests adapted to `Page` — evidence for `ListVersionsNewestFirst`, `HistoryVisibleUnderNewPath`.
+- [x] Test `tests/unit/test_pagination.py::test_history_paged_to_end` — evidence for `HistoryPagedToEnd`.
+- [x] Test `tests/unit/test_pagination.py::test_version_before_filters` — evidence for `VersionBeforeFilters`.
+- [x] Test `tests/unit/test_pagination.py::test_versions_cursor_bound_to_version_before` — evidence for `CursorBoundToVersionBefore`.
+- [x] Add `versions` to the operation tables of `test_limit_out_of_range_refused` and `test_cursor_refused_for_other_principal` in `tests/unit/test_pagination.py`.
 
 ## 8. Search: work-bound pipeline
 

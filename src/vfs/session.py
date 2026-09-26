@@ -181,16 +181,18 @@ class Session:
         self,
         path: str,
         *,
-        limit: int = 50,
-        before: int | None = None,
-    ) -> list[VersionMeta]:
-        """Return version history for ``path`` (resolved through ``cwd``)."""
+        limit: int | None = None,
+        cursor: str | None = None,
+        version_before: int | None = None,
+    ) -> Page[VersionMeta]:
+        """Return one page of the version history of ``path`` (resolved through ``cwd``), newest first."""
         return await self._vfs.versions(
             self._namespace_id,
             resolve_path(self._cwd, path),
             principal_id=self._principal_id,
             limit=limit,
-            before=before,
+            cursor=cursor,
+            version_before=version_before,
         )
 
     async def rollback(self, path: str, target_version: int) -> VersionMeta:

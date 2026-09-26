@@ -127,7 +127,7 @@ class TestSessionProxiesVFS:
         session, ns_id, p_id = await _setup_session(vfs_instance)
         await vfs_instance.write(ns_id, "/workspace/file.txt", b"v1", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/file.txt", b"v2", principal_id=p_id)
-        history = await session.versions("file.txt")
+        history = (await session.versions("file.txt")).items
         file = await session.stat("file.txt")
         assert {v.version_number for v in history} == {1, 2}
         assert all(v.file_id == file.id for v in history)
@@ -198,8 +198,8 @@ async def test_subtree_move_partial_on_mongo_is_never_lossy(tmp_path, monkeypatc
             with pytest.raises(RuntimeError, match="mid-move"):
                 await session.move("/src/", "/dst/")
 
-            moved_history = await session.versions("/dst/1.md")
-            unmoved_history = await session.versions("/src/2.md")
+            moved_history = (await session.versions("/dst/1.md")).items
+            unmoved_history = (await session.versions("/src/2.md")).items
             move_events = [doc async for doc in vfs._meta._db.audit_events.find({"operation": "move"})]
         finally:
             await vfs.close()

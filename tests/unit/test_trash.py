@@ -121,7 +121,7 @@ async def test_trash_entry_readable_and_versions_queryable(vfs_instance):
     trash_path = f"/.trash/{occupant.id}/b.md"
 
     assert await vfs_instance.read(namespace.id, trash_path, principal_id=principal.id) == b"occupant-3"
-    versions = await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)
+    versions = (await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)).items
     assert [version.version_number for version in versions] == [3, 2, 1]
 
 
@@ -179,7 +179,7 @@ async def test_tombstoned_trash_entry_moves_out_and_revives_with_history(vfs_ins
     await vfs_instance.write(namespace.id, "/restored/b.md", b"revived", principal_id=principal.id)
 
     restored = await vfs_instance.stat(namespace.id, "/restored/b.md", principal_id=principal.id)
-    history = await vfs_instance.versions(namespace.id, "/restored/b.md", principal_id=principal.id)
+    history = (await vfs_instance.versions(namespace.id, "/restored/b.md", principal_id=principal.id)).items
     assert restored.id == occupant.id
     assert restored.former_path is None
     assert await vfs_instance._meta.get_file(namespace.id, trash_path) is None
