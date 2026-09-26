@@ -29,7 +29,7 @@ import blake3 as _blake3
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
-from tests import native_candidate_contract
+from tests import native_candidate_contract, paging_properties
 from tests.bulk_seed import seed_files
 from ulid import ULID
 
@@ -1232,15 +1232,11 @@ async def test_fulltext_walk_matches_one_shot(nts_store, texts, mode, bound):
 
 async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **kwargs):
     """Follow a search of ``/`` to its last page and return the pages."""
-    pages, cursor = [], None
-    while True:
-        page = await vfs.search(
-            namespace_id, query, "/", search_type, principal_id=principal_id, limit=limit, cursor=cursor, **kwargs
-        )
-        pages.append(page)
-        cursor = page.next_cursor
-        if cursor is None:
-            return pages
+    pages, _ = await paging_properties.page_all(
+        lambda **kw: vfs.search(namespace_id, query, "/", search_type, principal_id=principal_id, **kwargs, **kw),
+        limit,
+    )
+    return pages
 
 
 async def check_regex_page_work_bounded_by_candidates(vfs) -> None:

@@ -4,6 +4,8 @@ Each ``check_*`` coroutine takes an initialized VFS and one drawn case, creates 
 namespace for the case, pages through the operation, and compares the result with an
 in-memory model: the per-path permission evaluator decides visibility, and byte order
 decides sequence.  A fresh namespace per case lets one VFS serve every Hypothesis example.
+
+The module also holds the cursor and paging helpers the paging suites share.
 """
 
 from __future__ import annotations
@@ -24,12 +26,13 @@ from vfs.vfs import VFS
 
 #: Path segments whose byte order differs from case-folded, locale, and path order:
 #: ``A`` < ``_`` < ``a`` in bytes, ``a`` prefixes ``a.txt``, ``-`` sorts before ``.``
-#: and ``/``, and ``é`` is two bytes in UTF-8.
-_NAMES = st.sampled_from(["a", "a.txt", "A", "_", "é", "x", "-"])
+#: and ``/``, and ``é`` is two bytes in UTF-8.  ``a_`` and ``a%`` hold SQL ``LIKE``
+#: wildcards, so an unescaped prefix match puts a path in the wrong visibility class.
+_NAMES = st.sampled_from(["a", "a.txt", "A", "_", "é", "x", "-", "a_", "a%"])
 _PATHS = st.lists(_NAMES, min_size=1, max_size=3).map(lambda names: "/" + "/".join(names))
-_RULE_PREFIXES = st.sampled_from(["/", "/a", "/a/", "/A/", "/a.txt", "/_/", "/é/", "/x/a", "/-"])
+_RULE_PREFIXES = st.sampled_from(["/", "/a", "/a/", "/A/", "/a.txt", "/_/", "/é/", "/x/a", "/-", "/a_/", "/a%"])
 _RULE_OPERATIONS = st.sets(st.sampled_from(["read", "write"]))
-_SCOPES = st.sampled_from(["/", "/a/", "/A/", "/x/", "/a.txt/", "/é/"])
+_SCOPES = st.sampled_from(["/", "/a/", "/A/", "/x/", "/a.txt/", "/é/", "/a_/"])
 
 
 @dataclass(frozen=True)
@@ -70,32 +73,44 @@ VERSIONS_CASES = st.builds(
 )
 
 
-def _cursor_key(cursor: str) -> list[Any]:
+def cursor_key(cursor: str) -> list[Any]:
+    """Return the keyset position a cursor holds, read from its encoded JSON."""
     return json.loads(base64.urlsafe_b64decode(cursor.encode()))["key"]
 
 
-async def _page_all(fetch: Any, page_size: int) -> tuple[list[Any], list[list[Any]]]:
-    """Follow ``fetch`` to its last page; return the items and each cursor's key.
+def with_key(cursor: str, key: list[Any]) -> str:
+    """Return ``cursor`` re-encoded with ``key`` as its keyset position and its bind unchanged."""
+    payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    payload["key"] = key
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+
+async def page_all(fetch: Any, page_size: int) -> tuple[list[Any], list[list[Any]]]:
+    """Follow ``fetch(limit=, cursor=)`` to its last page; return the pages and each cursor's key.
 
     Asserts the paging invariants every collection shares: a page holds at most
     ``page_size`` items, a page before the last is not empty, the last page is empty only
     when it is the only page, and no cursor repeats a position.
     """
-    items: list[Any] = []
+    pages: list[Any] = []
     keys: list[list[Any]] = []
     cursor = None
     while True:
         page = await fetch(limit=page_size, cursor=cursor)
         assert len(page.items) <= page_size
-        items.extend(page.items)
+        pages.append(page)
         if page.next_cursor is None:
             assert page.items or not keys, "a cursor was handed out before an empty final page"
-            return items, keys
+            return pages, keys
         assert page.items, "a page before the last holds at least one item"
-        key = _cursor_key(page.next_cursor)
+        key = cursor_key(page.next_cursor)
         assert key not in keys, "paging made no progress"
         keys.append(key)
         cursor = page.next_cursor
+
+
+def _items(pages: list[Any]) -> list[Any]:
+    return [item for page in pages for item in page.items]
 
 
 async def _namespace_with_reader(vfs: VFS, rules: dict[str, frozenset[str]]) -> tuple[Any, Any, Any]:
@@ -155,19 +170,19 @@ async def check_listings_match_model(vfs: VFS, case: ListingCase) -> None:
     visible = _visible(case, reader.id, namespace.id)
     direct_parent = case.scope.rstrip("/") or "/"
 
-    listed, list_keys = await _page_all(
+    list_pages, list_keys = await page_all(
         lambda **kw: vfs.list(namespace.id, case.scope, principal_id=reader.id, recursive=case.recursive, **kw),
         case.page_size,
     )
-    children, child_keys = await _page_all(
+    child_pages, child_keys = await page_all(
         lambda **kw: vfs.list_children(namespace.id, case.scope, principal_id=reader.id, **kw),
         case.page_size,
     )
 
-    listed_paths = [entry.path for entry in listed]
+    listed_paths = [entry.path for entry in _items(list_pages)]
     assert listed_paths == [path for path in visible if case.recursive or posixpath.dirname(path) == direct_parent]
     assert all(key[0] in listed_paths for key in list_keys), "a list cursor names an unlisted path"
-    child_entries = [(type(entry).__name__, entry.path) for entry in children]
+    child_entries = [(type(entry).__name__, entry.path) for entry in _items(child_pages)]
     assert child_entries == _expected_children(case.scope, visible)
     shown = {(posixpath.basename(path.rstrip("/")), kind == "DirectoryEntry") for kind, path in child_entries}
     assert all(tuple(key) in shown for key in child_keys), "a list_children cursor names an unlisted child"
@@ -179,7 +194,7 @@ async def check_versions_match_model(vfs: VFS, case: VersionsCase) -> None:
     for number in range(1, case.count + 1):
         await vfs.write(namespace.id, "/history.txt", f"v{number}".encode(), principal_id=admin.id)
 
-    versions, _ = await _page_all(
+    version_pages, _ = await page_all(
         lambda **kw: vfs.versions(
             namespace.id, "/history.txt", principal_id=admin.id, version_before=case.version_before, **kw
         ),
@@ -187,4 +202,6 @@ async def check_versions_match_model(vfs: VFS, case: VersionsCase) -> None:
     )
 
     below = case.count + 1 if case.version_before is None else case.version_before
-    assert [version.version_number for version in versions] == [n for n in range(case.count, 0, -1) if n < below]
+    assert [version.version_number for version in _items(version_pages)] == [
+        n for n in range(case.count, 0, -1) if n < below
+    ]

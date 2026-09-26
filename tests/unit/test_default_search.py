@@ -13,19 +13,17 @@ Dropped tests from Phase 1:
 
 from __future__ import annotations
 
-import base64
 from datetime import datetime, timezone
 import hashlib
-import json
 
 from hypothesis import given, settings, strategies as st
 import pytest
 import pytest_asyncio
+from tests import paging_properties
 
 from vfs.errors import ReadBudgetExceededError
 from vfs.models import FileMeta, SearchResult, SearchType
 from vfs.protocols.search import (
-    SearchLimits,
     SearchMetaEntry,
     SearchProvider,
     SearchRequest,
@@ -647,17 +645,11 @@ async def test_brute_force_look_ahead_finds_next_result(brute_force_vfs):
     contents[0], contents[2] = b"needle a", b"needle b"
     await _write_numbered(vfs, ns_id, principal_id, contents)
 
-    pages, cursor = [], None
-    while True:
-        page = await vfs.search(
-            ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=1, cursor=cursor
-        )
-        pages.append([r.path for r in page.items])
-        cursor = page.next_cursor
-        if cursor is None:
-            break
+    pages, _ = await paging_properties.page_all(
+        lambda **kw: vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, **kw), 1
+    )
 
-    assert pages == [["/f00.txt"], ["/f02.txt"]]
+    assert [[r.path for r in page.items] for page in pages] == [["/f00.txt"], ["/f02.txt"]]
 
 
 @pytest.mark.asyncio
@@ -740,24 +732,17 @@ async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_
     }.items():
         await vfs.write(ns_id, path, content, principal_id=principal_id)
 
-    matches, cursor = [], None
-    while True:
-        page = await vfs.search(
-            ns_id,
-            "needle",
-            "/t/",
-            SearchType.REGEX,
-            principal_id=principal_id,
-            recursive=False,
-            limit=2,
-            cursor=cursor,
-        )
-        matches.append([(r.path, r.line_number) for r in page.items])
-        cursor = page.next_cursor
-        if cursor is None:
-            break
+    pages, _ = await paging_properties.page_all(
+        lambda **kw: vfs.search(
+            ns_id, "needle", "/t/", SearchType.REGEX, principal_id=principal_id, recursive=False, **kw
+        ),
+        2,
+    )
 
-    assert matches == [[("/t/a.txt", 1), ("/t/a.txt", 2)], [("/t/a.txt", 3), ("/t/c.txt", 1)]]
+    assert [[(r.path, r.line_number) for r in page.items] for page in pages] == [
+        [("/t/a.txt", 1), ("/t/a.txt", 2)],
+        [("/t/a.txt", 3), ("/t/c.txt", 1)],
+    ]
 
 
 @pytest.mark.asyncio
@@ -779,13 +764,6 @@ async def test_brute_force_invalid_pattern_reads_no_files(brute_force_vfs, monke
     assert page.items == []
     assert page.next_cursor is None
     assert selections == []
-
-
-def _brute_force_key(cursor: str, key: list) -> str:
-    """Return ``cursor`` re-encoded with ``key`` as its keyset position."""
-    payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-    payload["key"] = key
-    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
 
 
 @pytest.mark.asyncio
@@ -811,5 +789,5 @@ async def test_brute_force_cursor_with_malformed_key_refused(brute_force_vfs, ke
             SearchType.REGEX,
             principal_id=principal_id,
             limit=1,
-            cursor=_brute_force_key(cursor, key),
+            cursor=paging_properties.with_key(cursor, key),
         )
