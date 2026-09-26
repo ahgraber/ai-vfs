@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
+from tests import store_collection_contract
 
 from vfs.errors import ConflictError, DestinationExistsError
 from vfs.models import (
@@ -217,7 +218,7 @@ class TestFileAndVersionOps:
                     updated_at=now,
                 )
             )
-        results = await sqlite_store.list_dir("ns1", "/src/", recursive=False)
+        results, _ = await sqlite_store.list_dir("ns1", "/src/", recursive=False, limit=10_000)
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py"}
 
@@ -235,7 +236,7 @@ class TestFileAndVersionOps:
                     updated_at=now,
                 )
             )
-        results = await sqlite_store.list_dir("ns1", "/src/", recursive=True)
+        results, _ = await sqlite_store.list_dir("ns1", "/src/", recursive=True, limit=10_000)
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py", "/src/sub/c.py"}
 
@@ -255,12 +256,13 @@ class TestFileAndVersionOps:
             )
 
         paths: list[str] = []
-        cursor = None
+        after = None
         while True:
-            entries, cursor = await sqlite_store.list_dir("ns1", "/src/", recursive=False, after=cursor, limit=100)
+            entries, has_more = await sqlite_store.list_dir("ns1", "/src/", recursive=False, after=after, limit=100)
             paths.extend(entry.path for entry in entries)
-            if cursor is None:
+            if not has_more:
                 break
+            after = entries[-1].path
 
         assert paths == [f"/src/{index:03}.py" for index in range(250)]
         assert len(paths) == len(set(paths))
@@ -280,14 +282,14 @@ class TestFileAndVersionOps:
                 )
             )
 
-        entries, cursor = await sqlite_store.list_dir("ns1", "/src/", limit=100)
+        entries, has_more = await sqlite_store.list_dir("ns1", "/src/", limit=100)
         plan = await sqlite_store._execute_fetchall(
             "EXPLAIN QUERY PLAN SELECT * FROM files WHERE namespace_id=? AND parent_path=?",
             ("ns1", "/src"),
         )
 
         assert [entry.path for entry in entries] == ["/src/a.py"]
-        assert cursor is None
+        assert has_more is False
         assert any("idx_files_ns_parent" in str(row[-1]) for row in plan)
 
     @pytest.mark.asyncio
@@ -330,7 +332,7 @@ class TestFileAndVersionOps:
         # Trigger an auto-commit via an unrelated operation to confirm the
         # failed insert was never staged.
         await sqlite_store.get_file("ns1", "/a.py")
-        versions = await sqlite_store.list_versions(file_meta.id)
+        versions = (await sqlite_store.list_versions(file_meta.id, limit=10_000))[0]
         assert len(versions) == 1
         assert versions[0].version_number == 1
 
@@ -349,7 +351,7 @@ class TestFileAndVersionOps:
         # Pointer unchanged and the rejected write left no version row behind.
         f = await sqlite_store.get_file("ns1", "/a.py")
         assert f.current_version_number == 5
-        versions = await sqlite_store.list_versions(file_meta.id, limit=100)
+        versions = (await sqlite_store.list_versions(file_meta.id, limit=100))[0]
         assert len(versions) == 5
         assert stale.id not in {v.id for v in versions}
 
@@ -378,7 +380,7 @@ class TestFileAndVersionOps:
                 is_deleted=True,
             )
         )
-        results = await sqlite_store.list_dir("ns1", "/src/")
+        results, _ = await sqlite_store.list_dir("ns1", "/src/", limit=10_000)
         paths = {r.path for r in results}
         assert paths == {"/src/live.py"}
 
@@ -410,12 +412,12 @@ class TestFileAndVersionOps:
             v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await sqlite_store.put_version(v, expected_version=ev)
-        versions = await sqlite_store.list_versions(file_meta.id)
+        versions = (await sqlite_store.list_versions(file_meta.id, limit=10_000))[0]
         assert len(versions) == 3
         assert versions[0].version_number == 3  # newest first
 
         # Test before cursor
-        versions = await sqlite_store.list_versions(file_meta.id, before=3)
+        versions, _ = await sqlite_store.list_versions(file_meta.id, version_before=3, limit=10_000)
         assert len(versions) == 2
         assert versions[0].version_number == 2
 
@@ -703,7 +705,7 @@ class TestAuditSearchNamesGC:
         await sqlite_store.put_version(v1, expected_version=None)
         await sqlite_store.put_version(v2, expected_version=1)
         await sqlite_store.delete_versions([v1.id])
-        versions = await sqlite_store.list_versions(file_meta.id)
+        versions = (await sqlite_store.list_versions(file_meta.id, limit=10_000))[0]
         assert len(versions) == 1
         assert versions[0].id == v2.id
 
@@ -924,10 +926,10 @@ async def test_root_child_listing_hides_the_trash_prefix(sqlite_store):
     displaced = await _create_file(sqlite_store, "ns1", "/d.md")
     await sqlite_store.displace_to_trash(displaced.id)
 
-    files, prefixes = await sqlite_store.list_dir("ns1", "/", include_child_prefixes=True)
+    children, has_more = await sqlite_store.list_children("ns1", "/", limit=100)
 
-    assert [file.path for file in files] == ["/c.md"]
-    assert prefixes == []
+    assert [child.path for child in children] == ["/c.md"]
+    assert has_more is False
 
 
 class TestBlobRegistryAndCoordination:
@@ -1081,10 +1083,11 @@ async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
     paths: list[str] = []
     after = None
     while True:
-        entries, after = await store.list_dir(ns, prefix, after=after, limit=1)
+        entries, has_more = await store.list_dir(ns, prefix, after=after, limit=1)
         paths.extend(entry.path for entry in entries)
-        if after is None:
+        if not has_more:
             return paths
+        after = entries[-1].path
 
 
 @pytest.mark.asyncio
@@ -1095,3 +1098,56 @@ async def test_path_order_is_byte_order(sqlite_store):
 
     assert await _page_through_list_dir(sqlite_store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
     assert await _page_through_list_dir(sqlite_store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]
+
+
+# --- Collection-query contract (shared with the other store suites) ---
+
+
+@pytest.mark.asyncio
+async def test_list_dir_paged(sqlite_store):
+    await store_collection_contract.check_list_dir_paged(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_list_versions_paged(sqlite_store):
+    await store_collection_contract.check_list_versions_paged(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_page_bound_counts_visible_entries(sqlite_store):
+    await store_collection_contract.check_page_bound_counts_visible_entries(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_search_selection_paged(sqlite_store):
+    await store_collection_contract.check_search_selection_paged(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_list_search_files_excludes_tombstoned_current_version(sqlite_store):
+    await store_collection_contract.check_list_search_files_excludes_tombstoned_current_version(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_search_files_respect_parent_path(sqlite_store):
+    await store_collection_contract.check_search_files_respect_parent_path(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_paged(sqlite_store):
+    await store_collection_contract.check_visible_occurrences_paged(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_list_children_paged_and_ordered(sqlite_store):
+    await store_collection_contract.check_list_children_paged_and_ordered(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_respects_parent_path(sqlite_store):
+    await store_collection_contract.check_count_stragglers_respects_parent_path(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_search_files_byte_order(sqlite_store):
+    await store_collection_contract.check_search_files_byte_order(sqlite_store)

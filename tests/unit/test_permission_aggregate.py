@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from vfs.access.evaluate import allowed, visible
 from vfs.access.predicate import mongo_visible_predicate, sql_visible_predicate
-from vfs.models import FileMeta, Permission, SearchType
+from vfs.models import DirectoryEntry, FileMeta, Permission, SearchType
 from vfs.stores.schema import files
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
@@ -310,16 +310,10 @@ async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
             )
         )
 
-    direct_files, child_prefixes = await sqlite_store.list_dir(
-        "namespace",
-        "/",
-        recursive=False,
-        include_child_prefixes=True,
-        read_rules=rules,
-    )
+    children, _ = await sqlite_store.list_children("namespace", "/", limit=100, read_rules=rules)
 
-    assert [file.path for file in direct_files] == ["/a.txt"]
-    assert child_prefixes == ["/private/"]
+    assert [child.path for child in children] == ["/a.txt", "/private/"]
+    assert isinstance(children[1], DirectoryEntry)
 
 
 @pytest.mark.asyncio

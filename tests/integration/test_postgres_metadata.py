@@ -23,6 +23,7 @@ import re
 
 import pytest
 import pytest_asyncio
+from tests import store_collection_contract
 from tests.integration._postgres import migrate_to_head
 from ulid import ULID
 
@@ -269,7 +270,7 @@ async def test_cas_conflict_at_write_site(pg_store):
 
     refreshed_file = await pg_store.get_file("ns1", "/a.py")
     assert refreshed_file.current_version_number == 5
-    versions = await pg_store.list_versions(file_meta.id, limit=100)
+    versions = (await pg_store.list_versions(file_meta.id, limit=100))[0]
     assert len(versions) == 5
     assert stale.id not in {v.id for v in versions}
 
@@ -1199,7 +1200,7 @@ async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
                         return_exceptions=True,
                     )
                 assert not [outcome for outcome in outcomes if isinstance(outcome, Exception)], outcomes
-            listed = await vfs._meta.list_dir(namespace.id, "/", recursive=True, include_trash=True)
+            listed, _ = await vfs._meta.list_dir(namespace.id, "/", recursive=True, include_trash=True, limit=10_000)
         finally:
             await vfs.close()
 
@@ -1260,18 +1261,21 @@ async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
     paths: list[str] = []
     after = None
     while True:
-        entries, after = await store.list_dir(ns, prefix, after=after, limit=1)
+        entries, has_more = await store.list_dir(ns, prefix, after=after, limit=1)
         paths.extend(entry.path for entry in entries)
-        if after is None:
+        if not has_more:
             return paths
+        after = entries[-1].path
 
 
 @pytest.mark.asyncio
 async def test_path_order_is_byte_order_under_non_c_locale():
-    """ListDirectoryContents/PathOrderIsByteOrder: an ICU-collated database pages paths in byte order.
+    """PathOrderIsByteOrder, ChildrenUnicodeByteOrder: an ICU-collated database pages paths in byte order.
 
     The default collation of the test image (musl ``en_US.utf8``) already compares bytes, so
     the database is created with an ICU locale, which orders ``_x`` before ``a`` before ``B``.
+    Each collection query that orders by path is checked one entry per page, so its keyset
+    comparison is exercised as well as its ``ORDER BY``.
     """
     from tests.integration._postgres import migrated_database
 
@@ -1282,10 +1286,65 @@ async def test_path_order_is_byte_order_under_non_c_locale():
         store = PostgresMetadataStore(dsn)
         await store.initialize()
         try:
-            for path in ("/d/a.txt", "/d/B.txt", "/d/_x.txt", "/p/é.txt", "/p/z.txt", "/p/Z.txt"):
+            for path in ("/l/a.txt", "/l/B.txt", "/l/_x.txt", "/u/é.txt", "/u/z.txt", "/u/Z.txt"):
                 await _create_file(store, "ns1", path)
 
-            assert await _page_through_list_dir(store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
-            assert await _page_through_list_dir(store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]
+            assert await _page_through_list_dir(store, "ns1", "/l/") == ["/l/B.txt", "/l/_x.txt", "/l/a.txt"]
+            assert await _page_through_list_dir(store, "ns1", "/u/") == ["/u/Z.txt", "/u/z.txt", "/u/é.txt"]
+            await store_collection_contract.check_list_children_order(store)
+            await store_collection_contract.check_search_files_byte_order(store)
         finally:
             await store.close()
+
+
+# --- Collection-query contract (shared with the other store suites) ---
+
+
+@pytest.mark.asyncio
+async def test_list_dir_paged(pg_store):
+    await store_collection_contract.check_list_dir_paged(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_list_versions_paged(pg_store):
+    await store_collection_contract.check_list_versions_paged(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_page_bound_counts_visible_entries(pg_store):
+    await store_collection_contract.check_page_bound_counts_visible_entries(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_search_selection_paged(pg_store):
+    await store_collection_contract.check_search_selection_paged(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_list_search_files_excludes_tombstoned_current_version(pg_store):
+    await store_collection_contract.check_list_search_files_excludes_tombstoned_current_version(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_search_files_respect_parent_path(pg_store):
+    await store_collection_contract.check_search_files_respect_parent_path(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_paged(pg_store):
+    await store_collection_contract.check_visible_occurrences_paged(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_list_children_paged_and_ordered(pg_store):
+    await store_collection_contract.check_list_children_paged_and_ordered(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_respects_parent_path(pg_store):
+    await store_collection_contract.check_count_stragglers_respects_parent_path(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_search_files_byte_order(pg_store):
+    await store_collection_contract.check_search_files_byte_order(pg_store)

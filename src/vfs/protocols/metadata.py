@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, AsyncIterator, Protocol, runtime_checkable
 
 from vfs.models import (
     AuditEvent,
+    DirectoryEntry,
     FileMeta,
     Namespace,
     Permission,
@@ -78,12 +79,70 @@ class MetadataStore(Protocol):
         *,
         recursive: bool = False,
         after: str | None = None,
-        limit: int | None = None,
+        limit: int,
         include_trash: bool = False,
-        include_child_prefixes: bool = False,
         read_rules: list[Permission] | None = None,
-    ) -> list[FileMeta] | tuple[list[FileMeta], str | None] | tuple[list[FileMeta], list[str]]:
-        """List files, or direct files plus immediate child prefixes for shell listing."""
+    ) -> tuple[list[FileMeta], bool]:
+        """Return up to ``limit`` live files after path ``after`` in byte order, and whether more follow.
+
+        Every collection query shares this shape: ``after`` is the key of the last item of
+        the previous page (``None`` for the first page), the result reports whether more
+        entries follow, and ``read_rules``, when given, prune invisible entries inside the
+        query so ``limit`` counts visible entries.
+        """
+        ...
+
+    async def list_children(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        after: tuple[str, bool] | None = None,
+        limit: int,
+        include_trash: bool = False,
+        read_rules: list[Permission] | None = None,
+    ) -> tuple[list[FileMeta | DirectoryEntry], bool]:
+        """Return the immediate children of ``path_prefix``: direct files and child directories.
+
+        Entries are ordered by name in byte order, a file before a directory of the same
+        name; the key is ``(name, is_dir)``.  Each child directory appears once.
+        """
+        ...
+
+    async def list_search_files(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: str | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return live files in ``scope`` with their non-tombstone current versions, in path order.
+
+        ``parent_path`` restricts the selection to direct children of that directory
+        (``/src/`` and ``/src`` are equivalent).  Trash entries are included only when
+        ``scope`` is in the trash.
+        """
+        ...
+
+    async def visible_occurrences(
+        self,
+        namespace_id: str,
+        scope: str,
+        content_hashes: list[str],
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return the live files in ``scope`` whose current version has one of ``content_hashes``.
+
+        Ordered by ``(content_hash, path)``; the key is that pair.  Scope, ``parent_path``,
+        and trash rules match :meth:`list_search_files`.
+        """
         ...
 
     # --- Version operations ---
@@ -100,10 +159,15 @@ class MetadataStore(Protocol):
         self,
         file_id: str,
         *,
-        limit: int = 50,
-        before: int | None = None,
-    ) -> list[VersionMeta]:
-        """Return versions for a stable file identity, newest-first."""
+        version_before: int | None = None,
+        after: int | None = None,
+        limit: int,
+    ) -> tuple[list[VersionMeta], bool]:
+        """Return versions of a stable file identity newest-first, and whether more follow.
+
+        ``version_before`` is an exclusive upper bound on ``version_number``; ``after`` is
+        the version number of the last item of the previous page.
+        """
         ...
 
     async def get_current_versions(
@@ -132,8 +196,13 @@ class MetadataStore(Protocol):
         read_rules: list[Permission],
         provider_key: str,
         accepted_params_hashes: set[str],
+        *,
+        parent_path: str | None = None,
     ) -> int:
         """Count visible live files in ``scope`` whose current artifact is not fresh.
+
+        ``parent_path`` restricts the count to direct children of that directory, matching
+        :meth:`list_search_files`.
 
         A file counts when its current version lacks an identity-current artifact under an
         accepted profile.  The scope and visibility match search enumeration: tombstones are excluded, trash

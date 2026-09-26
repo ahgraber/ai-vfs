@@ -58,6 +58,22 @@ def test_cursor_refused_for_other_op_or_bind(op, bind):
     assert "recursive=False" in message
 
 
+def test_cursor_round_trips_tuple_arguments():
+    """A bind holding a tuple matches the same bind on decode, although JSON stores a list."""
+    bind = {"namespace": "ns1", "principal": "alice", "paths": ("a", "b")}
+    token = encode_cursor("search", bind, ["k"])
+
+    assert decode_cursor(token, "search", dict(bind)) == ["k"]
+
+
+def test_cursor_distinguishes_bool_from_int_arguments():
+    """``recursive=True`` and ``recursive=1`` are different arguments."""
+    token = encode_cursor("list", _BIND, ["/src/b.txt"])
+
+    with pytest.raises(ValueError, match="minted for"):
+        decode_cursor(token, "list", {**_BIND, "recursive": 0})
+
+
 def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode()
 
@@ -66,13 +82,26 @@ def _b64(raw: bytes) -> str:
     "token",
     [
         "not base64 !!",
+        "!" + encode_cursor("list", _BIND, ["/a"]),
         _b64(b"\xff\xfe"),
         _b64(json.dumps({"op": "list", "bind": _BIND, "key": ["/a"]}).encode()),
         _b64(json.dumps({"v": 2, "op": "list", "bind": _BIND, "key": ["/a"]}).encode()),
+        _b64(json.dumps({"v": True, "op": "list", "bind": _BIND, "key": ["/a"]}).encode()),
         _b64(json.dumps(["/a"]).encode()),
         _b64(b"/src/b.txt"),
+        12345,
     ],
-    ids=["non-base64", "non-utf8", "no-version", "unknown-version", "bare-list", "legacy-bare-path"],
+    ids=[
+        "non-base64",
+        "stray-character",
+        "non-utf8",
+        "no-version",
+        "unknown-version",
+        "bool-version",
+        "bare-list",
+        "legacy-bare-path",
+        "not-a-string",
+    ],
 )
 def test_malformed_and_legacy_cursors_refused(token):
     """Malformed cursors and cursors minted before the versioned format raise ValueError."""

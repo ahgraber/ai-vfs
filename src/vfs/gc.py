@@ -304,15 +304,15 @@ class GarbageCollector:
 
     async def _newest_content_version_id(self, file_id: str) -> str | None:
         """Return the newest non-tombstone version, which tier GC always keeps as current."""
-        before = None
+        after = None
         while True:
-            page = await self._meta.list_versions(file_id, limit=50, before=before)
+            page, has_more = await self._meta.list_versions(file_id, after=after, limit=50)
             for version in page:
                 if not version.is_tombstone:
                     return version.id
-            if len(page) < 50:
+            if not has_more:
                 return None
-            before = page[-1].version_number
+            after = page[-1].version_number
 
     async def _renew_lease_or_stop(self, phase: str) -> None:
         """Renew the sweep lease after a batch; stop the sweep if another replica may hold it.

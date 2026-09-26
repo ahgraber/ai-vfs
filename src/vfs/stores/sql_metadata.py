@@ -22,6 +22,7 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 import json
 import posixpath
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 
 import sqlalchemy as sa
@@ -34,6 +35,7 @@ from vfs.access.predicate import sql_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
 from vfs.models import (
     AuditEvent,
+    DirectoryEntry,
     FileMeta,
     Namespace,
     Permission,
@@ -101,6 +103,16 @@ def _fence_released() -> Any:
 def _scope_is_trash(scope: str) -> bool:
     """Return whether ``scope`` is the trash prefix or below it, where trash entries are listed."""
     return scope == "/.trash" or scope.startswith("/.trash/")
+
+
+def _parent_key(directory: str) -> str:
+    """Return the stored ``parent_path`` key for a directory: ``/src/`` and ``/src`` give ``/src``."""
+    return directory.rstrip("/") or "/"
+
+
+def _prefixed_version_columns() -> list[Any]:
+    """Return every ``versions`` column labeled ``v_<name>``, for queries that also select ``files``."""
+    return [column.label(f"v_{column.name}") for column in versions.c]
 
 
 def _permission_path() -> Any:
@@ -381,55 +393,11 @@ class BaseSqlMetadataStore(abc.ABC):
         *,
         recursive: bool = False,
         after: str | None = None,
-        limit: int | None = None,
+        limit: int,
         include_trash: bool = False,
-        include_child_prefixes: bool = False,
         read_rules: list[Permission] | None = None,
-    ) -> list[FileMeta] | tuple[list[FileMeta], str | None] | tuple[list[FileMeta], list[str]]:
-        """List live files in path order, optionally as a bounded keyset page."""
-        if include_child_prefixes:
-            if recursive or after is not None or limit is not None:
-                raise ValueError("child-prefix listing cannot be recursive or paged")
-            prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
-            suffix = sa.func.substr(files.c.path, len(prefix) + 1)
-            if self._engine is not None and self._engine.dialect.name == "postgresql":
-                slash_position = sa.func.strpos(suffix, "/")
-            else:
-                slash_position = sa.func.instr(suffix, "/")
-            child_segment = sa.case(
-                (slash_position > 0, sa.func.substr(suffix, 1, slash_position - 1)),
-                else_=None,
-            ).label("_child_segment")
-            child_predicates: list[Any] = [
-                files.c.namespace_id == namespace_id,
-                files.c.is_deleted == False,  # noqa: E712
-                path_startswith(files.c.path, prefix),
-            ]
-            scope_is_trash = prefix.startswith("/.trash/")
-            if not include_trash and not scope_is_trash:
-                child_predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
-            if read_rules is not None:
-                child_predicates.append(sql_visible_predicate(read_rules, _permission_path()))
-            scoped = select(*files.c, child_segment).where(*child_predicates).cte("ls_scoped")
-            partition_key = sa.func.coalesce(scoped.c._child_segment, scoped.c.path)
-            ranked = select(
-                *scoped.c,
-                sa.func.row_number()
-                .over(partition_by=partition_key, order_by=path_order(scoped.c.path))
-                .label("_child_rank"),
-            ).cte("ls_ranked")
-            async with self._operation():
-                rows = (
-                    await self._db.execute(
-                        select(ranked).where(ranked.c._child_rank == 1).order_by(path_order(ranked.c.path))
-                    )
-                ).fetchall()
-            direct_files = [self._row_to_file(row) for row in rows if row._child_segment is None]
-            child_prefixes = [f"{prefix}{row._child_segment}/" for row in rows if row._child_segment is not None]
-            return direct_files, child_prefixes
-
-        legacy_unpaged = limit is None
-        page_limit = limit if limit is not None else 10_000_000
+    ) -> tuple[list[FileMeta], bool]:
+        """Return up to ``limit`` live files after path ``after`` in byte order, and whether more follow."""
         scope_is_trash = path_prefix == "/.trash" or path_prefix.startswith("/.trash/")
         predicates: list[Any] = [
             files.c.namespace_id == namespace_id,
@@ -438,8 +406,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if recursive:
             predicates.append(path_startswith(files.c.path, path_prefix))
         else:
-            parent_path = path_prefix.rstrip("/") or "/"
-            predicates.append(files.c.parent_path == parent_path)
+            predicates.append(files.c.parent_path == _parent_key(path_prefix))
         if not include_trash and not scope_is_trash:
             predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
         if read_rules is not None:
@@ -449,15 +416,172 @@ class BaseSqlMetadataStore(abc.ABC):
         async with self._operation():
             rows = (
                 await self._db.execute(
-                    select(files).where(*predicates).order_by(path_order(files.c.path)).limit(page_limit + 1)
+                    select(files).where(*predicates).order_by(path_order(files.c.path)).limit(limit + 1)
                 )
             ).fetchall()
-        has_more = len(rows) > page_limit
-        entries = [self._row_to_file(row) for row in rows[:page_limit]]
-        if legacy_unpaged:
-            return entries
-        next_cursor = entries[-1].path if has_more and entries else None
-        return entries, next_cursor
+        return [self._row_to_file(row) for row in rows[:limit]], len(rows) > limit
+
+    async def list_children(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        after: tuple[str, bool] | None = None,
+        limit: int,
+        include_trash: bool = False,
+        read_rules: list[Permission] | None = None,
+    ) -> tuple[list[FileMeta | DirectoryEntry], bool]:
+        """Return direct files and child directories of ``path_prefix`` by name, file first on a tie."""
+        prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
+        suffix = sa.func.substr(files.c.path, len(prefix) + 1)
+        if self._engine is not None and self._engine.dialect.name == "postgresql":
+            slash_position = sa.func.strpos(suffix, "/")
+        else:
+            slash_position = sa.func.instr(suffix, "/")
+        is_dir = sa.case((slash_position > 0, 1), else_=0)
+        name = sa.case((slash_position > 0, sa.func.substr(suffix, 1, slash_position - 1)), else_=suffix)
+        predicates: list[Any] = [
+            files.c.namespace_id == namespace_id,
+            files.c.is_deleted == False,  # noqa: E712
+            path_startswith(files.c.path, prefix),
+        ]
+        if not include_trash and not prefix.startswith("/.trash/"):
+            predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+        if read_rules is not None:
+            predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+        if after is not None:
+            # Every row of one child shares its (name, is_dir), so the keyset drops whole
+            # children before the ranking, and the ranking sees only the rows still to page.
+            after_name, after_is_dir = after
+            predicates.append(
+                sa.or_(
+                    path_order(name) > after_name,
+                    sa.and_(name == after_name, is_dir > int(after_is_dir)),
+                )
+            )
+        scoped = (
+            select(*files.c, name.label("_child_name"), is_dir.label("_child_is_dir"))
+            .where(*predicates)
+            .cte("ls_scoped")
+        )
+        ranked = select(
+            *scoped.c,
+            sa.func.row_number()
+            .over(partition_by=(scoped.c._child_name, scoped.c._child_is_dir), order_by=path_order(scoped.c.path))
+            .label("_child_rank"),
+        ).cte("ls_ranked")
+        statement = (
+            select(ranked)
+            .where(ranked.c._child_rank == 1)
+            .order_by(path_order(ranked.c._child_name), ranked.c._child_is_dir)
+            .limit(limit + 1)
+        )
+        async with self._operation():
+            rows = (await self._db.execute(statement)).fetchall()
+        items: list[FileMeta | DirectoryEntry] = [
+            DirectoryEntry(path=f"{prefix}{row._child_name}/") if row._child_is_dir else self._row_to_file(row)
+            for row in rows[:limit]
+        ]
+        return items, len(rows) > limit
+
+    async def list_search_files(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: str | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
+        predicates = self._search_scope_predicates(namespace_id, scope, parent_path, read_rules)
+        if after is not None:
+            predicates.append(path_order(files.c.path) > after)
+        statement = (
+            select(files, *_prefixed_version_columns())
+            .join(versions, versions.c.id == files.c.current_version_id)
+            .where(*predicates)
+            .order_by(path_order(files.c.path))
+            .limit(limit + 1)
+        )
+        async with self._operation():
+            rows = (await self._db.execute(statement)).fetchall()
+        return [(self._row_to_file(row), self._prefixed_row_to_version(row)) for row in rows[:limit]], len(
+            rows
+        ) > limit
+
+    async def visible_occurrences(
+        self,
+        namespace_id: str,
+        scope: str,
+        content_hashes: list[str],
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return live files in ``scope`` whose current version holds one of ``content_hashes``.
+
+        Content hashes are hex digests, so their order is the same under every collation.
+        """
+        if not content_hashes:
+            return [], False
+        predicates = self._search_scope_predicates(namespace_id, scope, parent_path, read_rules)
+        predicates.append(versions.c.content_hash.in_(content_hashes))
+        if after is not None:
+            after_hash, after_path = after
+            predicates.append(
+                sa.or_(
+                    versions.c.content_hash > after_hash,
+                    sa.and_(versions.c.content_hash == after_hash, path_order(files.c.path) > after_path),
+                )
+            )
+        statement = (
+            select(files, *_prefixed_version_columns())
+            .join(versions, versions.c.id == files.c.current_version_id)
+            .where(*predicates)
+            .order_by(versions.c.content_hash, path_order(files.c.path))
+            .limit(limit + 1)
+        )
+        async with self._operation():
+            rows = (await self._db.execute(statement)).fetchall()
+        return [(self._row_to_file(row), self._prefixed_row_to_version(row)) for row in rows[:limit]], len(
+            rows
+        ) > limit
+
+    @staticmethod
+    def _search_scope_predicates(
+        namespace_id: str,
+        scope: str,
+        parent_path: str | None,
+        read_rules: list[Permission] | None,
+    ) -> list[Any]:
+        """Return the predicates selecting live, non-tombstone search files in ``scope``.
+
+        The caller joins ``versions`` on the file's current version.
+        """
+        predicates: list[Any] = [
+            files.c.namespace_id == namespace_id,
+            files.c.is_deleted == False,  # noqa: E712
+            versions.c.is_tombstone == False,  # noqa: E712
+            path_startswith(files.c.path, scope),
+        ]
+        if parent_path is not None:
+            predicates.append(files.c.parent_path == _parent_key(parent_path))
+        if not _scope_is_trash(scope):
+            predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+        if read_rules is not None:
+            predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+        return predicates
+
+    def _prefixed_row_to_version(self, row: sa.Row) -> VersionMeta:
+        """Build a :class:`VersionMeta` from the ``v_``-prefixed version columns of a joined row."""
+        mapping = row._mapping
+        return self._row_to_version(
+            SimpleNamespace(**{column.name: mapping[f"v_{column.name}"] for column in versions.c})
+        )
 
     # --- Version operations ---
 
@@ -557,22 +681,19 @@ class BaseSqlMetadataStore(abc.ABC):
         self,
         file_id: str,
         *,
-        limit: int = 50,
-        before: int | None = None,
-    ) -> list[VersionMeta]:
-        """Return up to limit versions, newest-first; cursor-paginate with before."""
-        file_predicate = files.c.id == file_id
-        stmt = (
-            select(versions, files.c.path.label("_resolved_path"))
-            .join(files, files.c.id == versions.c.file_id)
-            .where(file_predicate)
-        )
-        if before is not None:
-            stmt = stmt.where(versions.c.version_number < before)
-        stmt = stmt.order_by(versions.c.version_number.desc()).limit(limit)
+        version_before: int | None = None,
+        after: int | None = None,
+        limit: int,
+    ) -> tuple[list[VersionMeta], bool]:
+        """Return up to ``limit`` versions newest-first below both bounds, and whether more follow."""
+        stmt = select(versions).where(versions.c.file_id == file_id)
+        for bound in (version_before, after):
+            if bound is not None:
+                stmt = stmt.where(versions.c.version_number < bound)
+        stmt = stmt.order_by(versions.c.version_number.desc()).limit(limit + 1)
         async with self._operation():
             rows = (await self._db.execute(stmt)).fetchall()
-        return [self._row_to_version(row) for row in rows]
+        return [self._row_to_version(row) for row in rows[:limit]], len(rows) > limit
 
     async def get_current_versions(
         self,
@@ -631,6 +752,8 @@ class BaseSqlMetadataStore(abc.ABC):
         read_rules: list[Permission],
         provider_key: str,
         accepted_params_hashes: set[str],
+        *,
+        parent_path: str | None = None,
     ) -> int:
         """Count stale current artifacts in the visible scope with one set-based query."""
         if self._engine is None:
@@ -661,11 +784,7 @@ class BaseSqlMetadataStore(abc.ABC):
             select(sa.func.count())
             .select_from(files.join(versions, versions.c.id == files.c.current_version_id))
             .where(
-                files.c.namespace_id == namespace_id,
-                files.c.is_deleted == False,  # noqa: E712 — SQL boolean comparison
-                path_startswith(files.c.path, scope),
-                *([] if _scope_is_trash(scope) else [sa.not_(path_startswith(files.c.path, "/.trash/"))]),
-                sql_visible_predicate(read_rules, _permission_path()),
+                *self._search_scope_predicates(namespace_id, scope, parent_path, read_rules),
                 sa.not_(sa.func.coalesce(decided, False)),
             )
         )

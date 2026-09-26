@@ -131,7 +131,7 @@ async def _populate_and_collect(store) -> set[str]:
         await gc._tier_version_gc("ns", _POLICY, now=_NOW)
 
         # Compute reclaimed = original IDs minus remaining IDs.
-        remaining = await store.list_versions(_FILE_ID, limit=100)
+        remaining = (await store.list_versions(_FILE_ID, limit=100))[0]
         remaining_ids = {v.id for v in remaining}
         original_ids = {v.id for v in _FIXED_VERSIONS}
         return original_ids - remaining_ids

@@ -129,7 +129,7 @@ class TestGarbageCollector:
         with pytest.raises(RuntimeError, match="lease"):
             await GarbageCollector(meta, blob, config).run("ns1")
 
-        remaining = [len(await meta.list_versions(file_meta.id, limit=10)) for file_meta in files]
+        remaining = [len((await meta.list_versions(file_meta.id, limit=10))[0]) for file_meta in files]
         assert sum(3 - count for count in remaining) <= 1
 
     @pytest.mark.asyncio
@@ -143,7 +143,7 @@ class TestGarbageCollector:
             await meta.put_version(v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
         await gc.run("ns1")
-        versions = await meta.list_versions(file_meta.id)
+        versions = (await meta.list_versions(file_meta.id, limit=10_000))[0]
         nums = {v.version_number for v in versions}
         assert 1 in nums  # first version kept
 
@@ -158,7 +158,7 @@ class TestGarbageCollector:
             await meta.put_version(v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
         await gc.run("ns1")
-        versions = await meta.list_versions(file_meta.id)
+        versions = (await meta.list_versions(file_meta.id, limit=10_000))[0]
         nums = {v.version_number for v in versions}
         assert 3 in nums  # current version kept
 
@@ -539,7 +539,9 @@ class TestGarbageCollector:
         assert resumed.versions_reclaimed == 2
         assert await meta.get_gc_cursor("gc:ns1:versions") is None
         for path in ("/a.py", "/b.py", "/c.py"):
-            assert [version.version_number for version in await meta.list_versions(file_metas[path].id)] == [3, 1]
+            assert [
+                version.version_number for version in (await meta.list_versions(file_metas[path].id, limit=10_000))[0]
+            ] == [3, 1]
 
     @pytest.mark.asyncio
     async def test_delete_versions_batched_under_bind_limit(self):
@@ -983,7 +985,7 @@ class TestTierEvaluator:
 
         assert reclaimed_count == len(expected_reclaimable)
         # Verify surviving versions are the expected ones.
-        remaining = await meta.list_versions(file_meta.id, limit=50)
+        remaining = (await meta.list_versions(file_meta.id, limit=50))[0]
         remaining_ids = {v.id for v in remaining}
         expected_retained = {v.id for v in versions} - expected_reclaimable
         assert remaining_ids == expected_retained
@@ -1044,7 +1046,7 @@ class TestTierEvaluator:
         assert largest_unit <= 3
         current_id = max(versions, key=lambda v: v.version_number).id
         expected = {v.id for v in versions} - evaluate_tier_retention(versions, policy, now, current_id)
-        assert {v.id for v in await meta.list_versions(file_meta.id, limit=50)} == expected
+        assert {v.id for v in (await meta.list_versions(file_meta.id, limit=50))[0]} == expected
 
     @pytest.mark.asyncio
     async def test_interrupted_tier_gc_resumes_inside_the_file_and_never_over_reclaims(self, make_stores, monkeypatch):
@@ -1083,7 +1085,7 @@ class TestTierEvaluator:
 
         current_id = max(versions, key=lambda v: v.version_number).id
         expected = {v.id for v in versions} - evaluate_tier_retention(versions, policy, now, current_id)
-        remaining = {v.id for v in await meta.list_versions(file_meta.id, limit=50)}
+        remaining = {v.id for v in (await meta.list_versions(file_meta.id, limit=50))[0]}
         assert expected <= remaining
         # The first unit (3 versions) completed before the failed delete; the resume reads only what follows it.
         assert read_on_resume == len(versions) - 3

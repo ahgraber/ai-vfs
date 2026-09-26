@@ -46,6 +46,7 @@ from vfs.access.predicate import mongo_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
 from vfs.models import (
     AuditEvent,
+    DirectoryEntry,
     FileMeta,
     Namespace,
     Permission,
@@ -103,6 +104,30 @@ def _fence_released() -> list[dict[str, Any]]:
 def _scope_is_trash(scope: str) -> bool:
     """Return whether ``scope`` is the trash prefix or below it, where trash entries are listed."""
     return scope == "/.trash" or scope.startswith("/.trash/")
+
+
+def _parent_key(directory: str) -> str:
+    """Return the stored ``parent_path`` key for a directory: ``/src/`` and ``/src`` give ``/src``."""
+    return directory.rstrip("/") or "/"
+
+
+def _search_file_clauses(
+    namespace_id: str,
+    scope: str,
+    parent_path: str | None,
+    read_rules: list[Permission] | None,
+) -> list[dict[str, Any]]:
+    """Return the ``$and`` clauses selecting live search files in ``scope``, trash only in a trash scope."""
+    clauses: list[dict[str, Any]] = [
+        {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(scope)}"}}
+    ]
+    if parent_path is not None:
+        clauses.append({"parent_path": _parent_key(parent_path)})
+    if not _scope_is_trash(scope):
+        clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+    if read_rules is not None:
+        clauses.append(_visible_files(read_rules))
+    return clauses
 
 
 def _visible_files(read_rules: list[Permission]) -> dict[str, Any]:
@@ -326,114 +351,171 @@ class MongoMetadataStore:
         *,
         recursive: bool = False,
         after: str | None = None,
-        limit: int | None = None,
+        limit: int,
         include_trash: bool = False,
-        include_child_prefixes: bool = False,
         read_rules: list[Permission] | None = None,
-    ) -> list[FileMeta] | tuple[list[FileMeta], str | None] | tuple[list[FileMeta], list[str]]:
-        """List live files in path order, optionally as a bounded keyset page."""
-        if include_child_prefixes:
-            if recursive or after is not None or limit is not None:
-                raise ValueError("child-prefix listing cannot be recursive or paged")
-            prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
-            scope_is_trash = prefix.startswith("/.trash/")
-            match: dict[str, Any] = {
-                "namespace_id": namespace_id,
-                "is_deleted": False,
-                "path": {"$regex": f"^{re.escape(prefix)}"},
-            }
-            clauses: list[dict[str, Any]] = [match]
-            if not include_trash and not scope_is_trash:
-                clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
-            query = clauses[0] if len(clauses) == 1 else {"$and": clauses}
-            pipeline: list[dict[str, Any]] = [{"$match": query}]
-            if read_rules is not None:
-                # A trash entry is visible per the path it owned before displacement, falling
-                # back to its own path when none was recorded — the per-row rule the relational
-                # adapter applies (see ``sql_metadata`` ``permission_path``).
-                pipeline.append(
-                    {
-                        "$addFields": {
-                            "_ls_permission_path": {
-                                "$cond": [
-                                    {
-                                        "$and": [
-                                            {"$eq": [{"$indexOfCP": ["$path", "/.trash/"]}, 0]},
-                                            {"$ne": [{"$ifNull": ["$former_path", None]}, None]},
-                                        ]
-                                    },
-                                    "$former_path",
-                                    "$path",
-                                ]
-                            }
-                        }
-                    }
-                )
-                pipeline.append({"$match": mongo_visible_predicate(read_rules, "_ls_permission_path")})
-            pipeline += [
-                {
-                    "$addFields": {
-                        "_ls_remainder": {
-                            "$substrCP": [
-                                "$path",
-                                len(prefix),
-                                {"$subtract": [{"$strLenCP": "$path"}, len(prefix)]},
-                            ]
-                        }
-                    }
-                },
-                {"$addFields": {"_ls_slash": {"$indexOfCP": ["$_ls_remainder", "/"]}}},
-                {
-                    "$addFields": {
-                        "_ls_segment": {
-                            "$cond": [
-                                {"$gte": ["$_ls_slash", 0]},
-                                {"$substrCP": ["$_ls_remainder", 0, "$_ls_slash"]},
-                                None,
-                            ]
-                        }
-                    }
-                },
-                {"$sort": {"path": 1}},
-                {
-                    "$group": {
-                        "_id": {
-                            "$cond": [
-                                {"$eq": ["$_ls_segment", None]},
-                                {"$concat": ["file:", "$path"]},
-                                {"$concat": ["dir:", "$_ls_segment"]},
-                            ]
-                        },
-                        "entry": {"$first": "$$ROOT"},
-                    }
-                },
-                {"$replaceRoot": {"newRoot": "$entry"}},
-                {"$sort": {"path": 1}},
-            ]
-            docs = [doc async for doc in self._db.files.aggregate(pipeline)]
-            direct_files = [self._doc_to_file(doc) for doc in docs if doc["_ls_segment"] is None]
-            child_prefixes = [f"{prefix}{doc['_ls_segment']}/" for doc in docs if doc["_ls_segment"] is not None]
-            return direct_files, child_prefixes
-
-        legacy = limit is None
+    ) -> tuple[list[FileMeta], bool]:
+        """Return up to ``limit`` live files after path ``after`` in byte order, and whether more follow."""
         query: dict[str, Any] = {"namespace_id": namespace_id, "is_deleted": False}
         if recursive:
             query["path"] = {"$regex": f"^{re.escape(path_prefix)}"}
         else:
-            query["parent_path"] = path_prefix.rstrip("/") or "/"
+            query["parent_path"] = _parent_key(path_prefix)
         if not include_trash and not _scope_is_trash(path_prefix):
             query.setdefault("$and", []).append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
         if read_rules is not None:
             query.setdefault("$and", []).append(_visible_files(read_rules))
         if after is not None:
             query.setdefault("$and", []).append({"path": {"$gt": after}})
-        page_limit = limit if limit is not None else 10_000_000
-        docs = [doc async for doc in self._db.files.find(query).sort("path", 1).limit(page_limit + 1)]
-        entries = [self._doc_to_file(doc) for doc in docs[:page_limit]]
-        if legacy:
-            return entries
-        next_cursor = entries[-1].path if len(docs) > page_limit and entries else None
-        return entries, next_cursor
+        docs = [doc async for doc in self._db.files.find(query).sort("path", 1).limit(limit + 1)]
+        return [self._doc_to_file(doc) for doc in docs[:limit]], len(docs) > limit
+
+    async def list_children(
+        self,
+        namespace_id: str,
+        path_prefix: str,
+        *,
+        after: tuple[str, bool] | None = None,
+        limit: int,
+        include_trash: bool = False,
+        read_rules: list[Permission] | None = None,
+    ) -> tuple[list[FileMeta | DirectoryEntry], bool]:
+        """Return direct files and child directories of ``path_prefix`` by name, file first on a tie."""
+        prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
+        clauses: list[dict[str, Any]] = [
+            {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(prefix)}"}}
+        ]
+        if not include_trash and not prefix.startswith("/.trash/"):
+            clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+        if read_rules is not None:
+            clauses.append(_visible_files(read_rules))
+        pipeline: list[dict[str, Any]] = [
+            {"$match": {"$and": clauses}},
+            {
+                "$addFields": {
+                    "_ls_remainder": {
+                        "$substrCP": ["$path", len(prefix), {"$subtract": [{"$strLenCP": "$path"}, len(prefix)]}]
+                    }
+                }
+            },
+            {"$addFields": {"_ls_slash": {"$indexOfCP": ["$_ls_remainder", "/"]}}},
+            {
+                "$addFields": {
+                    "_ls_is_dir": {"$gte": ["$_ls_slash", 0]},
+                    "_ls_name": {
+                        "$cond": [
+                            {"$gte": ["$_ls_slash", 0]},
+                            {"$substrCP": ["$_ls_remainder", 0, "$_ls_slash"]},
+                            "$_ls_remainder",
+                        ]
+                    },
+                }
+            },
+        ]
+        if after is not None:
+            after_name, after_is_dir = after
+            pipeline.append(
+                {
+                    "$match": {
+                        "$or": [
+                            {"_ls_name": {"$gt": after_name}},
+                            {"_ls_name": after_name, "_ls_is_dir": {"$gt": after_is_dir}},
+                        ]
+                    }
+                }
+            )
+        pipeline += [
+            {"$sort": {"path": 1}},
+            {"$group": {"_id": {"name": "$_ls_name", "is_dir": "$_ls_is_dir"}, "entry": {"$first": "$$ROOT"}}},
+            {"$replaceRoot": {"newRoot": "$entry"}},
+            {"$sort": {"_ls_name": 1, "_ls_is_dir": 1}},
+            {"$limit": limit + 1},
+        ]
+        docs = [doc async for doc in self._db.files.aggregate(pipeline)]
+        items: list[FileMeta | DirectoryEntry] = [
+            DirectoryEntry(path=f"{prefix}{doc['_ls_name']}/") if doc["_ls_is_dir"] else self._doc_to_file(doc)
+            for doc in docs[:limit]
+        ]
+        return items, len(docs) > limit
+
+    async def list_search_files(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: str | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
+        clauses = _search_file_clauses(namespace_id, scope, parent_path, read_rules)
+        if after is not None:
+            clauses.append({"path": {"$gt": after}})
+        pipeline: list[dict[str, Any]] = [
+            {"$match": {"$and": clauses}},
+            {"$sort": {"path": 1}},
+            {
+                "$lookup": {
+                    "from": "versions",
+                    "localField": "current_version_id",
+                    "foreignField": "id",
+                    "as": "_current",
+                }
+            },
+            {"$unwind": "$_current"},
+            {"$match": {"_current.is_tombstone": False}},
+            {"$limit": limit + 1},
+        ]
+        docs = [doc async for doc in self._db.files.aggregate(pipeline)]
+        return [(self._doc_to_file(doc), self._doc_to_version(doc["_current"])) for doc in docs[:limit]], (
+            len(docs) > limit
+        )
+
+    async def visible_occurrences(
+        self,
+        namespace_id: str,
+        scope: str,
+        content_hashes: list[str],
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return live files in ``scope`` whose current version holds one of ``content_hashes``.
+
+        The query starts from the versions that hold the hashes (indexed on ``content_hash``)
+        and keeps those that are their file's current version.
+        """
+        if not content_hashes:
+            return [], False
+        clauses = _search_file_clauses(namespace_id, scope, parent_path, read_rules)
+        clauses.append({"$expr": {"$eq": ["$current_version_id", "$_current.id"]}})
+        clauses.append({"_current.is_tombstone": False})
+        if after is not None:
+            after_hash, after_path = after
+            clauses.append(
+                {
+                    "$or": [
+                        {"_current.content_hash": {"$gt": after_hash}},
+                        {"_current.content_hash": after_hash, "path": {"$gt": after_path}},
+                    ]
+                }
+            )
+        pipeline: list[dict[str, Any]] = [
+            {"$match": {"namespace_id": namespace_id, "content_hash": {"$in": list(content_hashes)}}},
+            {"$lookup": {"from": "files", "localField": "file_id", "foreignField": "id", "as": "_file"}},
+            {"$unwind": "$_file"},
+            {"$replaceRoot": {"newRoot": {"$mergeObjects": ["$_file", {"_current": "$$ROOT"}]}}},
+            {"$match": {"$and": clauses}},
+            {"$sort": {"_current.content_hash": 1, "path": 1}},
+            {"$limit": limit + 1},
+        ]
+        docs = [doc async for doc in self._db.versions.aggregate(pipeline)]
+        return [(self._doc_to_file(doc), self._doc_to_version(doc["_current"])) for doc in docs[:limit]], (
+            len(docs) > limit
+        )
 
     # --- Version operations ---
 
@@ -494,15 +576,18 @@ class MongoMetadataStore:
         self,
         file_id: str,
         *,
-        limit: int = 50,
-        before: int | None = None,
-    ) -> list[VersionMeta]:
-        """Return up to limit versions, newest-first; cursor-paginate with before (exclusive)."""
+        version_before: int | None = None,
+        after: int | None = None,
+        limit: int,
+    ) -> tuple[list[VersionMeta], bool]:
+        """Return up to ``limit`` versions newest-first below both bounds, and whether more follow."""
         query: dict[str, Any] = {"file_id": file_id}
-        if before is not None:
-            query["version_number"] = {"$lt": before}
-        cursor = self._db.versions.find(query).sort("version_number", -1).limit(limit)
-        return [self._doc_to_version(doc) async for doc in cursor]
+        bounds = [bound for bound in (version_before, after) if bound is not None]
+        if bounds:
+            query["version_number"] = {"$lt": min(bounds)}
+        cursor = self._db.versions.find(query).sort("version_number", -1).limit(limit + 1)
+        docs = [doc async for doc in cursor]
+        return [self._doc_to_version(doc) for doc in docs[:limit]], len(docs) > limit
 
     async def get_current_versions(
         self,
@@ -555,14 +640,11 @@ class MongoMetadataStore:
         read_rules: list[Permission],
         provider_key: str,
         accepted_params_hashes: set[str],
+        *,
+        parent_path: str | None = None,
     ) -> int:
         """Count stale current artifacts in the visible scope with one aggregation."""
-        clauses: list[dict[str, Any]] = [
-            {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(scope)}"}},
-            _visible_files(read_rules),
-        ]
-        if not _scope_is_trash(scope):
-            clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+        clauses = _search_file_clauses(namespace_id, scope, parent_path, read_rules)
         pipeline: list[dict[str, Any]] = [
             {"$match": {"$and": clauses}},
             {

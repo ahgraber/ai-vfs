@@ -37,8 +37,16 @@ class Page(Generic[T]):
     truncated_by: str | None = None
 
 
+def _canonical(bind: dict[str, Any]) -> str:
+    """Return ``bind`` as canonical JSON, so tuples equal lists and ``True`` differs from ``1``."""
+    return json.dumps(bind, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 def encode_cursor(op: str, bind: dict[str, Any], key: list[Any]) -> str:
-    """Return the opaque cursor that resumes ``op`` called with ``bind`` after ``key``."""
+    """Return the opaque cursor that resumes ``op`` called with ``bind`` after ``key``.
+
+    ``bind`` and ``key`` hold JSON values only; pass an enum as its ``.value``.
+    """
     payload = {"v": _CURSOR_VERSION, "op": op, "bind": bind, "key": key}
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
     return base64.urlsafe_b64encode(raw).decode()
@@ -51,19 +59,23 @@ def decode_cursor(token: str, op: str, bind: dict[str, Any]) -> list[Any]:
     was minted by another operation or with other arguments; the second message names the
     operation and arguments the cursor was minted for.
     """
+    if not isinstance(token, str):
+        raise ValueError("invalid cursor")  # noqa: TRY004 — every malformed cursor is a ValueError
     try:
-        payload = json.loads(base64.urlsafe_b64decode(token.encode()).decode())
+        raw = base64.b64decode(token.encode(), altchars=b"-_", validate=True)
+        payload = json.loads(raw.decode())
     except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError("invalid cursor") from exc
     if (
         not isinstance(payload, dict)
-        or payload.get("v") != _CURSOR_VERSION
+        or type(payload.get("v")) is not int
+        or payload["v"] != _CURSOR_VERSION
         or not isinstance(payload.get("op"), str)
         or not isinstance(payload.get("bind"), dict)
         or not isinstance(payload.get("key"), list)
     ):
         raise ValueError("invalid cursor")
-    if payload["op"] != op or payload["bind"] != bind:
+    if payload["op"] != op or _canonical(payload["bind"]) != _canonical(bind):
         args = ", ".join(f"{name}={value!r}" for name, value in payload["bind"].items())
         raise ValueError(f"cursor was minted for {payload['op']}({args})")
     return payload["key"]

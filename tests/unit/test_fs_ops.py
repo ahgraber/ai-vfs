@@ -679,21 +679,24 @@ class TestLsSynthesizesDirectories:
         vfs_obj, session, ns, agent = env
         await vfs_obj.write(ns.id, "/tree/top.txt", b"top", principal_id=agent.id)
         await vfs_obj.write(ns.id, "/tree/a/b/leaf.txt", b"deep", principal_id=agent.id)
-        original_list_dir = vfs_obj._meta.list_dir
         calls = []
 
-        async def list_dir_spy(namespace_id, path_prefix, **kwargs):
-            calls.append(kwargs)
-            return await original_list_dir(namespace_id, path_prefix, **kwargs)
+        def spy(name):
+            original = getattr(vfs_obj._meta, name)
 
-        monkeypatch.setattr(vfs_obj._meta, "list_dir", list_dir_spy)
+            async def record(namespace_id, path_prefix, **kwargs):
+                calls.append((name, kwargs))
+                return await original(namespace_id, path_prefix, **kwargs)
+
+            return record
+
+        monkeypatch.setattr(vfs_obj._meta, "list_dir", spy("list_dir"))
+        monkeypatch.setattr(vfs_obj._meta, "list_children", spy("list_children"))
 
         result = await fs_operations_for(session, ResourceLimits()).ls("/tree/")
 
         assert {entry["path"] for entry in result["entries"]} == {"/tree/top.txt", "/tree/a/"}
-        assert len(calls) == 1
-        assert calls[0]["recursive"] is False
-        assert calls[0]["include_child_prefixes"] is True
+        assert [name for name, _ in calls] == ["list_children"]
 
 
 # ---------------------------------------------------------------------------

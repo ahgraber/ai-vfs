@@ -87,6 +87,16 @@ class TestVFSConfigDefaults:
         assert config.page_size == 25
         assert config.page_max == 500
 
+    @pytest.mark.parametrize("setting", ["page_size", "page_max"])
+    def test_page_size_settings_must_be_positive(self, setting):
+        """A page of zero entries cannot make progress, so it is refused."""
+        from pydantic import ValidationError
+
+        from vfs.config import VFSConfig
+
+        with pytest.raises(ValidationError):
+            VFSConfig(**{setting: 0})
+
 
 class TestVFSConfigEnvOverride:
     """Environment variable overrides."""

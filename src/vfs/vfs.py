@@ -14,6 +14,7 @@ import json
 import logging
 import posixpath
 import time
+from typing import Any, Awaitable, Callable
 
 import blake3
 from ulid import ULID
@@ -35,6 +36,7 @@ from vfs.errors import (
 )
 from vfs.models import (
     AuditEvent,
+    DirectoryEntry,
     FileMeta,
     FullTextMatchMode,
     Namespace,
@@ -197,6 +199,26 @@ def _encode_list_cursor(keyset_key: str | None) -> str | None:
     if keyset_key is None:
         return None
     return base64.urlsafe_b64encode(keyset_key.encode()).decode()
+
+
+async def _drain_pages(
+    fetch: Callable[..., Awaitable[tuple[list[Any], bool]]],
+    key: Callable[[Any], Any],
+    page_size: int,
+) -> list[Any]:
+    """Return every item of a paged store query, following it to its last page.
+
+    ``fetch`` takes ``after`` and ``limit``; ``key`` maps the last item of a page to the
+    ``after`` of the next.  The cost is proportional to the whole result.
+    """
+    items: list[Any] = []
+    after = None
+    while True:
+        page, has_more = await fetch(after=after, limit=page_size)
+        items.extend(page)
+        if not has_more:
+            return items
+        after = key(page[-1])
 
 
 def _decode_list_cursor(cursor: str | None) -> str | None:
@@ -487,7 +509,7 @@ class VFS:
             otel_enabled=self._config.otel_enabled,
         ):
             rules = await self._meta.get_permissions(principal_id, namespace_id)
-            result, keyset_key = await self._meta.list_dir(
+            result, has_more = await self._meta.list_dir(
                 namespace_id,
                 path_prefix,
                 recursive=recursive,
@@ -495,7 +517,7 @@ class VFS:
                 limit=page_limit,
                 read_rules=rules,
             )
-            next_cursor = _encode_list_cursor(keyset_key)
+            next_cursor = _encode_list_cursor(result[-1].path if has_more else None)
             record_op(
                 "list",
                 (time.monotonic() - t0) * 1000,
@@ -514,13 +536,15 @@ class VFS:
         """Return visible direct files and distinct immediate child prefixes."""
         _require_canonical(path_prefix)
         rules = await self._meta.get_permissions(principal_id, namespace_id)
-        files, child_prefixes = await self._meta.list_dir(
-            namespace_id,
-            path_prefix,
-            recursive=False,
-            include_child_prefixes=True,
-            read_rules=rules,
+        children = await _drain_pages(
+            lambda **page: self._meta.list_children(namespace_id, path_prefix, read_rules=rules, **page),
+            lambda child: (
+                (child.name, True) if isinstance(child, DirectoryEntry) else (posixpath.basename(child.path), False)
+            ),
+            self._config.page_max,
         )
+        files = [child for child in children if isinstance(child, FileMeta)]
+        child_prefixes = [child.path for child in children if isinstance(child, DirectoryEntry)]
         return files, child_prefixes
 
     # --- write ---
@@ -898,7 +922,11 @@ class VFS:
         displaced: list[tuple[str, str, str]] = []
         async with self._meta.transaction():
             if src.endswith("/"):
-                source_files = await self._meta.list_dir(namespace_id, src, recursive=True, include_trash=True)
+                source_files = await _drain_pages(
+                    lambda **page: self._meta.list_dir(namespace_id, src, recursive=True, include_trash=True, **page),
+                    lambda file: file.path,
+                    self._config.page_max,
+                )
                 if not source_files:
                     raise NotFoundError(f"Source not found: {namespace_id}:{src}")
                 source_ids = {file.id for file in source_files}
@@ -1091,7 +1119,7 @@ class VFS:
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
                 return []
-            result = await self._meta.list_versions(file_meta.id, limit=limit, before=before)
+            result, _ = await self._meta.list_versions(file_meta.id, version_before=before, limit=limit)
             record_op(
                 "versions",
                 (time.monotonic() - t0) * 1000,
@@ -1245,7 +1273,11 @@ class VFS:
                     )
 
             # List all files in scope and permission-prune (invisible).
-            all_files = await self._meta.list_dir(namespace_id, scope, recursive=True)
+            all_files = await _drain_pages(
+                lambda **page: self._meta.list_dir(namespace_id, scope, recursive=True, **page),
+                lambda file: file.path,
+                self._config.page_max,
+            )
             rules = await self._meta.get_permissions(principal_id, namespace_id)
             pruned_files = [
                 file

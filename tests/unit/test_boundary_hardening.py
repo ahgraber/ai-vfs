@@ -455,7 +455,7 @@ class TestLikeEscaping:
             )
         )
         # List a prefix where _ would match any character as a wildcard.
-        results = await sqlite_store.list_dir("ns", "/myXdir/", recursive=True)
+        results, _ = await sqlite_store.list_dir("ns", "/myXdir/", recursive=True, limit=10_000)
         assert results == [], f"Expected empty list, got {[r.path for r in results]}"
 
         # Regression guard: list with the underscore-containing prefix and verify a sibling
@@ -472,7 +472,7 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results2 = await sqlite_store.list_dir("ns", "/my_dir/", recursive=True)
+        results2, _ = await sqlite_store.list_dir("ns", "/my_dir/", recursive=True, limit=10_000)
         paths2 = [r.path for r in results2]
         assert "/myZdir/file.txt" not in paths2, "underscore in prefix acted as SQL wildcard — LIKE escaping is broken"
 
@@ -490,7 +490,7 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results = await sqlite_store.list_dir("ns", "/my_dir/", recursive=True)
+        results, _ = await sqlite_store.list_dir("ns", "/my_dir/", recursive=True, limit=10_000)
         paths = [r.path for r in results]
         assert "/my_dir/report.txt" in paths
 
@@ -508,7 +508,7 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True)
+        results, _ = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True, limit=10_000)
         paths = [r.path for r in results]
         assert "/data%2F/file.txt" in paths
 
@@ -526,7 +526,7 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True)
+        results, _ = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True, limit=10_000)
         assert results == [], f"Expected empty, got {[r.path for r in results]}"
 
         # Regression guard: a path whose prefix matches only when '%' is treated as a
@@ -542,7 +542,7 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results2 = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True)
+        results2, _ = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True, limit=10_000)
         paths2 = [r.path for r in results2]
         assert "/data/2F/extra.txt" not in paths2, "percent in prefix acted as SQL wildcard — LIKE escaping is broken"
 

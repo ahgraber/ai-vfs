@@ -29,22 +29,22 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 3. Storage: collection queries (relational and document)
 
-- [ ] Change `MetadataStoreProtocol` (`src/vfs/protocols/metadata.py`): `list_dir`, `list_children`, `list_versions`, `list_search_files`, `visible_occurrences` take `after`, `limit`, optional `read_rules`, and return `(items, has_more)` per design `StoreCollectionQueries`; `count_search_stragglers` gains optional `parent_path`; remove the unpaged `list_dir` mode and the `include_child_prefixes` flag.
-- [ ] SQL: make `list_dir` always paged (remove the 10,000,000 cap and the legacy return).
-- [ ] SQL: implement paged `list_children` (child-segment CTE + `(name, is_dir)` keyset + `LIMIT limit + 1`, file before directory on a tie).
-- [ ] SQL: implement `list_versions(file_id, *, version_before, after, limit)` with `version_number < min(version_before, after)` descending.
-- [ ] SQL: implement `list_search_files(namespace_id, scope, *, parent_path, read_rules, after, limit)` joining each file to its current non-tombstone version.
-- [ ] SQL: implement `visible_occurrences(namespace_id, scope, content_hashes, *, parent_path, read_rules, after, limit)` ordered by `(content_hash, path)`.
-- [ ] SQL: add `parent_path` to `count_search_stragglers`, normalizing `/src/` to `/src`.
-- [ ] Mongo: implement the same five methods and the `count_search_stragglers` `parent_path` filter in `src/vfs/stores/mongo_metadata.py`.
-- [ ] Test `tests/unit/test_sqlite_metadata.py::test_list_dir_paged` (existing, adapted to `(items, has_more)`) — evidence for `ListDirPaged` (SQLite).
-- [ ] Test `tests/unit/test_sqlite_metadata.py::test_list_versions_paged`, `tests/integration/test_postgres_metadata.py::test_list_versions_paged`, `tests/integration/test_mongo_metadata.py::test_list_versions_paged` — 120 versions, bound 50 → 120–71, 70–21, 20–1 — evidence for `ListVersionsPaged`.
-- [ ] Test `::test_page_bound_counts_visible_entries` on each store — every non-final page holds exactly 100 visible entries with half the files hidden — evidence for `PageBoundCountsVisibleEntries`.
-- [ ] Test `::test_search_selection_paged` on each store — `list_search_files` returns 100, 100, 50 in path order — evidence for `SearchSelectionPagedOnEveryFamily`.
-- [ ] Test `::test_list_search_files_excludes_tombstoned_current_version` on each store — a file whose current version is a tombstone is not returned.
-- [ ] Test `::test_visible_occurrences_paged` on each store — 3 hashes × 40 occurrences, bound 50, pages in `(content_hash, path)` order, each occurrence once; hidden occurrences never returned.
-- [ ] Test `::test_list_children_paged_and_ordered` on each store — evidence for `ChildrenPaged`, `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`, `ChildrenUnicodeByteOrder` (store level).
-- [ ] Test `::test_count_stragglers_respects_parent_path` on SQLite and Postgres — a stale descendant is counted only when `parent_path` is absent.
+- [x] Change `MetadataStoreProtocol` (`src/vfs/protocols/metadata.py`): `list_dir`, `list_children`, `list_versions`, `list_search_files`, `visible_occurrences` take `after`, `limit`, optional `read_rules`, and return `(items, has_more)` per design `StoreCollectionQueries`; `count_search_stragglers` gains optional `parent_path`; remove the unpaged `list_dir` mode and the `include_child_prefixes` flag.
+- [x] SQL: make `list_dir` always paged (remove the 10,000,000 cap and the legacy return).
+- [x] SQL: implement paged `list_children` (child-segment CTE + `(name, is_dir)` keyset + `LIMIT limit + 1`, file before directory on a tie).
+- [x] SQL: implement `list_versions(file_id, *, version_before, after, limit)` with `version_number < min(version_before, after)` descending.
+- [x] SQL: implement `list_search_files(namespace_id, scope, *, parent_path, read_rules, after, limit)` joining each file to its current non-tombstone version.
+- [x] SQL: implement `visible_occurrences(namespace_id, scope, content_hashes, *, parent_path, read_rules, after, limit)` ordered by `(content_hash, path)`.
+- [x] SQL: add `parent_path` to `count_search_stragglers`, normalizing `/src/` to `/src`.
+- [x] Mongo: implement the same five methods and the `count_search_stragglers` `parent_path` filter in `src/vfs/stores/mongo_metadata.py`.
+- [x] Test `tests/unit/test_sqlite_metadata.py::test_list_dir_paged` (existing, adapted to `(items, has_more)`) — evidence for `ListDirPaged` (SQLite).
+- [x] Test `tests/unit/test_sqlite_metadata.py::test_list_versions_paged`, `tests/integration/test_postgres_metadata.py::test_list_versions_paged`, `tests/integration/test_mongo_metadata.py::test_list_versions_paged` — 120 versions, bound 50 → 120–71, 70–21, 20–1 — evidence for `ListVersionsPaged`.
+- [x] Test `::test_page_bound_counts_visible_entries` on each store — every non-final page holds exactly 100 visible entries with half the files hidden — evidence for `PageBoundCountsVisibleEntries`.
+- [x] Test `::test_search_selection_paged` on each store — `list_search_files` returns 100, 100, 50 in path order — evidence for `SearchSelectionPagedOnEveryFamily`.
+- [x] Test `::test_list_search_files_excludes_tombstoned_current_version` on each store — a file whose current version is a tombstone is not returned.
+- [x] Test `::test_visible_occurrences_paged` on each store — 3 hashes × 40 occurrences, bound 50, pages in `(content_hash, path)` order, each occurrence once; hidden occurrences never returned.
+- [x] Test `::test_list_children_paged_and_ordered` on each store — evidence for `ChildrenPaged`, `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`, `ChildrenUnicodeByteOrder` (store level).
+- [x] Test `::test_count_stragglers_respects_parent_path` on SQLite and Postgres — a stale descendant is counted only when `parent_path` is absent.
 
 ## 4. Storage: native candidate queries
 

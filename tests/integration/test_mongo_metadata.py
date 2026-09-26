@@ -21,6 +21,7 @@ import os
 
 import pytest
 import pytest_asyncio
+from tests import store_collection_contract
 from ulid import ULID
 
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -196,7 +197,7 @@ async def test_cas_conflict_at_write_site(mongo_store):
 
     file_meta = await mongo_store.get_file("ns1", "/a.py")
     assert file_meta.current_version_number == 5
-    versions = await mongo_store.list_versions(file_meta.id, limit=100)
+    versions = (await mongo_store.list_versions(file_meta.id, limit=100))[0]
     assert len(versions) == 5
     assert stale.id not in {v.id for v in versions}
 
@@ -335,10 +336,10 @@ async def test_list_dir_non_recursive_and_recursive(mongo_store):
     for p in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
         await mongo_store.put_file(_file("ns1", p))
 
-    non_recursive = await mongo_store.list_dir("ns1", "/src/", recursive=False)
+    non_recursive, _ = await mongo_store.list_dir("ns1", "/src/", recursive=False, limit=10_000)
     assert {r.path for r in non_recursive} == {"/src/a.py", "/src/b.py"}
 
-    recursive = await mongo_store.list_dir("ns1", "/src/", recursive=True)
+    recursive, _ = await mongo_store.list_dir("ns1", "/src/", recursive=True, limit=10_000)
     assert {r.path for r in recursive} == {"/src/a.py", "/src/b.py", "/src/sub/c.py"}
 
 
@@ -348,7 +349,7 @@ async def test_list_dir_excludes_deleted(mongo_store):
     await mongo_store.put_file(_file("ns1", "/src/live.py"))
     await mongo_store.put_file(_file("ns1", "/src/gone.py", is_deleted=True))
 
-    results = await mongo_store.list_dir("ns1", "/src/")
+    results, _ = await mongo_store.list_dir("ns1", "/src/", limit=10_000)
     assert {r.path for r in results} == {"/src/live.py"}
 
 
@@ -614,15 +615,15 @@ async def test_paged_list_prunes_in_store_so_the_cursor_names_a_visible_path(mon
         )
     ]
 
-    first, cursor = await mongo_store.list_dir("ns1", "/", recursive=True, limit=1, read_rules=rules)
-    second, last_cursor = await mongo_store.list_dir(
-        "ns1", "/", recursive=True, after=cursor, limit=1, read_rules=rules
+    first, first_has_more = await mongo_store.list_dir("ns1", "/", recursive=True, limit=1, read_rules=rules)
+    second, second_has_more = await mongo_store.list_dir(
+        "ns1", "/", recursive=True, after=first[-1].path, limit=1, read_rules=rules
     )
 
     assert [file.path for file in first] == ["/pub/b.md"]
-    assert cursor == "/pub/b.md"
+    assert first_has_more is True
     assert [file.path for file in second] == ["/pub/c.md"]
-    assert last_cursor is None
+    assert second_has_more is False
 
 
 @pytest.mark.asyncio
@@ -691,12 +692,9 @@ async def test_child_listing_prunes_by_read_rules_and_hides_the_trash(mongo_stor
     displaced = await _create_file(mongo_store, "ns1", "/pub/d.md")
     await mongo_store.displace_to_trash(displaced.id)
 
-    files, prefixes = await mongo_store.list_dir(
-        "ns1", "/", include_child_prefixes=True, read_rules=_read_rules("/c.md", "/pub/")
-    )
+    children, _ = await mongo_store.list_children("ns1", "/", limit=100, read_rules=_read_rules("/c.md", "/pub/"))
 
-    assert [file.path for file in files] == ["/c.md"]
-    assert prefixes == ["/pub/"]
+    assert [child.path for child in children] == ["/c.md", "/pub/"]
 
 
 @pytest.mark.asyncio
@@ -706,11 +704,11 @@ async def test_trash_child_listing_follows_the_former_path(mongo_store):
     await mongo_store.displace_to_trash(readable.id)
     await mongo_store.displace_to_trash(hidden.id)
 
-    _files, prefixes = await mongo_store.list_dir(
-        "ns1", "/.trash/", include_child_prefixes=True, read_rules=_read_rules("/pub/", "/.trash/")
+    children, _ = await mongo_store.list_children(
+        "ns1", "/.trash/", limit=100, read_rules=_read_rules("/pub/", "/.trash/")
     )
 
-    assert prefixes == [f"/.trash/{readable.id}/"]
+    assert [child.path for child in children] == [f"/.trash/{readable.id}/"]
 
 
 @pytest.mark.asyncio
@@ -832,10 +830,11 @@ async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
     paths: list[str] = []
     after = None
     while True:
-        entries, after = await store.list_dir(ns, prefix, after=after, limit=1)
+        entries, has_more = await store.list_dir(ns, prefix, after=after, limit=1)
         paths.extend(entry.path for entry in entries)
-        if after is None:
+        if not has_more:
             return paths
+        after = entries[-1].path
 
 
 @pytest.mark.asyncio
@@ -846,3 +845,56 @@ async def test_path_order_is_byte_order(mongo_store):
 
     assert await _page_through_list_dir(mongo_store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
     assert await _page_through_list_dir(mongo_store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]
+
+
+# --- Collection-query contract (shared with the other store suites) ---
+
+
+@pytest.mark.asyncio
+async def test_list_dir_paged(mongo_store):
+    await store_collection_contract.check_list_dir_paged(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_list_versions_paged(mongo_store):
+    await store_collection_contract.check_list_versions_paged(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_page_bound_counts_visible_entries(mongo_store):
+    await store_collection_contract.check_page_bound_counts_visible_entries(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_search_selection_paged(mongo_store):
+    await store_collection_contract.check_search_selection_paged(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_list_search_files_excludes_tombstoned_current_version(mongo_store):
+    await store_collection_contract.check_list_search_files_excludes_tombstoned_current_version(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_search_files_respect_parent_path(mongo_store):
+    await store_collection_contract.check_search_files_respect_parent_path(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_paged(mongo_store):
+    await store_collection_contract.check_visible_occurrences_paged(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_list_children_paged_and_ordered(mongo_store):
+    await store_collection_contract.check_list_children_paged_and_ordered(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_respects_parent_path(mongo_store):
+    await store_collection_contract.check_count_stragglers_respects_parent_path(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_search_files_byte_order(mongo_store):
+    await store_collection_contract.check_search_files_byte_order(mongo_store)

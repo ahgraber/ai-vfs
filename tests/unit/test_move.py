@@ -267,7 +267,7 @@ async def test_move_rejects_mismatched_source_and_destination_forms(vfs_instance
     with pytest.raises(ValueError, match="directory"):
         await vfs_instance.move(namespace.id, src, dst, principal_id=principal.id)
 
-    listed = await vfs_instance._meta.list_dir(namespace.id, "/", recursive=True)
+    listed, _ = await vfs_instance._meta.list_dir(namespace.id, "/", recursive=True, limit=10_000)
     assert {file.path for file in listed} == {"/a.md", "/notes/a.md"}
 
 
@@ -362,7 +362,8 @@ async def test_subtree_move_allowed_when_narrower_grants_keep_the_needed_operati
 
 
 async def _all_files(vfs, namespace_id):
-    return await vfs._meta.list_dir(namespace_id, "/", recursive=True, include_trash=True)
+    listed, _ = await vfs._meta.list_dir(namespace_id, "/", recursive=True, include_trash=True, limit=10_000)
+    return listed
 
 
 @pytest.mark.asyncio
@@ -436,7 +437,7 @@ async def test_subtree_move_relocates_exactly_the_files_under_the_source_prefix(
                 with pytest.raises(NotFoundError):
                     await vfs.move(namespace.id, source_prefix, _MOVE_DESTINATION, principal_id=principal.id)
 
-            listed = await vfs._meta.list_dir(namespace.id, "/", recursive=True)
+            listed, _ = await vfs._meta.list_dir(namespace.id, "/", recursive=True, limit=10_000)
         finally:
             await vfs.close()
 

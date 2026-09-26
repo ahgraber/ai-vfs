@@ -23,8 +23,8 @@ class VFSConfig(BaseSettings):
     gc_claim_ttl_seconds: int = 300
     gc_blob_delete_timeout_seconds: int = 10
     metadata_pool_size: int = 10
-    page_size: int = 1000
-    page_max: int = 10000
+    page_size: int = Field(default=1000, ge=1)
+    page_max: int = Field(default=10000, ge=1)
     otel_enabled: bool = True
     audit_log_enabled: bool = True
     search_providers: list[str] = ["default"]
