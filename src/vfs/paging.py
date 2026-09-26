@@ -64,7 +64,7 @@ def decode_cursor(token: str, op: str, bind: dict[str, Any]) -> list[Any]:
     try:
         raw = base64.b64decode(token.encode(), altchars=b"-_", validate=True)
         payload = json.loads(raw.decode())
-    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise ValueError("invalid cursor") from exc
     if (
         not isinstance(payload, dict)

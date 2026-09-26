@@ -89,6 +89,7 @@ def _b64(raw: bytes) -> str:
         _b64(json.dumps({"v": True, "op": "list", "bind": _BIND, "key": ["/a"]}).encode()),
         _b64(json.dumps(["/a"]).encode()),
         _b64(b"/src/b.txt"),
+        _b64(b"[" * 200_000),
         12345,
     ],
     ids=[
@@ -100,6 +101,7 @@ def _b64(raw: bytes) -> str:
         "bool-version",
         "bare-list",
         "legacy-bare-path",
+        "deeply-nested",
         "not-a-string",
     ],
 )
