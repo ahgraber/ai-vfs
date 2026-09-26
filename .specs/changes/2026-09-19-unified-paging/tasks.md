@@ -65,19 +65,19 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 6. File operations: `list` and `list_children`
 
-- [ ] Change `VFS.list` to `(namespace_id, path_prefix, *, principal_id, recursive=False, limit=None, cursor=None) -> Page[FileMeta]` using the codec (`op="list"`, bind: namespace, principal, path, recursive); validate `limit` against `page_max`.
-- [ ] Change `VFS.list_children` to return `Page[FileMeta | DirectoryEntry]` (`op="list_children"`).
-- [ ] Remove `_encode_list_cursor` / `_decode_list_cursor` from `src/vfs/vfs.py`; update `tests/unit/test_pagination.py` to stop importing them.
-- [ ] Test `tests/unit/test_pagination.py::test_limit_is_a_maximum`, `::test_default_page_size_applies`, `::test_exact_multiple_has_no_empty_final_page` for `list` — evidence for `LimitIsAMaximum`, `DefaultPageSizeApplies`, `ExactMultipleHasNoEmptyFinalPage`.
-- [ ] Test `tests/unit/test_pagination.py::test_limit_out_of_range_refused` for `list`, `list_children`, `versions`, and `search` — evidence for `LimitOutOfRangeRefused`.
-- [ ] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_arguments` — a `list` cursor passed to another scope, recursion, namespace, and to `search` — evidence for `CursorRefusedForOtherArguments`.
-- [ ] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_principal` for `list`, `list_children`, `versions`, and each search type — evidence for `CursorRefusedForOtherPrincipal` (one per minting operation).
-- [ ] Test `tests/unit/test_pagination.py::test_cursor_survives_writes` — evidence for `CursorSurvivesWrites`.
-- [ ] Test `tests/unit/test_pagination.py::test_cursor_does_not_disclose_hidden_path` for `list`, `list_children`, and each search type — decode every cursor; no hidden path — evidence for `CursorDoesNotDiscloseHiddenPath`.
-- [ ] Test `tests/unit/test_pagination.py::test_list_paged` (existing, adapted to `Page`) — evidence for `ListPaged`; keep `NonRecursiveList`, `RecursiveList`, `ListExcludesDeleted` tests passing on the new return type.
-- [ ] Test `tests/unit/test_pagination.py::test_list_children_paged` — 150 files + 100 child directories, page 100 → 100, 100, 50 in name order, one metadata query per page (query-count spy) — evidence for `ChildrenPaged`, `ChildListingDoesNotScanSubtree`.
-- [ ] Test `tests/unit/test_permission_aggregate.py::test_child_prefixes_follow_visibility` (existing, adapted to `Page`) — evidence for `ChildPrefixesFollowVisibility`.
-- [ ] Test `tests/unit/test_pagination.py::test_children_interleave_by_name`, `::test_children_name_tie_file_first` — evidence for `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`.
+- [x] Change `VFS.list` to `(namespace_id, path_prefix, *, principal_id, recursive=False, limit=None, cursor=None) -> Page[FileMeta]` using the codec (`op="list"`, bind: namespace, principal, path, recursive); validate `limit` against `page_max`.
+- [x] Change `VFS.list_children` to return `Page[FileMeta | DirectoryEntry]` (`op="list_children"`).
+- [x] Remove `_encode_list_cursor` / `_decode_list_cursor` from `src/vfs/vfs.py`; update `tests/unit/test_pagination.py` to stop importing them.
+- [x] Test `tests/unit/test_pagination.py::test_limit_is_a_maximum`, `::test_default_page_size_applies`, `::test_exact_multiple_has_no_empty_final_page` for `list` — evidence for `LimitIsAMaximum`, `DefaultPageSizeApplies`, `ExactMultipleHasNoEmptyFinalPage`.
+- [x] Test `tests/unit/test_pagination.py::test_limit_out_of_range_refused` for `list` and `list_children` — evidence for `LimitOutOfRangeRefused` (the `versions` and `search` rows land with those operations).
+- [x] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_arguments` — a `list` cursor passed to another scope, recursion, namespace, and to `list_children` — evidence for `CursorRefusedForOtherArguments`.
+- [x] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_principal` for `list` and `list_children` — evidence for `CursorRefusedForOtherPrincipal` (one per minting operation; `versions` and each search type land with those operations).
+- [x] Test `tests/unit/test_pagination.py::test_cursor_survives_writes` — evidence for `CursorSurvivesWrites`.
+- [x] Test `tests/unit/test_pagination.py::test_cursor_does_not_disclose_hidden_path` for `list` and `list_children` — decode every cursor; no hidden path — evidence for `CursorDoesNotDiscloseHiddenPath` (each search type lands with search).
+- [x] Test `tests/unit/test_pagination.py::test_list_paged` (existing, adapted to `Page`) — evidence for `ListPaged`; keep `NonRecursiveList`, `RecursiveList`, `ListExcludesDeleted` tests passing on the new return type.
+- [x] Test `tests/unit/test_pagination.py::test_list_children_paged` — 150 files + 100 child directories, page 100 → 100, 100, 50 in name order, one metadata query per page (query-count spy) — evidence for `ChildrenPaged`, `ChildListingDoesNotScanSubtree`.
+- [x] Test `tests/unit/test_permission_aggregate.py::test_child_prefixes_follow_visibility` (VFS level) — evidence for `ChildPrefixesFollowVisibility`.
+- [x] Test `tests/unit/test_pagination.py::test_children_interleave_by_name`, `::test_children_name_tie_file_first` — evidence for `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`.
 
 ## 7. Versioning
 
@@ -86,6 +86,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [ ] Test `tests/unit/test_pagination.py::test_history_paged_to_end` — evidence for `HistoryPagedToEnd`.
 - [ ] Test `tests/unit/test_pagination.py::test_version_before_filters` — evidence for `VersionBeforeFilters`.
 - [ ] Test `tests/unit/test_pagination.py::test_versions_cursor_bound_to_version_before` — evidence for `CursorBoundToVersionBefore`.
+- [ ] Add `versions` to the operation tables of `test_limit_out_of_range_refused` and `test_cursor_refused_for_other_principal` in `tests/unit/test_pagination.py`.
 
 ## 8. Search: work-bound pipeline
 
@@ -111,6 +112,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [ ] Test `tests/unit/test_search_dispatch.py::test_non_recursive_search_limited_to_direct_files` — GLOB and REGEX, with and without native search — evidence for `NonRecursiveSearchLimitedToDirectFiles`.
 - [ ] Test `tests/unit/test_cold_index_reindex.py::test_non_recursive_freshness_ignores_descendants` — evidence for `NonRecursiveFreshnessIgnoresDescendants`.
 - [ ] Test `tests/unit/test_cold_index_reindex.py::test_straggler_between_pages_fails_loud` (SQLite) and `tests/integration/test_postgres_metadata.py::test_straggler_between_pages_fails_loud` — evidence for `StragglerBetweenPagesFailsLoud`.
+- [ ] Add `search` (each search type) to the operation tables of `test_limit_out_of_range_refused`, `test_cursor_refused_for_other_principal`, and `test_cursor_does_not_disclose_hidden_path`, and a `list` cursor passed to `search` to `test_cursor_refused_for_other_arguments`, in `tests/unit/test_pagination.py`.
 - [ ] Test `tests/unit/test_cold_index_reindex.py::test_ranked_cursor_refused_after_profile_change` — evidence for `RankedCursorRefusedAfterProfileChange`.
 - [ ] Test `tests/unit/test_default_search.py::test_brute_force_page_within_budget` — 12 files, first matches on 5 lines, `limit=5`: first page 5 results + cursor after ≤ 10 reads; second page empty with `next_cursor` `None` — evidence for `BruteForceRegexPageWithinBudget`.
 - [ ] Test `tests/unit/test_default_search.py::test_brute_force_look_ahead_finds_next_result` — evidence for `BruteForceLookAheadFindsNextResult`.
@@ -172,6 +174,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 - [ ] Migrate `demo/backend/agent.py` and `demo/backend/introspect.py` from `list_all` and the old shapes to `iter_list` and `Page`.
 - [ ] Render `ExecutionResult.stderr` and a truncation line in the demo `run_bash` and `run_code` tool output.
+- [ ] Update `notebooks/01_vfs_tour.py` `versions` and `search` calls to the `Page` shape (its `list` calls already use it).
 - [ ] Update `demo/tests/test_demo_backend.py` for the new shapes and the rendered truncation line.
 - [ ] Update `README.md`: the `Page` contract and `iter_*`; the `version_before` and `recursive` arguments; removal of `Session.list_all`; the `page_size`/`page_max` rename; byte-order paths and migration `0006`; the sandbox ceiling, the page dict, the replaced builtins' option table, `ExecutionResult.stderr`/`output_truncated`, and the obligation for tool wrappers to show them; refusal of legacy cursors.
 - [ ] Add the migration and deprecation note to `design.md`: breaking changes land in one `MINOR` release (pre-1.0) with no deprecation window; `ai-vfs-migrate` applies `0006`; in-flight cursors are refused after upgrade.

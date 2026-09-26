@@ -58,7 +58,7 @@ class TestVFSList:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         for path in ["/src/a.py", "/src/b.py", "/src/c.py", "/src/sub/d.py"]:
             await vfs_instance.write(ns.id, path, b"x", principal_id=p.id)
-        results, _ = await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=False)
+        results = (await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=False)).items
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py", "/src/c.py"}
 
@@ -67,7 +67,7 @@ class TestVFSList:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         for path in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
             await vfs_instance.write(ns.id, path, b"x", principal_id=p.id)
-        results, _ = await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=True)
+        results = (await vfs_instance.list(ns.id, "/src/", principal_id=p.id, recursive=True)).items
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py", "/src/sub/c.py"}
 
@@ -79,7 +79,7 @@ class TestVFSList:
         # Create limited principal with read on /public/ only
         limited = await vfs_instance.create_principal("limited")
         await vfs_instance.grant(admin.id, limited.id, ns.id, "/public/", {"read"})
-        results, _ = await vfs_instance.list(ns.id, "/", principal_id=limited.id, recursive=True)
+        results = (await vfs_instance.list(ns.id, "/", principal_id=limited.id, recursive=True)).items
         paths = {r.path for r in results}
         assert paths == {"/public/a.py"}
 
@@ -96,7 +96,7 @@ class TestVFSList:
         await vfs_instance.grant(admin_b.id, p.id, ns_b.id, "/", {"read", "write"})
         await vfs_instance.write(ns_a.id, "/a.py", b"a", principal_id=p.id)
         await vfs_instance.write(ns_b.id, "/b.py", b"b", principal_id=p.id)
-        results_a, _ = await vfs_instance.list(ns_a.id, "/", principal_id=p.id, recursive=True)
+        results_a = (await vfs_instance.list(ns_a.id, "/", principal_id=p.id, recursive=True)).items
         assert len(results_a) == 1
         assert results_a[0].path == "/a.py"
 

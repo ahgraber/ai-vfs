@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import tempfile
 
@@ -12,14 +14,19 @@ import pytest
 from vfs.access.evaluate import allowed
 from vfs.config import VFSConfig
 from vfs.models import FullTextMatchMode, Permission, SearchType
-from vfs.vfs import VFS, _decode_list_cursor
+from vfs.vfs import VFS
+
+
+def _cursor_key(cursor: str) -> list:
+    """Return the keyset position a cursor holds, read from its encoded JSON."""
+    return json.loads(base64.urlsafe_b64decode(cursor.encode()))["key"]
 
 
 async def _bootstrap(vfs):
     principal = await vfs.create_principal("pagination-admin")
     namespace = await vfs.create_namespace("pagination-namespace", principal.id)
     await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"read", "write"})
+    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"admin", "read", "write", "delete"})
     return namespace, principal
 
 
@@ -37,7 +44,7 @@ async def test_list_paged_exactly_once(vfs_instance):
     pages = []
     cursor = None
     while True:
-        entries, cursor = await vfs_instance.list(
+        page = await vfs_instance.list(
             namespace.id,
             "/data/",
             principal_id=principal.id,
@@ -45,7 +52,8 @@ async def test_list_paged_exactly_once(vfs_instance):
             limit=100,
             cursor=cursor,
         )
-        pages.append([entry.path for entry in entries])
+        pages.append([entry.path for entry in page.items])
+        cursor = page.next_cursor
         if cursor is None:
             break
 
@@ -71,20 +79,21 @@ async def test_list_cursor_is_opaque(vfs_instance):
             principal_id=principal.id,
         )
 
-    entries, cursor = await vfs_instance.list(
+    first = await vfs_instance.list(
         namespace.id,
         "/data/",
         principal_id=principal.id,
         recursive=True,
         limit=2,
     )
+    cursor = first.next_cursor
 
-    assert [entry.path for entry in entries] == ["/data/file-0.txt", "/data/file-1.txt"]
+    assert [entry.path for entry in first.items] == ["/data/file-0.txt", "/data/file-1.txt"]
     assert cursor is not None
     assert not cursor.startswith("/")
     assert cursor != "/data/file-1.txt"
 
-    remaining, next_cursor = await vfs_instance.list(
+    remaining = await vfs_instance.list(
         namespace.id,
         "/data/",
         principal_id=principal.id,
@@ -93,10 +102,10 @@ async def test_list_cursor_is_opaque(vfs_instance):
         cursor=cursor,
     )
 
-    assert [entry.path for entry in remaining] == ["/data/file-2.txt"]
-    assert next_cursor is None
+    assert [entry.path for entry in remaining.items] == ["/data/file-2.txt"]
+    assert remaining.next_cursor is None
 
-    with pytest.raises(ValueError, match="invalid list cursor"):
+    with pytest.raises(ValueError, match="invalid cursor"):
         await vfs_instance.list(
             namespace.id,
             "/data/",
@@ -314,7 +323,7 @@ async def test_list_pages_yield_visible_entries_exactly_once_and_cursor_names_on
             listed: list[str] = []
             cursor = None
             while True:
-                entries, cursor = await vfs.list(
+                page = await vfs.list(
                     namespace.id,
                     scope,
                     principal_id=reader.id,
@@ -322,12 +331,243 @@ async def test_list_pages_yield_visible_entries_exactly_once_and_cursor_names_on
                     limit=page_size,
                     cursor=cursor,
                 )
-                listed.extend(entry.path for entry in entries)
+                listed.extend(entry.path for entry in page.items)
+                cursor = page.next_cursor
                 if cursor is None:
                     break
-                assert _decode_list_cursor(cursor) in listed
+                assert _cursor_key(cursor)[0] in listed
         finally:
             await vfs.close()
 
     expected = sorted(path for path in paths if path.startswith(scope) and allowed(rules, path, "read"))
     assert listed == expected
+
+
+# --- CollectionPaging: list and list_children ---
+
+
+async def _write_files(vfs, namespace, principal, paths):
+    for path in paths:
+        await vfs.write(namespace.id, path, b"x", principal_id=principal.id)
+
+
+async def _list_page(vfs, namespace, principal, path="/data/", **kwargs):
+    return await vfs.list(
+        namespace.id, path, principal_id=principal.id, recursive=kwargs.pop("recursive", True), **kwargs
+    )
+
+
+async def _children_page(vfs, namespace, principal, path="/data/", **kwargs):
+    return await vfs.list_children(namespace.id, path, principal_id=principal.id, **kwargs)
+
+
+#: Every operation that pages a directory-shaped collection, keyed by name.
+_COLLECTION_OPERATIONS = {"list": _list_page, "list_children": _children_page}
+
+
+async def _page_all(fetch, limit):
+    """Follow ``fetch`` to its last page; return the pages and every cursor it handed out."""
+    pages, cursors, cursor = [], [], None
+    while True:
+        page = await fetch(limit=limit, cursor=cursor)
+        pages.append(page)
+        if page.next_cursor is None:
+            return pages, cursors
+        assert page.items, "a page that is not the last holds at least one item"
+        cursor = page.next_cursor
+        cursors.append(cursor)
+
+
+@pytest.mark.asyncio
+async def test_limit_is_a_maximum(vfs_instance):
+    """LimitIsAMaximum: 7 files and limit=10 give one page of 7 with no cursor."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(7)])
+
+    page = await _list_page(vfs_instance, namespace, principal, limit=10)
+
+    assert len(page.items) == 7
+    assert page.next_cursor is None
+    assert page.truncated_by is None
+
+
+@pytest.mark.asyncio
+async def test_default_page_size_applies(tmp_path):
+    """DefaultPageSizeApplies: without limit, a page holds the configured default size."""
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            otel_enabled=False,
+            page_size=5,
+        )
+    )
+    await vfs.initialize()
+    try:
+        namespace, principal = await _bootstrap(vfs)
+        await _write_files(vfs, namespace, principal, [f"/data/f{i}.txt" for i in range(8)])
+
+        for operation in _COLLECTION_OPERATIONS.values():
+            page = await operation(vfs, namespace, principal)
+            assert len(page.items) == 5
+            assert page.next_cursor is not None
+    finally:
+        await vfs.close()
+
+
+@pytest.mark.asyncio
+async def test_exact_multiple_has_no_empty_final_page(vfs_instance):
+    """ExactMultipleHasNoEmptyFinalPage: 200 files at limit=100 give exactly two pages."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i:03}.txt" for i in range(200)])
+
+    pages, _ = await _page_all(lambda **kw: _list_page(vfs_instance, namespace, principal, **kw), 100)
+
+    assert [len(page.items) for page in pages] == [100, 100]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", sorted(_COLLECTION_OPERATIONS))
+@pytest.mark.parametrize("limit", [0, 10_001])
+async def test_limit_out_of_range_refused(vfs_instance, operation, limit):
+    """LimitOutOfRangeRefused: a limit below 1 or above page_max raises ValueError."""
+    namespace, principal = await _bootstrap(vfs_instance)
+
+    with pytest.raises(ValueError, match="limit"):
+        await _COLLECTION_OPERATIONS[operation](vfs_instance, namespace, principal, limit=limit)
+
+
+@pytest.mark.asyncio
+async def test_cursor_refused_for_other_arguments(vfs_instance):
+    """CursorRefusedForOtherArguments: a list cursor names what it was minted for."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    other_namespace = await vfs_instance.create_namespace("pagination-other", principal.id)
+    await vfs_instance.bootstrap_admin(principal.id, other_namespace.id)
+    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
+    cursor = (await _list_page(vfs_instance, namespace, principal, limit=1)).next_cursor
+
+    misuses = [
+        lambda: _list_page(vfs_instance, namespace, principal, path="/other/", cursor=cursor),
+        lambda: _list_page(vfs_instance, namespace, principal, recursive=False, cursor=cursor),
+        lambda: _list_page(vfs_instance, other_namespace, principal, cursor=cursor),
+        lambda: _children_page(vfs_instance, namespace, principal, cursor=cursor),
+    ]
+    for misuse in misuses:
+        with pytest.raises(ValueError, match=r"minted for list\(.*'/data/'"):
+            await misuse()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", sorted(_COLLECTION_OPERATIONS))
+async def test_cursor_refused_for_other_principal(vfs_instance, operation):
+    """CursorRefusedForOtherPrincipal: another principal cannot resume a cursor."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    other = await vfs_instance.create_principal("pagination-other-reader")
+    await vfs_instance.grant(principal.id, other.id, namespace.id, "/", {"read"})
+    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
+    fetch = _COLLECTION_OPERATIONS[operation]
+    cursor = (await fetch(vfs_instance, namespace, principal, limit=1)).next_cursor
+
+    with pytest.raises(ValueError, match=f"minted for {operation}"):
+        await fetch(vfs_instance, namespace, other, limit=1, cursor=cursor)
+
+
+@pytest.mark.asyncio
+async def test_cursor_survives_writes(vfs_instance):
+    """CursorSurvivesWrites: a later write and an unrelated delete do not invalidate a cursor."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    stable = [f"/data/f{i}.txt" for i in range(4)]
+    await _write_files(vfs_instance, namespace, principal, [*stable, "/elsewhere.txt"])
+    first = await _list_page(vfs_instance, namespace, principal, limit=2)
+
+    await vfs_instance.write(namespace.id, "/data/g-later.txt", b"x", principal_id=principal.id)
+    await vfs_instance.delete(namespace.id, "/elsewhere.txt", principal_id=principal.id)
+    listed = [entry.path for entry in first.items]
+    cursor = first.next_cursor
+    while cursor is not None:
+        page = await _list_page(vfs_instance, namespace, principal, limit=2, cursor=cursor)
+        listed.extend(entry.path for entry in page.items)
+        cursor = page.next_cursor
+
+    assert listed == [*stable, "/data/g-later.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", sorted(_COLLECTION_OPERATIONS))
+async def test_cursor_does_not_disclose_hidden_path(vfs_instance, operation):
+    """CursorDoesNotDiscloseHiddenPath: no cursor names a path under a hidden prefix."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    reader = await vfs_instance.create_principal("pagination-limited-reader")
+    await vfs_instance.grant(principal.id, reader.id, namespace.id, "/", {"read"})
+    await vfs_instance.grant(principal.id, reader.id, namespace.id, "/data/secret/", set())
+    await _write_files(
+        vfs_instance,
+        namespace,
+        principal,
+        [f"/data/a{i}.txt" for i in range(3)] + [f"/data/secret/s{i}.txt" for i in range(3)] + ["/data/z.txt"],
+    )
+    fetch = _COLLECTION_OPERATIONS[operation]
+
+    pages, cursors = await _page_all(lambda **kw: fetch(vfs_instance, namespace, reader, **kw), 1)
+
+    assert cursors
+    assert not any("secret" in str(_cursor_key(cursor)) for cursor in cursors)
+    assert not any("secret" in item.path for page in pages for item in page.items)
+
+
+@pytest.mark.asyncio
+async def test_list_children_paged(vfs_instance, monkeypatch):
+    """ChildrenPaged, ChildListingDoesNotScanSubtree: 250 children in pages of 100, one store query each."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(
+        vfs_instance,
+        namespace,
+        principal,
+        [f"/p/f{i:03}.txt" for i in range(150)] + [f"/p/d{i:03}/deep/x.txt" for i in range(100)],
+    )
+    calls = []
+    original = vfs_instance._meta.list_children
+
+    async def spy(*args, **kwargs):
+        calls.append(kwargs.get("limit"))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(vfs_instance._meta, "list_children", spy)
+
+    pages, _ = await _page_all(lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), 100)
+
+    assert [len(page.items) for page in pages] == [100, 100, 50]
+    assert [item.path for page in pages for item in page.items] == (
+        [f"/p/d{i:03}/" for i in range(100)] + [f"/p/f{i:03}.txt" for i in range(150)]
+    )
+    assert len(calls) == len(pages)
+
+
+@pytest.mark.asyncio
+async def test_children_interleave_by_name(vfs_instance):
+    """ChildrenInterleaveByName: files and directories share one name order."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(vfs_instance, namespace, principal, ["/p/b.txt", "/p/a/x.txt", "/p/c/y.txt", "/p/d.txt"])
+
+    page = await _children_page(vfs_instance, namespace, principal, path="/p/")
+
+    assert [(type(item).__name__, item.path) for item in page.items] == [
+        ("DirectoryEntry", "/p/a/"),
+        ("FileMeta", "/p/b.txt"),
+        ("DirectoryEntry", "/p/c/"),
+        ("FileMeta", "/p/d.txt"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_children_name_tie_file_first(vfs_instance):
+    """ChildrenNameTieFileFirst: a file and a directory of the same name list file first, across a page boundary."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(vfs_instance, namespace, principal, ["/p/x", "/p/x/inner.txt"])
+
+    pages, _ = await _page_all(lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), 1)
+
+    assert [(type(item).__name__, item.path) for page in pages for item in page.items] == [
+        ("FileMeta", "/p/x"),
+        ("DirectoryEntry", "/p/x/"),
+    ]

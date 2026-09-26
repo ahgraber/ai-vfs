@@ -49,7 +49,7 @@ class TestSessionProxiesVFS:
         session, ns_id, p_id = await _setup_session(vfs_instance)
         for path in ("/workspace/src/a.py", "/workspace/src/b.py"):
             await vfs_instance.write(ns_id, path, b"x", principal_id=p_id)
-        results, _ = await session.list("src/")
+        results = (await session.list("src/")).items
         paths = {r.path for r in results}
         assert paths == {"/workspace/src/a.py", "/workspace/src/b.py"}
 

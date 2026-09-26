@@ -130,8 +130,8 @@ class SessionFsPort:
             # Not a file — it may be an implicit directory prefix (has children).
             # One entry settles it, so ask for a single-row page rather than the subtree.
             prefix = resolved if resolved.endswith("/") else resolved + "/"
-            children, _ = await self._session.list(prefix, recursive=True, limit=1)
-            if children:
+            page = await self._session.list(prefix, recursive=True, limit=1)
+            if page.items:
                 return FsStat(size=0, is_dir=True, version_number=None)
             raise
         version = await self._session._vfs._meta.get_version(file_meta.id)

@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 from vfs.models import FullTextMatchMode
 
 if TYPE_CHECKING:
-    from vfs.models import FileMeta, SearchResult, SearchType, VersionMeta
+    from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType, VersionMeta
+    from vfs.paging import Page
     from vfs.protocols.execution import ExecutionResult, ResourceLimits
     from vfs.protocols.search import FindPredicates
     from vfs.vfs import VFS
@@ -77,8 +78,8 @@ class Session:
         recursive: bool = False,
         limit: int | None = None,
         cursor: str | None = None,
-    ) -> tuple[list[FileMeta], str | None]:
-        """Return one page of files under ``path_prefix`` (resolved through ``cwd``) and its cursor."""
+    ) -> Page[FileMeta]:
+        """Return one page of files under ``path_prefix`` (resolved through ``cwd``)."""
         return await self._vfs.list(
             self._namespace_id,
             resolve_path(self._cwd, path_prefix),
@@ -97,17 +98,26 @@ class Session:
         entries: list[FileMeta] = []
         cursor: str | None = None
         while True:
-            page, cursor = await self.list(path_prefix, recursive=recursive, cursor=cursor)
-            entries.extend(page)
+            page = await self.list(path_prefix, recursive=recursive, cursor=cursor)
+            entries.extend(page.items)
+            cursor = page.next_cursor
             if cursor is None:
                 return entries
 
-    async def list_children(self, path_prefix: str) -> tuple[list[FileMeta], list[str]]:
-        """Return direct files and synthesized immediate child prefixes."""
+    async def list_children(
+        self,
+        path_prefix: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[FileMeta | DirectoryEntry]:
+        """Return one page of the direct files and child directories of ``path_prefix``."""
         return await self._vfs.list_children(
             self._namespace_id,
             resolve_path(self._cwd, path_prefix),
             principal_id=self._principal_id,
+            limit=limit,
+            cursor=cursor,
         )
 
     async def read(self, path: str, *, version_number: int | None = None) -> bytes:

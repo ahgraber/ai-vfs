@@ -27,7 +27,7 @@ import posixpath
 from typing import TYPE_CHECKING, Any
 
 from vfs.errors import OperationBudgetExceededError
-from vfs.models import SearchType
+from vfs.models import DirectoryEntry, SearchType
 from vfs.protocols.search import FindPredicates
 from vfs.session import resolve_path
 
@@ -329,7 +329,9 @@ async def _op_ls(
     # suffix stripping below (e.g. "/" → length 1).
     prefix = resolved if resolved.endswith("/") else resolved + "/"
 
-    direct_files, child_prefixes = await session.list_children(prefix)
+    page = await session.list_children(prefix)
+    direct_files = [child for child in page.items if not isinstance(child, DirectoryEntry)]
+    child_prefixes = [child.path for child in page.items if isinstance(child, DirectoryEntry)]
     file_entries = [await _build_ls_entry(file_meta, session, long=long) for file_meta in direct_files]
     dir_entries = [
         {
@@ -346,7 +348,7 @@ async def _op_ls(
             entry["size"] = None
     entries = dir_entries + file_entries
     entries, truncated = _truncated(entries, max_result_items)
-    return {"entries": entries, "truncated": truncated}
+    return {"entries": entries, "truncated": truncated or page.next_cursor is not None}
 
 
 async def _op_grep(

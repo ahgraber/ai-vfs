@@ -80,7 +80,7 @@ async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
     _occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
     await vfs_instance.write(namespace.id, "/c.md", b"live", principal_id=principal.id)
 
-    listed, _ = await vfs_instance.list(namespace.id, "/", principal_id=principal.id, recursive=True)
+    listed = (await vfs_instance.list(namespace.id, "/", principal_id=principal.id, recursive=True)).items
     searched = await vfs_instance.search(
         namespace.id,
         "*.md",
@@ -100,7 +100,7 @@ async def test_trash_listed_when_scoped_with_former_path(vfs_instance):
     namespace, principal = await _bootstrap(vfs_instance)
     occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
 
-    listed, _ = await vfs_instance.list(namespace.id, "/.trash/", principal_id=principal.id, recursive=True)
+    listed = (await vfs_instance.list(namespace.id, "/.trash/", principal_id=principal.id, recursive=True)).items
 
     assert [(file.id, file.path, file.former_path) for file in listed] == [(occupant.id, trash_path, "/b.md")]
 
@@ -216,18 +216,22 @@ async def test_trash_visibility_follows_former_path(vfs_instance):
         {"read"},
     )
 
-    visible, _ = await vfs_instance.list(
-        namespace.id,
-        "/.trash/",
-        principal_id=former_path_reader.id,
-        recursive=True,
-    )
-    invisible, _ = await vfs_instance.list(
-        namespace.id,
-        "/.trash/",
-        principal_id=trash_prefix_reader.id,
-        recursive=True,
-    )
+    visible = (
+        await vfs_instance.list(
+            namespace.id,
+            "/.trash/",
+            principal_id=former_path_reader.id,
+            recursive=True,
+        )
+    ).items
+    invisible = (
+        await vfs_instance.list(
+            namespace.id,
+            "/.trash/",
+            principal_id=trash_prefix_reader.id,
+            recursive=True,
+        )
+    ).items
 
     assert len(visible) == 1
     assert visible[0].former_path == "/secret/b.md"
@@ -304,8 +308,8 @@ async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
 
     assert [result.path for result in reader_found] == [trash_path]
     assert trash_user_found == []
-    assert reader_children == ([], [trash_directory])
-    assert trash_user_children == ([], [])
+    assert [child.path for child in reader_children.items] == [trash_directory]
+    assert trash_user_children.items == []
 
 
 @pytest.mark.asyncio

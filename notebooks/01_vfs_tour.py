@@ -161,7 +161,7 @@ files = await vfs.list(
     path_prefix="/docs/",
     principal_id=admin_id,
 )
-print(f"list      : {[f.path for f in files]}")
+print(f"list      : {[f.path for f in files.items]}")
 
 # %% [markdown]
 # ### write v2 — content change
@@ -441,7 +441,7 @@ visible = await vfs.list(
     principal_id=reader_id,
     recursive=True,
 )
-print(f"reader sees: {[f.path for f in visible]}")
+print(f"reader sees: {[f.path for f in visible.items]}")
 print("reader cannot see /private/ — invisible pruning omits it from list results")
 
 # %% [markdown]
@@ -621,7 +621,7 @@ await session.cd(path="/src/")
 print(f"after cd /src/: {session.pwd()!r}")
 
 src_files = await session.list(path_prefix="./")
-print(f"list ./    : {sorted(f.path for f in src_files)}")
+print(f"list ./    : {sorted(f.path for f in src_files.items)}")
 
 # %% [markdown]
 # ### write via relative path

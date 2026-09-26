@@ -101,7 +101,7 @@ class TestNativeFilesystemMount:
         assert result.success is False
         assert await vfs.read(ns.id, "/ws/src.txt", principal_id=agent.id) == b"source"
         assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"occupant"
-        entries, _ = await vfs.list(ns.id, "/.trash/", principal_id=agent.id, recursive=True, limit=10)
+        entries = (await vfs.list(ns.id, "/.trash/", principal_id=agent.id, recursive=True, limit=10)).items
         assert entries == []
 
     @skip_no_monty

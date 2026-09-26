@@ -357,3 +357,26 @@ async def test_store_pruned_search_matches_per_path_check(vfs_instance, monkeypa
         pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
 
     await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs_instance, search_types)
+
+
+@pytest.mark.asyncio
+async def test_child_prefixes_follow_visibility(vfs_instance):
+    """ChildPrefixesFollowVisibility: a child directory lists only when it holds a visible descendant."""
+    admin = await vfs_instance.create_principal("children-admin")
+    namespace = await vfs_instance.create_namespace("children-namespace", admin.id)
+    await vfs_instance.bootstrap_admin(admin.id, namespace.id)
+    await vfs_instance.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
+    reader = await vfs_instance.create_principal("children-reader")
+    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/", {"read"})
+    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/private/", set())
+    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/private/public/", {"read"})
+    for path in ("/a.txt", "/private/hidden.txt", "/private/public/readable.txt", "/sealed/inner/x.txt"):
+        await vfs_instance.write(namespace.id, path, b"x", principal_id=admin.id)
+    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/sealed/", set())
+
+    root = await vfs_instance.list_children(namespace.id, "/", principal_id=reader.id)
+    private = await vfs_instance.list_children(namespace.id, "/private/", principal_id=reader.id)
+
+    assert [child.path for child in root.items] == ["/a.txt", "/private/"]
+    assert all(isinstance(child, DirectoryEntry) for child in root.items[1:])
+    assert [child.path for child in private.items] == ["/private/public/"]

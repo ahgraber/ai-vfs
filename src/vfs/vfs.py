@@ -63,6 +63,7 @@ from vfs.observability.tracing import (
     record_search_candidates,
     vfs_span,
 )
+from vfs.paging import Page, decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates, SearchLimits, SearchMetaEntry, SearchRequest
 from vfs.search.default import DefaultSearchProvider
 from vfs.search.reader import ContentReader
@@ -189,16 +190,11 @@ def _grants_uniform_over_subtree(rules: list[Permission], prefix: str, operation
     )
 
 
-def _encode_list_cursor(keyset_key: str | None) -> str | None:
-    """Encode a store keyset key as the opaque cursor a caller receives.
-
-    The store prunes by the principal's rules inside the page query, so the key is always
-    the last entry of the page the principal was just shown; the cursor never names a path
-    the principal cannot read.
-    """
-    if keyset_key is None:
-        return None
-    return base64.urlsafe_b64encode(keyset_key.encode()).decode()
+def _child_key(child: FileMeta | DirectoryEntry) -> tuple[str, bool]:
+    """Return the ``(name, is_dir)`` position of a ``list_children`` entry."""
+    if isinstance(child, DirectoryEntry):
+        return child.name, True
+    return posixpath.basename(child.path), False
 
 
 async def _drain_pages(
@@ -219,16 +215,6 @@ async def _drain_pages(
         if not has_more:
             return items
         after = key(page[-1])
-
-
-def _decode_list_cursor(cursor: str | None) -> str | None:
-    """Decode an opaque list cursor back into the store keyset key."""
-    if cursor is None:
-        return None
-    try:
-        return base64.urlsafe_b64decode(cursor.encode()).decode()
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise ValueError("invalid list cursor") from exc
 
 
 def _is_retryable_move_transaction_error(exc: BaseException) -> bool:
@@ -489,19 +475,18 @@ class VFS:
         recursive: bool = False,
         limit: int | None = None,
         cursor: str | None = None,
-    ) -> tuple[list[FileMeta], str | None]:
-        """Return one bounded keyset page of visible files and the cursor that follows it.
+    ) -> Page[FileMeta]:
+        """Return one page of visible files under ``path_prefix``, in byte order of path.
 
-        Always paged, and always a ``(entries, next_cursor)`` pair: a caller that ignores
-        the cursor can still tell a full scope from a first page, which a bare list could
-        not express.  ``next_cursor`` is ``None`` exactly when the page is the last one.
-        Use ``limit`` to size the page; it defaults to ``VFSConfig.page_size``.
+        ``limit`` defaults to ``VFSConfig.page_size``.  ``next_cursor`` is ``None`` exactly
+        on the last page, and a cursor is accepted only by ``list`` with the same namespace,
+        principal, path, and ``recursive``.  The cursor holds the path of the last file the
+        principal was shown, so it names no path the principal cannot read.
         """
         _require_canonical(path_prefix)
-        page_limit = self._config.page_size if limit is None else limit
-        if page_limit < 1 or page_limit > self._config.page_max:
-            raise ValueError(f"limit must be between 1 and {self._config.page_max}")
-        after = _decode_list_cursor(cursor)
+        page_limit = self._page_limit(limit)
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix, "recursive": recursive}
+        after = decode_cursor(cursor, "list", bind)[0] if cursor is not None else None
         t0 = time.monotonic()
         with vfs_span(
             "list",
@@ -517,14 +502,14 @@ class VFS:
                 limit=page_limit,
                 read_rules=rules,
             )
-            next_cursor = _encode_list_cursor(result[-1].path if has_more else None)
+            next_cursor = encode_cursor("list", bind, [result[-1].path]) if has_more else None
             record_op(
                 "list",
                 (time.monotonic() - t0) * 1000,
                 {"vfs.namespace": namespace_id},
                 otel_enabled=self._config.otel_enabled,
             )
-            return result, next_cursor
+            return Page(items=result, next_cursor=next_cursor)
 
     async def list_children(
         self,
@@ -532,20 +517,32 @@ class VFS:
         path_prefix: str,
         *,
         principal_id: str,
-    ) -> tuple[list[FileMeta], list[str]]:
-        """Return visible direct files and distinct immediate child prefixes."""
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> Page[FileMeta | DirectoryEntry]:
+        """Return one page of the visible direct files and child directories of ``path_prefix``.
+
+        Files and directories interleave by name in byte order, a file before a directory
+        of the same name.  A child directory is listed once, and only when it holds a file
+        the principal may read.  Paging and cursor binding follow :meth:`list`.
+        """
         _require_canonical(path_prefix)
+        page_limit = self._page_limit(limit)
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
+        after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
         rules = await self._meta.get_permissions(principal_id, namespace_id)
-        children = await _drain_pages(
-            lambda **page: self._meta.list_children(namespace_id, path_prefix, read_rules=rules, **page),
-            lambda child: (
-                (child.name, True) if isinstance(child, DirectoryEntry) else (posixpath.basename(child.path), False)
-            ),
-            self._config.page_max,
+        children, has_more = await self._meta.list_children(
+            namespace_id, path_prefix, after=after, limit=page_limit, read_rules=rules
         )
-        files = [child for child in children if isinstance(child, FileMeta)]
-        child_prefixes = [child.path for child in children if isinstance(child, DirectoryEntry)]
-        return files, child_prefixes
+        next_cursor = encode_cursor("list_children", bind, list(_child_key(children[-1]))) if has_more else None
+        return Page(items=children, next_cursor=next_cursor)
+
+    def _page_limit(self, limit: int | None) -> int:
+        """Return the page size for a collection call, refusing a limit outside 1..page_max."""
+        page_limit = self._config.page_size if limit is None else limit
+        if page_limit < 1 or page_limit > self._config.page_max:
+            raise ValueError(f"limit must be between 1 and {self._config.page_max}")
+        return page_limit
 
     # --- write ---
 
