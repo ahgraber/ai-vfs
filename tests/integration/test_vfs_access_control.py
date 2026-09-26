@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
+from tests import access_search_contract
+from tests.integration._mongo import mongo_database
+from tests.integration._postgres import migrated_database
 
+from vfs.config import VFSConfig
 from vfs.errors import ConflictError, PermissionDeniedError
+from vfs.models import SearchType
+from vfs.vfs import VFS
 
 
 class TestAccessControl:
@@ -213,3 +220,34 @@ class TestAccessControl:
         )
         assert len(rows) == 1
         assert rows[0][1] == admin.id
+
+
+#: Search types each server backend runs to its last page; brute-force REGEX on a store
+#: without native search needs the per-page read budget of the paged search pipeline.
+_BACKEND_SEARCH_TYPES = {
+    "postgres": [SearchType.GLOB, SearchType.REGEX, SearchType.FULLTEXT],
+    "mongo": [SearchType.GLOB],
+}
+
+
+@pytest_asyncio.fixture(params=sorted(_BACKEND_SEARCH_TYPES))
+async def backend_vfs(request, tmp_path):
+    """A VFS over a fresh Postgres or MongoDB metadata database, with the backend's name."""
+    provision = migrated_database if request.param == "postgres" else mongo_database
+    async with provision("search_visibility") as uri:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            yield request.param, vfs
+        finally:
+            await vfs.close()
+
+
+@pytest.mark.asyncio
+async def test_store_pruned_search_matches_per_path_check(backend_vfs):
+    """StorePrunedSearchMatchesPerPathCheck on the server backends."""
+    backend, vfs = backend_vfs
+
+    await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs, _BACKEND_SEARCH_TYPES[backend])

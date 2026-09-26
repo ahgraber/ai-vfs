@@ -309,6 +309,22 @@ async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
 
 
 @pytest.mark.asyncio
+async def test_trash_search_visibility_follows_former_path(vfs_instance):
+    """TrashSearchVisibilityFollowsFormerPath: a REGEX match in the trash follows the former path."""
+    namespace, reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+
+    reader_found = await vfs_instance.search(
+        namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=reader.id
+    )
+    trash_user_found = await vfs_instance.search(
+        namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=trash_user.id
+    )
+
+    assert [(result.path, result.line_number) for result in reader_found] == [(trash_path, 1)]
+    assert trash_user_found == []
+
+
+@pytest.mark.asyncio
 async def test_former_path_reader_can_stat_and_read_trash_entry(vfs_instance):
     namespace, reader, _trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
 

@@ -10,6 +10,7 @@ from hypothesis import example, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
+from tests import access_search_contract
 
 from vfs.access.evaluate import allowed, visible
 from vfs.access.predicate import mongo_visible_predicate, sql_visible_predicate
@@ -337,3 +338,22 @@ async def test_list_and_search_fetch_rules_once(vfs_instance, monkeypatch):
         principal_id=principal.id,
     )
     assert get_permissions.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native", "search_types"),
+    [
+        (True, [SearchType.GLOB, SearchType.REGEX, SearchType.FULLTEXT]),
+        (False, [SearchType.GLOB]),
+    ],
+    ids=["with-native-search", "without-native-search"],
+)
+async def test_store_pruned_search_matches_per_path_check(vfs_instance, monkeypatch, native, search_types):
+    """StorePrunedSearchMatchesPerPathCheck on SQLite, with and without ``NativeTextSearch``."""
+    if not native:
+        monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
+    elif vfs_instance._meta.native_text_search() is None:
+        pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
+
+    await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs_instance, search_types)

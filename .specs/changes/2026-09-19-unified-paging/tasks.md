@@ -59,9 +59,9 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 5. Access control
 
-- [ ] Test `tests/unit/test_permission_aggregate.py::test_store_pruned_search_matches_per_path_check` — grants on `/`, `/secret/` (none), `/secret/shared/`; identical content at 1000 paths; GLOB and REGEX on SQLite with and without native search, FULLTEXT with native search, each paged to the end; result paths equal the per-path `check_permission` set — evidence for `StorePrunedSearchMatchesPerPathCheck`.
-- [ ] Test `tests/integration/test_vfs_access_control.py::test_store_pruned_search_matches_per_path_check` on Postgres and Mongo (GLOB, REGEX; FULLTEXT on Postgres).
-- [ ] Test `tests/unit/test_trash.py::test_trash_search_visibility_follows_former_path` — evidence for `TrashSearchVisibilityFollowsFormerPath`.
+- [x] Test `tests/unit/test_permission_aggregate.py::test_store_pruned_search_matches_per_path_check` — grants on `/`, `/secret/` (none), `/secret/shared/`; identical content at 1000 paths; GLOB on SQLite with and without native search, REGEX and FULLTEXT with native search, each paged to the end; result paths equal the per-path `check_permission` set — evidence for `StorePrunedSearchMatchesPerPathCheck`.
+- [x] Test `tests/integration/test_vfs_access_control.py::test_store_pruned_search_matches_per_path_check` on Postgres (GLOB, REGEX, FULLTEXT) and Mongo (GLOB).
+- [x] Test `tests/unit/test_trash.py::test_trash_search_visibility_follows_former_path` — evidence for `TrashSearchVisibilityFollowsFormerPath`.
 
 ## 6. File operations: `list` and `list_children`
 
@@ -94,6 +94,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [ ] Delete `NativeTextSearch.search_text` and its SQLite and Postgres implementations (with their private match helpers, `_build_fulltext_tsquery`, and the `_CANDIDATE_CHUNK_SIZE` constants), once the native REGEX and FULLTEXT loops call `regex_candidates` and `fulltext_candidates`.
 - [ ] Update `SearchRequest.search_metas` documentation to "one batch of visible files in path order" (`src/vfs/protocols/search.py`).
 - [ ] Implement the GLOB/FIND loop over `list_search_files` batches through `DefaultSearchProvider` per design `WorkBoundSearchPipeline`.
+- [ ] Extend `test_store_pruned_search_matches_per_path_check` (SQLite without native search, Mongo) with brute-force REGEX paged to the end, now that the read budget applies per page — completes `StorePrunedSearchMatchesPerPathCheck` for stores without `NativeTextSearch`.
 - [ ] Implement the brute-force REGEX loop: one file per provider call, one shared read counter per call, `ReadBudgetExceededError` when no result is held, budget-stop page with a scan-position cursor when at least one result is held.
 - [ ] Implement the native REGEX loop over `regex_candidates` (batch 64) + RE2 verification + `visible_occurrences`, keyed `(content_hash, path, line_number)`.
 - [ ] Implement the FULLTEXT loop over `fulltext_candidates` + `visible_occurrences`, keyed `(score, content_hash, path)`, resuming inclusively inside a content group.
