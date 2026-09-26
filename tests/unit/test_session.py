@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
+from tests import paging_properties
 
 from vfs.errors import PermissionDeniedError
+from vfs.models import FullTextMatchMode, SearchType
+from vfs.paging import Page
+from vfs.protocols.search import FindPredicates
 from vfs.session import Session, resolve_path
 
 
@@ -160,66 +164,179 @@ class TestSessionCd:
         assert vfs.check_calls == [("principal-1", "ns-1", "/secret/", "read")]
 
 
-class TestSessionListAll:
-    """SessionListAll — follows list cursors to the last page."""
+# --- Collections and iterate-all against a real VFS ---
 
-    @pytest_asyncio.fixture
-    async def small_page_vfs(self, tmp_path):
-        from vfs.config import VFSConfig
-        from vfs.vfs import VFS
 
-        vfs = VFS(
-            VFSConfig(
-                metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
-                blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
-                otel_enabled=False,
-                page_size=2,
-            )
+@pytest_asyncio.fixture
+async def small_page_vfs(request, tmp_path):
+    """A SQLite VFS whose default page holds two items (or the indirect parameter), so every iterator spans pages."""
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            otel_enabled=False,
+            page_size=getattr(request, "param", 2),
         )
-        await vfs.initialize()
-        yield vfs
-        await vfs.close()
+    )
+    await vfs.initialize()
+    yield vfs
+    await vfs.close()
 
-    async def _session(self, vfs, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
-        admin = await vfs.create_principal("admin")
-        namespace = await vfs.create_namespace("list-all", admin.id)
-        await vfs.bootstrap_admin(admin.id, namespace.id)
-        await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
-        reader = await vfs.create_principal("reader")
-        for prefix, operations in grants.items():
-            await vfs.grant(admin.id, reader.id, namespace.id, prefix, operations)
-        return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
 
-    @pytest.mark.asyncio
-    async def test_list_all_spans_pages(self, small_page_vfs):
-        session, namespace_id, admin_id = await self._session(small_page_vfs, {"/": {"read"}})
-        paths = [f"/data/{index}.txt" for index in range(5)]
-        for path in paths:
-            await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+async def _reader_session(vfs, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
+    """Return a session for a reader holding ``grants``, its namespace, and an admin that can write."""
+    admin = await vfs.create_principal("admin")
+    namespace = await vfs.create_namespace("iterate-all", admin.id)
+    await vfs.bootstrap_admin(admin.id, namespace.id)
+    await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
+    reader = await vfs.create_principal("reader")
+    for prefix, operations in grants.items():
+        await vfs.grant(admin.id, reader.id, namespace.id, prefix, operations)
+    return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
 
-        entries = await session.list_all("/data/", recursive=True)
 
-        assert [entry.path for entry in entries] == paths
+async def _collect(iterator) -> list:
+    return [item async for item in iterator]
 
-    @pytest.mark.asyncio
-    async def test_list_all_resolves_a_relative_prefix_through_cwd(self, small_page_vfs):
-        """A relative prefix resolves against ``cwd``: the root-level and sibling-prefix files stay out."""
-        session, namespace_id, admin_id = await self._session(small_page_vfs, {"/": {"read"}})
-        paths = [f"/data/sub/{index}.txt" for index in range(3)]
-        for path in [*paths, "/data/subway/x.txt", "/sub/x.txt"]:
-            await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
-        await session.cd("/data")
 
-        entries = await session.list_all("sub/", recursive=True)
+@pytest.mark.asyncio
+async def test_session_collections_return_page(small_page_vfs):
+    """SessionCollectionsReturnPage: list, list_children, search, and versions return a Page, with and without limit."""
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    for index in range(3):
+        await small_page_vfs.write(namespace_id, f"/data/{index}.txt", b"needle", principal_id=admin_id)
+        await small_page_vfs.write(namespace_id, "/data/0.txt", f"needle {index}".encode(), principal_id=admin_id)
+    calls = {
+        "list": lambda **kw: session.list("/data/", recursive=True, **kw),
+        "list_children": lambda **kw: session.list_children("/data/", **kw),
+        "search": lambda **kw: session.search("needle", "/data/", SearchType.REGEX, **kw),
+        "versions": lambda **kw: session.versions("/data/0.txt", **kw),
+    }
 
-        assert [entry.path for entry in entries] == paths
+    for name, call in calls.items():
+        for limit in (None, 1):
+            page = await call(limit=limit)
+            assert isinstance(page, Page), name
+            assert len(page.items) == (2 if limit is None else 1), name
+            assert page.next_cursor is not None, name
+            assert page.truncated_by is None, name
 
-    @pytest.mark.asyncio
-    async def test_list_all_excludes_unreadable(self, small_page_vfs):
-        session, namespace_id, admin_id = await self._session(small_page_vfs, {"/data/public/": {"read"}})
-        for path in ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt", "/data/secret/d.txt"]:
-            await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
 
-        entries = await session.list_all("/data/", recursive=True)
+@pytest.mark.asyncio
+async def test_iter_list_spans_pages(small_page_vfs):
+    """IterListSpansPages: five files at a page size of 2 are yielded once each, in path order."""
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    paths = [f"/data/{index}.txt" for index in range(5)]
+    for path in reversed(paths):
+        await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
 
-        assert [entry.path for entry in entries] == ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt"]
+    entries = await _collect(session.iter_list("/data/", recursive=True))
+
+    assert [entry.path for entry in entries] == paths
+
+
+@pytest.mark.asyncio
+async def test_iter_list_resolves_a_relative_prefix_through_cwd(small_page_vfs):
+    """A relative prefix resolves against ``cwd``: the root-level and sibling-prefix files stay out."""
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    paths = [f"/data/sub/{index}.txt" for index in range(3)]
+    for path in [*paths, "/data/subway/x.txt", "/sub/x.txt"]:
+        await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+    await session.cd("/data")
+
+    entries = await _collect(session.iter_list("sub/", recursive=True))
+
+    assert [entry.path for entry in entries] == paths
+
+
+@pytest.mark.asyncio
+async def test_iter_list_excludes_unreadable(small_page_vfs):
+    """IterListExcludesUnreadable: only the files the principal may read are yielded."""
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/data/public/": {"read"}})
+    for path in ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt", "/data/secret/d.txt"]:
+        await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+
+    entries = await _collect(session.iter_list("/data/", recursive=True))
+
+    assert [entry.path for entry in entries] == ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("small_page_vfs", [100], indirect=True)
+async def test_iter_stops_early(small_page_vfs, monkeypatch):
+    """IterStopsEarly: consuming 5 of 1,000 files at a page size of 100 requests exactly one page."""
+    from tests.bulk_seed import seed_files
+
+    session, namespace_id, _ = await _reader_session(small_page_vfs, {"/": {"read"}})
+    await seed_files(
+        small_page_vfs._meta, namespace_id, {f"/data/{i:04}.txt": "h0" for i in range(1000)}, indexed=False
+    )
+    page_requests = []
+    original = small_page_vfs.list
+
+    async def spy(*args, **kwargs):
+        page_requests.append(kwargs.get("cursor"))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(small_page_vfs, "list", spy)
+
+    taken = []
+    async for entry in session.iter_list("/data/", recursive=True):
+        taken.append(entry.path)
+        if len(taken) == 5:
+            break
+
+    assert taken == [f"/data/{i:04}.txt" for i in range(5)]
+    assert page_requests == [None]
+
+
+@pytest.mark.asyncio
+async def test_iter_matches_paged_results(small_page_vfs):
+    """IterMatchesPagedResults: each iterator yields exactly the concatenation of the operation's pages.
+
+    Paths are relative to ``cwd`` and every optional argument takes a value other than its
+    default that changes the result, so an iterator that drops an argument or skips path
+    resolution yields something else.
+    """
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    for path in ["/p/b.txt", "/p/a.txt", "/p/a/x.txt", "/p/d.txt", "/p/e.txt"]:
+        await small_page_vfs.write(namespace_id, path, b"alpha needle\nneedle\n", principal_id=admin_id)
+    await small_page_vfs.write(namespace_id, "/p/c/y.txt", b"needle", principal_id=admin_id)
+    for number in range(5):
+        await small_page_vfs.write(namespace_id, "/p/b.txt", f"alpha needle {number}".encode(), principal_id=admin_id)
+    await session.cd("/p")
+    searches = {
+        "glob-direct": ("*.txt", SearchType.GLOB, {"recursive": False}),
+        "find-min-size": ("*", SearchType.FIND, {"find_predicates": FindPredicates(size_min=10)}),
+        "regex-direct": ("needle", SearchType.REGEX, {"recursive": False}),
+        "fulltext-any": ("alpha zzz", SearchType.FULLTEXT, {"match_mode": FullTextMatchMode.ANY}),
+    }
+    pairs = {
+        "list-direct": (
+            session.iter_list("./", recursive=False),
+            lambda **kw: session.list("./", recursive=False, **kw),
+        ),
+        "children": (session.iter_children("./"), lambda **kw: session.list_children("./", **kw)),
+        "versions-before": (
+            session.iter_versions("b.txt", version_before=5),
+            lambda **kw: session.versions("b.txt", version_before=5, **kw),
+        ),
+        **{
+            name: (
+                session.iter_search(query, "./", search_type, **options),
+                lambda query=query, search_type=search_type, options=options, **kw: session.search(
+                    query, "./", search_type, **options, **kw
+                ),
+            )
+            for name, (query, search_type, options) in searches.items()
+        },
+    }
+
+    for name, (iterator, fetch) in pairs.items():
+        pages, _ = await paging_properties.page_all(fetch, 1)
+        paged = [item for page in pages for item in page.items]
+        assert len(pages) > 2, name
+        assert await _collect(iterator) == paged, name

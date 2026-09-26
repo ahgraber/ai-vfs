@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from vfs.models import FullTextMatchMode
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType, VersionMeta
     from vfs.paging import Page
     from vfs.protocols.execution import ExecutionResult, ResourceLimits
@@ -88,21 +90,6 @@ class Session:
             limit=limit,
             cursor=cursor,
         )
-
-    async def list_all(self, path_prefix: str, *, recursive: bool = False) -> list[FileMeta]:
-        """Return every visible file under ``path_prefix``, paging until the scope is exhausted.
-
-        For callers that genuinely need the whole scope rather than a page.  The work is
-        proportional to the scope, so prefer ``list`` wherever a page will do.
-        """
-        entries: list[FileMeta] = []
-        cursor: str | None = None
-        while True:
-            page = await self.list(path_prefix, recursive=recursive, cursor=cursor)
-            entries.extend(page.items)
-            cursor = page.next_cursor
-            if cursor is None:
-                return entries
 
     async def list_children(
         self,
@@ -234,6 +221,54 @@ class Session:
             recursive=recursive,
             limit=limit,
             cursor=cursor,
+        )
+
+    # --- iterate all — each resolves path args through cwd, then delegates to the VFS iterator ---
+
+    def iter_list(self, path_prefix: str, *, recursive: bool = False) -> AsyncIterator[FileMeta]:
+        """Yield every file under ``path_prefix`` (resolved through ``cwd``), one page at a time."""
+        return self._vfs.iter_list(
+            self._namespace_id,
+            resolve_path(self._cwd, path_prefix),
+            principal_id=self._principal_id,
+            recursive=recursive,
+        )
+
+    def iter_children(self, path_prefix: str) -> AsyncIterator[FileMeta | DirectoryEntry]:
+        """Yield every direct file and child directory of ``path_prefix`` (resolved through ``cwd``)."""
+        return self._vfs.iter_children(
+            self._namespace_id, resolve_path(self._cwd, path_prefix), principal_id=self._principal_id
+        )
+
+    def iter_search(
+        self,
+        query: str,
+        scope: str,
+        search_type: SearchType,
+        *,
+        find_predicates: FindPredicates | None = None,
+        match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
+        recursive: bool = True,
+    ) -> AsyncIterator[SearchResult]:
+        """Yield every result for ``query`` in ``scope`` (resolved through ``cwd``)."""
+        return self._vfs.iter_search(
+            self._namespace_id,
+            query,
+            resolve_path(self._cwd, scope),
+            search_type,
+            principal_id=self._principal_id,
+            find_predicates=find_predicates,
+            match_mode=match_mode,
+            recursive=recursive,
+        )
+
+    def iter_versions(self, path: str, *, version_before: int | None = None) -> AsyncIterator[VersionMeta]:
+        """Yield every version of ``path`` (resolved through ``cwd``), newest first."""
+        return self._vfs.iter_versions(
+            self._namespace_id,
+            resolve_path(self._cwd, path),
+            principal_id=self._principal_id,
+            version_before=version_before,
         )
 
     async def execute(

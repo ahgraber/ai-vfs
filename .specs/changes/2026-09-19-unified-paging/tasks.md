@@ -124,14 +124,14 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 9. Session and iterate-all
 
-- [ ] Make `Session.list`, `list_children`, `search`, `versions` return the VFS `Page` unchanged; add `recursive`, `limit`, `cursor`, `version_before` pass-through.
-- [ ] Add `iter_list`, `iter_children`, `iter_search`, `iter_versions` async generators to `VFS`; add delegating versions to `Session` that resolve paths through `cwd`.
-- [ ] Remove `Session.list_all`.
-- [ ] Test `tests/unit/test_session.py::test_session_collections_return_page` — evidence for `SessionCollectionsReturnPage`; keep `AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough` passing.
-- [ ] Test `tests/unit/test_session.py::test_iter_list_spans_pages` and `::test_iter_list_excludes_unreadable` — evidence for `IterListSpansPages`, `IterListExcludesUnreadable`.
-- [ ] Test `tests/unit/test_session.py::test_iter_stops_early` — page-request spy — evidence for `IterStopsEarly`.
-- [ ] Test `tests/unit/test_session.py::test_iter_matches_paged_results` — `iter_children`, `iter_search` (each type), `iter_versions` — evidence for `IterMatchesPagedResults`.
-- [ ] Test `tests/integration/test_session_operations.py` adapted to `Page` and `iter_list`.
+- [x] Make `Session.list`, `list_children`, `search`, `versions` return the VFS `Page` unchanged; add `recursive`, `limit`, `cursor`, `version_before` pass-through.
+- [x] Add `iter_list`, `iter_children`, `iter_search`, `iter_versions` async generators to `VFS`; add delegating versions to `Session` that resolve paths through `cwd`.
+- [x] Remove `Session.list_all`.
+- [x] Test `tests/unit/test_session.py::test_session_collections_return_page` — evidence for `SessionCollectionsReturnPage`; keep `AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough` passing.
+- [x] Test `tests/unit/test_session.py::test_iter_list_spans_pages` and `::test_iter_list_excludes_unreadable` — evidence for `IterListSpansPages`, `IterListExcludesUnreadable`.
+- [x] Test `tests/unit/test_session.py::test_iter_stops_early` — page-request spy — evidence for `IterStopsEarly`.
+- [x] Test `tests/unit/test_session.py::test_iter_matches_paged_results` — `iter_children`, `iter_search` (each type), `iter_versions` — evidence for `IterMatchesPagedResults`.
+- [x] Test `tests/integration/test_session_operations.py` adapted to `Page` and `iter_list`.
 
 ## 10. Execution
 
@@ -184,8 +184,9 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [ ] Run `uv run pytest` with Postgres, Mongo, and RustFS up (`podman compose`), then `uv run pytest -m isolate`; record the counts here.
 - [ ] Run `prek` on changed files.
 
-## 13. API ergonomics review
+## 13. API review
 
 Decision tasks for the user; each ends in a recorded decision, and any change it causes gets its own spec, design, and task edits.
 
 - [ ] Review the `versions` history filter `version_before`: keep it, rename it (for example `before`), make the bound inclusive (for example `up_to`), take a range, or drop it in favor of the cursor; record the decision in `design.md` `VersionHistoryPaging`.
+- [ ] /simplify and /refactor audit

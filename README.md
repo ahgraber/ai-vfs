@@ -61,7 +61,7 @@ The default page size is 1,000, and the maximum is 10,000.
 
 `list` is always paged and always returns `(entries, next_cursor)`, where `next_cursor` is `None` only on the last page.
 A caller that supplies no `limit` gets the default page, not the whole scope, so a truncated result can never be mistaken for a complete one.
-Use `Session.list_all` when you need every entry under a prefix; it pages to exhaustion and costs work proportional to the scope.
+Use `iter_list` (on `VFS` or `Session`) when you need every entry under a prefix; it fetches one page at a time as you consume it, and costs work proportional to what you consume.
 `search` still returns a bare result list when called with neither `limit` nor `cursor`.
 
 Garbage collection uses a durable lease, bounded batches, restart cursors, and a grace period for newly published blobs.

@@ -115,7 +115,7 @@ class SessionFsPort:
 
     async def _list(self, resolved: str) -> list[str]:
         prefix = resolved if resolved.endswith("/") else resolved + "/"
-        metas = await self._session.list_all(prefix, recursive=False)
+        metas = [meta async for meta in self._session.iter_list(prefix, recursive=False)]
         return [m.path for m in metas]
 
     async def stat(self, path: str) -> FsStat:

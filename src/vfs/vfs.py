@@ -12,7 +12,7 @@ import logging
 import math
 import posixpath
 import time
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
 
 import blake3
 from ulid import ULID
@@ -195,6 +195,8 @@ _REGEX_CANDIDATE_BATCH: int = 64
 
 #: Files a brute-force REGEX page selects per store query; each is still read one at a time.
 _BRUTE_FORCE_FILE_BATCH: int = 64
+
+_T = TypeVar("_T")
 
 
 def _is_line_number(value: Any) -> bool:
@@ -1787,6 +1789,79 @@ class VFS:
                 f"artifact. Run vfs.reindex({run.namespace_id!r}, scope={run.scope!r}) to "
                 f"rebuild the index for that subtree."
             )
+
+    # --- iterate all ---
+
+    @staticmethod
+    async def _iter_pages(fetch: Callable[..., Awaitable[Page[_T]]]) -> AsyncIterator[_T]:
+        """Yield the items of ``fetch(cursor=...)`` page by page, fetching a page only when needed."""
+        cursor: str | None = None
+        while True:
+            page = await fetch(cursor=cursor)
+            for item in page.items:
+                yield item
+            cursor = page.next_cursor
+            if cursor is None:
+                return
+
+    def iter_list(
+        self, namespace_id: str, path_prefix: str, *, principal_id: str, recursive: bool = False
+    ) -> AsyncIterator[FileMeta]:
+        """Yield every file :meth:`list` pages through, in the same order, one page at a time.
+
+        A page is fetched only when the consumer asks for an item beyond the pages already
+        fetched, so stopping early costs no further requests.  There is no total cap.
+        """
+        return self._iter_pages(
+            lambda cursor: self.list(
+                namespace_id, path_prefix, principal_id=principal_id, recursive=recursive, cursor=cursor
+            )
+        )
+
+    def iter_children(
+        self, namespace_id: str, path_prefix: str, *, principal_id: str
+    ) -> AsyncIterator[FileMeta | DirectoryEntry]:
+        """Yield every entry :meth:`list_children` pages through; fetching follows :meth:`iter_list`."""
+        return self._iter_pages(
+            lambda cursor: self.list_children(namespace_id, path_prefix, principal_id=principal_id, cursor=cursor)
+        )
+
+    def iter_search(
+        self,
+        namespace_id: str,
+        query: str,
+        scope: str,
+        search_type: SearchType,
+        *,
+        principal_id: str,
+        find_predicates: FindPredicates | None = None,
+        match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
+        recursive: bool = True,
+    ) -> AsyncIterator[SearchResult]:
+        """Yield every result :meth:`search` pages through; fetching follows :meth:`iter_list`."""
+        return self._iter_pages(
+            lambda cursor: self.search(
+                namespace_id,
+                query,
+                scope,
+                search_type,
+                principal_id=principal_id,
+                find_predicates=find_predicates,
+                match_mode=match_mode,
+                recursive=recursive,
+                cursor=cursor,
+            )
+        )
+
+    def iter_versions(
+        self, namespace_id: str, path: str, *, principal_id: str, version_before: int | None = None
+    ) -> AsyncIterator[VersionMeta]:
+        """Yield every version :meth:`versions` pages through, newest first; fetching follows :meth:`iter_list`."""
+        return self._iter_pages(
+            lambda cursor: self.versions(
+                namespace_id, path, principal_id=principal_id, version_before=version_before, cursor=cursor
+            )
+        )
 
     # --- execute ---
 

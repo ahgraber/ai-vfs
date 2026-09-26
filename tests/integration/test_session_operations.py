@@ -54,6 +54,14 @@ class TestSessionProxiesVFS:
         assert paths == {"/workspace/src/a.py", "/workspace/src/b.py"}
 
     @pytest.mark.asyncio
+    async def test_session_iter_list_relative(self, vfs_instance):
+        session, ns_id, p_id = await _setup_session(vfs_instance)
+        for path in ("/workspace/src/b.py", "/workspace/src/a.py", "/workspace/srcs/c.py", "/src/d.py"):
+            await vfs_instance.write(ns_id, path, b"x", principal_id=p_id)
+        paths = [meta.path async for meta in session.iter_list("src/", recursive=True)]
+        assert paths == ["/workspace/src/a.py", "/workspace/src/b.py"]
+
+    @pytest.mark.asyncio
     async def test_session_stat_relative(self, vfs_instance):
         session, ns_id, p_id = await _setup_session(vfs_instance)
         await vfs_instance.write(ns_id, "/workspace/src/main.py", b"x", principal_id=p_id)
