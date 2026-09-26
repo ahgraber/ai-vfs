@@ -13,11 +13,14 @@ Dropped tests from Phase 1:
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import hashlib
+import json
 
 from hypothesis import given, settings, strategies as st
 import pytest
+import pytest_asyncio
 
 from vfs.errors import ReadBudgetExceededError
 from vfs.models import FileMeta, SearchResult, SearchType
@@ -565,3 +568,248 @@ class TestRegexProperties:
         for r in resp.results:
             assert r.match_context is not None, "regex result must have match_context"
             assert "abc" in r.match_context, f"match_context {r.match_context!r} doesn't contain 'abc'"
+
+
+# ---------------------------------------------------------------------------
+# Brute-force REGEX paging through VFS.search (a store without NativeTextSearch)
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def brute_force_vfs(tmp_path, monkeypatch):
+    """A VFS whose store exposes no NativeTextSearch, with a blob store that records reads."""
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            otel_enabled=False,
+            blob_cache_enabled=False,
+        )
+    )
+    await vfs.initialize()
+    monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
+    reads: list[str] = []
+    original_get = vfs._blob.get
+
+    async def record_get(content_hash):
+        reads.append(content_hash)
+        return await original_get(content_hash)
+
+    monkeypatch.setattr(vfs._blob, "get", record_get)
+    vfs.blob_reads = reads
+    admin = await vfs.create_principal("brute-admin")
+    ns = await vfs.create_namespace("brute-namespace", admin.id)
+    await vfs.bootstrap_admin(admin.id, ns.id)
+    await vfs.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write"})
+    yield vfs, ns.id, admin.id
+    await vfs.close()
+
+
+async def _write_numbered(vfs, ns_id, principal_id, contents: list[bytes]) -> list[str]:
+    """Write ``contents`` to ``/f00.txt``, ``/f01.txt``, … and return the paths in path order."""
+    paths = []
+    for index, content in enumerate(contents):
+        path = f"/f{index:02}.txt"
+        await vfs.write(ns_id, path, content, principal_id=principal_id)
+        paths.append(path)
+    return paths
+
+
+@pytest.mark.asyncio
+async def test_brute_force_page_within_budget(brute_force_vfs):
+    """BruteForceRegexPageWithinBudget: 5 matches in the first of 12 files, limit=5, budget 10."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    first = b"needle 1\nneedle 2\nneedle 3\nneedle 4\nneedle 5\n"
+    await _write_numbered(vfs, ns_id, principal_id, [first] + [f"plain {i}".encode() for i in range(11)])
+    vfs.blob_reads.clear()
+
+    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5)
+    first_page_reads = len(vfs.blob_reads)
+    rest = await vfs.search(
+        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5, cursor=page.next_cursor
+    )
+
+    assert [(r.path, r.line_number) for r in page.items] == [("/f00.txt", n) for n in range(1, 6)]
+    assert page.next_cursor is not None
+    assert first_page_reads <= 10
+    assert rest.items == []
+    assert rest.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_brute_force_look_ahead_finds_next_result(brute_force_vfs):
+    """BruteForceLookAheadFindsNextResult: 8 files, the first and third match, limit=1."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    contents = [b"plain"] * 8
+    contents[0], contents[2] = b"needle a", b"needle b"
+    await _write_numbered(vfs, ns_id, principal_id, contents)
+
+    pages, cursor = [], None
+    while True:
+        page = await vfs.search(
+            ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=1, cursor=cursor
+        )
+        pages.append([r.path for r in page.items])
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+
+    assert pages == [["/f00.txt"], ["/f02.txt"]]
+
+
+@pytest.mark.asyncio
+async def test_brute_force_budget_exceeded(brute_force_vfs):
+    """BruteForceRegexBudgetExceeded, RegexFallbackToBruteForce: 11 non-matching files exceed the budget."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    await _write_numbered(vfs, ns_id, principal_id, [f"plain {i}".encode() for i in range(11)])
+
+    with pytest.raises(ReadBudgetExceededError):
+        await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id)
+
+
+@pytest.mark.asyncio
+async def test_brute_force_cursor_does_not_reread_files(brute_force_vfs):
+    """A budget-stop cursor resumes after the last file read: the next page reads none of them."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    first = b"needle 1\nneedle 2\n"
+    await _write_numbered(vfs, ns_id, principal_id, [first] + [f"plain {i}".encode() for i in range(14)])
+    vfs.blob_reads.clear()
+
+    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5)
+    first_reads = set(vfs.blob_reads)
+    vfs.blob_reads.clear()
+    await vfs.search(
+        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5, cursor=page.next_cursor
+    )
+
+    assert len(page.items) == 2
+    assert page.next_cursor is not None
+    assert vfs.blob_reads
+    assert first_reads.isdisjoint(vfs.blob_reads)
+
+
+@pytest.mark.asyncio
+async def test_brute_force_cursor_after_a_finished_file_does_not_reread_it(brute_force_vfs):
+    """A page whose look-ahead result lies in a later file resumes after the last page file."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    await _write_numbered(vfs, ns_id, principal_id, [b"needle 1\nneedle 2\n", b"needle 3\n"])
+    first_hash = (await vfs.versions(ns_id, "/f00.txt", principal_id=principal_id)).items[0].content_hash
+
+    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=2)
+    vfs.blob_reads.clear()
+    rest = await vfs.search(
+        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=2, cursor=page.next_cursor
+    )
+
+    assert [(r.path, r.line_number) for r in page.items] == [("/f00.txt", 1), ("/f00.txt", 2)]
+    assert [(r.path, r.line_number) for r in rest.items] == [("/f01.txt", 1)]
+    assert first_hash not in vfs.blob_reads
+
+
+@pytest.mark.asyncio
+async def test_brute_force_cursor_skips_files_read_before_the_look_ahead(brute_force_vfs):
+    """Non-matching files read between the last result and the look-ahead are not read again."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    await _write_numbered(vfs, ns_id, principal_id, [b"needle 1", b"plain 1", b"plain 2", b"needle 2"])
+    plain_hashes = {
+        (await vfs.versions(ns_id, path, principal_id=principal_id)).items[0].content_hash
+        for path in ("/f01.txt", "/f02.txt")
+    }
+
+    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=1)
+    vfs.blob_reads.clear()
+    rest = await vfs.search(
+        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=1, cursor=page.next_cursor
+    )
+
+    assert [r.path for r in page.items + rest.items] == ["/f00.txt", "/f03.txt"]
+    assert plain_hashes.isdisjoint(vfs.blob_reads)
+
+
+@pytest.mark.asyncio
+async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_force_vfs):
+    """A page boundary inside a direct file resumes it and never reaches a nested file."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    for path, content in {
+        "/t/a.txt": b"needle\nneedle\nneedle\n",
+        "/t/sub/b.txt": b"needle\n",
+        "/t/c.txt": b"needle\n",
+    }.items():
+        await vfs.write(ns_id, path, content, principal_id=principal_id)
+
+    matches, cursor = [], None
+    while True:
+        page = await vfs.search(
+            ns_id,
+            "needle",
+            "/t/",
+            SearchType.REGEX,
+            principal_id=principal_id,
+            recursive=False,
+            limit=2,
+            cursor=cursor,
+        )
+        matches.append([(r.path, r.line_number) for r in page.items])
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+
+    assert matches == [[("/t/a.txt", 1), ("/t/a.txt", 2)], [("/t/a.txt", 3), ("/t/c.txt", 1)]]
+
+
+@pytest.mark.asyncio
+async def test_brute_force_invalid_pattern_reads_no_files(brute_force_vfs, monkeypatch):
+    """A pattern RE2 cannot compile matches nothing, without selecting any file."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    await _write_numbered(vfs, ns_id, principal_id, [b"needle"] * 3)
+    selections = []
+    original = vfs._meta.list_search_files
+
+    async def spy(*args, **kwargs):
+        selections.append(args)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(vfs._meta, "list_search_files", spy)
+
+    page = await vfs.search(ns_id, "needle(", "/", SearchType.REGEX, principal_id=principal_id)
+
+    assert page.items == []
+    assert page.next_cursor is None
+    assert selections == []
+
+
+def _brute_force_key(cursor: str, key: list) -> str:
+    """Return ``cursor`` re-encoded with ``key`` as its keyset position."""
+    payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    payload["key"] = key
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "key",
+    [["hash", "/f00.txt", 1], ["/f00.txt"], ["/f00.txt", "1"], ["/f00.txt", 0], [7, None], ["/elsewhere/x.txt", 1]],
+)
+async def test_brute_force_cursor_with_malformed_key_refused(brute_force_vfs, key):
+    """A brute-force REGEX cursor key is ``(path, line)`` inside the scope, or an invalid cursor."""
+    vfs, ns_id, principal_id = brute_force_vfs
+    for index in range(3):
+        await vfs.write(ns_id, f"/t/f{index:02}.txt", b"needle", principal_id=principal_id)
+    await vfs.write(ns_id, "/elsewhere/x.txt", b"needle\nneedle\n", principal_id=principal_id)
+    cursor = (
+        await vfs.search(ns_id, "needle", "/t/", SearchType.REGEX, principal_id=principal_id, limit=1)
+    ).next_cursor
+
+    with pytest.raises(ValueError, match="invalid cursor"):
+        await vfs.search(
+            ns_id,
+            "needle",
+            "/t/",
+            SearchType.REGEX,
+            principal_id=principal_id,
+            limit=1,
+            cursor=_brute_force_key(cursor, key),
+        )

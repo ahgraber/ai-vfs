@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from tests.bulk_seed import seed_files
 
 from vfs.config import VFSConfig
 from vfs.errors import SearchTypeUnsupportedError
@@ -160,109 +161,84 @@ async def vfs_instance(tmp_path):
 class TestNativeCapabilityServesRegex:
     @pytest.mark.asyncio
     async def test_regex_routed_to_native_capability(self, vfs_instance):
-        """NativeCapabilityServesRegex: regex dispatches to search_text when capability present."""
+        """NativeCapabilityServesRegex: regex dispatches to the capability's candidate query."""
         ns, p, _ = await _setup_vfs(vfs_instance)
-        await vfs_instance.write(ns.id, "/src/a.py", b"hello world", principal_id=p.id)
+        version = await vfs_instance.write(ns.id, "/src/a.py", b"hello world", principal_id=p.id)
 
-        # Capture the real NTS attributes before replacing so the stub matches the
-        # provider_key/params_hash already stored in the written version's search_meta.
-        # Without this, the straggler classifier sees no matching artifact and classifies
-        # the entry as a straggler instead of a fresh entry, producing duplicate results.
-        _real_nts = vfs_instance._meta.native_text_search()
-        stub_nts = _stub_nts(_real_nts)
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[SearchResult(path="/src/a.py")]))
-
-        # Inject stub via native_text_search() on the live meta store
+        # Mirror the real provider key and params hash, so the written version's artifact is
+        # identity-current and the per-page freshness check passes.
+        stub_nts = _stub_nts(vfs_instance._meta.native_text_search())
+        stub_nts.regex_candidates = AsyncMock(return_value=[(version.content_hash, "hello world")])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
-        results = await vfs_instance.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=p.id)
+        results = (await vfs_instance.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=p.id)).items
 
-        # Stub must have been called (routing happened)
-        stub_nts.search_text.assert_called_once()
-        # The call receives (request, visible_version_ids)
-        call_args = stub_nts.search_text.call_args
-        request_arg = call_args[0][0]
-        assert request_arg.search_type == SearchType.REGEX
-        assert request_arg.query == "hello"
-        # Results come from the stub
-        assert [r.path for r in results] == ["/src/a.py"]
+        stub_nts.regex_candidates.assert_called_once()
+        assert stub_nts.regex_candidates.call_args.args[2] == "hello"  # the mandatory literal
+        assert [(r.path, r.line_number) for r in results] == [("/src/a.py", 1)]
 
     @pytest.mark.asyncio
     async def test_fulltext_routed_to_native_capability(self, vfs_instance):
-        """Fulltext also routes to search_text when capability present."""
+        """Fulltext routes to the capability's candidate query when the capability is present."""
         ns, p, _ = await _setup_vfs(vfs_instance)
         await vfs_instance.write(ns.id, "/doc.txt", b"content", principal_id=p.id)
 
-        _real_nts = vfs_instance._meta.native_text_search()
-        stub_nts = _stub_nts(_real_nts)
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[]))
+        stub_nts = _stub_nts(vfs_instance._meta.native_text_search())
+        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
         await vfs_instance.search(ns.id, "content", "/", SearchType.FULLTEXT, principal_id=p.id)
 
-        stub_nts.search_text.assert_called_once()
-        request_arg = stub_nts.search_text.call_args[0][0]
-        assert request_arg.search_type == SearchType.FULLTEXT
+        stub_nts.fulltext_candidates.assert_called_once()
+        assert stub_nts.fulltext_candidates.call_args.args[2] == "content"
 
     @pytest.mark.asyncio
-    async def test_match_mode_any_reaches_search_text(self, vfs_instance):
-        """vfs.search(FULLTEXT, match_mode=ANY) threads ANY through to search_text.
-
-        Exercises the fresh_request reconstruction path: the request captured inside
-        search_text (the fresh_request, not the one built in vfs.search) must carry
-        match_mode=ANY.  This regression-covers the fresh_request write-site.
-        """
+    async def test_match_mode_any_reaches_the_candidate_query(self, vfs_instance):
+        """vfs.search(FULLTEXT, match_mode=ANY) threads ANY through to fulltext_candidates."""
         ns, p, _ = await _setup_vfs(vfs_instance)
         await vfs_instance.write(ns.id, "/doc.txt", b"hello s3", principal_id=p.id)
 
-        _real_nts = vfs_instance._meta.native_text_search()
-        stub_nts = _stub_nts(_real_nts)
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[]))
+        stub_nts = _stub_nts(vfs_instance._meta.native_text_search())
+        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
         await vfs_instance.search(
             ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=p.id, match_mode=FullTextMatchMode.ANY
         )
 
-        stub_nts.search_text.assert_called_once()
-        request_arg = stub_nts.search_text.call_args[0][0]
-        assert request_arg.match_mode == FullTextMatchMode.ANY
+        assert stub_nts.fulltext_candidates.call_args.args[3] == FullTextMatchMode.ANY
 
     @pytest.mark.asyncio
-    async def test_match_mode_defaults_to_all_in_search_text(self, vfs_instance):
-        """FulltextMatchModeDefaultIsAll (threading): vfs.search without match_mode → ALL reaches search_text."""
+    async def test_match_mode_defaults_to_all_in_the_candidate_query(self, vfs_instance):
+        """FulltextMatchModeDefaultIsAll (threading): vfs.search without match_mode sends ALL."""
         ns, p, _ = await _setup_vfs(vfs_instance)
         await vfs_instance.write(ns.id, "/doc.txt", b"hello s3", principal_id=p.id)
 
-        _real_nts = vfs_instance._meta.native_text_search()
-        stub_nts = _stub_nts(_real_nts)
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[]))
+        stub_nts = _stub_nts(vfs_instance._meta.native_text_search())
+        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
         await vfs_instance.search(ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=p.id)
 
-        stub_nts.search_text.assert_called_once()
-        request_arg = stub_nts.search_text.call_args[0][0]
-        assert request_arg.match_mode == FullTextMatchMode.ALL
+        assert stub_nts.fulltext_candidates.call_args.args[3] == FullTextMatchMode.ALL
 
     @pytest.mark.asyncio
-    async def test_visible_version_ids_passed_to_capability(self, vfs_instance):
-        """search_text receives fresh version_ids (all entries have usable artifacts here)."""
+    async def test_candidate_query_receives_scope_and_read_rules(self, vfs_instance):
+        """The candidate query is scoped and pruned in the store: it receives the scope, the
+        principal's read rules, and the non-recursive parent path."""
         ns, p, _ = await _setup_vfs(vfs_instance)
-        await vfs_instance.write(ns.id, "/a.py", b"x", principal_id=p.id)
-        await vfs_instance.write(ns.id, "/b.py", b"y", principal_id=p.id)
+        await vfs_instance.write(ns.id, "/src/a.py", b"x", principal_id=p.id)
 
-        _real_nts = vfs_instance._meta.native_text_search()
-        stub_nts = _stub_nts(_real_nts)
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[]))
+        stub_nts = _stub_nts(vfs_instance._meta.native_text_search())
+        stub_nts.regex_candidates = AsyncMock(return_value=[])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
-        await vfs_instance.search(ns.id, ".*", "/", SearchType.REGEX, principal_id=p.id)
+        await vfs_instance.search(ns.id, "xyz", "/src/", SearchType.REGEX, principal_id=p.id, recursive=False)
 
-        # Both files were written with usable artifacts → both classified as fresh →
-        # both version_ids appear in the call.
-        version_ids_arg = stub_nts.search_text.call_args[0][1]
-        assert len(version_ids_arg) == 2  # both files visible and fresh
+        call = stub_nts.regex_candidates.call_args
+        assert call.args[:2] == (ns.id, "/src/")
+        assert [rule.path_prefix for rule in call.kwargs["read_rules"]] == ["/"]
+        assert call.kwargs["parent_path"] == "/src/"
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +254,7 @@ class TestGlobFindAlwaysAvailable:
         await vfs_instance.write(ns.id, "/src/a.py", b"x", principal_id=p.id)
         await vfs_instance.write(ns.id, "/src/b.txt", b"x", principal_id=p.id)
 
-        results = await vfs_instance.search(ns.id, "*.py", "/src/", SearchType.GLOB, principal_id=p.id)
+        results = (await vfs_instance.search(ns.id, "*.py", "/src/", SearchType.GLOB, principal_id=p.id)).items
         assert {r.path for r in results} == {"/src/a.py"}
 
     @pytest.mark.asyncio
@@ -288,37 +264,40 @@ class TestGlobFindAlwaysAvailable:
         await vfs_instance.write(ns.id, "/a.txt", b"x", principal_id=p.id)
         await vfs_instance.write(ns.id, "/b.py", b"x", principal_id=p.id)
 
-        results = await vfs_instance.search(ns.id, "*.txt", "/", SearchType.FIND, principal_id=p.id)
+        results = (await vfs_instance.search(ns.id, "*.txt", "/", SearchType.FIND, principal_id=p.id)).items
         assert {r.path for r in results} == {"/a.txt"}
 
     @pytest.mark.asyncio
     async def test_glob_not_routed_to_native_capability(self, vfs_instance):
-        """GlobFindAlwaysAvailable: glob never calls search_text even when capability is present."""
+        """GlobFindAlwaysAvailable: glob never queries native candidates even when the capability is present."""
         ns, p, _ = await _setup_vfs(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"x", principal_id=p.id)
 
         stub_nts = MagicMock()
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[]))
+        stub_nts.regex_candidates = AsyncMock(return_value=[])
+        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
         await vfs_instance.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=p.id)
 
-        # Stub must NOT have been called
-        stub_nts.search_text.assert_not_called()
+        stub_nts.regex_candidates.assert_not_called()
+        stub_nts.fulltext_candidates.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_find_not_routed_to_native_capability(self, vfs_instance):
-        """GlobFindAlwaysAvailable: find never calls search_text even when capability is present."""
+        """GlobFindAlwaysAvailable: find never queries native candidates even when the capability is present."""
         ns, p, _ = await _setup_vfs(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"x", principal_id=p.id)
 
         stub_nts = MagicMock()
-        stub_nts.search_text = AsyncMock(return_value=SearchResponse(results=[]))
+        stub_nts.regex_candidates = AsyncMock(return_value=[])
+        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_instance._meta.native_text_search = lambda: stub_nts
 
         await vfs_instance.search(ns.id, "*.py", "/", SearchType.FIND, principal_id=p.id)
 
-        stub_nts.search_text.assert_not_called()
+        stub_nts.regex_candidates.assert_not_called()
+        stub_nts.fulltext_candidates.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -351,10 +330,12 @@ class TestMatchModeIgnoredForNonFulltext:
         await vfs_instance.write(ns.id, "/src/a.py", b"hello world\n", principal_id=p.id)
         await vfs_instance.write(ns.id, "/src/b.txt", b"hello there\n", principal_id=p.id)
 
-        default_results = await vfs_instance.search(ns.id, query, scope, search_type, principal_id=p.id)
-        any_results = await vfs_instance.search(
-            ns.id, query, scope, search_type, principal_id=p.id, match_mode=FullTextMatchMode.ANY
-        )
+        default_results = (await vfs_instance.search(ns.id, query, scope, search_type, principal_id=p.id)).items
+        any_results = (
+            await vfs_instance.search(
+                ns.id, query, scope, search_type, principal_id=p.id, match_mode=FullTextMatchMode.ANY
+            )
+        ).items
 
         # Guard against a vacuous pass: each parametrization must match a real file, so the
         # equality below compares non-empty sets rather than {} == {}.
@@ -408,7 +389,7 @@ class TestMongoRegexDeferred:
         # Simulate a no-NativeTextSearch backend (e.g. MongoDB).
         vfs_instance._meta.native_text_search = lambda: None
 
-        results = await vfs_instance.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=p.id)
+        results = (await vfs_instance.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=p.id)).items
         assert {r.path for r in results} == {"/src/a.py"}
 
     @pytest.mark.asyncio
@@ -709,3 +690,111 @@ class TestFindConjunctivePredicates:
         )
         resp = await provider.search(req)
         assert {r.path for r in resp.results} == {"/a.py", "/b.txt"}
+
+
+# ---------------------------------------------------------------------------
+# SearchResultPaging: GLOB/FIND order and work bound, non-recursive search
+# ---------------------------------------------------------------------------
+
+
+class _BlobReadCounter:
+    """Blob store wrapper that counts ``get`` calls."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.reads = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def get(self, content_hash: str) -> bytes:
+        self.reads += 1
+        return await self._inner.get(content_hash)
+
+
+async def _page_search(vfs, namespace_id, principal_id, query, scope, search_type, limit, **kwargs):
+    """Follow a search to its last page and return the pages."""
+    pages, cursor = [], None
+    while True:
+        page = await vfs.search(
+            namespace_id, query, scope, search_type, principal_id=principal_id, limit=limit, cursor=cursor, **kwargs
+        )
+        pages.append(page)
+        cursor = page.next_cursor
+        if cursor is None:
+            return pages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False], ids=["with-native-search", "without-native-search"])
+async def test_glob_and_find_page_in_path_order(vfs_instance, monkeypatch, native):
+    """GlobAndFindPageInPathOrder: 250 selected files page as 100, 100, 50 in path order, each once."""
+    if not native:
+        monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
+    ns, p, _ = await _setup_vfs(vfs_instance)
+    paths = [f"/data/f{i:03}.py" for i in range(250)]
+    await seed_files(vfs_instance._meta, ns.id, dict.fromkeys(paths, "h"), indexed=False)
+    await seed_files(vfs_instance._meta, ns.id, {"/data/other.txt": "h"}, indexed=False)
+
+    for search_type in (SearchType.GLOB, SearchType.FIND):
+        pages = await _page_search(vfs_instance, ns.id, p.id, "*.py", "/data/", search_type, 100)
+        assert [len(page.items) for page in pages] == [100, 100, 50], search_type
+        assert [result.path for page in pages for result in page.items] == paths, search_type
+
+
+@pytest.mark.asyncio
+async def test_glob_page_work_bounded(vfs_instance, monkeypatch):
+    """GlobPageWorkBounded, ProviderNeverReceivesWholeScope: a 10-result page examines a bounded batch."""
+    monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
+    ns, p, _ = await _setup_vfs(vfs_instance)
+    await seed_files(vfs_instance._meta, ns.id, {f"/data/f{i:05}.py": "h" for i in range(10_000)}, indexed=False)
+    batch_sizes = []
+    provider_search = vfs_instance._search.search
+
+    async def record_batch(request):
+        batch_sizes.append(len(request.search_metas))
+        return await provider_search(request)
+
+    monkeypatch.setattr(vfs_instance._search, "search", record_batch)
+    counter = _BlobReadCounter(vfs_instance._blob)
+    vfs_instance._blob = counter
+
+    page = await vfs_instance.search(ns.id, "*.py", "/data/", SearchType.GLOB, principal_id=p.id, limit=10)
+
+    assert len(page.items) == 10
+    assert page.next_cursor is not None
+    assert counter.reads == 0
+    assert sum(batch_sizes) <= 256
+    assert max(batch_sizes) <= 256
+
+
+@pytest.mark.asyncio
+async def test_sparse_glob_last_page_scans_rest(vfs_instance):
+    """SparseGlobLastPageScansRest: when only the first 10 files match, the page proves it is the last."""
+    ns, p, _ = await _setup_vfs(vfs_instance)
+    await seed_files(vfs_instance._meta, ns.id, {f"/data/a{i}.py": "h" for i in range(10)}, indexed=False)
+    await seed_files(vfs_instance._meta, ns.id, {f"/data/b{i:05}.txt": "h" for i in range(9_990)}, indexed=False)
+    counter = _BlobReadCounter(vfs_instance._blob)
+    vfs_instance._blob = counter
+
+    page = await vfs_instance.search(ns.id, "a*.py", "/data/", SearchType.GLOB, principal_id=p.id, limit=10)
+
+    assert len(page.items) == 10
+    assert page.next_cursor is None
+    assert counter.reads == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False], ids=["with-native-search", "without-native-search"])
+@pytest.mark.parametrize(("search_type", "query"), [(SearchType.GLOB, "**/*.py"), (SearchType.REGEX, "needle")])
+async def test_non_recursive_search_limited_to_direct_files(vfs_instance, monkeypatch, native, search_type, query):
+    """NonRecursiveSearchLimitedToDirectFiles: recursive=False searches only the scope's direct files."""
+    if not native:
+        monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
+    ns, p, _ = await _setup_vfs(vfs_instance)
+    await vfs_instance.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+    await vfs_instance.write(ns.id, "/src/sub/b.py", b"needle\n", principal_id=p.id)
+
+    page = await vfs_instance.search(ns.id, query, "/src/", search_type, principal_id=p.id, recursive=False)
+
+    assert [result.path for result in page.items] == ["/src/a.py"]

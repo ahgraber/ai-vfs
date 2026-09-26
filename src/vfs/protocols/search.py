@@ -59,10 +59,10 @@ class SearchLimits:
 class SearchRequest:
     """Bundled inputs for a :class:`SearchProvider` search call.
 
-    ``search_metas`` is the permission-pruned set of current-version entries for
-    files in scope.  ``read_content`` is the :class:`~vfs.search.reader.ContentReader`
-    the VFS constructs for straggler verification — it resolves paths to their
-    enumerated ``content_hash`` and enforces the ``limits.max_content_reads`` ceiling.
+    ``search_metas`` holds the current-version entries of one batch of visible files in
+    scope, in path order; the VFS never hands a provider the whole scope in one call.
+    ``read_content`` is the :class:`~vfs.search.reader.ContentReader` for those entries: it
+    resolves each path to its enumerated ``content_hash`` and enforces the read budget.
     """
 
     query: str
@@ -107,11 +107,11 @@ class NativeTextSearch(Protocol):
 
     Content→occurrence expansion
     ----------------------------
-    ``search_text`` matches content (via stored raw text, no blob reads for fresh
-    artifacts), then expands each match through the ``visible_version_ids`` that reference
-    that content, emitting one ``SearchResult`` per visible occurrence.  Result identity
-    always comes from the VFS-enumerated visible version (path, version number); the text
-    record's stored fields are never used as result identity.
+    ``regex_candidates`` and ``fulltext_candidates`` return matching *content*, a bounded
+    batch at a time; the VFS expands each content to the visible current versions that hold
+    it (``MetadataStore.visible_occurrences``), one result per occurrence.  Result identity
+    always comes from the visible version (path, version number); the text record's stored
+    fields are never used as result identity.
 
     Attributes
     ----------
@@ -145,19 +145,6 @@ class NativeTextSearch(Protocol):
         ``external`` ``SearchArtifact`` referencing that record.  Content-level errors
         (undecodable, oversized) produce a ``failed``/``unsupported`` artifact in the same
         transaction (the write still succeeds); infrastructure errors abort the transaction.
-        """
-        ...
-
-    async def search_text(
-        self,
-        request: "SearchRequest",
-        visible_version_ids: list[str],
-    ) -> "SearchResponse":
-        """Match content and expand results to visible occurrences.
-
-        Verifies matches against stored raw text (no blob reads for fresh artifacts), then
-        joins each match through ``visible_version_ids`` to emit one result per visible
-        occurrence with the occurrence's path and version number.
         """
         ...
 
@@ -232,7 +219,8 @@ class SearchProvider(Protocol):
     async def search(self, request: SearchRequest) -> SearchResponse:
         """Execute a search query and return a :class:`SearchResponse`.
 
-        ``request.search_metas`` is the permission-pruned entry set.
+        ``request.search_metas`` is one path-ordered batch of visible files; return results
+        for those files only.
         ``request.read_content`` provides content for straggler verification.
         Metadata-only providers (glob, find) never call ``read_content``.
         """

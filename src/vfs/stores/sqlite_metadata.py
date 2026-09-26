@@ -25,10 +25,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-#: Content hashes per statement when a regex scans the visible scope without a literal
-#: prune; keeps each statement under SQLite's bound-parameter limit.
-_CANDIDATE_CHUNK_SIZE = 500
-
 # ---------------------------------------------------------------------------
 # SQLite FTS5 NativeTextSearch constants
 # ---------------------------------------------------------------------------
@@ -159,186 +155,13 @@ class _SQLiteNativeTextSearch:
             artifact_ref=artifact_ref,
         )
 
-    async def search_text(
-        self,
-        request: "SearchRequest",
-        visible_version_ids: list[str],
-    ) -> SearchResponse:
-        """Match content against stored raw text and expand to visible occurrences.
-
-        No blob reads are issued for fresh (ready) records — all verification is
-        performed against the text stored in ``search_text_artifacts`` (for regex) or the
-        ``unicode61`` word FTS5 index (for fulltext).
-
-        Regex path:
-          - If the pattern contains a literal sequence of ≥ 3 chars, the FTS5 trigram
-            index is used to prune candidates.  Trigram-unfriendly patterns (e.g.
-            ``[0-9]+``) skip the FTS5 prune and scan ``search_text_artifacts`` directly.
-          - Pruned candidates are verified in-process with linear-time (RE2) matching.
-
-        Fulltext path:
-          - FTS5 BM25 ranking via the ``rank`` auxiliary column (lower = more relevant).
-          - Results ordered by relevance; score = ``abs(rank)`` (≥ 0, higher = better).
-        """
-        # Build content_hash → [SearchMetaEntry] map from the visible entries.
-        from vfs.protocols.search import SearchMetaEntry  # avoid circular at module level
-
-        ch_to_entries: dict[str, list[SearchMetaEntry]] = {}
-        for e in request.search_metas:
-            ch_to_entries.setdefault(e.content_hash, []).append(e)
-
-        if not ch_to_entries:
-            return SearchResponse()
-
-        if request.search_type == SearchType.FULLTEXT:
-            return await self._fulltext_search(request.query, ch_to_entries, request.match_mode)
-        else:
-            return await self._regex_search(request.query, ch_to_entries)
-
-    async def _regex_search(self, pattern: str, ch_to_entries: dict[str, list[Any]]) -> SearchResponse:
-        """In-process regex verification against DB-resident text (zero blob reads).
-
-        For each matched document, per-occurrence SearchResults are emitted — one per
-        matching line — with line_number and match_context populated.  Semantics mirror
-        DefaultSearchProvider._regex_search exactly (GrepMatchesContent spec contract).
-        """
-        try:
-            compiled = compile_line_regex(pattern)
-        except RegexCompileError:
-            return SearchResponse()
-
-        literal = mandatory_literal(pattern)
-        results: list[SearchResult] = []
-        accepted = sorted(await self.accepted_params_hashes())
-        params_placeholders = ",".join("?" * len(accepted))
-        processed_hashes: set[str] = set()
-
-        async with self._store._operation():
-            if literal and '"' not in literal:
-                # FTS5 trigram prune: phrase-query the literal, then verify with RE2.
-                fts_query = f'"{literal}"'
-                rows = await self._store._execute_fetchall(
-                    "SELECT content_hash, raw_text FROM search_fts "  # noqa: S608 — placeholder list is generated internally
-                    f"WHERE raw_text MATCH ? AND provider_key=? AND params_hash IN ({params_placeholders})",  # noqa: S608 — placeholders contain only '?' characters
-                    (fts_query, self.provider_key, *accepted),
-                )
-                # Filter to visible hashes, re-verify (FTS5 prune may over-select),
-                # then emit one result per matching line with line_number + match_context.
-                for row in rows:
-                    ch, raw_text = row[0], row[1]
-                    if ch not in ch_to_entries or ch in processed_hashes:
-                        continue
-                    processed_hashes.add(ch)
-                    for line_num, line in enumerate(raw_text.splitlines(), start=1):
-                        if compiled.search(line):
-                            for entry in ch_to_entries[ch]:
-                                results.append(
-                                    SearchResult(
-                                        path=entry.path,
-                                        version_number=entry.version_number,
-                                        line_number=line_num,
-                                        match_context=line.strip(),
-                                    )
-                                )
-            else:
-                # No extractable literal (or literal contains '"') — scan the main table.
-                # Chunked so a large visible scope stays under SQLite's bound-parameter limit.
-                visible_hashes = list(ch_to_entries.keys())
-                rows = []
-                for start in range(0, len(visible_hashes), _CANDIDATE_CHUNK_SIZE):
-                    chunk = visible_hashes[start : start + _CANDIDATE_CHUNK_SIZE]
-                    placeholders = ",".join("?" * len(chunk))
-                    rows.extend(
-                        await self._store._execute_fetchall(
-                            f"SELECT content_hash, raw_text FROM search_text_artifacts "  # noqa: S608 — {placeholders} is "?,?,?" only; table/column names are module constants
-                            f"WHERE provider_key=? AND params_hash IN ({params_placeholders}) "
-                            f"AND content_hash IN ({placeholders})",
-                            (self.provider_key, *accepted, *chunk),
-                        )
-                    )
-                for row in rows:
-                    ch, raw_text = row[0], row[1]
-                    if ch in processed_hashes:
-                        continue
-                    processed_hashes.add(ch)
-                    for line_num, line in enumerate(raw_text.splitlines(), start=1):
-                        if compiled.search(line):
-                            for entry in ch_to_entries[ch]:
-                                results.append(
-                                    SearchResult(
-                                        path=entry.path,
-                                        version_number=entry.version_number,
-                                        line_number=line_num,
-                                        match_context=line.strip(),
-                                    )
-                                )
-
-        return SearchResponse(results=results)
-
-    async def _fulltext_search(
-        self,
-        query: str,
-        ch_to_entries: dict[str, list[Any]],
-        mode: FullTextMatchMode = FullTextMatchMode.ALL,
-    ) -> SearchResponse:
-        """FTS5 BM25 ranked fulltext search over the ``unicode61`` word index.
-
-        Queries ``search_fts_words`` (whole-word tokens, no minimum length) rather than the
-        trigram table, so per-term presence is exact and a sub-trigram term such as ``s3``
-        matches the document that contains it.
-        The user query is tokenized on whitespace and each token is quoted as an FTS5
-        phrase (double-quoted, with internal double-quotes doubled).  Tokens are treated as
-        literal words rather than FTS5 operators, so ``c++`` does not raise a syntax error
-        and a token like ``OR`` does not become boolean OR.
-
-        ``mode`` selects how the token phrases are combined:
-
-        - ``ALL`` (default, strict-AND): phrases are space-joined (``"tok1" "tok2"``),
-          matching ``plainto_tsquery`` semantics — a document must contain every term.
-        - ``ANY`` (ranked-OR): phrases are OR-joined (``"tok1" OR "tok2"``) — a document
-          matching at least one term is returned.
-
-        Injection safety is identical across modes: each token is double-quoted with the
-        same internal ``"`` → ``""`` escaping, so user input is always a literal phrase.
-        The only difference is the join string — a bare ASCII ``" "`` (ALL) or ``" OR "``
-        (ANY) inserted by this method, never derived from user input.  BM25 ranking
-        (``ORDER BY rank``) already scores documents matching more and rarer terms higher,
-        satisfying the ranked-OR contract without extra scoring machinery.
-        """
-        tokens = query.split()
-        if not tokens:
-            return SearchResponse()
-        # Quote each token as an FTS5 phrase: "token" — internal '"' → '""'
-        phrases = ['"' + tok.replace('"', '""') + '"' for tok in tokens]
-        # Join with a bare ASCII operator literal (not user-derived): " OR " for ANY,
-        # " " (implicit AND) for ALL.
-        join = " OR " if mode == FullTextMatchMode.ANY else " "
-        fts_query = join.join(phrases)
-
-        results: list[SearchResult] = []
-        accepted = sorted(await self.accepted_params_hashes())
-        params_placeholders = ",".join("?" * len(accepted))
-        async with self._store._operation():
-            rows = await self._store._execute_fetchall(
-                "SELECT content_hash, MIN(rank) AS best_rank FROM search_fts_words "  # noqa: S608 — placeholder list is generated internally
-                f"WHERE raw_text MATCH ? AND provider_key=? AND params_hash IN ({params_placeholders}) "  # noqa: S608 — placeholders contain only '?' characters
-                "GROUP BY content_hash ORDER BY best_rank",
-                (fts_query, self.provider_key, *accepted),
-            )
-            for row in rows:
-                ch = row[0]
-                score = abs(float(row[1])) if row[1] is not None else 0.0
-                if ch not in ch_to_entries:
-                    continue
-                for entry in ch_to_entries[ch]:
-                    results.append(SearchResult(path=entry.path, version_number=entry.version_number, score=score))
-        return SearchResponse(results=results)
-
     async def _profiles(self) -> tuple[list[str], str]:
         """Return the accepted params hashes (sorted) and the serving one."""
         profile = await self._store.get_index_profile(self.provider_key)
-        serving = self.params_hash if profile is None else profile[0]
-        return sorted(await self.accepted_params_hashes()), serving
+        if profile is None:
+            return [self.params_hash], self.params_hash
+        serving, accepted = profile
+        return sorted({serving, *accepted}), serving
 
     async def regex_candidates(
         self,
@@ -401,8 +224,11 @@ class _SQLiteNativeTextSearch:
     ) -> list[tuple[str, float]]:
         """Return FULLTEXT candidates ranked by FTS5 BM25 over the ``unicode61`` word index.
 
-        The score is ``-rank`` (higher is better).  Each token is quoted as an FTS5 phrase,
-        so user input never acts as an FTS5 operator; see :meth:`_fulltext_search`.
+        The score is ``-rank`` (higher is better).  Each whitespace-separated token is quoted
+        as an FTS5 phrase with internal ``"`` doubled, so user input never acts as an FTS5
+        operator (``c++`` raises no syntax error and ``OR`` is a word, not an operator).
+        ``ALL`` joins the phrases with a space (every term must appear); ``ANY`` joins them
+        with `` OR ``; BM25 already ranks documents matching more and rarer terms higher.
         """
         tokens = query.split()
         if not tokens:

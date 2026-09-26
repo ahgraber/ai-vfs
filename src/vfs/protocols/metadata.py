@@ -170,14 +170,6 @@ class MetadataStore(Protocol):
         """
         ...
 
-    async def get_current_versions(
-        self,
-        namespace_id: str,
-        file_ids: list[str],
-    ) -> dict[str, VersionMeta]:
-        """Fetch current versions for stable file identities in bounded chunks."""
-        ...
-
     async def list_files_for_reindex(
         self,
         namespace_id: str,

@@ -17,11 +17,12 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from tests.integration._postgres import migrated_database
+from tests.native_search_harness import NAMESPACE, native_search
 from ulid import ULID
 
 from vfs.models import SearchType
 from vfs.protocols.search import SearchMetaEntry, SearchRequest
-from vfs.stores.schema import search_text_artifacts
+from vfs.stores.schema import files, search_text_artifacts, versions
 
 _FILLER_ROWS = 10_000
 _MATCHING_ROWS = 5
@@ -59,10 +60,7 @@ async def _seed(store, texts: list[str]) -> list[SearchMetaEntry]:
         }
         for text in texts
     ]
-    async with store._operation():
-        await store._db.execute(sa.insert(search_text_artifacts), rows)
-        await store._db.execute(sa.text("ANALYZE search_text_artifacts"))
-    return [
+    entries = [
         SearchMetaEntry(
             version_id=str(ULID()),
             path=f"/file-{index:05}.txt",
@@ -73,6 +71,41 @@ async def _seed(store, texts: list[str]) -> list[SearchMetaEntry]:
         )
         for index, text in enumerate(texts)
     ]
+    file_rows = [
+        {
+            "id": f"file-{entry.version_id}",
+            "namespace_id": NAMESPACE,
+            "path": entry.path,
+            "parent_path": "/",
+            "current_version_id": entry.version_id,
+            "current_version_number": 1,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+            "is_deleted": False,
+        }
+        for entry in entries
+    ]
+    version_rows = [
+        {
+            "id": entry.version_id,
+            "file_id": f"file-{entry.version_id}",
+            "namespace_id": NAMESPACE,
+            "version_number": 1,
+            "content_hash": entry.content_hash,
+            "size": entry.size,
+            "created_at": now.isoformat(),
+            "created_by": "test",
+            "is_tombstone": False,
+            "search_meta": {},
+        }
+        for entry in entries
+    ]
+    async with store._operation():
+        await store._db.execute(sa.insert(search_text_artifacts), rows)
+        await store._db.execute(sa.insert(files), file_rows)
+        await store._db.execute(sa.insert(versions), version_rows)
+        await store._db.execute(sa.text("ANALYZE"))
+    return entries
 
 
 def _capture_artifact_statements(store) -> list[tuple[str, object]]:
@@ -106,7 +139,9 @@ async def test_regex_prune_reads_only_candidates(pg_store):
     entries = await _seed(pg_store, texts)
     captured = _capture_artifact_statements(pg_store)
 
-    response = await pg_store.native_text_search().search_text(_request(r"xyzzy \w+", SearchType.REGEX, entries), [])
+    response = await native_search(
+        pg_store.native_text_search(), _request(r"xyzzy \w+", SearchType.REGEX, entries), create_files=False
+    )
 
     rows_read = 0
     for statement, parameters in captured:
@@ -123,7 +158,9 @@ async def test_fulltext_uses_tsvector_index(pg_store):
     entries = await _seed(pg_store, texts)
     captured = _capture_artifact_statements(pg_store)
 
-    response = await pg_store.native_text_search().search_text(_request("quokka", SearchType.FULLTEXT, entries), [])
+    response = await native_search(
+        pg_store.native_text_search(), _request("quokka", SearchType.FULLTEXT, entries), create_files=False
+    )
 
     [(statement, parameters)] = captured
     plan = await _explain(pg_store, statement, parameters)
@@ -154,7 +191,7 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
         version_number=1,
     )
 
-    response = await nts.search_text(_request("needle", SearchType.REGEX, [entry]), [])
+    response = await native_search(nts, _request("needle", SearchType.REGEX, [entry]))
 
     assert [(result.path, result.match_context) for result in response.results] == [
         ("/migrating.txt", "needle from the new extractor")

@@ -24,8 +24,9 @@ async def search_all(vfs: VFS, namespace_id: str, query: str, scope: str, search
     results = []
     cursor = None
     while True:
-        page, cursor = await vfs.search(namespace_id, query, scope, search_type, limit=_PAGE, cursor=cursor, **kwargs)
-        results.extend(page)
+        page = await vfs.search(namespace_id, query, scope, search_type, limit=_PAGE, cursor=cursor, **kwargs)
+        results.extend(page.items)
+        cursor = page.next_cursor
         if cursor is None:
             return results
 

@@ -934,39 +934,6 @@ async def test_root_child_listing_hides_the_trash_prefix(sqlite_store):
 
 class TestBlobRegistryAndCoordination:
     @pytest.mark.asyncio
-    async def test_get_current_versions_chunks_file_ids(self, sqlite_store):
-        files = []
-        for index in range(501):
-            file_meta = FileMeta(
-                namespace_id="ns1",
-                path=f"/file-{index:03}.txt",
-                current_version_id="",
-                current_version_number=0,
-                created_at=_now(),
-                updated_at=_now(),
-            )
-            await sqlite_store.put_file(file_meta)
-            await sqlite_store.put_version(
-                VersionMeta(
-                    id=f"version-{index}",
-                    file_id=file_meta.id,
-                    namespace_id="ns1",
-                    version_number=1,
-                    content_hash=f"hash-{index}",
-                    size=1,
-                    created_at=_now(),
-                    created_by="principal1",
-                )
-            )
-            files.append(file_meta)
-
-        current = await sqlite_store.get_current_versions("ns1", [file.id for file in files])
-
-        assert len(current) == 501
-        assert current[files[0].id].id == "version-0"
-        assert current[files[-1].id].id == "version-500"
-
-    @pytest.mark.asyncio
     async def test_reclaimable_blobs_without_blob_enumeration(self, sqlite_store):
         await sqlite_store.touch_blob("orphan")
         await sqlite_store.touch_blob("referenced")

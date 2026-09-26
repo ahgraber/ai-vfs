@@ -29,6 +29,7 @@ import blake3 as _blake3
 import pytest
 import pytest_asyncio
 from tests import native_candidate_contract
+from tests.bulk_seed import seed_files
 from ulid import ULID
 
 from vfs.config import VFSConfig
@@ -174,13 +175,15 @@ class TestNativeTextSearchStorage:
         count = AsyncMock(wraps=vfs_instance._meta.count_search_stragglers)
         monkeypatch.setattr(vfs_instance._meta, "count_search_stragglers", count)
 
-        results = await vfs_instance.search(
-            namespace.id,
-            "needle",
-            "/",
-            SearchType.REGEX,
-            principal_id=principal.id,
-        )
+        results = (
+            await vfs_instance.search(
+                namespace.id,
+                "needle",
+                "/",
+                SearchType.REGEX,
+                principal_id=principal.id,
+            )
+        ).items
 
         assert len(results) == 20
         count.assert_awaited_once()
@@ -366,7 +369,7 @@ class TestNativeTextSearchCapability:
         counting = _CountingBlobStore(vfs_nts._blob)
         vfs_nts._blob = counting
 
-        results = await vfs_nts.search(ns.id, "foo", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "foo", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert counting.get_count == 0, "NTS regex must not read blobs for fresh records"
         assert {r.path for r in results} == {"/a.py"}
@@ -383,7 +386,7 @@ class TestNativeTextSearchCapability:
         # No match: term absent.
         await vfs_nts.write(ns.id, "/none.txt", b"java is also a language", principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "python", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "python", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
 
         paths = [r.path for r in results]
         assert "/none.txt" not in paths, "non-matching document must be excluded"
@@ -406,11 +409,11 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/copy2.txt", shared_content, principal_id=agent.id)
 
         # Both files share one content_hash → one text artifact → two result occurrences.
-        results = await vfs_nts.search(ns.id, "xyzzy", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "xyzzy", "/", SearchType.REGEX, principal_id=agent.id)).items
         assert {r.path for r in results} == {"/copy1.txt", "/copy2.txt"}
 
         # Fulltext path also expands to both occurrences.
-        ft_results = await vfs_nts.search(ns.id, "xyzzy", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        ft_results = (await vfs_nts.search(ns.id, "xyzzy", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         assert {r.path for r in ft_results} == {"/copy1.txt", "/copy2.txt"}
 
     @pytest.mark.asyncio
@@ -426,7 +429,9 @@ class TestNativeTextSearchCapability:
         v3 = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
 
         # v3 is now the current version; its content_hash matches v1's text artifact.
-        results = await vfs_nts.search(ns.id, "searchable content", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (
+            await vfs_nts.search(ns.id, "searchable content", "/", SearchType.REGEX, principal_id=agent.id)
+        ).items
         assert len(results) == 1
         assert results[0].path == "/file.txt"
         # The result must reference the current visible version (v3), not v1.
@@ -455,7 +460,7 @@ class TestNativeTextSearchCapability:
         counting = _CountingBlobStore(vfs_nts._blob)
         vfs_nts._blob = counting
 
-        results = await vfs_nts.search(ns.id, "discover", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "discover", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert counting.get_count == 0, "copied file must be fresh (no straggler blob read)"
         assert {r.path for r in results} == {"/a.py", "/b.py"}
@@ -470,7 +475,7 @@ class TestNativeTextSearchCapability:
         counting = _CountingBlobStore(vfs_nts._blob)
         vfs_nts._blob = counting
 
-        results = await vfs_nts.search(ns.id, "relocate", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "relocate", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert counting.get_count == 0, "moved file must be fresh at the destination (no straggler blob read)"
         assert {r.path for r in results} == {"/new.py"}, "destination present; source tombstone absent"
@@ -519,7 +524,7 @@ class TestNativeTextSearchCapability:
 
         for pattern in patterns:
             # NTS result via VFS search.
-            nts_results = await vfs_nts.search(ns.id, pattern, "/", SearchType.REGEX, principal_id=agent.id)
+            nts_results = (await vfs_nts.search(ns.id, pattern, "/", SearchType.REGEX, principal_id=agent.id)).items
             nts_paths = {r.path for r in nts_results}
 
             # Brute-force baseline: compile regex and match against raw content.
@@ -541,7 +546,7 @@ class TestNativeTextSearchCapability:
         content = b"line one\n# TODO: something important\nline three\n"
         await vfs_nts.write(ns.id, "/multi.txt", content, principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "TODO", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "TODO", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert len(results) == 1
         r = results[0]
@@ -560,7 +565,7 @@ class TestNativeTextSearchCapability:
         content = b"alpha TODO first\nbeta nothing\ngamma TODO second\n"
         await vfs_nts.write(ns.id, "/two.txt", content, principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "TODO", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "TODO", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert len(results) == 2
         by_line = sorted(results, key=lambda r: r.line_number or 0)
@@ -583,7 +588,7 @@ class TestNativeTextSearchCapability:
         content = b"header line\nimport os\nimport sys\n"
         await vfs_nts.write(ns.id, "/mod.py", content, principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, r"^import", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, r"^import", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         lines = sorted(r.line_number for r in results)
         assert lines == [2, 3], f"expected ^import to match lines 2 and 3, got {lines}"
@@ -603,7 +608,7 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/barbaz_only.txt", b"this has barbaz in it", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/neither.txt", b"no match here at all", principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "foo|barbaz", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "foo|barbaz", "/", SearchType.REGEX, principal_id=agent.id)).items
         result_paths = {r.path for r in results}
 
         # Both branches must be present — the "foo"-only document must NOT be silently pruned.
@@ -625,14 +630,16 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/barbaz.txt", b"barbaz is another name", principal_id=agent.id)
 
         # "c++" must not raise IndexUnavailableError or SearchTypeUnsupportedError.
-        results_cpp = await vfs_nts.search(ns.id, "c++", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results_cpp = (await vfs_nts.search(ns.id, "c++", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         # At minimum it must not raise; result may be empty or contain /cpp.txt.
         assert isinstance(results_cpp, list)
 
         # "foo OR barbaz" — "OR" is a literal token, not a boolean operator.
         # True boolean OR would return both /foo.txt and /barbaz.txt.
         # Literal token-AND ("foo" AND "OR" AND "barbaz") returns nothing (no doc has all three).
-        results_or = await vfs_nts.search(ns.id, "foo OR barbaz", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results_or = (
+            await vfs_nts.search(ns.id, "foo OR barbaz", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        ).items
         or_paths = {r.path for r in results_or}
         # Neither file contains all three tokens "foo", "OR", and "barbaz" together.
         assert "/foo.txt" not in or_paths, "OR must be treated as a literal token, not a boolean operator"
@@ -651,9 +658,11 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/one.txt", b"hello world", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/both.txt", b"hello s3 bucket", principal_id=agent.id)
 
-        results = await vfs_nts.search(
-            ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
-        )
+        results = (
+            await vfs_nts.search(
+                ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
+            )
+        ).items
 
         paths = [r.path for r in results]
         assert set(paths) == {"/one.txt", "/both.txt"}, "ANY mode must return the union of per-term matches"
@@ -673,9 +682,11 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/one.txt", b"hello world", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/both.txt", b"hello s3 bucket", principal_id=agent.id)
 
-        results = await vfs_nts.search(
-            ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ALL
-        )
+        results = (
+            await vfs_nts.search(
+                ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ALL
+            )
+        ).items
 
         assert {r.path for r in results} == {"/both.txt"}, "ALL mode must require every query term"
 
@@ -686,9 +697,11 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/both.txt", b"alpha beta together", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/one.txt", b"alpha only here", principal_id=agent.id)
 
-        results = await vfs_nts.search(
-            ns.id, "alpha beta", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
-        )
+        results = (
+            await vfs_nts.search(
+                ns.id, "alpha beta", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
+            )
+        ).items
 
         paths = [r.path for r in results]
         assert set(paths) == {"/both.txt", "/one.txt"}
@@ -708,9 +721,11 @@ class TestNativeTextSearchCapability:
 
         # Token containing an embedded double-quote — must not raise an FTS5 syntax error,
         # and the escaped phrase must still match the document literally.
-        results = await vfs_nts.search(
-            ns.id, 'said "hi"', "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
-        )
+        results = (
+            await vfs_nts.search(
+                ns.id, 'said "hi"', "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=FullTextMatchMode.ANY
+            )
+        ).items
         assert {r.path for r in results} == {"/q.txt"}, (
             "embedded-quote query in ANY mode must escape to a literal phrase that still matches"
         )
@@ -795,34 +810,6 @@ class TestNativeTextSearchCapability:
         assert await count(admin.id, "/pub/") == 1
 
     @pytest.mark.asyncio
-    async def test_sqlite_regex_without_literal_handles_scopes_past_the_bind_limit(self, vfs_nts):
-        """A regex with no mandatory literal scans the visible hashes in bounded chunks, so a
-        scope larger than SQLite's 32 766 bound parameters still searches."""
-        from vfs.protocols.search import SearchMetaEntry, SearchRequest
-
-        nts = vfs_nts._meta.native_text_search()
-        content_hash = _hash("12 apples")
-        await nts.index_text(str(ULID()), content_hash, nts.params_hash, "12 apples")
-        entries = [
-            SearchMetaEntry(
-                version_id=str(ULID()),
-                path=f"/file-{index:05}.txt",
-                content_hash=content_hash if index == 0 else f"missing-{index}",
-                size=1,
-                updated_at=_now(),
-                version_number=1,
-            )
-            for index in range(40_000)
-        ]
-        request = SearchRequest(
-            query="[0-9]+", scope="/", search_type=SearchType.REGEX, search_metas=entries, read_content=None
-        )
-
-        response = await nts.search_text(request, [])
-
-        assert [result.path for result in response.results] == ["/file-00000.txt"]
-
-    @pytest.mark.asyncio
     async def test_restricted_principal_is_not_blocked_by_a_hidden_straggler(self, vfs_nts):
         """ColdIndexFailsLoud + InvisiblePruning: the straggler check covers only what the
         principal can see, so a stale file it cannot read neither fails its search nor leaks."""
@@ -843,7 +830,7 @@ class TestNativeTextSearchCapability:
         async with vfs_nts._meta.transaction():
             await vfs_nts._meta.update_search_artifact(hidden.id, nts.provider_key, stale)
 
-        results = await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=reader.id)
+        results = (await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=reader.id)).items
 
         assert {result.path for result in results} == {"/pub/a.txt"}
 
@@ -855,19 +842,20 @@ class TestNativeTextSearchCapability:
             await vfs_nts.write(ns.id, f"/filler-{index:03}.txt", f"filler {index}".encode(), principal_id=agent.id)
         for index in range(5):
             await vfs_nts.write(ns.id, f"/match-{index}.txt", f"xyzzy {index}".encode(), principal_id=agent.id)
-        original_fetchall = vfs_nts._meta._execute_fetchall
+        nts = vfs_nts._meta.native_text_search()
+        original_candidates = nts.regex_candidates
         text_rows_read = 0
 
-        async def count_text_rows(sql, params=()):
+        async def count_text_rows(*args, **kwargs):
             nonlocal text_rows_read
-            rows = await original_fetchall(sql, params)
-            if "raw_text" in sql:
-                text_rows_read += len(rows)
+            rows = await original_candidates(*args, **kwargs)
+            text_rows_read += len(rows)
             return rows
 
-        monkeypatch.setattr(vfs_nts._meta, "_execute_fetchall", count_text_rows)
+        monkeypatch.setattr(nts, "regex_candidates", count_text_rows)
+        monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: nts)
 
-        results = await vfs_nts.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert len(results) == 5
         assert text_rows_read == 5
@@ -880,7 +868,7 @@ class TestNativeTextSearchCapability:
         monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: None)
 
         version = await vfs_nts.write(ns.id, "/plain.txt", b"plain needle", principal_id=agent.id)
-        results = await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=agent.id)).items
 
         assert await vfs_nts.read(ns.id, "/plain.txt", principal_id=agent.id) == b"plain needle"
         assert provider_key not in version.search_meta
@@ -913,7 +901,9 @@ class TestFulltextWordRepresentation:
         await vfs_nts.write(ns.id, "/deploy.txt", b"deploy to s3", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/archive.txt", b"deploy to archive", principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "s3", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=mode)
+        results = (
+            await vfs_nts.search(ns.id, "s3", "/", SearchType.FULLTEXT, principal_id=agent.id, match_mode=mode)
+        ).items
         assert {r.path for r in results} == {"/deploy.txt"}, (
             "the two-character term 's3' must match only the document containing it"
         )
@@ -924,7 +914,7 @@ class TestFulltextWordRepresentation:
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/cat.txt", b"this is a category of things", principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "cat", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "cat", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         assert {r.path for r in results} == set(), (
             "fulltext matches whole word tokens, not substrings — 'cat' must not match 'category'"
         )
@@ -935,7 +925,7 @@ class TestFulltextWordRepresentation:
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/cat.txt", b"this is a category of things", principal_id=agent.id)
 
-        results = await vfs_nts.search(ns.id, "cat", "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "cat", "/", SearchType.REGEX, principal_id=agent.id)).items
         assert {r.path for r in results} == {"/cat.txt"}, (
             "regex retains substring matching via the unchanged trigram representation"
         )
@@ -1020,7 +1010,7 @@ class TestDerivedIndexRebuild:
         # FULLTEXT now serves the rebuilt content with zero blob reads.
         counting = _CountingBlobStore(vfs_nts._blob)
         vfs_nts._blob = counting
-        results = await vfs_nts.search(ns.id, "s3", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "s3", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         assert {r.path for r in results} == {"/doc.txt"}
         assert counting.get_count == 0, "rebuild + fresh search must not read the blob store"
 
@@ -1054,7 +1044,7 @@ class TestDerivedIndexRebuild:
         assert await self._word_row_count(store, ch_b) == 1
 
         # The shared term returns exactly one occurrence per path (no duplicate results).
-        results = await vfs_nts.search(ns.id, "unique", "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, "unique", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         assert sorted(r.path for r in results) == ["/a.txt", "/b.txt"]
 
     @pytest.mark.asyncio
@@ -1130,7 +1120,7 @@ class TestFulltextTermCap:
 
         # At the cap (128 terms) the search runs without the boundary error.
         at_cap = " ".join(f"term{i}" for i in range(128))
-        results = await vfs_nts.search(ns.id, at_cap, "/", SearchType.FULLTEXT, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, at_cap, "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         assert isinstance(results, list)
 
     @pytest.mark.asyncio
@@ -1141,7 +1131,7 @@ class TestFulltextTermCap:
 
         # 200 whitespace-separated tokens as a regex pattern — not subject to the FULLTEXT cap.
         over = " ".join(f"term{i}" for i in range(200))
-        results = await vfs_nts.search(ns.id, over, "/", SearchType.REGEX, principal_id=agent.id)
+        results = (await vfs_nts.search(ns.id, over, "/", SearchType.REGEX, principal_id=agent.id)).items
         assert isinstance(results, list)
 
 
@@ -1193,7 +1183,7 @@ async def test_search_result_reports_the_visible_version_number(vfs_nts, monkeyp
     if not native:
         monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: None)
 
-    results = await vfs_nts.search(ns.id, query, "/", search_type, principal_id=agent.id)
+    results = (await vfs_nts.search(ns.id, query, "/", search_type, principal_id=agent.id)).items
 
     assert {(result.path, result.version_number) for result in results} == {("/a.py", 3)}
 
@@ -1219,3 +1209,136 @@ async def test_candidates_limited_to_visible_scope(nts_store):
 @pytest.mark.asyncio
 async def test_candidates_prefer_serving_profile_and_accept_previous(nts_store):
     await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(nts_store)
+
+
+# ---------------------------------------------------------------------------
+# SearchResultPaging on the native capability
+# ---------------------------------------------------------------------------
+
+
+async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **kwargs):
+    """Follow a search of ``/`` to its last page and return the pages."""
+    pages, cursor = [], None
+    while True:
+        page = await vfs.search(
+            namespace_id, query, "/", search_type, principal_id=principal_id, limit=limit, cursor=cursor, **kwargs
+        )
+        pages.append(page)
+        cursor = page.next_cursor
+        if cursor is None:
+            return pages
+
+
+async def check_regex_page_work_bounded_by_candidates(vfs) -> None:
+    """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates over ``vfs``'s native store.
+
+    10,000 fresh-indexed files; a literal admits 5 contents.  The first page (limit=2) reads
+    no blob, and the candidates and occurrence rows it examines number about 5, not 10,000.
+    """
+    admin = await vfs.create_principal("bounded-admin")
+    ns = await vfs.create_namespace("bounded-namespace", admin.id)
+    await vfs.bootstrap_admin(admin.id, ns.id)
+    await vfs.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write"})
+    nts = vfs._meta.native_text_search()
+    await nts.index_text(str(ULID()), "filler-hash", nts.params_hash, "filler line")
+    matching = {f"/match-{i}.txt": f"match-hash-{i}" for i in range(5)}
+    for i, content_hash in enumerate(matching.values()):
+        await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {i}")
+    await seed_files(vfs._meta, ns.id, {f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)}, indexed=True)
+    await seed_files(vfs._meta, ns.id, matching, indexed=True)
+    candidates_read, occurrences_read = [], []
+    original_candidates, original_occurrences = nts.regex_candidates, vfs._meta.visible_occurrences
+
+    async def count_candidates(*args, **kwargs):
+        rows = await original_candidates(*args, **kwargs)
+        candidates_read.append(len(rows))
+        return rows
+
+    async def count_occurrences(*args, **kwargs):
+        rows, has_more = await original_occurrences(*args, **kwargs)
+        occurrences_read.append(len(rows))
+        return rows, has_more
+
+    nts.regex_candidates = count_candidates
+    vfs._meta.native_text_search = lambda: nts
+    vfs._meta.visible_occurrences = count_occurrences
+    blob_reads = 0
+    original_get = vfs._blob.get
+
+    async def count_get(content_hash):
+        nonlocal blob_reads
+        blob_reads += 1
+        return await original_get(content_hash)
+
+    vfs._blob.get = count_get
+
+    page = await vfs.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+
+    assert len(page.items) == 2
+    assert page.next_cursor is not None
+    assert blob_reads == 0
+    assert sum(candidates_read) <= 5
+    assert sum(occurrences_read) <= 5
+
+
+@pytest.mark.asyncio
+async def test_regex_page_work_bounded_by_candidates(vfs_nts):
+    await check_regex_page_work_bounded_by_candidates(vfs_nts)
+
+
+@pytest.mark.asyncio
+async def test_regex_with_no_match_ends_at_once(vfs_nts):
+    """RegexWithNoMatchEndsAtOnce: no match gives one empty, last page."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    for index in range(3):
+        await vfs_nts.write(ns.id, f"/f{index}.txt", b"nothing to see", principal_id=agent.id)
+
+    page = await vfs_nts.search(ns.id, "absent", "/", SearchType.REGEX, principal_id=agent.id)
+
+    assert page.items == []
+    assert page.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_regex_matches_shared_content_across_pages(vfs_nts):
+    """RegexMatchesSharedContentAcrossPages: 6 matches of one content at two paths, page size 4."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    content = b"needle one\nplain\nneedle two\nneedle three\n"
+    await vfs_nts.write(ns.id, "/a.py", content, principal_id=agent.id)
+    await vfs_nts.write(ns.id, "/b.py", content, principal_id=agent.id)
+
+    pages = await _pages(vfs_nts, ns.id, agent.id, "needle", SearchType.REGEX, 4)
+
+    matches = [(result.path, result.line_number) for page in pages for result in page.items]
+    assert [len(page.items) for page in pages] == [4, 2]
+    assert matches == [("/a.py", 1), ("/a.py", 3), ("/a.py", 4), ("/b.py", 1), ("/b.py", 3), ("/b.py", 4)]
+
+
+@pytest.mark.asyncio
+async def test_fulltext_shared_content_across_pages(vfs_nts):
+    """FulltextSharedContentAcrossPages: one content at three paths, page size 1, each path once."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    for path in ("/a.md", "/b.md", "/c.md"):
+        await vfs_nts.write(ns.id, path, b"shared quokka text", principal_id=agent.id)
+
+    pages = await _pages(vfs_nts, ns.id, agent.id, "quokka", SearchType.FULLTEXT, 1)
+
+    assert [[result.path for result in page.items] for page in pages] == [["/a.md"], ["/b.md"], ["/c.md"]]
+    assert pages[-1].next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_ranked_results_page_in_rank_order(vfs_nts):
+    """RankedResultsPageInRankOrder: every result on a page ranks at or above every result on the next."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    texts = ["alpha beta alpha beta", "alpha beta", "alpha", "beta", "alpha gamma", "beta delta"]
+    for index, text in enumerate(texts):
+        await vfs_nts.write(ns.id, f"/doc-{index}.txt", text.encode(), principal_id=agent.id)
+
+    pages = await _pages(
+        vfs_nts, ns.id, agent.id, "alpha beta", SearchType.FULLTEXT, 4, match_mode=FullTextMatchMode.ANY
+    )
+
+    assert len(pages) == 2
+    assert min(result.score for result in pages[0].items) >= max(result.score for result in pages[1].items)
+    assert sorted(result.path for page in pages for result in page.items) == [f"/doc-{i}.txt" for i in range(6)]

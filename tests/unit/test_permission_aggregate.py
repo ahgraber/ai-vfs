@@ -345,7 +345,7 @@ async def test_list_and_search_fetch_rules_once(vfs_instance, monkeypatch):
     ("native", "search_types"),
     [
         (True, [SearchType.GLOB, SearchType.REGEX, SearchType.FULLTEXT]),
-        (False, [SearchType.GLOB]),
+        (False, [SearchType.GLOB, SearchType.REGEX]),
     ],
     ids=["with-native-search", "without-native-search"],
 )

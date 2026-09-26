@@ -81,13 +81,15 @@ async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
     await vfs_instance.write(namespace.id, "/c.md", b"live", principal_id=principal.id)
 
     listed = (await vfs_instance.list(namespace.id, "/", principal_id=principal.id, recursive=True)).items
-    searched = await vfs_instance.search(
-        namespace.id,
-        "*.md",
-        "/",
-        SearchType.GLOB,
-        principal_id=principal.id,
-    )
+    searched = (
+        await vfs_instance.search(
+            namespace.id,
+            "*.md",
+            "/",
+            SearchType.GLOB,
+            principal_id=principal.id,
+        )
+    ).items
 
     assert trash_path not in {file.path for file in listed}
     assert trash_path not in {result.path for result in searched}
@@ -297,12 +299,12 @@ async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
     namespace, reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
     trash_directory = trash_path.rsplit("/", 1)[0] + "/"
 
-    reader_found = await vfs_instance.search(
-        namespace.id, "**/*.md", "/.trash/", SearchType.GLOB, principal_id=reader.id
-    )
-    trash_user_found = await vfs_instance.search(
-        namespace.id, "**/*.md", "/.trash/", SearchType.GLOB, principal_id=trash_user.id
-    )
+    reader_found = (
+        await vfs_instance.search(namespace.id, "**/*.md", "/.trash/", SearchType.GLOB, principal_id=reader.id)
+    ).items
+    trash_user_found = (
+        await vfs_instance.search(namespace.id, "**/*.md", "/.trash/", SearchType.GLOB, principal_id=trash_user.id)
+    ).items
     reader_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=reader.id)
     trash_user_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=trash_user.id)
 
@@ -317,12 +319,12 @@ async def test_trash_search_visibility_follows_former_path(vfs_instance):
     """TrashSearchVisibilityFollowsFormerPath: a REGEX match in the trash follows the former path."""
     namespace, reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
 
-    reader_found = await vfs_instance.search(
-        namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=reader.id
-    )
-    trash_user_found = await vfs_instance.search(
-        namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=trash_user.id
-    )
+    reader_found = (
+        await vfs_instance.search(namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=reader.id)
+    ).items
+    trash_user_found = (
+        await vfs_instance.search(namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=trash_user.id)
+    ).items
 
     assert [(result.path, result.line_number) for result in reader_found] == [(trash_path, 1)]
     assert trash_user_found == []

@@ -159,7 +159,7 @@ async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "re
     - words: treat `query` as a set of words and return files whose contents contain all of them (ranked full-text search, not line-oriented).
     """
     search_type = SearchType.FULLTEXT if mode == "words" else SearchType.REGEX
-    results = await _session(ctx.deps).search(query, "/", search_type)
+    results = (await _session(ctx.deps).search(query, "/", search_type)).items
     return _render_hits(results)
 
 
@@ -172,7 +172,7 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
     - glob: match `pattern` against the full path (`/` and `**` are meaningful); `**/*.md` matches at any depth, `*.md` only the direct children of root.
     """
     search_type = SearchType.GLOB if kind == "glob" else SearchType.FIND
-    results = await _session(ctx.deps).search(pattern, "/", search_type)
+    results = (await _session(ctx.deps).search(pattern, "/", search_type)).items
     return _render_hits(results)
 
 

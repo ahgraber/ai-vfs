@@ -589,28 +589,6 @@ class MongoMetadataStore:
         docs = [doc async for doc in cursor]
         return [self._doc_to_version(doc) for doc in docs[:limit]], len(docs) > limit
 
-    async def get_current_versions(
-        self,
-        namespace_id: str,
-        file_ids: list[str],
-    ) -> dict[str, VersionMeta]:
-        """Fetch current versions for file identities in chunks of 500."""
-        result: dict[str, VersionMeta] = {}
-        for offset in range(0, len(file_ids), 500):
-            chunk = file_ids[offset : offset + 500]
-            files_cursor = self._db.files.find(
-                {"namespace_id": namespace_id, "id": {"$in": chunk}},
-                {"id": 1, "path": 1, "current_version_id": 1},
-            )
-            file_docs = [doc async for doc in files_cursor]
-            by_version = {doc["current_version_id"]: doc for doc in file_docs}
-            version_cursor = self._db.versions.find({"id": {"$in": list(by_version)}})
-            async for doc in version_cursor:
-                version = self._doc_to_version(doc)
-                file_doc = by_version[version.id]
-                result[file_doc["id"]] = version
-        return result
-
     async def list_files_for_reindex(
         self,
         namespace_id: str,

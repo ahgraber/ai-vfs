@@ -25,6 +25,7 @@ import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, store_collection_contract
 from tests.integration._postgres import migrate_to_head
+from tests.native_search_harness import native_search
 from ulid import ULID
 
 from vfs.errors import ConflictError
@@ -415,7 +416,7 @@ class TestPostgresNativeTextSearch:
 
         entries = [_search_meta_entry("/deploy.txt", ch_s3), _search_meta_entry("/archive.txt", ch_archive)]
         for mode in (FullTextMatchMode.ALL, FullTextMatchMode.ANY):
-            response = await nts.search_text(_req("s3", SearchType.FULLTEXT, entries, match_mode=mode), [])
+            response = await native_search(nts, _req("s3", SearchType.FULLTEXT, entries, match_mode=mode))
             assert {r.path for r in response.results} == {"/deploy.txt"}, (
                 f"mode={mode}: 's3' must match only the document containing it"
             )
@@ -428,7 +429,7 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), ch, nts.params_hash, "this is a category of things")
 
         entries = [_search_meta_entry("/cat.txt", ch)]
-        response = await nts.search_text(_req("cat", SearchType.FULLTEXT, entries), [])
+        response = await native_search(nts, _req("cat", SearchType.FULLTEXT, entries))
         assert response.results == [], "non-stemming 'simple' matches whole words — 'cat' must not match 'category'"
 
     @pytest.mark.asyncio
@@ -443,8 +444,8 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), ch, nts.params_hash, "deploy to s3 bucket")
         entries = [_search_meta_entry("/deploy.txt", ch)]
 
-        regex = await nts.search_text(_req("deploy", SearchType.REGEX, entries), [])
-        fulltext = await nts.search_text(_req("s3", SearchType.FULLTEXT, entries), [])
+        regex = await native_search(nts, _req("deploy", SearchType.REGEX, entries))
+        fulltext = await native_search(nts, _req("s3", SearchType.FULLTEXT, entries))
         assert {r.path for r in regex.results} == {"/deploy.txt"}, "REGEX must match after a single index_text"
         assert {r.path for r in fulltext.results} == {"/deploy.txt"}, "FULLTEXT must match after the same index_text"
 
@@ -460,7 +461,7 @@ class TestPostgresNativeTextSearch:
                 await nts.index_text(str(ULID()), ch, nts.params_hash, "rolled back postgres text")
                 raise RuntimeError("force rollback")
 
-        after = await nts.search_text(_req("rolled", SearchType.REGEX, entries), [])
+        after = await native_search(nts, _req("rolled", SearchType.REGEX, entries))
         assert after.results == [], "text artifact must not persist after the enclosing transaction rolls back"
 
     @pytest.mark.asyncio
@@ -480,7 +481,7 @@ class TestPostgresNativeTextSearch:
             _search_meta_entry("/b.txt", ch_b),
             _search_meta_entry("/c.txt", ch_c),
         ]
-        response = await nts.search_text(_req("foo", SearchType.REGEX, entries), [])
+        response = await native_search(nts, _req("foo", SearchType.REGEX, entries))
 
         assert {r.path for r in response.results} == {"/a.txt"}
 
@@ -503,7 +504,7 @@ class TestPostgresNativeTextSearch:
             _search_meta_entry("/low.txt", ch_low),
             _search_meta_entry("/none.txt", ch_none),
         ]
-        response = await nts.search_text(_req("python", SearchType.FULLTEXT, entries), [])
+        response = await native_search(nts, _req("python", SearchType.FULLTEXT, entries))
 
         paths = {r.path for r in response.results}
         assert "/none.txt" not in paths, "document without the term 'python' must be excluded"
@@ -532,8 +533,8 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), ch_both, nts.params_hash, "hello s3 bucket")
 
         entries = [_search_meta_entry("/one.txt", ch_one), _search_meta_entry("/both.txt", ch_both)]
-        response = await nts.search_text(
-            _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY), []
+        response = await native_search(
+            nts, _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
         )
 
         paths = [r.path for r in response.results]
@@ -556,8 +557,8 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), ch_both, nts.params_hash, "hello s3 bucket")
 
         entries = [_search_meta_entry("/one.txt", ch_one), _search_meta_entry("/both.txt", ch_both)]
-        response = await nts.search_text(
-            _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL), []
+        response = await native_search(
+            nts, _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
         )
 
         assert {r.path for r in response.results} == {"/both.txt"}, "ALL mode must require every query term"
@@ -572,8 +573,8 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), ch_one, nts.params_hash, "hello world")
 
         entries = [_search_meta_entry("/both.txt", ch_both), _search_meta_entry("/one.txt", ch_one)]
-        response = await nts.search_text(
-            _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY), []
+        response = await native_search(
+            nts, _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
         )
 
         paths = [r.path for r in response.results]
@@ -601,11 +602,11 @@ class TestPostgresNativeTextSearch:
 
         entries = [_search_meta_entry("/hit.txt", ch_hit), _search_meta_entry("/miss.txt", ch_miss)]
 
-        any_resp = await nts.search_text(
-            _req("hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY), []
+        any_resp = await native_search(
+            nts, _req("hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
         )
-        all_resp = await nts.search_text(
-            _req("hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL), []
+        all_resp = await native_search(
+            nts, _req("hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
         )
 
         assert {r.path for r in any_resp.results} == {"/hit.txt"}
@@ -622,12 +623,12 @@ class TestPostgresNativeTextSearch:
 
         entries = [_search_meta_entry("/del.txt", ch)]
 
-        before = await nts.search_text(_req("delete", SearchType.REGEX, entries), [])
+        before = await native_search(nts, _req("delete", SearchType.REGEX, entries))
         assert {r.path for r in before.results} == {"/del.txt"}, "must match before deletion"
 
         await nts.delete_text_artifacts([ch], [])
 
-        after = await nts.search_text(_req("delete", SearchType.REGEX, entries), [])
+        after = await native_search(nts, _req("delete", SearchType.REGEX, entries))
         assert after.results == [], "must return nothing after content-hash deletion"
 
     @pytest.mark.asyncio
@@ -646,7 +647,7 @@ class TestPostgresNativeTextSearch:
 
         # After retirement, querying the NTS (which uses nts.params_hash) returns nothing for this ch.
         entries = [_search_meta_entry("/retired.txt", ch)]
-        after = await nts.search_text(_req("retiring", SearchType.REGEX, entries), [])
+        after = await native_search(nts, _req("retiring", SearchType.REGEX, entries))
         assert after.results == [], "retired-params records must be deleted"
 
     @pytest.mark.asyncio
@@ -692,7 +693,7 @@ class TestPostgresNativeTextSearch:
         assert await blob_store.get(content_hash) == content, "blob for a live-referenced hash must survive"
         # The text artifact must survive too — search still finds the content.
         entry = _search_meta_entry("/live.txt", content_hash)
-        resp = await nts.search_text(_req("keep", SearchType.REGEX, [entry]), [v.id])
+        resp = await native_search(nts, _req("keep", SearchType.REGEX, [entry]))
         assert {r.path for r in resp.results} == {"/live.txt"}, "text artifact must survive GC"
 
     @pytest.mark.asyncio
@@ -737,7 +738,7 @@ class TestPostgresNativeTextSearch:
         ]
 
         for pattern in patterns:
-            response = await nts.search_text(_req(pattern, SearchType.REGEX, entries), [])
+            response = await native_search(nts, _req(pattern, SearchType.REGEX, entries))
             pg_paths = {r.path for r in response.results}
 
             brute_paths = {p for p, text in documents.items() if re.search(pattern, text)}
@@ -772,8 +773,8 @@ class TestPostgresNativeTextSearch:
         req = _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
 
         async with no_task_leaks(action="raise"):
-            pg_ft = await pg_nts.search_text(req, [])
-            sqlite_ft = await sqlite_nts.search_text(req, [])
+            pg_ft = await native_search(pg_nts, req)
+            sqlite_ft = await native_search(sqlite_nts, req)
 
         assert {r.path for r in pg_ft.results} == {r.path for r in sqlite_ft.results} == {"/s3.txt"}, (
             f"ALL-mode FULLTEXT path set must match across backends; "
@@ -814,8 +815,8 @@ class TestPostgresNativeTextSearch:
 
         # Act: run the same ANY-mode FULLTEXT query against both native backends.
         async with no_task_leaks(action="raise"):
-            pg_resp = await pg_nts.search_text(req, [])
-            sqlite_resp = await sqlite_nts.search_text(req, [])
+            pg_resp = await native_search(pg_nts, req)
+            sqlite_resp = await native_search(sqlite_nts, req)
 
         pg_paths = [r.path for r in pg_resp.results]
         sqlite_paths = [r.path for r in sqlite_resp.results]
@@ -863,7 +864,7 @@ class TestPostgresNativeTextSearch:
             path for path, text in documents.items() if any(compiled.search(line) for line in text.splitlines())
         }
 
-        response = await nts.search_text(_req(pattern, SearchType.REGEX, entries), [])
+        response = await native_search(nts, _req(pattern, SearchType.REGEX, entries))
 
         assert {result.path for result in response.results} == brute_force
 
@@ -1239,7 +1240,9 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
 
             await vfs.write(namespace.id, "/old.txt", b"shared phrase old", principal_id=admin.id)
             await vfs.index_profile_migrate(nts.provider_key, "profile-v2")
-            during = await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+            during = (
+                await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+            ).items
             assert [result.path for result in during] == ["/old.txt"]
 
             await vfs.index_profile_retire(nts.provider_key, nts.params_hash)
@@ -1371,3 +1374,38 @@ async def test_candidates_limited_to_visible_scope(pg_store):
 @pytest.mark.asyncio
 async def test_candidates_prefer_serving_profile_and_accept_previous(pg_store):
     await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(pg_store)
+
+
+@pytest_asyncio.fixture
+async def pg_vfs(tmp_path):
+    """A VFS over a fresh, migrated Postgres metadata database."""
+    from tests.integration._postgres import migrated_database
+
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    async with migrated_database("search_paging") as dsn:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            yield vfs
+        finally:
+            await vfs.close()
+
+
+@pytest.mark.asyncio
+async def test_regex_page_work_bounded_by_candidates(pg_vfs):
+    """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates on Postgres."""
+    from tests.unit.test_native_text_search import check_regex_page_work_bounded_by_candidates
+
+    await check_regex_page_work_bounded_by_candidates(pg_vfs)
+
+
+@pytest.mark.asyncio
+async def test_straggler_between_pages_fails_loud(pg_vfs):
+    """StragglerBetweenPagesFailsLoud on Postgres."""
+    from tests.unit.test_cold_index_reindex import check_straggler_between_pages_fails_loud
+
+    await check_straggler_between_pages_fails_loud(pg_vfs)

@@ -375,7 +375,8 @@ async def _op_grep(
     # Scope the search to the directory prefix (trailing slash) so a bare "/proj"
     # does not bleed into sibling prefixes like "/projector/…".
     prefix = resolved if resolved.endswith("/") else resolved + "/"
-    results = await session.search(pattern, prefix, SearchType.REGEX)
+    page = await session.search(pattern, prefix, SearchType.REGEX)
+    results = page.items
     items = [
         {"path": r.path, "line_number": r.line_number, "match_context": r.match_context, "score": r.score}
         for r in results
@@ -384,7 +385,7 @@ async def _op_grep(
         # Filter to depth-1: no additional "/" segment after the scope prefix.
         items = [item for item in items if "/" not in item["path"][len(prefix) :]]
     items, truncated = _truncated(items, max_result_items)
-    return {"results": items, "truncated": truncated}
+    return {"results": items, "truncated": truncated or page.next_cursor is not None}
 
 
 async def _op_find(
@@ -408,13 +409,14 @@ async def _op_find(
     # primary query so it acts as the name glob; fall back to ``"*"`` (match all)
     # when no name predicate is given.
     query = find_preds.name if find_preds.name is not None else "*"
-    results = await session.search(query, resolved, SearchType.FIND, find_predicates=find_preds)
+    page = await session.search(query, resolved, SearchType.FIND, find_predicates=find_preds)
+    results = page.items
     items = [
         {"path": r.path, "line_number": r.line_number, "match_context": r.match_context, "score": r.score}
         for r in results
     ]
     items, truncated = _truncated(items, max_result_items)
-    return {"results": items, "truncated": truncated}
+    return {"results": items, "truncated": truncated or page.next_cursor is not None}
 
 
 async def _op_glob(
@@ -426,10 +428,11 @@ async def _op_glob(
     """glob: return files matching ``pattern`` (GLOB) relative to cwd."""
     counter.check_and_increment()
     scope = session.pwd()
-    results = await session.search(pattern, scope, SearchType.GLOB)
+    page = await session.search(pattern, scope, SearchType.GLOB)
+    results = page.items
     items = [{"path": r.path, "score": r.score} for r in results]
     items, truncated = _truncated(items, max_result_items)
-    return {"results": items, "truncated": truncated}
+    return {"results": items, "truncated": truncated or page.next_cursor is not None}
 
 
 async def _op_write(

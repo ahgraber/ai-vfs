@@ -117,42 +117,55 @@ async def test_list_cursor_is_opaque(vfs_instance):
 
 
 @pytest.mark.asyncio
-async def test_regex_results_paged_exactly_once(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
-    for index in range(25):
-        await vfs_instance.write(
-            namespace.id,
-            f"/text/file-{index:03}.txt",
-            f"needle {index}".encode(),
-            principal_id=principal.id,
-        )
+async def test_regex_results_paged(vfs_instance):
+    """RegexResultsPaged: 250 matches in pages of 100, 100, 50, each once, in ``grep -r`` order.
 
-    paths = []
+    83 files hold three matching lines and one holds one, so a page boundary falls inside a
+    file: a path's matches must stay contiguous and in line order across it.
+    """
+    namespace, principal = await _bootstrap(vfs_instance)
+    for index in range(83):
+        content = f"needle a {index}\nplain\nneedle b\nneedle c\n".encode()
+        await vfs_instance.write(namespace.id, f"/text/file-{index:03}.txt", content, principal_id=principal.id)
+    await vfs_instance.write(namespace.id, "/text/single.txt", b"needle only\n", principal_id=principal.id)
+
+    pages = []
     cursor = None
     while True:
-        results, cursor = await vfs_instance.search(
+        page = await vfs_instance.search(
             namespace.id,
             "needle",
             "/text/",
             SearchType.REGEX,
             principal_id=principal.id,
-            limit=10,
+            limit=100,
             cursor=cursor,
         )
-        paths.extend(result.path for result in results)
+        pages.append(page.items)
+        cursor = page.next_cursor
         if cursor is None:
             break
 
-    assert paths == sorted(paths)
-    assert len(paths) == len(set(paths)) == 25
+    assert [len(page) for page in pages] == [100, 100, 50]
+    matches = [(result.path, result.line_number) for page in pages for result in page]
+    assert len(matches) == len(set(matches)) == 250
+    seen_paths: list[str] = []
+    for path, _line in matches:
+        if not seen_paths or seen_paths[-1] != path:
+            assert path not in seen_paths, f"matches for {path} are not contiguous"
+            seen_paths.append(path)
+    for path in seen_paths:
+        lines = [line for match_path, line in matches if match_path == path]
+        assert lines == sorted(lines)
 
 
 async def _remaining_paths(vfs, namespace_id, principal_id, cursor, query, search_type, **kwargs):
     paths = []
     while cursor is not None:
-        page, cursor = await vfs.search(
+        result_page = await vfs.search(
             namespace_id, query, "/text/", search_type, principal_id=principal_id, limit=1, cursor=cursor, **kwargs
         )
+        page, cursor = result_page.items, result_page.next_cursor
         paths.extend(result.path for result in page)
     return paths
 
@@ -164,9 +177,10 @@ async def test_regex_paging_continues_after_the_cursor_row_stops_matching(vfs_in
     namespace, principal = await _bootstrap(vfs_instance)
     for name in ["a", "b", "c", "d"]:
         await vfs_instance.write(namespace.id, f"/text/{name}.txt", b"needle", principal_id=principal.id)
-    first, cursor = await vfs_instance.search(
+    result_page = await vfs_instance.search(
         namespace.id, "needle", "/text/", SearchType.REGEX, principal_id=principal.id, limit=2
     )
+    first, cursor = result_page.items, result_page.next_cursor
     await vfs_instance.write(namespace.id, "/text/b.txt", b"no match now", principal_id=principal.id)
 
     rest = await _remaining_paths(vfs_instance, namespace.id, principal.id, cursor, "needle", SearchType.REGEX)
@@ -185,7 +199,7 @@ async def test_fulltext_paging_continues_after_the_cursor_rows_score_changes(vfs
     }
     for path, content in contents.items():
         await vfs_instance.write(namespace.id, path, content, principal_id=principal.id)
-    first, cursor = await vfs_instance.search(
+    result_page = await vfs_instance.search(
         namespace.id,
         "alpha beta",
         "/text/",
@@ -194,6 +208,7 @@ async def test_fulltext_paging_continues_after_the_cursor_rows_score_changes(vfs
         match_mode=FullTextMatchMode.ANY,
         limit=1,
     )
+    first, cursor = result_page.items, result_page.next_cursor
     await vfs_instance.write(namespace.id, first[0].path, b"alpha", principal_id=principal.id)
 
     rest = await _remaining_paths(
@@ -223,7 +238,7 @@ async def test_fulltext_any_pages_in_rank_order(vfs_instance):
     results = []
     cursor = None
     while True:
-        page, cursor = await vfs_instance.search(
+        result_page = await vfs_instance.search(
             namespace.id,
             "alpha beta",
             "/text/",
@@ -233,6 +248,7 @@ async def test_fulltext_any_pages_in_rank_order(vfs_instance):
             limit=1,
             cursor=cursor,
         )
+        page, cursor = result_page.items, result_page.next_cursor
         results.extend(page)
         if cursor is None:
             break
@@ -255,8 +271,10 @@ async def test_session_search_passes_paging_through(vfs_instance):
     session = Session(vfs_instance, namespace.id, principal.id)
     await session.cd("/text")
 
-    first, cursor = await session.search("needle", ".", SearchType.REGEX, limit=2)
-    rest, last_cursor = await session.search("needle", ".", SearchType.REGEX, limit=2, cursor=cursor)
+    result_page = await session.search("needle", ".", SearchType.REGEX, limit=2)
+    first, cursor = result_page.items, result_page.next_cursor
+    result_page = await session.search("needle", ".", SearchType.REGEX, limit=2, cursor=cursor)
+    rest, last_cursor = result_page.items, result_page.next_cursor
 
     assert [result.path for result in first + rest] == ["/text/0.txt", "/text/1.txt", "/text/2.txt"]
     assert last_cursor is None
@@ -378,7 +396,25 @@ async def _write_history(vfs, namespace, principal, count, path=_HISTORY_PATH):
 
 
 #: Every paged operation whose limit and cursor binding the shared tests check.
-_PAGED_OPERATIONS = {**_COLLECTION_OPERATIONS, "versions": _versions_page}
+def _search_operation(search_type: SearchType, query: str):
+    """Return a paged-operation callable that runs ``search_type`` over ``/data/``."""
+
+    async def search_page(vfs, namespace, principal, path="/data/", **kwargs):
+        return await vfs.search(namespace.id, query, path, search_type, principal_id=principal.id, **kwargs)
+
+    return search_page
+
+
+#: Search types over files whose content is ``x``: each type matches every file.
+_SEARCH_OPERATIONS = {
+    "search-glob": _search_operation(SearchType.GLOB, "**/*"),
+    "search-find": _search_operation(SearchType.FIND, "*"),
+    "search-regex": _search_operation(SearchType.REGEX, "x"),
+    "search-fulltext": _search_operation(SearchType.FULLTEXT, "x"),
+}
+
+#: Every paged operation whose limit and cursor binding the shared tests check.
+_PAGED_OPERATIONS = {**_COLLECTION_OPERATIONS, "versions": _versions_page, **_SEARCH_OPERATIONS}
 
 
 async def _page_all(fetch, limit):
@@ -466,6 +502,7 @@ async def test_cursor_refused_for_other_arguments(vfs_instance):
         lambda: _list_page(vfs_instance, namespace, principal, path="/other/", cursor=cursor),
         lambda: _list_page(vfs_instance, namespace, principal, recursive=False, cursor=cursor),
         lambda: _list_page(vfs_instance, other_namespace, principal, cursor=cursor),
+        lambda: _SEARCH_OPERATIONS["search-glob"](vfs_instance, namespace, principal, cursor=cursor),
         lambda: _children_page(vfs_instance, namespace, principal, cursor=cursor),
     ]
     for misuse in misuses:
@@ -485,7 +522,7 @@ async def test_cursor_refused_for_other_principal(vfs_instance, operation):
     fetch = _PAGED_OPERATIONS[operation]
     cursor = (await fetch(vfs_instance, namespace, principal, limit=1)).next_cursor
 
-    with pytest.raises(ValueError, match=f"minted for {operation}"):
+    with pytest.raises(ValueError, match=f"minted for {operation.split('-')[0]}\\("):
         await fetch(vfs_instance, namespace, other, limit=1, cursor=cursor)
 
 
@@ -510,7 +547,7 @@ async def test_cursor_survives_writes(vfs_instance):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", sorted(_COLLECTION_OPERATIONS))
+@pytest.mark.parametrize("operation", sorted({**_COLLECTION_OPERATIONS, **_SEARCH_OPERATIONS}))
 async def test_cursor_does_not_disclose_hidden_path(vfs_instance, operation):
     """CursorDoesNotDiscloseHiddenPath: no cursor names a path under a hidden prefix."""
     namespace, principal = await _bootstrap(vfs_instance)
@@ -523,7 +560,7 @@ async def test_cursor_does_not_disclose_hidden_path(vfs_instance, operation):
         principal,
         [f"/data/a{i}.txt" for i in range(3)] + [f"/data/secret/s{i}.txt" for i in range(3)] + ["/data/z.txt"],
     )
-    fetch = _COLLECTION_OPERATIONS[operation]
+    fetch = {**_COLLECTION_OPERATIONS, **_SEARCH_OPERATIONS}[operation]
 
     pages, cursors = await _page_all(lambda **kw: fetch(vfs_instance, namespace, reader, **kw), 1)
 
@@ -627,3 +664,169 @@ async def test_versions_cursor_bound_to_version_before(vfs_instance):
     assert [version.version_number for version in resumed.items] == [5, 4]
     with pytest.raises(ValueError, match="minted for versions"):
         await _versions_page(vfs_instance, namespace, principal, version_before=6, limit=2, cursor=cursor)
+
+
+# --- Search cursors ---
+
+
+def _with_key(cursor: str, key: list) -> str:
+    """Return ``cursor`` re-encoded with ``key`` as its keyset position and its bind unchanged."""
+    payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    payload["key"] = key
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+
+#: The index of the path in each search type's cursor key over a native store.
+_KEY_PATH_INDEX = {"search-glob": 0, "search-find": 0, "search-regex": 1, "search-fulltext": 2}
+
+#: Keys of the wrong shape for each search type over a native store.
+_MALFORMED_SEARCH_KEYS = [
+    ("search-glob", []),
+    ("search-glob", [5]),
+    ("search-glob", ["/data/f0.txt", 1]),
+    ("search-find", [None]),
+    ("search-regex", ["/data/f0.txt", 1]),
+    ("search-regex", [1, 2, 3]),
+    ("search-regex", ["hash", "/data/f0.txt", True]),
+    ("search-regex", ["hash", "/data/f0.txt", "1"]),
+    ("search-regex", ["hash", "/data/f0.txt", -1]),
+    ("search-fulltext", ["1.0", "hash", "/data/f0.txt"]),
+    ("search-fulltext", [True, "hash", "/data/f0.txt"]),
+    ("search-fulltext", [1.0, "hash"]),
+    ("search-fulltext", [float("inf"), "hash", "/data/f0.txt"]),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "key"), _MALFORMED_SEARCH_KEYS)
+async def test_search_cursor_with_malformed_key_refused(vfs_instance, operation, key):
+    """A search cursor whose key has the wrong shape for its search type is an invalid cursor."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
+    fetch = _SEARCH_OPERATIONS[operation]
+    cursor = (await fetch(vfs_instance, namespace, principal, limit=1)).next_cursor
+
+    with pytest.raises(ValueError, match="invalid cursor"):
+        await fetch(vfs_instance, namespace, principal, limit=1, cursor=_with_key(cursor, key))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", sorted(_SEARCH_OPERATIONS))
+@pytest.mark.parametrize(
+    ("scope", "recursive", "forged_path"),
+    [
+        ("/data/", True, "/other/c.txt"),
+        ("/data/", False, "/data/sub/b.txt"),
+        ("/", True, "trashed"),
+    ],
+    ids=["outside-scope", "below-non-recursive-scope", "trash"],
+)
+async def test_search_cursor_outside_the_query_refused(vfs_instance, operation, scope, recursive, forged_path):
+    """A cursor key naming a path the minting query never selects is an invalid cursor.
+
+    Every file holds the same content, so the forged path is an occurrence of the cursor's
+    content hash that a native search would otherwise resume.
+    """
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(
+        vfs_instance,
+        namespace,
+        principal,
+        ["/data/a.txt", "/data/b.txt", "/data/c.txt", "/data/sub/b.txt", "/other/c.txt"],
+    )
+    occupant = await vfs_instance.stat(namespace.id, "/data/b.txt", principal_id=principal.id)
+    await vfs_instance.move(namespace.id, "/data/a.txt", "/data/b.txt", principal_id=principal.id, replace=True)
+    if forged_path == "trashed":
+        forged_path = f"/.trash/{occupant.id}/b.txt"
+    fetch = _SEARCH_OPERATIONS[operation]
+    cursor = (await fetch(vfs_instance, namespace, principal, path=scope, recursive=recursive, limit=1)).next_cursor
+    key = _cursor_key(cursor)
+    key[_KEY_PATH_INDEX[operation]] = forged_path
+
+    with pytest.raises(ValueError, match="invalid cursor"):
+        await fetch(
+            vfs_instance, namespace, principal, path=scope, recursive=recursive, limit=1, cursor=_with_key(cursor, key)
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", sorted(_SEARCH_OPERATIONS))
+@pytest.mark.parametrize(
+    ("scope", "recursive"),
+    [("/", True), ("/", False), ("/data", True), ("/data", False), ("/.trash/", True)],
+)
+async def test_search_cursors_accepted_across_scope_shapes(vfs_instance, operation, scope, recursive):
+    """Every cursor a search mints is accepted: paging at limit=1 returns the one-page result.
+
+    Covers the root scope, a scope without a trailing slash, and a trash scope, each of
+    which the cursor-key check must admit.
+    """
+    namespace, principal = await _bootstrap(vfs_instance)
+    await _write_files(
+        vfs_instance, namespace, principal, ["/a.txt", "/b.txt", "/data/a.txt", "/data/b.txt", "/data/sub/c.txt"]
+    )
+    for _ in range(2):
+        await vfs_instance.write(namespace.id, "/data/b.txt", b"x", principal_id=principal.id)
+        await vfs_instance.move(namespace.id, "/data/a.txt", "/data/b.txt", principal_id=principal.id, replace=True)
+        await vfs_instance.write(namespace.id, "/data/a.txt", b"x", principal_id=principal.id)
+    fetch = _SEARCH_OPERATIONS[operation]
+
+    whole = await fetch(vfs_instance, namespace, principal, path=scope, recursive=recursive, limit=1000)
+    pages, _ = await _page_all(
+        lambda **kw: fetch(vfs_instance, namespace, principal, path=scope, recursive=recursive, **kw), 1
+    )
+
+    assert len(whole.items) >= 2
+    assert [item.path for page in pages for item in page.items] == [item.path for item in whole.items]
+
+
+@pytest.mark.asyncio
+async def test_regex_resume_inside_a_path_of_a_non_recursive_search(vfs_instance):
+    """A page boundary inside a file of a non-recursive REGEX search resumes that file and
+    never reaches files below the scope's direct children."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    for path, content in {
+        "/text/a.txt": b"needle\nneedle\nneedle\n",
+        "/text/sub/b.txt": b"needle\nneedle\n",
+        "/text/c.txt": b"needle\n",
+    }.items():
+        await vfs_instance.write(namespace.id, path, content, principal_id=principal.id)
+
+    pages, _ = await _page_all(
+        lambda **kw: vfs_instance.search(
+            namespace.id, "needle", "/text/", SearchType.REGEX, principal_id=principal.id, recursive=False, **kw
+        ),
+        2,
+    )
+
+    matches = [(result.path, result.line_number) for page in pages for result in page.items]
+    assert [len(page.items) for page in pages] == [2, 2]
+    assert sorted(matches) == [("/text/a.txt", 1), ("/text/a.txt", 2), ("/text/a.txt", 3), ("/text/c.txt", 1)]
+    assert [line for path, line in matches if path == "/text/a.txt"] == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 2, 3])
+async def test_fulltext_pages_equal_scores_across_distinct_contents(vfs_instance, limit):
+    """Results of equal score page by content and path: each path once, none skipped.
+
+    Every document is two words long with one query-term occurrence, so all score alike;
+    two paths share one content, so a tie spans contents and paths within a content.
+    """
+    namespace, principal = await _bootstrap(vfs_instance)
+    contents = {f"/text/{name}.txt": f"alpha {name}".encode() for name in ["b", "c", "d", "e"]}
+    contents["/text/f.txt"] = contents["/text/b.txt"]
+    for path, content in contents.items():
+        await vfs_instance.write(namespace.id, path, content, principal_id=principal.id)
+
+    pages, _ = await _page_all(
+        lambda **kw: vfs_instance.search(
+            namespace.id, "alpha", "/text/", SearchType.FULLTEXT, principal_id=principal.id, **kw
+        ),
+        limit,
+    )
+
+    results = [result for page in pages for result in page.items]
+    assert len({result.score for result in results}) == 1
+    assert sorted(result.path for result in results) == sorted(contents)
+    assert [len(page.items) for page in pages[:-1]] == [limit] * (len(pages) - 1)

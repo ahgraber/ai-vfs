@@ -222,11 +222,11 @@ class TestAccessControl:
         assert rows[0][1] == admin.id
 
 
-#: Search types each server backend runs to its last page; brute-force REGEX on a store
-#: without native search needs the per-page read budget of the paged search pipeline.
+#: Search types each server backend runs to its last page; MongoDB has no native search, so
+#: its REGEX is the brute-force path and FULLTEXT is unsupported.
 _BACKEND_SEARCH_TYPES = {
     "postgres": [SearchType.GLOB, SearchType.REGEX, SearchType.FULLTEXT],
-    "mongo": [SearchType.GLOB],
+    "mongo": [SearchType.GLOB, SearchType.REGEX],
 }
 
 

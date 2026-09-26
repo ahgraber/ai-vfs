@@ -90,35 +90,37 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 8. Search: work-bound pipeline
 
-- [ ] Change `VFS.search` to `(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` (`op="search"`, bind: namespace, principal, query, scope, search type, match mode, find predicates, recursive; FULLTEXT adds the serving `params_hash`).
-- [ ] Remove the whole-scope prelude from `VFS.search`: the unpaged `list_dir`, in-process `allowed()` pruning, the whole-scope `get_current_versions`, the Python straggler classification loop, and the final sort-and-slice.
-- [ ] Delete `NativeTextSearch.search_text` and its SQLite and Postgres implementations (with their private match helpers, `_build_fulltext_tsquery`, and the `_CANDIDATE_CHUNK_SIZE` constants), once the native REGEX and FULLTEXT loops call `regex_candidates` and `fulltext_candidates`.
-- [ ] Update `SearchRequest.search_metas` documentation to "one batch of visible files in path order" (`src/vfs/protocols/search.py`).
-- [ ] Implement the GLOB/FIND loop over `list_search_files` batches through `DefaultSearchProvider` per design `WorkBoundSearchPipeline`.
-- [ ] Extend `test_store_pruned_search_matches_per_path_check` (SQLite without native search, Mongo) with brute-force REGEX paged to the end, now that the read budget applies per page — completes `StorePrunedSearchMatchesPerPathCheck` for stores without `NativeTextSearch`.
-- [ ] Implement the brute-force REGEX loop: one file per provider call, one shared read counter per call, `ReadBudgetExceededError` when no result is held, budget-stop page with a scan-position cursor when at least one result is held.
-- [ ] Implement the native REGEX loop over `regex_candidates` (batch 64) + RE2 verification + `visible_occurrences`, keyed `(content_hash, path, line_number)`.
-- [ ] Implement the FULLTEXT loop over `fulltext_candidates` + `visible_occurrences`, keyed `(score, content_hash, path)`, resuming inclusively inside a content group.
-- [ ] Run `count_search_stragglers` (with `parent_path` when `recursive=False`) on every REGEX and FULLTEXT page on a native store.
-- [ ] Test `tests/unit/test_pagination.py::test_regex_results_paged` (existing, adapted: contiguity and line order, not path order) — evidence for `RegexResultsPaged`.
-- [ ] Test `tests/unit/test_native_text_search.py::test_ranked_results_page_in_rank_order` (existing, adapted) — evidence for `RankedResultsPageInRankOrder`.
-- [ ] Test `tests/unit/test_search_dispatch.py::test_glob_and_find_page_in_path_order` — SQLite with and without native search — evidence for `GlobAndFindPageInPathOrder`.
-- [ ] Test `tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` — 10,000 files, `limit=10`; files handed to the provider are on the order of the page (provider spy); no blob reads — evidence for `GlobPageWorkBounded`, `ProviderNeverReceivesWholeScope`.
-- [ ] Test `tests/unit/test_search_dispatch.py::test_sparse_glob_last_page_scans_rest` — evidence for `SparseGlobLastPageScansRest`.
-- [ ] Test `tests/unit/test_native_text_search.py::test_regex_page_work_bounded_by_candidates` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_page_work_bounded_by_candidates` — candidates verified and version rows read are on the order of 5 (store spy), not 10,000; no blob reads — evidence for `RegexPageWorkBoundedByCandidates`, `StoredTextReadsBoundedByCandidates`.
-- [ ] Test `tests/unit/test_native_text_search.py::test_regex_with_no_match_ends_at_once` — evidence for `RegexWithNoMatchEndsAtOnce`.
-- [ ] Test `tests/unit/test_native_text_search.py::test_regex_matches_shared_content_across_pages` — evidence for `RegexMatchesSharedContentAcrossPages`.
-- [ ] Test `tests/unit/test_native_text_search.py::test_fulltext_shared_content_across_pages` — evidence for `FulltextSharedContentAcrossPages`.
-- [ ] Test `tests/unit/test_search_dispatch.py::test_non_recursive_search_limited_to_direct_files` — GLOB and REGEX, with and without native search — evidence for `NonRecursiveSearchLimitedToDirectFiles`.
-- [ ] Test `tests/unit/test_cold_index_reindex.py::test_non_recursive_freshness_ignores_descendants` — evidence for `NonRecursiveFreshnessIgnoresDescendants`.
-- [ ] Test `tests/unit/test_cold_index_reindex.py::test_straggler_between_pages_fails_loud` (SQLite) and `tests/integration/test_postgres_metadata.py::test_straggler_between_pages_fails_loud` — evidence for `StragglerBetweenPagesFailsLoud`.
-- [ ] Add `search` (each search type) to the operation tables of `test_limit_out_of_range_refused`, `test_cursor_refused_for_other_principal`, and `test_cursor_does_not_disclose_hidden_path`, and a `list` cursor passed to `search` to `test_cursor_refused_for_other_arguments`, in `tests/unit/test_pagination.py`.
-- [ ] Test `tests/unit/test_cold_index_reindex.py::test_ranked_cursor_refused_after_profile_change` — evidence for `RankedCursorRefusedAfterProfileChange`.
-- [ ] Test `tests/unit/test_default_search.py::test_brute_force_page_within_budget` — 12 files, first matches on 5 lines, `limit=5`: first page 5 results + cursor after ≤ 10 reads; second page empty with `next_cursor` `None` — evidence for `BruteForceRegexPageWithinBudget`.
-- [ ] Test `tests/unit/test_default_search.py::test_brute_force_look_ahead_finds_next_result` — evidence for `BruteForceLookAheadFindsNextResult`.
-- [ ] Test `tests/unit/test_default_search.py::test_brute_force_budget_exceeded` — evidence for `BruteForceRegexBudgetExceeded`, `RegexFallbackToBruteForce`.
-- [ ] Test `tests/unit/test_default_search.py::test_brute_force_cursor_does_not_reread_files` — after a budget stop, the next page reads no file the previous page read (reader spy) — write-site: budget-stop cursor.
-- [ ] Keep existing tests passing, adapted to `Page`: `test_search_dispatch.py` (`NativeCapabilityServesRegex`, `GlobFindAlwaysAvailable`, `FulltextUnsupportedWithoutNativeCapability`, `UnknownCapabilityRejected`), `test_default_search.py` (`DefaultProviderMigratedToRequest`), `test_native_text_search.py` (the `NativeTextSearchCapability` scenarios), `test_cold_index_reindex.py` (the `ColdIndexFailsLoud` scenarios), `test_search_envelope.py`, `test_regex_engine.py`, `test_search_literal.py`, `test_postgres_fulltext_tsquery.py`, and the integration search tests.
+- [x] Change `VFS.search` to `(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` (`op="search"`, bind: namespace, principal, query, scope, search type, match mode, find predicates, recursive; FULLTEXT adds the serving `params_hash`).
+- [x] Remove the whole-scope prelude from `VFS.search`: the unpaged `list_dir`, in-process `allowed()` pruning, the whole-scope `get_current_versions`, the Python straggler classification loop, and the final sort-and-slice.
+- [x] Delete `NativeTextSearch.search_text` and its SQLite and Postgres implementations (with their private match helpers, `_build_fulltext_tsquery`, and the `_CANDIDATE_CHUNK_SIZE` constants), once the native REGEX and FULLTEXT loops call `regex_candidates` and `fulltext_candidates`.
+- [x] Update `SearchRequest.search_metas` documentation to "one batch of visible files in path order" (`src/vfs/protocols/search.py`).
+- [x] Implement the GLOB/FIND loop over `list_search_files` batches through `DefaultSearchProvider` per design `WorkBoundSearchPipeline`.
+- [x] Extend `test_store_pruned_search_matches_per_path_check` (SQLite without native search, Mongo) with brute-force REGEX paged to the end, now that the read budget applies per page — completes `StorePrunedSearchMatchesPerPathCheck` for stores without `NativeTextSearch`.
+- [x] Implement the brute-force REGEX loop: one file per provider call, one shared read counter per call, `ReadBudgetExceededError` when no result is held, budget-stop page with a scan-position cursor when at least one result is held.
+- [x] Implement the native REGEX loop over `regex_candidates` (batch 64) + RE2 verification + `visible_occurrences`, keyed `(content_hash, path, line_number)`.
+- [x] Implement the FULLTEXT loop over `fulltext_candidates` + `visible_occurrences`, keyed `(score, content_hash, path)`, resuming inclusively inside a content group.
+- [x] Run `count_search_stragglers` (with `parent_path` when `recursive=False`) on every REGEX and FULLTEXT page on a native store.
+- [x] Test `tests/unit/test_pagination.py::test_regex_results_paged` (existing, adapted: contiguity and line order, not path order) — evidence for `RegexResultsPaged`.
+- [x] Test `tests/unit/test_native_text_search.py::test_ranked_results_page_in_rank_order` (existing, adapted) — evidence for `RankedResultsPageInRankOrder`.
+- [x] Test `tests/unit/test_search_dispatch.py::test_glob_and_find_page_in_path_order` — SQLite with and without native search — evidence for `GlobAndFindPageInPathOrder`.
+- [x] Test `tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` — 10,000 files, `limit=10`; files handed to the provider are on the order of the page (provider spy); no blob reads — evidence for `GlobPageWorkBounded`, `ProviderNeverReceivesWholeScope`.
+- [x] Test `tests/unit/test_search_dispatch.py::test_sparse_glob_last_page_scans_rest` — evidence for `SparseGlobLastPageScansRest`.
+- [x] Test `tests/unit/test_native_text_search.py::test_regex_page_work_bounded_by_candidates` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_page_work_bounded_by_candidates` — candidates verified and version rows read are on the order of 5 (store spy), not 10,000; no blob reads — evidence for `RegexPageWorkBoundedByCandidates`, `StoredTextReadsBoundedByCandidates`.
+- [x] Test `tests/unit/test_native_text_search.py::test_regex_with_no_match_ends_at_once` — evidence for `RegexWithNoMatchEndsAtOnce`.
+- [x] Test `tests/unit/test_native_text_search.py::test_regex_matches_shared_content_across_pages` — evidence for `RegexMatchesSharedContentAcrossPages`.
+- [x] Test `tests/unit/test_native_text_search.py::test_fulltext_shared_content_across_pages` — evidence for `FulltextSharedContentAcrossPages`.
+- [x] Test `tests/unit/test_search_dispatch.py::test_non_recursive_search_limited_to_direct_files` — GLOB and REGEX, with and without native search — evidence for `NonRecursiveSearchLimitedToDirectFiles`.
+- [x] Test `tests/unit/test_cold_index_reindex.py::test_non_recursive_freshness_ignores_descendants` — evidence for `NonRecursiveFreshnessIgnoresDescendants`.
+- [x] Test `tests/unit/test_cold_index_reindex.py::test_straggler_between_pages_fails_loud` (SQLite) and `tests/integration/test_postgres_metadata.py::test_straggler_between_pages_fails_loud` — evidence for `StragglerBetweenPagesFailsLoud`.
+- [x] Add `search` (each search type) to the operation tables of `test_limit_out_of_range_refused`, `test_cursor_refused_for_other_principal`, and `test_cursor_does_not_disclose_hidden_path`, and a `list` cursor passed to `search` to `test_cursor_refused_for_other_arguments`, in `tests/unit/test_pagination.py`.
+- [x] Test `tests/unit/test_cold_index_reindex.py::test_ranked_cursor_refused_after_profile_change` — evidence for `RankedCursorRefusedAfterProfileChange`.
+- [x] Test `tests/unit/test_default_search.py::test_brute_force_page_within_budget` — 12 files, first matches on 5 lines, `limit=5`: first page 5 results + cursor after ≤ 10 reads; second page empty with `next_cursor` `None` — evidence for `BruteForceRegexPageWithinBudget`.
+- [x] Test `tests/unit/test_default_search.py::test_brute_force_look_ahead_finds_next_result` — evidence for `BruteForceLookAheadFindsNextResult`.
+- [x] Test `tests/unit/test_default_search.py::test_brute_force_budget_exceeded` — evidence for `BruteForceRegexBudgetExceeded`, `RegexFallbackToBruteForce`.
+- [x] Test `tests/unit/test_default_search.py::test_brute_force_cursor_does_not_reread_files` — after a budget stop, the next page reads no file the previous page read (reader spy) — write-site: budget-stop cursor.
+- [x] Test `tests/unit/test_cold_index_reindex.py::test_resumed_path_with_decided_non_match_is_excluded` — write-site: a page that resumes inside a path applies the `ColdIndexFailsLoud` confirmed-non-match exclusion to that path, as the occurrence walk does.
+- [x] Remove `MetadataStore.get_current_versions` (SQL, Mongo, protocol), which the whole-scope search prelude was its only caller of, with its test.
+- [x] Keep existing tests passing, adapted to `Page`: `test_search_dispatch.py` (`NativeCapabilityServesRegex`, `GlobFindAlwaysAvailable`, `FulltextUnsupportedWithoutNativeCapability`, `UnknownCapabilityRejected`), `test_default_search.py` (`DefaultProviderMigratedToRequest`), `test_native_text_search.py` (the `NativeTextSearchCapability` scenarios), `test_cold_index_reindex.py` (the `ColdIndexFailsLoud` scenarios), `test_search_envelope.py`, `test_regex_engine.py`, `test_search_literal.py`, `test_postgres_fulltext_tsquery.py`, and the integration search tests.
 
 ## 9. Session and iterate-all
 
@@ -181,3 +183,9 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [ ] Confirm the existing tests for the unchanged scenarios carried inside modified requirements still pass on the new shapes, adapting only return-type handling: storage (`SQLiteAdapter`, `PostgresAdapterRoundTrip`, `MigratedSchemaRequired`, `PackagedMigrationsUpgradeDatabase`, `UnversionedSchemaRefused`, `MongoAdapterRoundTrip`, `VersionsKeyedByFileIdentity`, `PathOwnedByOneFile`, `TwoDerivedRepresentationsPerBackend`, `ContentAddressedTextDedup`, `IndexTextInVersionTransaction`, `TextArtifactGcFollowsContentOrphan`, `LiveReferencedContentNeverSwept`, `ReviveDuringSweepNeverLoses`, `MongoHasNoNativeTextSearch`); access-control (`ListExcludesUnauthorized`, `SearchScopedToPermissions`, `AggregatePruningMatchesPerPathCheck`, `TrashVisibilityFollowsFormerPath`, `HiddenTrashEntryIndistinguishableFromMissing`); search (`IndexReturnsArtifactOrNone`, `IndexOnWriteProducesExternalArtifact`, `AcceleratedRegexAvoidsBlobReads`, `RankedFulltextAllMode`, `RankedFulltextAnyMode`, `ContentMatchExpandsToVisibleOccurrences`, `IdentityFromVisibleVersionAfterRollback`, `ResultSetEquivalentToBruteForce`, `AllModeCoherentAcrossBackends`, `AnyModeCoherentAcrossBackends`); execution (`ExecutionResultFailureFields`, `CapabilitiesExposeMemoryEnforcement`, the seven `FsPort*` scenarios, `HeadTailSlice`, `OversizedReadReturnsError`, `BinaryFileReturnsError`, the eight Monty mount scenarios, and the seven `Bash*`/`GrepRoutesToSearchIndex` scenarios).
 - [ ] Run `uv run pytest` with Postgres, Mongo, and RustFS up (`podman compose`), then `uv run pytest -m isolate`; record the counts here.
 - [ ] Run `prek` on changed files.
+
+## 13. API ergonomics review
+
+Decision tasks for the user; each ends in a recorded decision, and any change it causes gets its own spec, design, and task edits.
+
+- [ ] Review the `versions` history filter `version_before`: keep it, rename it (for example `before`), make the bound inclusive (for example `up_to`), take a range, or drop it in favor of the cursor; record the decision in `design.md` `VersionHistoryPaging`.

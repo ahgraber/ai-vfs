@@ -212,10 +212,11 @@ class Session:
         *,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
+        recursive: bool = True,
         limit: int | None = None,
         cursor: str | None = None,
-    ) -> list[SearchResult] | tuple[list[SearchResult], str | None]:
-        """Search ``scope`` (resolved through ``cwd``) for ``query``.
+    ) -> Page[SearchResult]:
+        """Return one page of results for ``query`` in ``scope`` (resolved through ``cwd``).
 
         ``find_predicates`` is forwarded to the underlying ``vfs.search`` call unchanged.
         ``match_mode`` applies only to ``FULLTEXT`` searches (``ALL`` = strict-AND,
@@ -230,6 +231,7 @@ class Session:
             principal_id=self._principal_id,
             find_predicates=find_predicates,
             match_mode=match_mode,
+            recursive=recursive,
             limit=limit,
             cursor=cursor,
         )

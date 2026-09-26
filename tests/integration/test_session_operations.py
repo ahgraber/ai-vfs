@@ -102,7 +102,7 @@ class TestSessionProxiesVFS:
         await vfs_instance.write(ns_id, "/workspace/src/main.py", b"x", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/src/util.py", b"x", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/other/note.txt", b"x", principal_id=p_id)
-        results = await session.search("*.py", "src/", SearchType.GLOB)
+        results = (await session.search("*.py", "src/", SearchType.GLOB)).items
         paths = {r.path for r in results}
         assert paths == {"/workspace/src/main.py", "/workspace/src/util.py"}
 

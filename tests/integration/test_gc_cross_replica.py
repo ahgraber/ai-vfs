@@ -129,7 +129,7 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
 
     assert gc_result.blobs_reclaimed == 1
     assert await writer.read(namespace_id, "/shared.txt", principal_id=principal_id) == content
-    found = await writer.search(namespace_id, "reclaiming", "/", SearchType.REGEX, principal_id=principal_id)
+    found = (await writer.search(namespace_id, "reclaiming", "/", SearchType.REGEX, principal_id=principal_id)).items
     assert [result.path for result in found] == ["/shared.txt"]
 
 
