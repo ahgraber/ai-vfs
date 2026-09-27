@@ -151,9 +151,11 @@ print(meta.model_dump_json(indent=2))
 # %% [markdown]
 # ### list
 #
-# `list()` returns all files under `path_prefix`.  Entries the acting principal
-# cannot read are silently omitted (invisible pruning) — the result shape never
-# reveals inaccessible paths.  Add `recursive=True` to traverse the full subtree.
+# `list()` returns one page of the files directly under `path_prefix`, in byte
+# order of path, as a `Page` (`items`, `next_cursor`); `iter_list()` yields every
+# file.  Entries the acting principal cannot read are silently omitted (invisible
+# pruning); the result shape never reveals inaccessible paths.  Add
+# `recursive=True` to traverse the full subtree.
 
 # %%
 files = await vfs.list(
@@ -185,9 +187,11 @@ print(f"v2 hash   : {v2.content_hash[:12]}…")
 # %% [markdown]
 # ### versions
 #
-# `versions()` returns the full history of a file, newest-first.  Each entry
-# carries the version number, content hash, size, and creation timestamp.  The
-# list is the basis for rollbacks and audit inspection.
+# `versions()` returns one page of a file's history, newest-first, as a `Page`:
+# `items` holds the versions and `next_cursor` fetches the next page
+# (`iter_versions()` yields every version).  Each entry carries the version number,
+# content hash, size, and creation timestamp.  The history is the basis for
+# rollbacks and audit inspection.
 
 # %%
 history = await vfs.versions(
@@ -195,7 +199,7 @@ history = await vfs.versions(
     path="/docs/hello.txt",
     principal_id=admin_id,
 )
-print(f"versions  : {[(h.version_number, h.content_hash[:12] + '…') for h in history]}  (newest first)")
+print(f"versions  : {[(h.version_number, h.content_hash[:12] + '…') for h in history.items]}  (newest first)")
 
 # %% [markdown]
 # ### rollback
@@ -225,7 +229,7 @@ history = await vfs.versions(
     principal_id=admin_id,
 )
 print(
-    f"rollback  : (v{rolled.version_number}, {rolled.content_hash[:12]}…) == (v{history[-1].version_number}, {history[-1].content_hash[:12]}…)"
+    f"rollback  : (v{rolled.version_number}, {rolled.content_hash[:12]}…) == (v{history.items[-1].version_number}, {history.items[-1].content_hash[:12]}…)"
 )
 
 # %% [markdown]
@@ -277,17 +281,11 @@ print(f"read      : {content!r}")
 # %% [markdown]
 # ### move
 #
-# `move()` atomically tombstones `src` and creates `dst` with the same content
-# hash.  On a transactional metadata store both writes are one atomic block.  On
-# best-effort stores (MongoDB) the destination is written first so that a
-# mid-move failure leaves a duplicate rather than a data loss.
-#
-# Two related but distinct facts worth distinguishing: `VersionMeta.is_tombstone`
-# is the version-level flag set on the tombstone row itself; `FileMeta.is_deleted`
-# is the file-level projection — it is `True` whenever the file's current version
-# is a tombstone.  `delete()` returns its tombstone `VersionMeta` directly;
-# `move()` returns the **destination** version, so to inspect the source tombstone
-# you call `versions(src)[0]` (history is newest-first).
+# `move()` renames a file without creating a version.  The file keeps its
+# identity, so its whole history moves with it to the new path, and the old path
+# no longer exists.  `move()` returns the file's current version, whose number is
+# unchanged.  A live file at the destination makes `move()` raise
+# `DestinationExistsError` unless you pass `replace=True`.
 
 # %%
 mv = await vfs.move(
@@ -296,34 +294,17 @@ mv = await vfs.move(
     dst="/docs/moved.txt",
     principal_id=admin_id,
 )
-# move() returns the DESTINATION version — is_tombstone is False.
-print(f"move dst  : v{mv.version_number}  is_tombstone={mv.is_tombstone}")
+print(f"move      : /docs/dst.txt → /docs/moved.txt  still v{mv.version_number}")
 
-# Read back the destination to prove the content landed.
-dst_content = await vfs.read(
+# The history follows the file to its new path, newest first.
+moved_versions = await vfs.versions(
     namespace_id=ns_id,
     path="/docs/moved.txt",
     principal_id=admin_id,
 )
-print(f"read dst  : {dst_content!r}")
+print(f"history   : {[v.version_number for v in moved_versions.items]}  (newest first)")
 
-# The source path gets a tombstone version appended — newest-first, so index [0].
-src_versions = await vfs.versions(
-    namespace_id=ns_id,
-    path="/docs/dst.txt",
-    principal_id=admin_id,
-)
-print(f"src v[0]  : is_tombstone={src_versions[0].is_tombstone}  (newest first)")
-
-# FileMeta.is_deleted is the file-level projection: True when current version is tombstone.
-src_meta = await vfs.stat(
-    namespace_id=ns_id,
-    path="/docs/dst.txt",
-    principal_id=admin_id,
-)
-print(f"src stat  : is_deleted={src_meta.is_deleted}")
-
-# read(src) raises NotFoundError — the tombstone makes the file invisible.
+# The old path is gone: read() raises NotFoundError.
 try:
     await vfs.read(
         namespace_id=ns_id,
@@ -332,7 +313,7 @@ try:
     )
     print("unexpected: read succeeded")
 except NotFoundError:
-    print("NotFoundError: /docs/dst.txt tombstoned — read() raises")
+    print("NotFoundError: /docs/dst.txt no longer exists after the move")
 
 # %% [markdown]
 # ## 3. Optimistic Concurrency
@@ -539,7 +520,7 @@ glob_results = await vfs.search(
     search_type=SearchType.GLOB,
     principal_id=admin_id,
 )
-print(f"GLOB **/*.py under /src/: {sorted(r.path for r in glob_results)}")
+print(f"GLOB **/*.py under /src/: {sorted(r.path for r in glob_results.items)}")
 
 # %% [markdown]
 # ### FIND search
@@ -557,7 +538,7 @@ find_results = await vfs.search(
     principal_id=admin_id,
     find_predicates=FindPredicates(name="test_*.py"),
 )
-print(f"FIND name=test_*.py: {[r.path for r in find_results]}")
+print(f"FIND name=test_*.py: {[r.path for r in find_results.items]}")
 
 # %% [markdown]
 # ### REGEX search
@@ -574,8 +555,8 @@ regex_results = await vfs.search(
     search_type=SearchType.REGEX,
     principal_id=admin_id,
 )
-print(f"REGEX 'def \\w+()':  {len(regex_results)} hit(s)")
-for r in sorted(regex_results, key=lambda x: (x.path, x.line_number or 0)):
+print(f"REGEX 'def \\w+()':  {len(regex_results.items)} hit(s)")
+for r in sorted(regex_results.items, key=lambda x: (x.path, x.line_number or 0)):
     print(f"  {r.path}:{r.line_number}  {r.match_context!r}")
 
 # %% [markdown]
@@ -594,7 +575,7 @@ ft_results = await vfs.search(
     search_type=SearchType.FULLTEXT,
     principal_id=admin_id,
 )
-print(f"FULLTEXT 'hello world': {[r.path for r in ft_results]}  (BM25-ranked)")
+print(f"FULLTEXT 'hello world': {[r.path for r in ft_results.items]}  (BM25-ranked)")
 
 # %% [markdown]
 # ## 6. Session — CWD and Relative Paths
@@ -696,9 +677,10 @@ if HAS_MONTY:
 # ### ls — list the VFS from inside the sandbox
 #
 # `ls()` is an async shell function injected into the sandbox.  It calls
-# `session.list` with directory synthesis: paths with deeper nesting produce
-# synthetic directory entries (`is_dir=True`).  The result is a plain JSON-like
-# dict so the sandbox can marshal it without import restrictions.
+# `session.list_children`, which returns the direct files and the child
+# directories (`is_dir=True`).  The result is a plain JSON-like
+# page dict (`items`, `next_cursor`, `truncated_by`) so the sandbox can marshal
+# it without import restrictions; pass `cursor=` to fetch the next page.
 
 # %%
 if HAS_MONTY:
@@ -709,7 +691,7 @@ if HAS_MONTY:
         provider_name="monty",
         resource_limits=limits,
     )
-    names = [e["name"] for e in result.output["entries"]]
+    names = [e["name"] for e in result.output["items"]]
     print(f"ls /: {names}")
 
 # %% [markdown]
@@ -729,8 +711,8 @@ if HAS_MONTY:
         resource_limits=limits,
     )
     if result.success:
-        print(f"grep 'def greet':  {len(result.output['results'])} hit(s)")
-        for hit in result.output["results"]:
+        print(f"grep 'def greet':  {len(result.output['items'])} hit(s)")
+        for hit in result.output["items"]:
             print(f"  {hit['path']}:{hit['line_number']}  {hit['match_context']!r}")
     else:
         print(f"grep: {result.error_type} — {result.error_message}")
@@ -842,14 +824,14 @@ for i in range(6):
     )
 
 before_gc = await vfs.versions(namespace_id=ns_id, path=gc_path, principal_id=admin_id)
-print(f"before GC : {len(before_gc)} versions  {[v.version_number for v in before_gc]}")
+print(f"before GC : {len(before_gc.items)} versions  {[v.version_number for v in before_gc.items]}")
 
 # %%
 gc = await vfs.run_gc(namespace_id=ns_id)
 print(f"GC result : versions_reclaimed={gc.versions_reclaimed}  blobs_reclaimed={gc.blobs_reclaimed}")
 
 after_gc = await vfs.versions(namespace_id=ns_id, path=gc_path, principal_id=admin_id)
-print(f"after GC  : {len(after_gc)} versions remaining  {[v.version_number for v in after_gc]}")
+print(f"after GC  : {len(after_gc.items)} versions remaining  {[v.version_number for v in after_gc.items]}")
 
 # %% [markdown]
 # ## Cleanup
