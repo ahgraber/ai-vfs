@@ -47,6 +47,9 @@ The command takes no URL argument, so the password stays out of the process list
 A database that has ai-vfs tables but no Alembic version record, such as one created by a pre-release build, is refused unchanged; the error lists the manual steps to verify and stamp it.
 The MongoDB backend has no schema migrations.
 
+On PostgreSQL, migration `0006` builds byte-order path indexes on the `files` table with a plain `CREATE INDEX`, which blocks writes to `files` until the build finishes.
+On a large database, run it in a maintenance window.
+
 ## File operations at scale
 
 `move(src, dst, replace=False)` keeps the file identity and version history.
@@ -55,14 +58,51 @@ By default, a live destination raises `DestinationExistsError`.
 With `replace=True`, the destination owner moves to `/.trash/<file_id>/<basename>` and retains its history.
 Applications cannot write, copy, or choose a move destination under `/.trash/`; they can read a trash entry or move it out to restore it.
 
-`list` and `search` accept `limit` and `cursor`.
-Cursors are opaque and must be passed back unchanged.
-The default page size is 1,000, and the maximum is 10,000.
+### Paging
 
-`list` is always paged and always returns `(entries, next_cursor)`, where `next_cursor` is `None` only on the last page.
-A caller that supplies no `limit` gets the default page, not the whole scope, so a truncated result can never be mistaken for a complete one.
-Use `iter_list` (on `VFS` or `Session`) when you need every entry under a prefix; it fetches one page at a time as you consume it, and costs work proportional to what you consume.
-`search` still returns a bare result list when called with neither `limit` nor `cursor`.
+Every collection operation returns one `Page` (`from vfs.paging import Page`): `list`, `list_children`, `search`, and `versions`.
+A `Page` has `items`, `next_cursor`, and `truncated_by`; `next_cursor` is `None` exactly on the last page.
+Pass `next_cursor` back as `cursor` to fetch the next page.
+A call without `limit` gets a page of `page_size` items, not the whole scope, so a partial result is never mistaken for a complete one.
+A `limit` outside 1 to `page_max` raises `ValueError`.
+Both settings are in the table below.
+The work of a `list`, `versions`, GLOB, or FIND page follows the page size, not the size of the scope; the work of a REGEX or FULLTEXT page also follows how many files match the query.
+
+Cursors are opaque.
+Each cursor is bound to the principal, the operation, and the arguments of the call that minted it.
+A cursor passed to a different call, or minted by an earlier release, raises `ValueError`; start again without a cursor.
+
+`list(path_prefix)` returns the files directly under the prefix; pass `recursive=True` for the whole subtree.
+`list_children` returns the direct files and the child directories (paths ending in `/`).
+`versions(path)` returns history newest first; `version_before=N` keeps only versions numbered below `N`.
+`list` and `list_children` order paths by byte order (what `LC_ALL=C ls` prints) on every backend.
+
+To consume every page, use `iter_list`, `iter_children`, `iter_search`, or `iter_versions` on `VFS` or `Session`.
+Each fetches one page at a time as you consume it.
+
+### Sandbox listings
+
+Inside `execute`, listing and search results are capped at `ResourceLimits.max_result_items` (default 200) per call.
+
+- The Monty functions `ls`, `grep`, `find`, and `glob` return a page dict (`items`, `next_cursor`, `truncated_by`) and accept `cursor=`.
+  A `next_cursor` marks more pages.
+  `truncated_by` is `"max_result_items"` when the call asked for a `limit` above the cap, the cap lowered it, and more results follow.
+- A Monty directory listing through `os` or `pathlib` over the cap raises `ResourceLimitExceededError` instead of returning a partial list.
+- The just-bash `ls`, `grep`, `find`, and `glob` builtins print at most the cap, then write a truncation notice to stderr.
+  Shell path expansion (`*`) over a directory with more entries than the cap fails the run with `error_type="budget_exceeded"`.
+  The builtins reject options outside this table with exit status 2:
+
+| Builtin | Supported       | Accepted as no-ops |
+| ------- | --------------- | ------------------ |
+| `ls`    | `-l`            | `-1`, `-a`, `-A`   |
+| `grep`  | `-r`, `-R`      | `-n`, `-H`, `-E`   |
+| `find`  | `-name PATTERN` | none               |
+| `glob`  | none            | none               |
+
+`ExecutionResult.stderr` holds the run's standard error on success as well as on failure.
+`ExecutionResult.output_truncated` is `True` when a just-bash builtin in the run printed fewer results than exist because of the cap.
+A truncated builtin can still exit 0, and a pipeline hides its stderr, so in a just-bash run these two fields are the only signal of missing results.
+A tool that passes execution results to a model must show both to the model.
 
 Garbage collection uses a durable lease, bounded batches, restart cursors, and a grace period for newly published blobs.
 These settings use the `AIFS_` environment-variable prefix:

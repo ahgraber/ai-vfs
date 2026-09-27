@@ -254,7 +254,8 @@ The shell's `cwd` changes with `cd` while the session's does not, so every built
 The just-bash builtins set `output_truncated`; the FS-port sets `listing_refused` when it raises `ResourceLimitExceededError` for a listing.
 After the provider returns, `vfs.execute` builds the final `ExecutionResult`: `stderr` from the provider, `output_truncated` from the diagnostics, and, when `listing_refused` is set on a just-bash run, `success=False, error_type="budget_exceeded"` whatever the exit status.
 The just-bash provider returns `stderr` on success as well as on failure.
-The demo's `run_bash` and `run_code` tools render `stderr` and a truncation line to the model.
+The demo's `run_bash` and `run_python` tools render `stderr` and a truncation line to the model.
+The demo's `run_code` runs its own Monty interpreter outside `vfs.execute` and produces no `ExecutionResult`; the file tools it calls (`list_dir`, `search_content`, `find_files`) add a line when they cut their output.
 
 **Rationale:** Approved by the user (Q1, 2026-09-25).
 Exit statuses cannot carry truncation through a pipeline; a side channel on the result can.
@@ -306,6 +307,18 @@ decode cursor ─► stragglers? ─yes─► ReindexRequiredError
                                                                      ▼
                                           Page(items[:limit], next_cursor=key(items[limit-1]))
 ```
+
+## Migration Plan
+
+- **Release:** every breaking change in this change lands in one `MINOR` release (pre-1.0) with no deprecation window.
+  The old shapes are removed, not deprecated: the `(entries, next_cursor)` tuple from `list`, the bare result list from `search` and `versions`, `Session.list_all`, and the `list_page_size`/`list_page_max` settings.
+  Pre-1.0 Semantic Versioning allows a breaking `MINOR` release, and a compatibility shim would keep two contracts alive.
+  The changelog lists each removal; the README documents the current API.
+- **Database:** operators run `ai-vfs-migrate` to apply `0006` before they start the new release; the PostgreSQL store refuses to start until the schema is at `0006`.
+  `0006` changes indexes only, not data.
+  Its plain `CREATE INDEX` blocks writes to `files` while it builds.
+  SQLite and MongoDB need no migration.
+- **Cursors:** a cursor minted before the upgrade raises `ValueError` after it; a client restarts that listing without a cursor.
 
 ## Risks
 
