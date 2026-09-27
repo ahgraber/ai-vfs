@@ -727,6 +727,20 @@ class BaseSqlMetadataStore(abc.ABC):
             rows = (await self._db.execute(stmt)).fetchall()
         return [self._row_to_version(row) for row in rows[:limit]], len(rows) > limit
 
+    async def get_current_versions(self, namespace_id: str, file_ids: list[str]) -> dict[str, VersionMeta]:
+        """Return the current version of each file among ``file_ids``, in chunks of 500 ids."""
+        result: dict[str, VersionMeta] = {}
+        for offset in range(0, len(file_ids), 500):
+            statement = (
+                select(versions)
+                .join(files, _current_version_of_file())
+                .where(files.c.namespace_id == namespace_id, files.c.id.in_(file_ids[offset : offset + 500]))
+            )
+            async with self._operation():
+                rows = (await self._db.execute(statement)).fetchall()
+            result.update((row.file_id, self._row_to_version(row)) for row in rows)
+        return result
+
     async def list_files_for_reindex(
         self,
         namespace_id: str,

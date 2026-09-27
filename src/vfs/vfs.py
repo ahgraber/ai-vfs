@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import importlib
 import importlib.util
@@ -12,7 +12,7 @@ import logging
 import math
 import posixpath
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, TypeVar
 
 import blake3
 from ulid import ULID
@@ -70,6 +70,10 @@ from vfs.search.reader import ContentReader
 from vfs.stores.cached_blob import CachedBlobStore
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
+
+if TYPE_CHECKING:
+    from vfs.execution.fs_ops import RunDiagnostics
+    from vfs.protocols.execution import ExecutionProvider, ExecutionResult
 
 _log = logging.getLogger(__name__)
 
@@ -197,6 +201,29 @@ _REGEX_CANDIDATE_BATCH: int = 64
 _BRUTE_FORCE_FILE_BATCH: int = 64
 
 _T = TypeVar("_T")
+
+
+#: The error message of a run that failed because a directory listing exceeded the ceiling.
+_LISTING_REFUSED = "Directory listing exceeded max_result_items; use ls() with a cursor"
+
+
+def _apply_run_diagnostics(
+    result: ExecutionResult, diagnostics: RunDiagnostics, provider: ExecutionProvider
+) -> ExecutionResult:
+    """Return ``result`` with the run's truncation flag, failing a bash run whose listing was refused.
+
+    A bash command can catch the FS-port's listing refusal (``du`` does) and still exit 0,
+    which would turn a refused listing into a partial result that looks complete.  A
+    Python run keeps the ordinary contract: code that catches the error handled it.
+    """
+    result = replace(result, output_truncated=result.output_truncated or diagnostics.output_truncated)
+    if (
+        diagnostics.listing_refused
+        and (result.success or result.error_type == "nonzero_exit")
+        and provider.capabilities().language == "bash"
+    ):
+        result = replace(result, success=False, error_type="budget_exceeded", error_message=_LISTING_REFUSED)
+    return result
 
 
 def _is_line_number(value: Any) -> bool:
@@ -1893,7 +1920,7 @@ class VFS:
         ``ExecutionResult(success=False, ...)``; no raw traceback, host path, or
         adapter-internal detail appears in ``error_message``.
         """
-        from vfs.execution.fs_ops import OperationCounter, fs_operations_for
+        from vfs.execution.fs_ops import OperationCounter, RunDiagnostics, fs_operations_for
         from vfs.execution.fs_port import SessionFsPort
         from vfs.execution.registry import resolve_execution_provider
         from vfs.protocols.execution import ExecutionResult, ResourceLimits
@@ -1931,8 +1958,9 @@ class VFS:
         # native file I/O (the primary sandbox surface) is counted and size-capped
         # just like the injected verbs — not left ungoverned.
         counter = OperationCounter(effective_limits.max_operations)
-        fs_ops = fs_operations_for(session, effective_limits, counter)
-        fs_port = SessionFsPort(session, effective_limits, counter)
+        diagnostics = RunDiagnostics()
+        fs_ops = fs_operations_for(session, effective_limits, counter, diagnostics)
+        fs_port = SessionFsPort(session, effective_limits, counter, diagnostics)
 
         # --- Tier 2: dispatch inside the execute span; translate all execution-time
         # exceptions to a structured result, then audit + record the invocation once
@@ -1987,7 +2015,7 @@ class VFS:
                 result = ExecutionResult(
                     success=False,
                     error_type="budget_exceeded",
-                    error_message="Resource size limit exceeded",
+                    error_message=_LISTING_REFUSED if diagnostics.listing_refused else "Resource size limit exceeded",
                 )
             except ReadBudgetExceededError:
                 result = ExecutionResult(
@@ -2010,6 +2038,7 @@ class VFS:
             except Exception:  # noqa: BLE001
                 _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)
                 result = ExecutionResult(success=False, error_type="internal_error", error_message="Execution error")
+            result = _apply_run_diagnostics(result, diagnostics, provider)
 
             # Invocation-level audit + metrics, distinct from the per-operation audit
             # events of any state-changing file operations the executed code performed.

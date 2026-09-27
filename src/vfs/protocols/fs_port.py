@@ -44,7 +44,12 @@ class FsPort(Protocol):
         ...
 
     async def list(self, path: str) -> list[str]:
-        """Return the paths of the immediate children under ``path``."""
+        """Return the paths of the files and child directories directly under ``path``, in name order.
+
+        A child directory's path ends in ``/``.  An implementation bound to a
+        ``max_result_items`` ceiling refuses a directory with more children by raising
+        ``ResourceLimitExceededError`` rather than returning part of it.
+        """
         ...
 
     async def stat(self, path: str) -> FsStat:

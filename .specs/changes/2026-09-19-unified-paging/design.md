@@ -189,7 +189,7 @@ Its callers move: `SessionFsPort.list` → `list_children`; `demo/backend/agent.
 ### Decision: SandboxPageDict
 
 **Chosen:** `ResourceLimits.max_result_items` defaults to 200.
-`fs_ops` verbs compute `effective = min(limit or ceiling, ceiling)`, call the session operation with `limit=effective` and the caller's `cursor`, and return `{"items", "next_cursor", "truncated_by"}`, with `truncated_by="max_result_items"` only when `limit > ceiling`.
+`fs_ops` verbs compute `effective = min(limit or ceiling, ceiling)`, call the session operation with `limit=effective` and the caller's `cursor`, and return `{"items", "next_cursor", "truncated_by"}`, with `truncated_by="max_result_items"` only when `limit > ceiling` and more results follow the page (the ceiling cut the page below the caller's `limit`).
 `ls` calls `session.list_children`; `ls(long=True)` looks up sizes for the files on the page with one `get_current_versions` call.
 `grep(recursive=False)` passes `recursive=False` to `search`.
 A cursor passed back to a verb goes to the session operation unchanged, so the binding check covers it.

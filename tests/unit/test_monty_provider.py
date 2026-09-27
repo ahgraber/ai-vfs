@@ -271,9 +271,9 @@ class TestGrepBridgesAsyncSearch:
         # Both outcomes are valid; we just verify the bridge was called (no crash).
         assert isinstance(result, ExecutionResult)
         if result.success:
-            # Result should be a dict from _op_grep with 'results' key
+            # Result is the page dict from _op_grep
             assert isinstance(result.output, dict)
-            assert "results" in result.output
+            assert set(result.output) == {"items", "next_cursor", "truncated_by"}
         else:
             # search_unavailable is acceptable on SQLite without FTS
             assert result.error_type in ("search_unavailable", "provider_error", "not_found")

@@ -898,3 +898,8 @@ async def test_count_stragglers_respects_parent_path(mongo_store):
 @pytest.mark.asyncio
 async def test_search_files_byte_order(mongo_store):
     await store_collection_contract.check_search_files_byte_order(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_get_current_versions(mongo_store):
+    await store_collection_contract.check_get_current_versions(mongo_store)

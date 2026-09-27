@@ -135,37 +135,37 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 10. Execution
 
-- [ ] Thread one `RunDiagnostics` per run through `vfs.execute` → `fs_operations_for` and `SessionFsPort`.
-- [ ] `fs_ops`: `ls`, `grep`, `find`, `glob` take `limit` and `cursor`, clamp to `max_result_items`, set `truncated_by`, and return `{"items", "next_cursor", "truncated_by"}`; `ls` uses `session.list_children` and a page-scoped size lookup; `grep(recursive=False)` passes `recursive=False`.
-- [ ] `SessionFsPort.list`: `list_children` with `limit=max_result_items`; raise `ResourceLimitExceededError` naming `max_result_items` and set `listing_refused` when more exist; consume `iter_children` without a ceiling; return paths with `/` on directories.
-- [ ] just-bash: add `_parse_options` and route `grep`, `find`, `glob` through it with the option table from `JustBashProvider`.
-- [ ] just-bash: add `_LsCommand` (one name per line, `-l` format, dot-named files, missing-path error via `stat`, file operand prints the file) and register it.
-- [ ] just-bash: `ls`/`grep`/`find` write the truncation notice and set `output_truncated` when `next_cursor` is not `None`.
-- [ ] just-bash: return `stderr` on success; `vfs.execute` builds the final `ExecutionResult` with `stderr`, `output_truncated`, and the `budget_exceeded` escalation for a just-bash run with `listing_refused`.
-- [ ] Test `tests/unit/test_fs_port.py::test_list_includes_child_directories` — evidence for `FsPortListIncludesChildDirectories`.
-- [ ] Test `tests/unit/test_fs_port.py::test_list_over_ceiling_refused` — evidence for `FsPortListOverCeilingRefused`.
-- [ ] Test `tests/unit/test_fs_ops.py::test_ls_structured_output`, `::test_ls_long_includes_size` (existing, adapted to the page dict and directories) — evidence for `LsStructuredOutput`, `LsLongIncludesSize`.
-- [ ] Test `tests/unit/test_fs_ops.py::test_verb_page_clamped_by_ceiling` for `find`, and the same for `ls`, `grep`, `glob` — evidence for `VerbPageClampedByCeiling` (one per verb).
-- [ ] Test `tests/unit/test_fs_ops.py::test_verb_cursor_continues` for `grep`, and the same for `ls`, `find`, `glob`; each call charges one operation — evidence for `VerbCursorContinues` (one per verb).
-- [ ] Test `tests/unit/test_fs_ops.py::test_non_recursive_grep_pages` — evidence for `NonRecursiveGrepPages`.
-- [ ] Test `tests/unit/test_fs_ops.py::test_ls_pages_children` — evidence for `LsPagesChildren`.
-- [ ] Keep `GrepDispatchesToSearch`, `GrepPropagatesColdIndex`, `FindWithPredicates`, `GlobPatternMatch` tests passing on the page dict.
-- [ ] Test `tests/unit/test_monty_mount.py::test_native_iterdir_shows_subdirectories` — evidence for `NativeIterdirShowsSubdirectories`.
-- [ ] Test `tests/unit/test_monty_mount.py::test_native_iterdir_over_ceiling_fails` — evidence for `NativeIterdirOverCeilingFails`.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_bash_ls_shows_subdirectories_in_name_order` — evidence for `BashLsShowsSubdirectoriesInNameOrder`.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_bash_output_truncation_named` — `ls`, `grep`, `find` each — evidence for `BashOutputTruncationNamed`.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_bash_output_untruncated_has_no_notice` — evidence for `BashOutputUntruncatedHasNoNotice`.
-- [ ] Test `tests/unit/test_execute.py::test_truncation_survives_pipeline` — through `vfs.execute` — evidence for `TruncationSurvivesPipeline`.
-- [ ] Test `tests/unit/test_execute.py::test_swallowed_listing_refusal_fails_run` — `du` through `vfs.execute` — evidence for `SwallowedListingRefusalFailsRun`.
-- [ ] Test `tests/unit/test_execute.py::test_bash_glob_expansion_over_ceiling_fails_run` — `echo /big/*` through `vfs.execute` — write-site: `readdir` via glob expansion.
-- [ ] Test `tests/unit/test_execute.py::test_successful_run_returns_stderr` — a bash script that writes to stderr and exits 0.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_unsupported_option_rejected` — `grep -i`, `grep -l`, `find -type d`, `ls -R` — evidence for `UnsupportedOptionRejected`.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_no_op_options_accepted` — evidence for `NoOpOptionsAccepted`.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_valued_option_consumes_its_value` — `find /p -name '*.py'` keeps `/p` as the scope.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_ls_missing_path` — evidence for `LsMissingPath`.
-- [ ] Test `tests/unit/test_just_bash_provider.py::test_ls_of_file_prints_file` — evidence for `LsOfFilePrintsFile`.
-- [ ] Keep the remaining `JustBashProvider`, `MontyNativeFilesystemMount`, `FsPortContract`, and `ShellOperationsLayer` scenario tests passing.
-- [ ] Wrap the act phase of the new `vfs.execute` tests in `no_task_leaks(action="raise")` and `no_thread_leaks(action="raise")` (pyleak), as `test_execute.py` does today.
+- [x] Thread one `RunDiagnostics` per run through `vfs.execute` → `fs_operations_for` and `SessionFsPort`.
+- [x] `fs_ops`: `ls`, `grep`, `find`, `glob` take `limit` and `cursor`, clamp to `max_result_items`, set `truncated_by`, and return `{"items", "next_cursor", "truncated_by"}`; `ls` uses `session.list_children` and a page-scoped size lookup; `grep(recursive=False)` passes `recursive=False`.
+- [x] `SessionFsPort.list`: `list_children` with `limit=max_result_items`; raise `ResourceLimitExceededError` naming `max_result_items` and set `listing_refused` when more exist; consume `iter_children` without a ceiling; return paths with `/` on directories.
+- [x] just-bash: add `_parse_options` and route `grep`, `find`, `glob` through it with the option table from `JustBashProvider`.
+- [x] just-bash: add `_LsCommand` (one name per line, `-l` format, dot-named files, missing-path error via `stat`, file operand prints the file) and register it.
+- [x] just-bash: `ls`/`grep`/`find` write the truncation notice and set `output_truncated` when `next_cursor` is not `None`.
+- [x] just-bash: return `stderr` on success; `vfs.execute` builds the final `ExecutionResult` with `stderr`, `output_truncated`, and the `budget_exceeded` escalation for a just-bash run with `listing_refused`.
+- [x] Test `tests/unit/test_fs_port.py::test_list_includes_child_directories` — evidence for `FsPortListIncludesChildDirectories`.
+- [x] Test `tests/unit/test_fs_port.py::test_list_over_ceiling_refused` — evidence for `FsPortListOverCeilingRefused`.
+- [x] Test `tests/unit/test_fs_ops.py::test_ls_structured_output`, `::test_ls_long_includes_size` (existing, adapted to the page dict and directories) — evidence for `LsStructuredOutput`, `LsLongIncludesSize`.
+- [x] Test `tests/unit/test_fs_ops.py::test_verb_page_clamped_by_ceiling` for `find`, and the same for `ls`, `grep`, `glob` — evidence for `VerbPageClampedByCeiling` (one per verb).
+- [x] Test `tests/unit/test_fs_ops.py::test_verb_cursor_continues` for `grep`, and the same for `ls`, `find`, `glob`; each call charges one operation — evidence for `VerbCursorContinues` (one per verb).
+- [x] Test `tests/unit/test_fs_ops.py::test_non_recursive_grep_pages` — evidence for `NonRecursiveGrepPages`.
+- [x] Test `tests/unit/test_fs_ops.py::test_ls_pages_children` — evidence for `LsPagesChildren`.
+- [x] Keep `GrepDispatchesToSearch`, `GrepPropagatesColdIndex`, `FindWithPredicates`, `GlobPatternMatch` tests passing on the page dict.
+- [x] Test `tests/unit/test_monty_mount.py::test_native_iterdir_shows_subdirectories` — evidence for `NativeIterdirShowsSubdirectories`.
+- [x] Test `tests/unit/test_monty_mount.py::test_native_iterdir_over_ceiling_fails` — evidence for `NativeIterdirOverCeilingFails`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_bash_ls_shows_subdirectories_in_name_order` — evidence for `BashLsShowsSubdirectoriesInNameOrder`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_bash_output_truncation_named` — `ls`, `grep`, `find` each — evidence for `BashOutputTruncationNamed`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_bash_output_untruncated_has_no_notice` — evidence for `BashOutputUntruncatedHasNoNotice`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_truncation_survives_pipeline` — through `vfs.execute` — evidence for `TruncationSurvivesPipeline`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_swallowed_listing_refusal_fails_run` — `du` through `vfs.execute` — evidence for `SwallowedListingRefusalFailsRun`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_bash_glob_expansion_over_ceiling_fails_run` — `echo /big/*` through `vfs.execute` — write-site: `readdir` via glob expansion.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_successful_run_returns_stderr` — a bash script that writes to stderr and exits 0.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_unsupported_option_rejected` — `grep -i`, `grep -l`, `find -type d`, `ls -R` — evidence for `UnsupportedOptionRejected`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_no_op_options_accepted` — evidence for `NoOpOptionsAccepted`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_valued_option_consumes_its_value` — `find /p -name '*.py'` keeps `/p` as the scope.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_ls_missing_path` — evidence for `LsMissingPath`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_ls_of_file_prints_file` — evidence for `LsOfFilePrintsFile`.
+- [x] Keep the remaining `JustBashProvider`, `MontyNativeFilesystemMount`, `FsPortContract`, and `ShellOperationsLayer` scenario tests passing.
+- [x] Wrap the act phase of the new `vfs.execute` tests in `no_task_leaks(action="raise")` and `no_thread_leaks(action="raise")` (pyleak), as `test_execute.py` does today.
 
 ## 11. Observability
 
@@ -189,4 +189,5 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 Decision tasks for the user; each ends in a recorded decision, and any change it causes gets its own spec, design, and task edits.
 
 - [ ] Review the `versions` history filter `version_before`: keep it, rename it (for example `before`), make the bound inclusive (for example `up_to`), take a range, or drop it in favor of the cursor; record the decision in `design.md` `VersionHistoryPaging`.
+- [ ] decrease default pagesize; ensure size magic numbers are consistent
 - [ ] /simplify and /refactor audit

@@ -19,7 +19,7 @@ from vfs.protocols.fs_port import FsStat
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:
-    from vfs.execution.fs_ops import OperationCounter
+    from vfs.execution.fs_ops import OperationCounter, RunDiagnostics
     from vfs.protocols.execution import ResourceLimits
     from vfs.session import Session
 
@@ -48,10 +48,12 @@ class SessionFsPort:
         session: Session,
         resource_limits: ResourceLimits | None = None,
         counter: OperationCounter | None = None,
+        diagnostics: RunDiagnostics | None = None,
     ) -> None:
         self._session = session
         self._limits = resource_limits
         self._counter = counter
+        self._diagnostics = diagnostics
 
     @property
     def cwd(self) -> str:
@@ -109,14 +111,26 @@ class SessionFsPort:
         return version_meta.version_number
 
     async def list(self, path: str) -> list[str]:
-        """Return the paths of the immediate children under ``path``."""
-        self._account()
-        return await self._list(self._resolve(path))
+        """Return the paths of the files and child directories directly under ``path``, in name order.
 
-    async def _list(self, resolved: str) -> list[str]:
+        A child directory's path ends in ``/``.  With ``max_result_items`` set, a directory
+        holding more children is refused with ``ResourceLimitExceededError`` (and the
+        refusal is recorded on the run's diagnostics) rather than listed in part.
+        """
+        self._account()
+        resolved = self._resolve(path)
         prefix = resolved if resolved.endswith("/") else resolved + "/"
-        metas = [meta async for meta in self._session.iter_list(prefix, recursive=False)]
-        return [m.path for m in metas]
+        ceiling = self._limits.max_result_items if self._limits is not None else None
+        if ceiling is None:
+            return [child.path async for child in self._session.iter_children(prefix)]
+        page = await self._session.list_children(prefix, limit=ceiling)
+        if page.next_cursor is not None:
+            if self._diagnostics is not None:
+                self._diagnostics.listing_refused = True
+            raise ResourceLimitExceededError(
+                f"directory has more than {ceiling} entries (max_result_items); use ls() with a cursor"
+            )
+        return [child.path for child in page.items]
 
     async def stat(self, path: str) -> FsStat:
         """Return an :class:`FsStat` for a file, or a synthesized directory prefix."""

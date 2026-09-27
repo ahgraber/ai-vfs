@@ -205,3 +205,55 @@ class TestNativeFilesystemMount:
 
         assert result.success is True
         assert ticks > 0, "event loop heartbeat did not tick during native FS calls"
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_native_iterdir_shows_subdirectories(env):
+    """NativeIterdirShowsSubdirectories: iterdir names the child directory and the file, in name order."""
+    vfs, ns, _, agent = env
+    for path in ["/p/b.txt", "/p/a/x.txt"]:
+        await vfs.write(ns.id, path, b"x", principal_id=agent.id)
+    code = "from pathlib import Path\n[child.name for child in Path('/p').iterdir()]"
+
+    result = await vfs.execute(code, ns.id, agent.id, "monty")
+
+    assert (result.success, result.output) == (True, ["a", "b.txt"])
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_native_iterdir_over_ceiling_fails(env):
+    """NativeIterdirOverCeilingFails: a directory above max_result_items fails the run as budget_exceeded."""
+    vfs, ns, _, agent = env
+    for index in range(4):
+        await vfs.write(ns.id, f"/big/{index}.txt", b"x", principal_id=agent.id)
+    code = "from pathlib import Path\nlist(Path('/big').iterdir())"
+
+    result = await vfs.execute(code, ns.id, agent.id, "monty", resource_limits=ResourceLimits(max_result_items=3))
+
+    assert (result.success, result.error_type) == (False, "budget_exceeded")
+    assert "max_result_items" in result.error_message
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_native_iterdir_refusal_caught_by_code_is_handled(env):
+    """Python code that catches the listing refusal handled it, so the run succeeds (bash runs escalate)."""
+    vfs, ns, _, agent = env
+    for index in range(4):
+        await vfs.write(ns.id, f"/big/{index}.txt", b"x", principal_id=agent.id)
+    code = "\n".join(
+        [
+            "from pathlib import Path",
+            "try:",
+            "    names = list(Path('/big').iterdir())",
+            "except Exception:",
+            "    names = 'refused'",
+            "names",
+        ]
+    )
+
+    result = await vfs.execute(code, ns.id, agent.id, "monty", resource_limits=ResourceLimits(max_result_items=3))
+
+    assert (result.success, result.output) == (True, "refused")

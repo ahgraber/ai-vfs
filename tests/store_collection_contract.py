@@ -276,6 +276,36 @@ async def check_list_children_paged_and_ordered(store: Any) -> None:
     assert listed == [f"/q/d{i:03}/" for i in range(100)] + [f"/q/f{i:03}.txt" for i in range(150)]
 
 
+async def check_get_current_versions(store: Any) -> None:
+    """get_current_versions: each requested file's current version, keyed by file id.
+
+    501 files cross the store's 500-id chunk; a file with a newer version returns that
+    version, and ids of another namespace or of no file are absent from the result.
+    """
+    metas = [await put_file(store, f"/cv/{i:03}.txt", content_hash=f"h{i}") for i in range(501)]
+    replaced = metas[0]
+    await store.put_version(
+        VersionMeta(
+            id=str(ULID()),
+            file_id=replaced.id,
+            namespace_id=NS,
+            version_number=2,
+            content_hash="h-new",
+            size=1,
+            created_at=_now(),
+            created_by="p1",
+        )
+    )
+    elsewhere = await put_file(store, "/cv/elsewhere.txt", ns="ns2")
+
+    current = await store.get_current_versions(NS, [meta.id for meta in metas] + [elsewhere.id, "no-such-file"])
+
+    assert set(current) == {meta.id for meta in metas}
+    assert (current[replaced.id].version_number, current[replaced.id].content_hash) == (2, "h-new")
+    assert all(current[meta.id].content_hash == f"h{i}" for i, meta in enumerate(metas) if i)
+    assert await store.get_current_versions(NS, []) == {}
+
+
 async def check_count_stragglers_respects_parent_path(store: Any) -> None:
     """A stale descendant is counted only when ``parent_path`` is absent."""
     await put_file(store, "/src/deep/stale.py")

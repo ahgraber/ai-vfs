@@ -230,7 +230,7 @@ class TestGrepDispatchesToSearch:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.grep("hello", "/src/")
-        paths = [r["path"] for r in result["results"]]
+        paths = [r["path"] for r in result["items"]]
         assert "/src/match.py" in paths
         assert "/src/nomatch.py" not in paths
 
@@ -291,7 +291,7 @@ class TestFindWithPredicates:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.find("/code/", name="*.py", size_max=10000)
-        paths = [r["path"] for r in result["results"]]
+        paths = [r["path"] for r in result["items"]]
         assert "/code/app.py" in paths
         assert "/code/data.txt" not in paths
         assert "/code/big.py" not in paths
@@ -320,7 +320,7 @@ class TestGlobPatternMatch:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.glob("*.py")
-        paths = [r["path"] for r in result["results"]]
+        paths = [r["path"] for r in result["items"]]
         assert "/proj/a.py" in paths
         assert "/proj/b.py" in paths
         assert "/proj/c.txt" not in paths
@@ -331,58 +331,53 @@ class TestGlobPatternMatch:
 # ---------------------------------------------------------------------------
 
 
-class TestLsStructuredOutput:
-    """ShellOperationsLayer/LsStructuredOutput."""
+@pytest.mark.asyncio
+async def test_ls_structured_output(env):
+    """LsStructuredOutput: a page dict of name-ordered entries; files and the child directory; no size."""
+    vfs_obj, session, ns, agent = env
+    for path in ["/workspace/foo.py", "/workspace/a.txt", "/workspace/a/x.txt"]:
+        await vfs_obj.write(ns.id, path, b"pass", principal_id=agent.id)
 
-    @pytest.mark.asyncio
-    async def test_ls_returns_structured_dicts(self, env):
-        """ls(path) returns dicts with name, path, is_dir, version_number, updated_at; no size."""
-        vfs_obj, session, ns, agent = env
+    result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/")
 
-        await vfs_obj.write(ns.id, "/workspace/foo.py", b"pass", principal_id=agent.id)
-
-        limits = ResourceLimits()
-        fs_ops = fs_operations_for(session, limits)
-
-        result = await fs_ops.ls("/workspace/")
-        assert not result["truncated"]
-        entries = result["entries"]
-        assert len(entries) >= 1
-
-        entry = next(e for e in entries if e["path"] == "/workspace/foo.py")
-        assert entry["name"] == "foo.py"
-        assert entry["path"] == "/workspace/foo.py"
-        assert entry["is_dir"] is False
-        assert isinstance(entry["version_number"], int)
-        assert isinstance(entry["updated_at"], datetime)
-        assert "size" not in entry
+    assert set(result) == {"items", "next_cursor", "truncated_by"}
+    assert (result["next_cursor"], result["truncated_by"]) == (None, None)
+    assert [(entry["path"], entry["is_dir"]) for entry in result["items"]] == [
+        ("/workspace/a/", True),
+        ("/workspace/a.txt", False),
+        ("/workspace/foo.py", False),
+    ]
+    for entry in result["items"]:
+        assert set(entry) == {"name", "path", "is_dir", "version_number", "updated_at"}
+    file_entry = result["items"][2]
+    assert file_entry["name"] == "foo.py"
+    assert isinstance(file_entry["version_number"], int)
+    assert isinstance(file_entry["updated_at"], datetime)
+    assert (result["items"][0]["version_number"], result["items"][0]["updated_at"]) == (None, None)
 
 
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/LsLongIncludesSize
-# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_ls_long_includes_size(env, monkeypatch):
+    """LsLongIncludesSize: each file carries its current version's size from one batched lookup."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/workspace/hello.txt", b"first", principal_id=agent.id)
+    await vfs_obj.write(ns.id, "/workspace/hello.txt", b"hello world", principal_id=agent.id)
+    await vfs_obj.write(ns.id, "/workspace/b.txt", b"bb", principal_id=agent.id)
+    await vfs_obj.write(ns.id, "/workspace/sub/c.txt", b"c", principal_id=agent.id)
+    lookups = []
+    original = vfs_obj._meta.get_current_versions
 
+    async def spy(namespace_id, file_ids):
+        lookups.append(len(file_ids))
+        return await original(namespace_id, file_ids)
 
-class TestLsLongIncludesSize:
-    """ShellOperationsLayer/LsLongIncludesSize."""
+    monkeypatch.setattr(vfs_obj._meta, "get_current_versions", spy)
 
-    @pytest.mark.asyncio
-    async def test_ls_long_includes_size(self, env):
-        """ls(path, long=True) includes size from VersionMeta lookup."""
-        vfs_obj, session, ns, agent = env
+    result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
 
-        content = b"hello world"
-        await vfs_obj.write(ns.id, "/workspace/hello.txt", content, principal_id=agent.id)
-
-        limits = ResourceLimits()
-        fs_ops = fs_operations_for(session, limits)
-
-        result = await fs_ops.ls("/workspace/", long=True)
-        entries = result["entries"]
-
-        entry = next(e for e in entries if e["path"] == "/workspace/hello.txt")
-        assert "size" in entry
-        assert entry["size"] == len(content)
+    sizes = {entry["path"]: entry["size"] for entry in result["items"]}
+    assert sizes == {"/workspace/b.txt": 2, "/workspace/hello.txt": 11, "/workspace/sub/": None}
+    assert lookups == [2]
 
 
 # ---------------------------------------------------------------------------
@@ -575,7 +570,7 @@ class TestLsSynthesizesDirectories:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.ls("/proj/")
-        entries = result["entries"]
+        entries = result["items"]
         paths = {e["path"] for e in entries}
 
         # File at depth 1 should appear as a file entry
@@ -593,7 +588,7 @@ class TestLsSynthesizesDirectories:
         assert dir_entry["updated_at"] is None
 
     @pytest.mark.asyncio
-    async def test_ls_caps_entries_directories_first_and_reports_truncation(self, env):
+    async def test_ls_caps_entries_in_name_order_and_returns_a_cursor(self, env):
         vfs_obj, session, ns, agent = env
         for path in ["/proj/a.txt", "/proj/b.txt", "/proj/sub/c.txt"]:
             await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
@@ -601,8 +596,9 @@ class TestLsSynthesizesDirectories:
 
         result = await fs_ops.ls("/proj/")
 
-        assert [entry["path"] for entry in result["entries"]] == ["/proj/sub/", "/proj/a.txt"]
-        assert result["truncated"] is True
+        assert [entry["path"] for entry in result["items"]] == ["/proj/a.txt", "/proj/b.txt"]
+        assert result["next_cursor"] is not None
+        assert result["truncated_by"] is None
 
     @pytest.mark.asyncio
     async def test_ls_shows_a_restricted_principal_only_what_it_can_read(self, env):
@@ -618,8 +614,8 @@ class TestLsSynthesizesDirectories:
 
         result = await fs_ops.ls("/proj/")
 
-        assert [entry["path"] for entry in result["entries"]] == ["/proj/pub/", "/proj/c.txt"]
-        assert result["truncated"] is False
+        assert [entry["path"] for entry in result["items"]] == ["/proj/c.txt", "/proj/pub/"]
+        assert result["next_cursor"] is None
 
     @pytest.mark.asyncio
     async def test_ls_unslashed_scope_does_not_bleed_into_sibling_prefix(self, env):
@@ -633,8 +629,8 @@ class TestLsSynthesizesDirectories:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.ls("/proj")  # no trailing slash
-        paths = {e["path"] for e in result["entries"]}
-        names = {e["name"] for e in result["entries"]}
+        paths = {e["path"] for e in result["items"]}
+        names = {e["name"] for e in result["items"]}
 
         assert "/proj/file.txt" in paths
         assert "/projector/other.txt" not in paths
@@ -653,7 +649,7 @@ class TestLsSynthesizesDirectories:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.ls("/root/")
-        dir_entries = [e for e in result["entries"] if e["is_dir"]]
+        dir_entries = [e for e in result["items"] if e["is_dir"]]
         assert len(dir_entries) == 1
         assert dir_entries[0]["path"] == "/root/sub/"
 
@@ -668,7 +664,7 @@ class TestLsSynthesizesDirectories:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.ls("/tree/")
-        paths = {e["path"] for e in result["entries"]}
+        paths = {e["path"] for e in result["items"]}
 
         # Only "/tree/a/" should appear; "/tree/a/b/" should NOT
         assert "/tree/a/" in paths
@@ -695,7 +691,7 @@ class TestLsSynthesizesDirectories:
 
         result = await fs_operations_for(session, ResourceLimits()).ls("/tree/")
 
-        assert {entry["path"] for entry in result["entries"]} == {"/tree/top.txt", "/tree/a/"}
+        assert {entry["path"] for entry in result["items"]} == {"/tree/top.txt", "/tree/a/"}
         assert [name for name, _ in calls] == ["list_children"]
 
 
@@ -790,7 +786,7 @@ class TestGrepRecursiveParam:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.grep("hello", "/dir/", recursive=False)
-        paths = {r["path"] for r in result["results"]}
+        paths = {r["path"] for r in result["items"]}
 
         assert "/dir/top.py" in paths
         assert "/dir/sub/nested.py" not in paths
@@ -807,7 +803,7 @@ class TestGrepRecursiveParam:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.grep("hello", "/dir2/", recursive=True)
-        paths = {r["path"] for r in result["results"]}
+        paths = {r["path"] for r in result["items"]}
 
         # Both files should appear
         assert "/dir2/top.py" in paths
@@ -825,7 +821,132 @@ class TestGrepRecursiveParam:
         fs_ops = fs_operations_for(session, limits)
 
         result = await fs_ops.grep("needle", "/proj")  # no trailing slash
-        paths = {r["path"] for r in result["results"]}
+        paths = {r["path"] for r in result["items"]}
 
         assert "/proj/a.py" in paths
         assert "/projector/b.py" not in paths
+
+
+# ---------------------------------------------------------------------------
+# ShellOperationsLayer: page dicts, the max_result_items ceiling, and cursors
+# ---------------------------------------------------------------------------
+
+
+def _verb_calls(fs_ops):
+    """Return, per paged verb, a call over the 120 ``needle`` files ``_write_verb_corpus`` writes."""
+    return {
+        "ls": lambda **kw: fs_ops.ls("/p/", **kw),
+        "grep": lambda **kw: fs_ops.grep("needle", "/p/", **kw),
+        "find": lambda **kw: fs_ops.find("/p/", **kw),
+        "glob": lambda **kw: fs_ops.glob("*.txt", **kw),
+    }
+
+
+async def _write_verb_corpus(vfs_obj, session, ns, agent, count=120):
+    for index in range(count):
+        await vfs_obj.write(ns.id, f"/p/f{index:03}.txt", b"needle\n", principal_id=agent.id)
+    await session.cd("/p/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["ls", "grep", "find", "glob"])
+async def test_verb_page_clamped_by_ceiling(env, verb):
+    """VerbPageClampedByCeiling: a page holds at most max_result_items, and names the ceiling only when it cut the page."""
+    vfs_obj, session, ns, agent = env
+    await _write_verb_corpus(vfs_obj, session, ns, agent)
+    call = _verb_calls(fs_operations_for(session, ResourceLimits(max_result_items=50)))[verb]
+
+    over = await call(limit=100)
+    default = await call()
+    under = await call(limit=10)
+
+    assert (len(over["items"]), over["truncated_by"]) == (50, "max_result_items")
+    assert (len(default["items"]), default["truncated_by"]) == (50, None)
+    assert (len(under["items"]), under["truncated_by"]) == (10, None)
+    assert all(page["next_cursor"] is not None for page in (over, default, under))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["ls", "grep", "find", "glob"])
+async def test_verb_ceiling_not_named_when_nothing_follows(env, verb):
+    """A limit above the ceiling does not report truncation when every result fits the page."""
+    vfs_obj, session, ns, agent = env
+    await _write_verb_corpus(vfs_obj, session, ns, agent, count=30)
+    call = _verb_calls(fs_operations_for(session, ResourceLimits(max_result_items=50)))[verb]
+
+    page = await call(limit=100)
+
+    assert (len(page["items"]), page["next_cursor"], page["truncated_by"]) == (30, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["ls", "grep", "find", "glob"])
+async def test_verb_cursor_continues(env, verb):
+    """VerbCursorContinues: three calls return all 120 results once, each charging one operation."""
+    vfs_obj, session, ns, agent = env
+    await _write_verb_corpus(vfs_obj, session, ns, agent)
+    counter = OperationCounter(1000)
+    call = _verb_calls(fs_operations_for(session, ResourceLimits(max_result_items=50), counter))[verb]
+
+    pages, cursor = [], None
+    while True:
+        page = await call(cursor=cursor)
+        pages.append(page)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    paths = [item["path"] for page in pages for item in page["items"]]
+    assert [len(page["items"]) for page in pages] == [50, 50, 20]
+    assert sorted(paths) == [f"/p/f{index:03}.txt" for index in range(120)]
+    assert counter.count == 3
+
+
+@pytest.mark.asyncio
+async def test_non_recursive_grep_pages(env):
+    """NonRecursiveGrepPages: 30 direct and 300 deeper matches; only the direct ones, in full pages of 10."""
+    from tests.bulk_seed import seed_files
+    from ulid import ULID
+
+    vfs_obj, session, ns, _agent = env
+    nts = vfs_obj._meta.native_text_search()
+    await nts.index_text(str(ULID()), "needle-hash", nts.params_hash, "a needle\n")
+    direct = {f"/src/f{index:02}.txt": "needle-hash" for index in range(30)}
+    deeper = {f"/src/d{index // 30}/f{index:03}.txt": "needle-hash" for index in range(300)}
+    await seed_files(vfs_obj._meta, ns.id, {**direct, **deeper}, indexed=True)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=10))
+
+    pages, cursor = [], None
+    while True:
+        page = await fs_ops.grep("needle", "/src/", recursive=False, cursor=cursor)
+        pages.append(page)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert sorted(item["path"] for page in pages for item in page["items"]) == sorted(direct)
+    assert [len(page["items"]) for page in pages] == [10, 10, 10]
+
+
+@pytest.mark.asyncio
+async def test_ls_pages_children(env):
+    """LsPagesChildren: 250 children at a ceiling of 100 come back as 100, 100, 50, in name order, once each."""
+    vfs_obj, session, ns, agent = env
+    for index in range(150):
+        await vfs_obj.write(ns.id, f"/p/f{index:03}.txt", b"x", principal_id=agent.id)
+    for index in range(100):
+        await vfs_obj.write(ns.id, f"/p/d{index:03}/x.txt", b"x", principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=100))
+
+    pages, cursor = [], None
+    while True:
+        page = await fs_ops.ls("/p/", cursor=cursor)
+        pages.append(page)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert [len(page["items"]) for page in pages] == [100, 100, 50]
+    assert [item["name"] for page in pages for item in page["items"]] == (
+        [f"d{index:03}" for index in range(100)] + [f"f{index:03}.txt" for index in range(150)]
+    )

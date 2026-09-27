@@ -7,21 +7,18 @@ provider and the VFS.  Every callable in the dataclass is wrapped by a shared
 
 Design decisions
 ----------------
-- ``grep``, ``find``, and ``glob`` call ``session.search(...)`` directly now
-  that ``Session.search`` accepts ``find_predicates``.
-- ``ls`` size batching: ``size`` lives on ``VersionMeta``, not ``FileMeta``.
-  For ``ls(long=True)`` we fetch ``VersionMeta`` per entry via
-  ``session._vfs._meta.get_version`` (one call per entry, sequentially).
-  ``get_search_meta_batch`` is a search-artifact utility and cannot serve this
-  purpose.  Batching would require a new ``MetadataStore`` method (out of scope
-  here); the current implementation is correct and documented.
-  TODO(perf): add a batch ``get_versions`` method to MetadataStore if ``ls
-  --long`` proves to be a hot path.
+- ``ls``, ``grep``, ``find``, and ``glob`` are thin views over one page of the
+  session operation (``list_children`` or ``search``).  Each returns a page dict
+  ``{"items", "next_cursor", "truncated_by"}``; the page holds at most
+  ``min(limit, max_result_items)`` items, and a ``next_cursor`` passed back to the
+  same verb continues the listing.
+- ``ls(long=True)`` sizes come from ``VersionMeta``, not ``FileMeta``: one batched
+  ``get_current_versions`` lookup for the files on the page.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import posixpath
 from typing import TYPE_CHECKING, Any
@@ -32,6 +29,7 @@ from vfs.protocols.search import FindPredicates
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:
+    from vfs.paging import Page
     from vfs.protocols.execution import ResourceLimits
     from vfs.session import Session
 
@@ -66,13 +64,14 @@ class RunDiagnostics:
     """Per-run flags the sandbox surfaces set and ``vfs.execute`` reads after the run.
 
     ``output_truncated`` is set when a listing builtin wrote fewer results than existed
-    because of ``max_result_items``.  ``listing_refused`` is set when the FS-port refused a
+    because of ``max_result_items``, and ``notices`` holds the stderr notices it wrote.  ``listing_refused`` is set when the FS-port refused a
     directory listing for exceeding ``max_result_items``; ``vfs.execute`` fails a just-bash
     run that set it even if a command caught the refusal.
     """
 
     output_truncated: bool = False
     listing_refused: bool = False
+    notices: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -108,6 +107,9 @@ class FsOperations:
     read: Any
     stat: Any
     delete: Any
+
+    # Per-run flags the provider sets and ``vfs.execute`` reads after the run
+    diagnostics: RunDiagnostics = field(default_factory=RunDiagnostics)
 
 
 # ---------------------------------------------------------------------------
@@ -173,33 +175,39 @@ async def _check_size_before_read(
     return None
 
 
-async def _build_ls_entry(fm: Any, session: Session, *, long: bool) -> dict:
-    """Build a single ``ls`` entry dict from a ``FileMeta``.
+def _clamp(limit: int | None, max_result_items: int | None) -> tuple[int | None, bool]:
+    """Return the page limit a verb requests, and whether ``max_result_items`` lowered the caller's ``limit``.
 
-    ``size`` is included only when ``long=True`` (fetched from ``VersionMeta``).
-    ``is_dir`` is ``True`` when the path ends with ``/`` (synthetic directory prefix).
+    An absent ``limit`` counts as ``max_result_items``; with no ceiling the caller's
+    ``limit`` (or the session default) applies.
     """
-    entry_path = fm.path
-    is_dir = entry_path.endswith("/")
-    name = posixpath.basename(entry_path.rstrip("/"))
-    entry: dict = {
-        "name": name,
-        "path": entry_path,
-        "is_dir": is_dir,
-        "version_number": fm.current_version_number,
-        "updated_at": fm.updated_at,
+    if max_result_items is None:
+        return limit, False
+    if limit is None:
+        return max_result_items, False
+    return min(limit, max_result_items), limit > max_result_items
+
+
+def _page_dict(items: list[dict], page: Page[Any], clamped: bool) -> dict:
+    """Return the marshalable page dict a verb returns for one page of ``items``.
+
+    ``truncated_by`` names ``max_result_items`` only when the ceiling cut the page below
+    the caller's ``limit`` and more results follow.
+    """
+    return {
+        "items": items,
+        "next_cursor": page.next_cursor,
+        "truncated_by": "max_result_items" if clamped and page.next_cursor is not None else None,
     }
-    if long:
-        ver = await session._vfs._meta.get_version(fm.id)
-        entry["size"] = ver.size if ver is not None else None
-    return entry
 
 
-def _truncated(items: list, max_result_items: int | None) -> tuple[list, bool]:
-    """Return (possibly-sliced items, truncated_flag) capped to ``max_result_items``."""
-    if max_result_items is not None and len(items) > max_result_items:
-        return items[:max_result_items], True
-    return items, False
+def _match_item(result: Any) -> dict:
+    return {
+        "path": result.path,
+        "line_number": result.line_number,
+        "match_context": result.match_context,
+        "score": result.score,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -306,49 +314,40 @@ async def _op_ls(
     path: str,
     *,
     long: bool = False,
+    limit: int | None = None,
+    cursor: str | None = None,
 ) -> dict:
-    """ls: list entries under ``path``.
+    """ls: one page of the files and child directories directly under ``path``, in name order.
 
-    Returns a dict with keys:
-
-    - ``entries``: list of dicts with ``name``, ``path``, ``is_dir``,
-      ``version_number``, ``updated_at``; ``size`` added when ``long=True``.
-    - ``truncated``: True when result count was capped by ``max_result_items``.
-
-    The metadata store returns direct files and distinct immediate child prefixes
-    in one aggregate query. Synthesized directory entries carry ``None`` for
-    version, size, and update time because directories have no canonical version.
-    ``max_result_items`` applies to the combined list, with directories first.
+    Each item has ``name``, ``path``, ``is_dir``, ``version_number``, and ``updated_at``
+    (``None`` for a directory, which has no version); ``long=True`` adds ``size`` from
+    one batched lookup of the page's files' current versions.
     """
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
-
-    # Scope the listing to the directory prefix (trailing slash) so a bare
-    # "/proj" does not bleed into sibling prefixes like "/projector/…" — a
-    # ``LIKE '/proj%'`` scan would over-match. The slashed prefix also drives the
-    # suffix stripping below (e.g. "/" → length 1).
+    # The slashed prefix keeps a bare "/proj" from listing a sibling "/projector/".
     prefix = resolved if resolved.endswith("/") else resolved + "/"
-
-    page = await session.list_children(prefix)
-    direct_files = [child for child in page.items if not isinstance(child, DirectoryEntry)]
-    child_prefixes = [child.path for child in page.items if isinstance(child, DirectoryEntry)]
-    file_entries = [await _build_ls_entry(file_meta, session, long=long) for file_meta in direct_files]
-    dir_entries = [
-        {
-            "name": posixpath.basename(child_prefix.rstrip("/")),
-            "path": child_prefix,
-            "is_dir": True,
-            "version_number": None,
-            "updated_at": None,
-        }
-        for child_prefix in child_prefixes
-    ]
+    page_limit, clamped = _clamp(limit, max_result_items)
+    page = await session.list_children(prefix, limit=page_limit, cursor=cursor)
+    sizes: dict[str, int] = {}
     if long:
-        for entry in dir_entries:
-            entry["size"] = None
-    entries = dir_entries + file_entries
-    entries, truncated = _truncated(entries, max_result_items)
-    return {"entries": entries, "truncated": truncated or page.next_cursor is not None}
+        file_ids = [child.id for child in page.items if not isinstance(child, DirectoryEntry)]
+        current = await session._vfs._meta.get_current_versions(session._namespace_id, file_ids)
+        sizes = {file_id: version.size for file_id, version in current.items()}
+    items = []
+    for child in page.items:
+        is_dir = isinstance(child, DirectoryEntry)
+        item: dict[str, Any] = {
+            "name": posixpath.basename(child.path.rstrip("/")),
+            "path": child.path,
+            "is_dir": is_dir,
+            "version_number": None if is_dir else child.current_version_number,
+            "updated_at": None if is_dir else child.updated_at,
+        }
+        if long:
+            item["size"] = None if is_dir else sizes.get(child.id)
+        items.append(item)
+    return _page_dict(items, page, clamped)
 
 
 async def _op_grep(
@@ -359,33 +358,24 @@ async def _op_grep(
     path: str,
     *,
     recursive: bool = True,
+    limit: int | None = None,
+    cursor: str | None = None,
 ) -> dict:
-    """grep: search for ``pattern`` (REGEX) under ``path``.
+    """grep: one page of REGEX matches for ``pattern`` under ``path``.
 
-    When ``recursive=False`` results are filtered to depth-1 files only (files
-    whose path has no additional ``/`` segment after the resolved scope).  The
-    underlying ``session.search`` always scans recursively; non-recursive
-    behaviour is achieved by post-filtering the results.
-
-    Re-raises ``ReadBudgetExceededError``, ``ReindexRequiredError``, and
-    ``IndexUnavailableError`` unchanged; they propagate to the sandbox.
+    ``recursive=False`` matches only the files directly under ``path``.  Re-raises
+    ``ReadBudgetExceededError``, ``ReindexRequiredError``, and ``IndexUnavailableError``
+    unchanged; they propagate to the sandbox.
     """
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
-    # Scope the search to the directory prefix (trailing slash) so a bare "/proj"
-    # does not bleed into sibling prefixes like "/projector/…".
+    # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
     prefix = resolved if resolved.endswith("/") else resolved + "/"
-    page = await session.search(pattern, prefix, SearchType.REGEX)
-    results = page.items
-    items = [
-        {"path": r.path, "line_number": r.line_number, "match_context": r.match_context, "score": r.score}
-        for r in results
-    ]
-    if not recursive:
-        # Filter to depth-1: no additional "/" segment after the scope prefix.
-        items = [item for item in items if "/" not in item["path"][len(prefix) :]]
-    items, truncated = _truncated(items, max_result_items)
-    return {"results": items, "truncated": truncated or page.next_cursor is not None}
+    page_limit, clamped = _clamp(limit, max_result_items)
+    page = await session.search(
+        pattern, prefix, SearchType.REGEX, recursive=recursive, limit=page_limit, cursor=cursor
+    )
+    return _page_dict([_match_item(result) for result in page.items], page, clamped)
 
 
 async def _op_find(
@@ -393,9 +383,12 @@ async def _op_find(
     counter: OperationCounter,
     max_result_items: int | None,
     path: str,
+    *,
+    limit: int | None = None,
+    cursor: str | None = None,
     **predicates: Any,
 ) -> dict:
-    """find: search for files matching ``predicates`` under ``path`` (FIND).
+    """find: one page of files under ``path`` matching ``predicates`` (FIND).
 
     Accepted keyword args map to :class:`~vfs.protocols.search.FindPredicates`
     fields: ``name``, ``size_min``, ``size_max``, ``mtime_after``,
@@ -404,19 +397,14 @@ async def _op_find(
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
     find_preds = FindPredicates(**predicates)
-    # ``DefaultSearchProvider._find_search`` uses the primary ``query`` as a
-    # name-glob filter (Phase 1 behavior).  Use ``find_predicates.name`` as the
-    # primary query so it acts as the name glob; fall back to ``"*"`` (match all)
-    # when no name predicate is given.
+    # The FIND provider uses the query as the name glob, so pass the ``name``
+    # predicate as the query, or ``"*"`` (match all) without one.
     query = find_preds.name if find_preds.name is not None else "*"
-    page = await session.search(query, resolved, SearchType.FIND, find_predicates=find_preds)
-    results = page.items
-    items = [
-        {"path": r.path, "line_number": r.line_number, "match_context": r.match_context, "score": r.score}
-        for r in results
-    ]
-    items, truncated = _truncated(items, max_result_items)
-    return {"results": items, "truncated": truncated or page.next_cursor is not None}
+    page_limit, clamped = _clamp(limit, max_result_items)
+    page = await session.search(
+        query, resolved, SearchType.FIND, find_predicates=find_preds, limit=page_limit, cursor=cursor
+    )
+    return _page_dict([_match_item(result) for result in page.items], page, clamped)
 
 
 async def _op_glob(
@@ -424,15 +412,15 @@ async def _op_glob(
     counter: OperationCounter,
     max_result_items: int | None,
     pattern: str,
+    *,
+    limit: int | None = None,
+    cursor: str | None = None,
 ) -> dict:
-    """glob: return files matching ``pattern`` (GLOB) relative to cwd."""
+    """glob: one page of files matching ``pattern`` (GLOB) relative to cwd."""
     counter.check_and_increment()
-    scope = session.pwd()
-    page = await session.search(pattern, scope, SearchType.GLOB)
-    results = page.items
-    items = [{"path": r.path, "score": r.score} for r in results]
-    items, truncated = _truncated(items, max_result_items)
-    return {"results": items, "truncated": truncated or page.next_cursor is not None}
+    page_limit, clamped = _clamp(limit, max_result_items)
+    page = await session.search(pattern, session.pwd(), SearchType.GLOB, limit=page_limit, cursor=cursor)
+    return _page_dict([{"path": result.path, "score": result.score} for result in page.items], page, clamped)
 
 
 async def _op_write(
@@ -500,6 +488,7 @@ def fs_operations_for(
     session: Session,
     resource_limits: ResourceLimits,
     counter: OperationCounter | None = None,
+    diagnostics: RunDiagnostics | None = None,
 ) -> FsOperations:
     """Construct a session-bound :class:`FsOperations` with budget enforcement.
 
@@ -509,12 +498,15 @@ def fs_operations_for(
         The caller's :class:`~vfs.session.Session` (cwd + namespace + principal).
     resource_limits:
         Governs ``max_operations`` (shell-op budget), ``max_read_bytes`` (per-read
-        content cap), and ``max_result_items`` (truncation cap for ls/grep/find).
+        content cap), and ``max_result_items`` (page ceiling for ls/grep/find/glob).
     counter:
         Shared :class:`OperationCounter` to charge each operation against.  When
         ``None`` a fresh counter scoped to this factory call is created.  Pass the
         same counter to :class:`~vfs.execution.fs_port.SessionFsPort` so the
         injected verbs and the native-mount file operations draw from one budget.
+    diagnostics:
+        The run's :class:`RunDiagnostics`, shared with the FS-port the same way.  When
+        ``None`` a fresh one is created.
     """
     if counter is None:
         counter = OperationCounter(resource_limits.max_operations)
@@ -529,9 +521,10 @@ def fs_operations_for(
         ls=lambda path, **kw: _op_ls(session, counter, mi, path, **kw),
         grep=lambda pattern, path, **kw: _op_grep(session, counter, mi, pattern, path, **kw),
         find=lambda path, **kw: _op_find(session, counter, mi, path, **kw),
-        glob=lambda pattern: _op_glob(session, counter, mi, pattern),
+        glob=lambda pattern, **kw: _op_glob(session, counter, mi, pattern, **kw),
         write=lambda path, content: _op_write(session, counter, resource_limits, path, content),
         read=lambda path, **kw: _op_read(session, path, **kw),
         stat=lambda path: _op_stat(session, path),
         delete=lambda path: _op_delete(session, path),
+        diagnostics=diagnostics if diagnostics is not None else RunDiagnostics(),
     )

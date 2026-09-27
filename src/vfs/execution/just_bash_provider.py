@@ -13,7 +13,11 @@ Architecture
   the VFS search index (``session.search``, reached through the shared
   ``FsOperations`` callables) instead of brute-force file enumeration — parity
   with the Monty search verbs, including the operation budget and the
-  cold-index/``ReindexRequiredError`` propagation.
+  cold-index/``ReindexRequiredError`` propagation.  ``ls`` is overridden the same
+  way to list child directories in name order.
+- These four builtins make one page request each: past ``max_result_items`` they
+  write a truncation notice to stderr and set the run's ``output_truncated``, and they
+  refuse any option outside their table with exit status 2.
 
 Spike-resolved behavior (see ``design.md``): ``commands=`` *replaces* the builtin
 registry rather than merging, so the full builtin set is rebuilt via
@@ -28,11 +32,12 @@ from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 
 from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, UnsupportedOperationError
+from vfs.session import resolve_path
 
 if TYPE_CHECKING:
     from just_bash import CommandContext
 
-    from vfs.execution.fs_ops import FsOperations
+    from vfs.execution.fs_ops import FsOperations, RunDiagnostics
     from vfs.protocols.execution import ExecutionResult, ResourceLimits
     from vfs.protocols.fs_port import FsPort
 
@@ -91,13 +96,9 @@ class _JustBashFs:
         return FsStat(is_file=not st.is_dir, is_directory=st.is_dir, size=st.size, mode=0o644)
 
     def resolve_path(self, base: str, path: str) -> str:
-        from vfs.session import resolve_path
-
         return resolve_path(base, path)
 
     async def realpath(self, path: str) -> str:
-        from vfs.session import resolve_path
-
         return resolve_path("/", path)
 
     # --- operations above the floor (no VFS equivalent) -----------------------
@@ -115,6 +116,123 @@ class _JustBashFs:
         raise UnsupportedOperationError("utimes has no VFS equivalent.")
 
 
+_TRUNCATION_NOTICE = "{verb}: output truncated after {count} results; narrow the pattern or path\n"
+
+
+def _parse_options(
+    verb: str,
+    args: list[str],
+    *,
+    supported: tuple[str, ...] = (),
+    no_ops: tuple[str, ...] = (),
+    valued: tuple[str, ...] = (),
+    combined: bool = True,
+) -> tuple[set[str], dict[str, str], list[str]] | ExecResult:
+    """Split ``args`` into supported flags, valued options, and operands, or refuse the command.
+
+    ``combined`` expands grouped short flags (``-la`` is ``-l -a``); a valued option
+    (``-name PATTERN``) consumes the next argument; ``--`` ends the options.  An option
+    outside the table returns an exit-2 result naming the option and the accepted set, so
+    the command never runs with an option it would ignore.
+    """
+    accepted = (*supported, *valued, *no_ops)
+    flags: set[str] = set()
+    values: dict[str, str] = {}
+    operands: list[str] = []
+    pending: str | None = None
+    for index, arg in enumerate(args):
+        if pending is not None:
+            values[pending], pending = arg, None
+        elif arg == "--":
+            operands.extend(args[index + 1 :])
+            break
+        elif not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+        elif arg in valued:
+            pending = arg
+        else:
+            whole = arg in supported or arg in no_ops or arg.startswith("--") or not combined
+            for option in [arg] if whole else [f"-{char}" for char in arg[1:]]:
+                if option in supported:
+                    flags.add(option)
+                elif option not in no_ops:
+                    listed = ", ".join(accepted) or "none"
+                    return ExecResult(
+                        stderr=f"{verb}: unsupported option {option}; supported: {listed}\n", exit_code=2
+                    )
+    if pending is not None:
+        return ExecResult(stderr=f"{verb}: option {pending} needs a value\n", exit_code=2)
+    return flags, values, operands
+
+
+def _with_lost_notices(stderr: str, notices: list[str]) -> str:
+    """Return ``stderr`` with any truncation notice the run wrote but lost appended.
+
+    just-bash 0.2.1 keeps only the last pipeline stage's stderr, while bash passes every
+    stage's stderr through, so ``grep ... | wc -l`` would otherwise lose the notice.  A
+    notice the script redirected (``2>/dev/null``) is restored too: the run cannot tell a
+    redirected notice from a lost one, and truncation stays visible either way.
+    """
+    for notice in dict.fromkeys(notices):
+        stderr += notice * max(notices.count(notice) - stderr.count(notice), 0)
+    return stderr
+
+
+def _listing_output(
+    verb: str, lines: list[str], next_cursor: str | None, diagnostics: RunDiagnostics, *, empty_exit: int
+) -> ExecResult:
+    """Return one page of a listing builtin's output, noting on stderr when more results exist.
+
+    A truncated listing keeps the exit status it would have without truncation and sets
+    the run's ``output_truncated``, since a pipeline hides stderr and exit statuses.
+    """
+    stderr = ""
+    if next_cursor is not None:
+        diagnostics.output_truncated = True
+        stderr = _TRUNCATION_NOTICE.format(verb=verb, count=len(lines))
+        diagnostics.notices.append(stderr)
+    stdout = "".join(f"{line}\n" for line in lines)
+    return ExecResult(stdout=stdout, stderr=stderr, exit_code=0 if lines else empty_exit)
+
+
+class _LsCommand:
+    """Replaces bash ``ls`` with the injected ``ls`` verb: files, dot-named files, and child directories by name."""
+
+    def __init__(self, fs_ops: FsOperations, fs_port: FsPort, cwd: str) -> None:
+        self._fs_ops = fs_ops
+        self._fs_port = fs_port
+        self._cwd = cwd
+
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+        parsed = _parse_options("ls", args, supported=("-l",), no_ops=("-1", "-a", "-A"))
+        if isinstance(parsed, ExecResult):
+            return parsed
+        flags, _values, operands = parsed
+        cwd = getattr(ctx, "cwd", self._cwd)
+        results = [
+            await self._list(operand, resolve_path(cwd, operand), "-l" in flags) for operand in operands or [cwd]
+        ]
+        return ExecResult(
+            stdout="".join(result.stdout for result in results),
+            stderr="".join(result.stderr for result in results),
+            exit_code=max(result.exit_code for result in results),
+        )
+
+    async def _list(self, operand: str, path: str, long: bool) -> ExecResult:
+        page = await self._fs_ops.ls(path, long=long)
+        if not page["items"]:
+            try:
+                stat = await self._fs_port.stat(path)
+            except NotFoundError:
+                return ExecResult(stderr=f"ls: cannot access '{operand}': No such file or directory\n", exit_code=2)
+            return ExecResult(stdout=f"- {stat.size} {operand}\n" if long else f"{operand}\n", exit_code=0)
+        lines = [
+            (f"d - {item['name']}" if item["is_dir"] else f"- {item['size']} {item['name']}") if long else item["name"]
+            for item in page["items"]
+        ]
+        return _listing_output("ls", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=0)
+
+
 class _GrepCommand:
     """Overrides bash ``grep`` to route to the VFS search index via ``FsOperations``."""
 
@@ -122,21 +240,22 @@ class _GrepCommand:
         self._fs_ops = fs_ops
         self._cwd = cwd
 
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: ARG002
-        positional = [a for a in args if not a.startswith("-")]
-        if not positional:
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+        parsed = _parse_options("grep", args, no_ops=("-r", "-R", "-n", "-H", "-E"))
+        if isinstance(parsed, ExecResult):
+            return parsed
+        _flags, _values, operands = parsed
+        if not operands:
             return ExecResult(stderr="grep: missing pattern\n", exit_code=2)
-        pattern = positional[0]
-        scope = positional[1] if len(positional) > 1 else getattr(ctx, "cwd", self._cwd)
-        result = await self._fs_ops.grep(pattern, scope)
+        cwd = getattr(ctx, "cwd", self._cwd)
+        page = await self._fs_ops.grep(operands[0], resolve_path(cwd, operands[1]) if len(operands) > 1 else cwd)
         lines = [
-            f"{r['path']}:{r['line_number']}:{r['match_context']}"
-            if r.get("line_number") is not None
-            else f"{r['path']}:{r['match_context']}"
-            for r in result["results"]
+            f"{item['path']}:{item['line_number']}:{item['match_context']}"
+            if item.get("line_number") is not None
+            else f"{item['path']}:{item['match_context']}"
+            for item in page["items"]
         ]
-        stdout = "\n".join(lines) + ("\n" if lines else "")
-        return ExecResult(stdout=stdout, exit_code=0 if lines else 1)
+        return _listing_output("grep", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=1)
 
 
 class _FindCommand:
@@ -146,17 +265,16 @@ class _FindCommand:
         self._fs_ops = fs_ops
         self._cwd = cwd
 
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: ARG002
-        scope = args[0] if args and not args[0].startswith("-") else getattr(ctx, "cwd", self._cwd)
-        name = None
-        if "-name" in args:
-            idx = args.index("-name")
-            if idx + 1 < len(args):
-                name = args[idx + 1]
-        result = await self._fs_ops.find(scope, **({"name": name} if name else {}))
-        paths = [r["path"] for r in result["results"]]
-        stdout = "\n".join(paths) + ("\n" if paths else "")
-        return ExecResult(stdout=stdout, exit_code=0)
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+        parsed = _parse_options("find", args, valued=("-name",), combined=False)
+        if isinstance(parsed, ExecResult):
+            return parsed
+        _flags, values, operands = parsed
+        cwd = getattr(ctx, "cwd", self._cwd)
+        scope = resolve_path(cwd, operands[0]) if operands else cwd
+        page = await self._fs_ops.find(scope, **({"name": values["-name"]} if "-name" in values else {}))
+        lines = [item["path"] for item in page["items"]]
+        return _listing_output("find", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=0)
 
 
 class _GlobCommand:
@@ -166,12 +284,15 @@ class _GlobCommand:
         self._fs_ops = fs_ops
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: ARG002
-        if not args:
+        parsed = _parse_options("glob", args)
+        if isinstance(parsed, ExecResult):
+            return parsed
+        _flags, _values, operands = parsed
+        if not operands:
             return ExecResult(stderr="glob: missing pattern\n", exit_code=2)
-        result = await self._fs_ops.glob(args[0])
-        paths = [r["path"] for r in result["results"]]
-        stdout = "\n".join(paths) + ("\n" if paths else "")
-        return ExecResult(stdout=stdout, exit_code=0 if paths else 1)
+        page = await self._fs_ops.glob(operands[0])
+        lines = [item["path"] for item in page["items"]]
+        return _listing_output("glob", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=1)
 
 
 class _MvCommand:
@@ -188,8 +309,6 @@ class _MvCommand:
         self._cwd = cwd
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        from vfs.session import resolve_path
-
         replace = "-f" in args
         unsupported = [arg for arg in args if arg.startswith("-") and arg != "-f"]
         if unsupported:
@@ -236,6 +355,7 @@ class JustBashExecutionProvider:
 
         # commands= replaces the builtin registry, so rebuild it and override on top.
         registry = create_command_registry()
+        registry["ls"] = _LsCommand(fs_ops, fs_port, cwd)
         registry["grep"] = _GrepCommand(fs_ops, cwd)
         registry["find"] = _FindCommand(fs_ops, cwd)
         registry["glob"] = _GlobCommand(fs_ops)
@@ -245,8 +365,9 @@ class JustBashExecutionProvider:
         # A VFS error raised inside the FS-port adapter (e.g. PermissionDeniedError)
         # propagates out of ``shell.exec`` so ``vfs.execute``'s translation table owns it.
         result = await shell.exec(code)
+        stderr = _with_lost_notices(result.stderr, fs_ops.diagnostics.notices)
         if result.exit_code == 0:
-            return ExecutionResult(success=True, output=result.stdout)
+            return ExecutionResult(success=True, output=result.stdout, stderr=stderr)
         # Non-zero exit: the script ran but signalled failure. Surface the exit code
         # and stderr so the caller can diagnose it instead of seeing a false success.
         # (bash stderr references VFS paths only — the host filesystem is never exposed.)
@@ -256,6 +377,7 @@ class JustBashExecutionProvider:
             output=result.stdout,
             error_type="nonzero_exit",
             error_message=message,
+            stderr=stderr,
         )
 
     def capabilities(self) -> ExecutionCapabilities:  # noqa: F821 — forward ref resolved below

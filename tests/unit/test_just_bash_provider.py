@@ -352,3 +352,256 @@ class TestProviderCapabilities:
 
         provider = resolve_execution_provider("just-bash", VFSConfig())
         assert isinstance(provider, JustBashExecutionProvider)
+
+
+# ---------------------------------------------------------------------------
+# Listing builtins: ls, truncation notices, and the option parser
+# ---------------------------------------------------------------------------
+
+
+async def _run(env, code: str, **limits) -> ExecutionResult:
+    """Run ``code`` through ``vfs.execute`` with the just-bash provider as the agent, guarding against leaks."""
+    from pyleak import no_thread_leaks
+
+    vfs, ns, _admin, agent = env
+    async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
+        return await vfs.execute(code, ns.id, agent.id, "just-bash", resource_limits=ResourceLimits(**limits))
+
+
+async def _write(env, paths: list[str], content: bytes = b"needle\n") -> None:
+    vfs, ns, _admin, agent = env
+    for path in paths:
+        await vfs.write(ns.id, path, content, principal_id=agent.id)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_bash_ls_shows_subdirectories_in_name_order(env):
+    """BashLsShowsSubdirectoriesInNameOrder: `ls /p` prints a, a.txt, b.txt, one per line."""
+    await _write(env, ["/p/b.txt", "/p/a.txt", "/p/a/x.txt"])
+
+    result = await _run(env, "ls /p")
+
+    assert (result.success, result.output, result.stderr) == (True, "a\na.txt\nb.txt\n", "")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verb", "command"),
+    [("ls", "ls /p"), ("grep", "grep needle /p"), ("find", "find /p"), ("glob", "glob '**/*'")],
+)
+async def test_bash_output_truncation_named(env, verb, command):
+    """BashOutputTruncationNamed: 10 results on stdout, one notice on stderr, the untruncated exit status."""
+    await _write(env, [f"/p/f{index:02}.txt" for index in range(15)])
+
+    result = await _run(env, f"{command}; echo exit=$?", max_result_items=10)
+
+    lines = result.output.splitlines()
+    assert (len(lines), lines[-1]) == (11, "exit=0")
+    assert result.stderr == f"{verb}: output truncated after 10 results; narrow the pattern or path\n"
+    assert result.output_truncated is True
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_bash_output_untruncated_has_no_notice(env):
+    """BashOutputUntruncatedHasNoNotice: exactly max_result_items results carry no notice."""
+    await _write(env, [f"/p/f{index:02}.txt" for index in range(10)])
+
+    result = await _run(env, "grep needle /p", max_result_items=10)
+
+    assert (len(result.output.splitlines()), result.stderr, result.output_truncated) == (10, "", False)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "notice"),
+    [
+        ("grep -i needle /p", "grep: unsupported option -i; supported: -r, -R, -n, -H, -E"),
+        ("grep -l needle /p", "grep: unsupported option -l; supported: -r, -R, -n, -H, -E"),
+        ("find /p -type d", "find: unsupported option -type; supported: -name"),
+        ("ls -R /p", "ls: unsupported option -R; supported: -l, -1, -a, -A"),
+        ("ls -laR /p", "ls: unsupported option -R; supported: -l, -1, -a, -A"),
+    ],
+)
+async def test_unsupported_option_rejected(env, command, notice):
+    """UnsupportedOptionRejected: exit 2, the option and the supported list on stderr, nothing on stdout."""
+    await _write(env, ["/p/a.txt", "/p/sub/b.txt"])
+
+    result = await _run(env, f"{command}; echo exit=$?")
+
+    assert (result.output, result.stderr) == ("exit=2\n", notice + "\n")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_no_op_options_accepted(env):
+    """NoOpOptionsAccepted: -a/-A/-1 and -r/-n/-H/-E change nothing, and ls shows dot-named files."""
+    await _write(env, ["/p/.env", "/p/a.txt", "/p/sub/b.txt"])
+
+    outputs = {}
+    for command in ["ls -la /p", "ls -l /p", "ls -1A /p", "ls /p", "grep -rnE needle /p", "grep needle /p"]:
+        result = await _run(env, command)
+        assert (result.success, result.stderr) == (True, ""), command
+        outputs[command] = result.output
+
+    assert outputs["ls /p"] == ".env\na.txt\nsub\n"
+    assert outputs["ls -la /p"] == outputs["ls -l /p"]
+    assert outputs["ls -1A /p"] == outputs["ls /p"]
+    assert outputs["grep -rnE needle /p"] == outputs["grep needle /p"]
+    assert outputs["ls -l /p"] == "- 7 .env\n- 7 a.txt\nd - sub\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_valued_option_consumes_its_value(env):
+    """`find /p -name '*.py'` keeps /p as the scope and '*.py' as the name pattern."""
+    await _write(env, ["/p/a.py", "/p/b.txt", "/q/c.py"])
+
+    result = await _run(env, "find /p -name '*.py'")
+
+    assert (result.success, result.output) == (True, "/p/a.py\n")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_ls_missing_path(env):
+    """LsMissingPath: a path with no visible file or entry beneath it exits 2 with the POSIX message."""
+    vfs, ns, admin, agent = env
+    await _write(env, ["/secret/hidden.txt", "/pub/a.txt"])
+    await vfs.grant(admin.id, agent.id, ns.id, "/secret/", set())
+
+    for path in ["/nope", "/secret"]:
+        result = await _run(env, f"ls {path}; echo exit=$?")
+        assert (result.output, result.stderr) == (
+            "exit=2\n",
+            f"ls: cannot access '{path}': No such file or directory\n",
+        ), path
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_ls_of_file_prints_file(env):
+    """LsOfFilePrintsFile: `ls` of a visible file prints its path and exits 0."""
+    await _write(env, ["/p/a.txt"])
+
+    result = await _run(env, "ls /p/a.txt; ls -l /p/a.txt")
+
+    assert (result.success, result.output, result.stderr) == (True, "/p/a.txt\n- 7 /p/a.txt\n", "")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_ls_lists_each_operand(env):
+    """`ls` with several operands lists each one in turn, and a missing one sets exit 2."""
+    await _write(env, ["/p/a.txt", "/q/b.txt"])
+
+    result = await _run(env, "ls /p /q /nope; echo exit=$?")
+
+    assert result.output == "a.txt\nb.txt\nexit=2\n"
+    assert result.stderr == "ls: cannot access '/nope': No such file or directory\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_relative_operands_follow_the_shell_cwd(env):
+    """After `cd`, relative ls, grep, and find operands resolve against the shell's directory."""
+    await _write(env, ["/w/sub/a.txt", "/sub/decoy.txt"])
+
+    result = await _run(env, "cd /w && ls sub && grep needle sub && find sub")
+
+    assert result.output == "a.txt\n/w/sub/a.txt:1:needle\n/w/sub/a.txt\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_double_dash_ends_options_and_long_options_are_named(env):
+    """`--` ends the options, so an operand may start with '-'; a long option is reported whole."""
+    await _write(env, ["/p/-x.txt"])
+
+    ended = await _run(env, "ls -- /p")
+    refused = await _run(env, "ls --all /p; echo exit=$?")
+
+    assert (ended.success, ended.output) == (True, "-x.txt\n")
+    assert refused.stderr == "ls: unsupported option --all; supported: -l, -1, -a, -A\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_every_truncation_notice_survives(env):
+    """Two truncated listings in one run each keep their notice, whether piped or not.
+
+    A notice lost in a pipeline is restored after the run, so the notices may not keep
+    the order the commands wrote them in.
+    """
+    await _write(env, [f"/p/f{index:02}.txt" for index in range(15)])
+
+    result = await _run(env, "grep needle /p | wc -l; find /p > /dev/null", max_result_items=10)
+
+    assert sorted(result.stderr.splitlines()) == [
+        "find: output truncated after 10 results; narrow the pattern or path",
+        "grep: output truncated after 10 results; narrow the pattern or path",
+    ]
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_truncation_survives_pipeline(env):
+    """TruncationSurvivesPipeline: `grep | wc -l` succeeds with 10 lines, the notice on stderr, and output_truncated."""
+    await _write(env, [f"/p/f{index:02}.txt" for index in range(25)])
+
+    result = await _run(env, "grep needle /p | wc -l", max_result_items=10)
+
+    assert (result.success, result.output.strip(), result.output_truncated) == (True, "10", True)
+    assert result.stderr == "grep: output truncated after 10 results; narrow the pattern or path\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("script", ["du /big", "du /big; false"], ids=["exit-0", "nonzero-exit"])
+async def test_swallowed_listing_refusal_fails_run(env, script):
+    """SwallowedListingRefusalFailsRun: `du` over a directory above the ceiling fails the run as budget_exceeded."""
+    await _write(env, ["/big/1.txt", "/big/2.txt", "/big/3.txt", "/big/4.txt"])
+
+    result = await _run(env, script, max_result_items=3)
+
+    assert (result.success, result.error_type) == (False, "budget_exceeded")
+    assert "max_result_items" in result.error_message
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_bash_glob_expansion_over_ceiling_fails_run(env):
+    """A glob expanded over a directory above the ceiling fails the run, even when the script exits 0."""
+    await _write(env, ["/big/1.txt", "/big/2.txt", "/big/3.txt", "/big/4.txt"])
+
+    result = await _run(env, "echo /big/*; true", max_result_items=3)
+
+    assert (result.success, result.error_type) == (False, "budget_exceeded")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_listing_within_ceiling_runs_normally(env):
+    """A directory at the ceiling lists in full and the run succeeds with nothing on stderr."""
+    await _write(env, ["/fits/1.txt", "/fits/2.txt", "/fits/3.txt"])
+
+    result = await _run(env, "echo /fits/*", max_result_items=3)
+
+    assert (result.success, result.output.split(), result.stderr, result.output_truncated) == (
+        True,
+        ["/fits/1.txt", "/fits/2.txt", "/fits/3.txt"],
+        "",
+        False,
+    )
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_successful_run_returns_stderr(env):
+    """A script that writes to stderr and exits 0 succeeds and returns that stderr."""
+    result = await _run(env, "echo out; echo warn >&2")
+
+    assert (result.success, result.output, result.stderr) == (True, "out\n", "warn\n")

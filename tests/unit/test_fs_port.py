@@ -22,7 +22,7 @@ from vfs.errors import (
     ResourceLimitExceededError,
     UnsupportedOperationError,
 )
-from vfs.execution.fs_ops import OperationCounter, fs_operations_for
+from vfs.execution.fs_ops import OperationCounter, RunDiagnostics, fs_operations_for
 from vfs.execution.fs_port import SessionFsPort
 from vfs.protocols.execution import ResourceLimits
 from vfs.protocols.fs_port import FsStat
@@ -241,3 +241,40 @@ class TestFsPortResourceGovernance:
         _, _, _, _, port = env  # constructed with no limits
         await port.write("/big.txt", b"x" * 10_000)
         assert await port.read("/big.txt") == b"x" * 10_000
+
+
+@pytest.mark.asyncio
+async def test_list_includes_child_directories(env):
+    """FsPortListIncludesChildDirectories: files and child directories, in name order, directories ending in '/'."""
+    _, _, _, _, port = env
+    for path in ["/p/b.txt", "/p/a/x.txt", "/p/c/d/y.txt", "/pq/elsewhere.txt"]:
+        await port.write(path, b"x")
+
+    assert await port.list("/p") == ["/p/a/", "/p/b.txt", "/p/c/"]
+    assert await port.list("/p/c/") == ["/p/c/d/"]
+
+
+@pytest.mark.asyncio
+async def test_list_over_ceiling_refused(env):
+    """FsPortListOverCeilingRefused: more children than max_result_items is refused, never listed in part."""
+    vfs_inst, ns, _, agent, unlimited = env
+    for path in [
+        "/big/1.txt",
+        "/big/2.txt",
+        "/big/3.txt",
+        "/big/sub/4.txt",
+        "/fits/1.txt",
+        "/fits/2.txt",
+        "/fits/d/3",
+    ]:
+        await unlimited.write(path, b"x")
+    diagnostics = RunDiagnostics()
+    counter = OperationCounter(100)
+    port = SessionFsPort(Session(vfs_inst, ns.id, agent.id), ResourceLimits(max_result_items=3), counter, diagnostics)
+
+    assert await port.list("/fits") == ["/fits/1.txt", "/fits/2.txt", "/fits/d/"]
+    assert diagnostics.listing_refused is False
+    with pytest.raises(ResourceLimitExceededError, match="max_result_items"):
+        await port.list("/big")
+    assert diagnostics.listing_refused is True
+    assert counter.count == 2

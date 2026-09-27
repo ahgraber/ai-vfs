@@ -1422,3 +1422,8 @@ async def test_straggler_between_pages_fails_loud(pg_vfs):
     from tests.unit.test_cold_index_reindex import check_straggler_between_pages_fails_loud
 
     await check_straggler_between_pages_fails_loud(pg_vfs)
+
+
+@pytest.mark.asyncio
+async def test_get_current_versions(pg_store):
+    await store_collection_contract.check_get_current_versions(pg_store)
