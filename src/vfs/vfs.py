@@ -1647,11 +1647,11 @@ class VFS:
                     batch=_REGEX_CANDIDATE_BATCH,
                 ),
             )
-            run.examined += len(candidates)
             for content_hash, text in candidates:
                 if content_hash == finished:
                     continue
                 finished = content_hash
+                run.examined += 1
                 matches = [
                     (number, line.strip())
                     for number, line in enumerate(text.splitlines(), start=1)

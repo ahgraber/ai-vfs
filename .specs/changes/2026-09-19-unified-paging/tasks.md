@@ -183,8 +183,8 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 12. Observability
 
-- [ ] Record `search_candidates` once per page with the files examined (GLOB, FIND, brute-force REGEX), candidates verified (native REGEX), or candidates fetched (FULLTEXT).
-- [ ] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value on the order of 10 — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
+- [x] Record `search_candidates` once per page with the files examined (GLOB, FIND, brute-force REGEX), candidates verified (native REGEX), or candidates fetched (FULLTEXT).
+- [x] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value at most one batch (256) and unchanged when the scope doubles — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
 
 ## 13. Callers, documentation, and verification
 

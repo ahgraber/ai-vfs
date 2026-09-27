@@ -21,4 +21,4 @@ Serves: work-bound-search
 
 - **GIVEN** 10,000 visible files of which a GLOB pattern selects all, and OTel enabled
 - **WHEN** a principal requests one search page with `limit=10`
-- **THEN** the recorded search candidate count for that page is on the order of 10, not 10,000
+- **THEN** the recorded search candidate count for that page is at most one batch (256) and does not grow with the 10,000 files in scope

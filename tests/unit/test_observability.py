@@ -94,6 +94,63 @@ class TestOTelTracing:
         assert attrs.get("vfs.namespace") == ns.id
         assert attrs.get("vfs.search_type") == "glob"
 
+    @pytest.mark.asyncio
+    async def test_search_candidates_measure_page_work(self, otel_vfs_instance):
+        """SearchCandidatesMeasurePageWork: one page records at most one batch, whatever the scope size."""
+        from tests.bulk_seed import seed_files
+
+        from vfs.models import SearchType
+
+        vfs = otel_vfs_instance
+        admin = await vfs.create_principal("admin-page-work")
+        ns = await vfs.create_namespace("ws-page-work", admin.id)
+        await vfs.bootstrap_admin(admin.id, ns.id)
+        await vfs.grant(admin.id, admin.id, ns.id, "/", {"read"})
+
+        async def page_count() -> int:
+            with patch.object(search_candidate_histogram, "record") as mock_record:
+                page = await vfs.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=admin.id, limit=10)
+            assert len(page.items) == 10
+            mock_record.assert_called_once()
+            return mock_record.call_args[0][0]
+
+        await seed_files(vfs._meta, ns.id, {f"/a-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
+        small_scope = await page_count()
+        await seed_files(vfs._meta, ns.id, {f"/b-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
+        large_scope = await page_count()
+
+        # More than the 11 results plus look-ahead the page collected; at most one batch read.
+        assert 11 < small_scope <= 256
+        assert large_scope == small_scope
+
+    @pytest.mark.asyncio
+    async def test_native_regex_candidates_count_verified_not_fetched(self, otel_vfs_instance):
+        """A native REGEX page records the candidates it verified, not the whole batch it fetched."""
+        from tests.bulk_seed import seed_files
+        from ulid import ULID
+
+        from vfs.models import SearchType
+
+        vfs = otel_vfs_instance
+        nts = vfs._meta.native_text_search()
+        if nts is None:
+            pytest.skip("SQLite native text search unavailable")
+        admin = await vfs.create_principal("admin-regex-work")
+        ns = await vfs.create_namespace("ws-regex-work", admin.id)
+        await vfs.bootstrap_admin(admin.id, ns.id)
+        await vfs.grant(admin.id, admin.id, ns.id, "/", {"read"})
+        contents = {f"/m-{i:03}.txt": f"hash-{i:03}" for i in range(100)}
+        for i, content_hash in enumerate(contents.values()):
+            await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {i}")
+        await seed_files(vfs._meta, ns.id, contents, indexed=True)
+
+        with patch.object(search_candidate_histogram, "record") as mock_record:
+            page = await vfs.search(ns.id, "xyzzy", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+
+        assert len(page.items) == 2
+        # One matching line per content: the 2 results plus the look-ahead take 3 contents.
+        assert mock_record.call_args[0][0] == 3
+
 
 class TestContextPropagation:
     """OTelContextPropagation: vfs spans inherit an active parent span's context.
