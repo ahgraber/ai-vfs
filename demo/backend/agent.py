@@ -18,6 +18,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 
 from vfs import VFS, ResourceLimits, Session
 from vfs.models import SearchType
+from vfs.paging import DEFAULT_PAGE_SIZE
 
 from .history import build_compactor
 
@@ -28,17 +29,10 @@ EXEC_LIMITS = ResourceLimits(
     timeout_seconds=15.0,
     max_operations=200,
     max_read_bytes=1_000_000,
-    max_result_items=500,
 )
 
 #: Lines returned by an unbounded `read_file`; longer files are truncated to this window.
 READ_DEFAULT_LINES = 200
-
-#: Entries `list_dir` returns; it reports how many more it cut.
-LIST_MAX_ENTRIES = 200
-
-#: Hits `search_content` and `find_files` return; they say when more may follow.
-SEARCH_MAX_HITS = 100
 
 
 @dataclass
@@ -169,7 +163,7 @@ async def list_dir(ctx: RunContext[AgentDeps], path: str = "/", recursive: bool 
     entries = sorted(m.path for m in metas) if recursive else _collapse_listing([m.path for m in metas], path)
     if not entries:
         return f"(empty under {path})"
-    shown = entries[:LIST_MAX_ENTRIES]
+    shown = entries[:DEFAULT_PAGE_SIZE]
     if len(entries) > len(shown):
         shown.append(f"-- showing {len(shown)} of {len(entries)} entries; list a subdirectory to see more --")
     return "\n".join(shown)
@@ -184,7 +178,7 @@ async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "re
     - words: treat `query` as a set of words and return files whose contents contain all of them (ranked full-text search, not line-oriented).
     """
     search_type = SearchType.FULLTEXT if mode == "words" else SearchType.REGEX
-    page = await _session(ctx.deps).search(query, "/", search_type, limit=SEARCH_MAX_HITS)
+    page = await _session(ctx.deps).search(query, "/", search_type, limit=DEFAULT_PAGE_SIZE)
     return _render_hits(page.items, more=page.next_cursor is not None)
 
 
@@ -197,7 +191,7 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
     - glob: match `pattern` against the full path (`/` and `**` are meaningful); `**/*.md` matches at any depth, `*.md` only the direct children of root.
     """
     search_type = SearchType.GLOB if kind == "glob" else SearchType.FIND
-    page = await _session(ctx.deps).search(pattern, "/", search_type, limit=SEARCH_MAX_HITS)
+    page = await _session(ctx.deps).search(pattern, "/", search_type, limit=DEFAULT_PAGE_SIZE)
     return _render_hits(page.items, more=page.next_cursor is not None)
 
 

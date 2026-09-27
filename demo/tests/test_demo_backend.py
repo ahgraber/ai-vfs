@@ -475,14 +475,14 @@ async def test_search_content_says_when_hits_are_cut(world):
 @pytest.mark.asyncio
 async def test_list_dir_says_when_entries_are_cut(world):
     session = Session(world.vfs, world.namespace_id, world.agent_id)
-    for i in range(200):
+    for i in range(100):
         await session.write(f"/wide/{i:03}.txt", b"x")
-    assert len((await list_dir(_ctx(world), "/wide")).splitlines()) == 200
+    assert len((await list_dir(_ctx(world), "/wide")).splitlines()) == 100
 
-    await session.write("/wide/200.txt", b"x")
+    await session.write("/wide/100.txt", b"x")
     lines = (await list_dir(_ctx(world), "/wide")).splitlines()
-    assert len(lines) == 201
-    assert "200 of 201" in lines[-1]
+    assert len(lines) == 101
+    assert "100 of 101" in lines[-1]
 
 
 @pytest.mark.asyncio
