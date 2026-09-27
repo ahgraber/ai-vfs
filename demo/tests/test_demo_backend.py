@@ -19,12 +19,14 @@ from demo.backend.agent import (
     READ_DEFAULT_LINES,
     AgentDeps,
     _collapse_listing,
+    _fmt_exec,
     _render_hits,
     _render_lines,
     build_agent,
     find_files,
     list_dir,
     registered_tool_names,
+    run_bash,
     search_content,
     undo,
 )
@@ -39,6 +41,7 @@ from demo.backend.extract import (
     resolve_extractor,
 )
 from demo.backend.history import SUMMARY_MARKER, _safe_cut, build_compactor
+from demo.backend.introspect import diff as introspect_diff, read_file as introspect_read_file
 import demo.backend.model_info as model_info_mod
 from demo.backend.model_info import resolve_context_window
 from demo.backend.vfs_setup import build_world, teardown_world
@@ -52,7 +55,7 @@ from pydantic_ai.usage import RunUsage
 import pytest
 import pytest_asyncio
 
-from vfs import Session
+from vfs import ExecutionResult, Session
 from vfs.models import SearchResult
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -331,6 +334,49 @@ def test_render_hits_empty_reports_no_matches():
     assert _render_hits([]) == "(no matches)"
 
 
+def test_render_hits_says_when_more_matches_may_follow():
+    out = _render_hits([SearchResult(path="/a.md")], more=True)
+    assert out.splitlines()[0] == "/a.md"
+    assert "more may follow" in out.splitlines()[-1]
+    assert _render_hits([SearchResult(path="/a.md")]) == "/a.md"
+
+
+def test_fmt_exec_shows_stderr_and_truncation_on_success():
+    result = ExecutionResult(success=True, output="a\nb\n", stderr="ls: note\n", output_truncated=True)
+    out = _fmt_exec(result)
+    assert out.startswith("a\nb")
+    assert "ls: note" in out
+    assert "truncated" in out.splitlines()[-1]
+
+
+def test_fmt_exec_does_not_repeat_stderr_already_in_the_error():
+    result = ExecutionResult(
+        success=False,
+        error_type="nonzero_exit",
+        error_message="grep: missing pattern",
+        stderr="grep: missing pattern\n",
+    )
+    assert _fmt_exec(result).count("grep: missing pattern") == 1
+
+
+def test_fmt_exec_failure_keeps_output_and_stderr_added_after_the_error():
+    result = ExecutionResult(
+        success=False,
+        output="/a.txt:1:hit\n",
+        error_type="nonzero_exit",
+        error_message="ls: cannot access '/x'",
+        stderr="ls: cannot access '/x'\ngrep: output truncated after 200 results\n",
+    )
+    out = _fmt_exec(result)
+    assert out.startswith("/a.txt:1:hit\nERROR [nonzero_exit]")
+    assert out.count("cannot access") == 1
+    assert out.endswith("[stderr]\ngrep: output truncated after 200 results")
+
+
+def test_fmt_exec_plain_success_has_no_extra_lines():
+    assert _fmt_exec(ExecutionResult(success=True, output="ok")) == "ok"
+
+
 def test_enabled_sets_all_expands_to_codemode_and_bash(monkeypatch):
     monkeypatch.setenv("AIVFS_TOOLS", "all")
     assert Settings().enabled_sets == {"codemode", "bash"}
@@ -411,6 +457,70 @@ async def test_search_content_greps_file_contents(world):
     await session.write("/notes.txt", b"alpha\nbravo zulu\ncharlie\n")
     out = await search_content(_ctx(world), "bravo")
     assert "/notes.txt:2:" in out and "bravo zulu" in out
+
+
+@pytest.mark.asyncio
+async def test_search_content_says_when_hits_are_cut(world):
+    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    for i in range(100):
+        await session.write(f"/many/{i:03}.txt", b"needle\n")
+    assert "more may follow" not in await search_content(_ctx(world), "needle")
+
+    await session.write("/many/100.txt", b"needle\n")
+    lines = (await search_content(_ctx(world), "needle")).splitlines()
+    assert len([line for line in lines if line.startswith("/many/")]) == 100
+    assert "more may follow" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_list_dir_says_when_entries_are_cut(world):
+    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    for i in range(200):
+        await session.write(f"/wide/{i:03}.txt", b"x")
+    assert len((await list_dir(_ctx(world), "/wide")).splitlines()) == 200
+
+    await session.write("/wide/200.txt", b"x")
+    lines = (await list_dir(_ctx(world), "/wide")).splitlines()
+    assert len(lines) == 201
+    assert "200 of 201" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_run_bash_shows_stderr_of_a_successful_run(world):
+    out = await run_bash(_ctx(world), "ls /no-such-dir; echo done")
+    assert "ERROR [" not in out
+    assert out.startswith("done")
+    assert "cannot access '/no-such-dir'" in out
+
+
+@pytest_asyncio.fixture
+async def small_page_world(monkeypatch):
+    """A demo world whose collection calls default to pages of 1."""
+    monkeypatch.setenv("AIFS_PAGE_SIZE", "1")
+    w = await build_world(REPO_ROOT)
+    yield w
+    await teardown_world(w)
+
+
+@pytest.mark.asyncio
+async def test_introspection_lists_every_version_across_pages(small_page_world):
+    world = small_page_world
+    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    for n in range(3):
+        await session.write("/paged.txt", f"v{n}".encode())
+    result = await introspect_read_file(world.vfs, world.namespace_id, world.agent_id, "/paged.txt")
+    assert [v["version_number"] for v in result["versions"]] == [3, 2, 1]
+
+
+@pytest.mark.asyncio
+async def test_introspection_diff_defaults_to_the_two_newest_versions(small_page_world):
+    world = small_page_world
+    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    for n in range(3):
+        await session.write("/diffed.txt", f"v{n}\n".encode())
+    result = await introspect_diff(world.vfs, world.namespace_id, world.agent_id, "/diffed.txt")
+    assert (result["older"], result["newer"]) == (2, 3)
+    assert "-v1" in result["diff"] and "+v2" in result["diff"]
 
 
 @pytest.mark.asyncio

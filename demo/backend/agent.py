@@ -34,6 +34,12 @@ EXEC_LIMITS = ResourceLimits(
 #: Lines returned by an unbounded `read_file`; longer files are truncated to this window.
 READ_DEFAULT_LINES = 200
 
+#: Entries `list_dir` returns; it reports how many more it cut.
+LIST_MAX_ENTRIES = 200
+
+#: Hits `search_content` and `find_files` return; they say when more may follow.
+SEARCH_MAX_HITS = 100
+
 
 @dataclass
 class AgentDeps:
@@ -49,9 +55,24 @@ def _session(deps: AgentDeps) -> Session:
 
 
 def _fmt_exec(result) -> str:
+    """Render a sandbox run for the model: its output or error, then its stderr and any truncation.
+
+    A truncated run exits normally, so the model learns of missing results only from these lines.
+    """
+    output = "" if result.output is None else str(result.output).rstrip()
+    stderr = result.stderr.strip()
     if result.success:
-        return str(result.output) if result.output is not None else "(ok, no output)"
-    return f"ERROR [{result.error_type}]: {result.error_message}"
+        parts = [output or "(ok, no output)"]
+    else:
+        parts = [part for part in (output, f"ERROR [{result.error_type}]: {result.error_message}") if part]
+        # A failed shell run's error message is its stderr; show only what stderr adds.
+        if result.error_message and stderr.startswith(result.error_message):
+            stderr = stderr[len(result.error_message) :].strip()
+    if stderr:
+        parts += ["[stderr]", stderr]
+    if result.output_truncated:
+        parts.append("-- output truncated: a command hit the result limit; narrow the path or pattern --")
+    return "\n".join(parts)
 
 
 def _render_lines(text: str, start: int | None, end: int | None) -> str:
@@ -77,12 +98,14 @@ def _render_lines(text: str, start: int | None, end: int | None) -> str:
     return "\n".join(f"{n}\t{lines[n - 1]}" for n in range(lo, hi + 1))
 
 
-def _render_hits(results) -> str:
-    """Format search hits as ``path[:line][: matched text]``, capped at 100 lines."""
+def _render_hits(results, *, more: bool = False) -> str:
+    """Format search hits as ``path[:line][: matched text]``; ``more`` adds a line saying hits were cut."""
     lines: list[str] = []
-    for r in results[:100]:
+    for r in results:
         loc = r.path + (f":{r.line_number}" if r.line_number else "")
         lines.append(f"{loc}: {r.match_context}" if r.match_context else loc)
+    if more:
+        lines.append(f"-- showing the first {len(results)} matches; more may follow, so narrow the query --")
     return "\n".join(lines) if lines else "(no matches)"
 
 
@@ -143,11 +166,13 @@ def _collapse_listing(paths: list[str], path: str) -> list[str]:
 async def list_dir(ctx: RunContext[AgentDeps], path: str = "/", recursive: bool = False) -> str:
     """List a directory, like `ls`. Returns the entries directly under `path`: files as their name, subdirectories with a trailing `/`. Pass `recursive=True` to instead list every file path beneath `path` as full paths (like `ls -R`)."""
     metas = [meta async for meta in _session(ctx.deps).iter_list(path, recursive=True)]
-    if recursive:
-        paths = sorted(m.path for m in metas)[:200]
-        return "\n".join(paths) if paths else f"(empty under {path})"
-    entries = _collapse_listing([m.path for m in metas], path)[:200]
-    return "\n".join(entries) if entries else f"(empty under {path})"
+    entries = sorted(m.path for m in metas) if recursive else _collapse_listing([m.path for m in metas], path)
+    if not entries:
+        return f"(empty under {path})"
+    shown = entries[:LIST_MAX_ENTRIES]
+    if len(entries) > len(shown):
+        shown.append(f"-- showing {len(shown)} of {len(entries)} entries; list a subdirectory to see more --")
+    return "\n".join(shown)
 
 
 async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "regex") -> str:
@@ -159,8 +184,8 @@ async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "re
     - words: treat `query` as a set of words and return files whose contents contain all of them (ranked full-text search, not line-oriented).
     """
     search_type = SearchType.FULLTEXT if mode == "words" else SearchType.REGEX
-    results = (await _session(ctx.deps).search(query, "/", search_type)).items
-    return _render_hits(results)
+    page = await _session(ctx.deps).search(query, "/", search_type, limit=SEARCH_MAX_HITS)
+    return _render_hits(page.items, more=page.next_cursor is not None)
 
 
 async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name") -> str:
@@ -172,8 +197,8 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
     - glob: match `pattern` against the full path (`/` and `**` are meaningful); `**/*.md` matches at any depth, `*.md` only the direct children of root.
     """
     search_type = SearchType.GLOB if kind == "glob" else SearchType.FIND
-    results = (await _session(ctx.deps).search(pattern, "/", search_type)).items
-    return _render_hits(results)
+    page = await _session(ctx.deps).search(pattern, "/", search_type, limit=SEARCH_MAX_HITS)
+    return _render_hits(page.items, more=page.next_cursor is not None)
 
 
 async def undo(ctx: RunContext[AgentDeps], path: str) -> str:
