@@ -2,6 +2,34 @@
 
 ## MODIFIED Requirements
 
+### Requirement: GlobSearch
+
+> Previously: a pattern without `**` matched only files directly under the scope, so a pattern naming a directory, such as `tests/*.py`, matched nothing.
+
+The system SHALL support glob pattern matching against file paths within a scoped directory, with optional recursion.
+A pattern SHALL match a file's whole path relative to the scope, one pattern segment per path segment: `*`, `?`, and `[...]` match within one segment, and `**` matches zero or more whole segments.
+A pattern without `**` therefore matches only files at the depth its segments name.
+
+Serves: posix-order-expectations
+
+#### Scenario: NonRecursiveGlob
+
+- **GIVEN** files /src/main.py, /src/utils.py, /src/tests/test_main.py
+- **WHEN** a principal searches with glob pattern "\*.py" in scope /src/
+- **THEN** /src/main.py and /src/utils.py are returned (not the nested file)
+
+#### Scenario: RecursiveGlob
+
+- **GIVEN** files /src/main.py, /src/tests/test_main.py
+- **WHEN** a principal searches with glob pattern "\*\*/\*.py" in scope /src/
+- **THEN** both files are returned
+
+#### Scenario: DirectoryQualifiedGlob
+
+- **GIVEN** files /src/tests/test_main.py, /src/tests/unit/test_deep.py, and /src/main.py
+- **WHEN** a principal searches with glob pattern "tests/\*.py" in scope /src/
+- **THEN** only /src/tests/test_main.py is returned
+
 ### Requirement: SearchResultPaging
 
 > Previously: `search` returned a bare list without `limit` or `cursor` and a tuple with them; every call evaluated the whole scope and returned a window over the full result; REGEX paged in ascending path order.

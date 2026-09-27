@@ -23,13 +23,19 @@ import logging
 import posixpath
 from typing import TYPE_CHECKING, Any
 
-from vfs.errors import OperationBudgetExceededError
-from vfs.models import DirectoryEntry, SearchType
+from vfs.errors import (
+    NotFoundError,
+    OperationBudgetExceededError,
+    PermissionDeniedError,
+    ResourceLimitExceededError,
+)
+from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType
+from vfs.paging import Page, decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
+from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:
-    from vfs.paging import Page
     from vfs.protocols.execution import ResourceLimits
     from vfs.session import Session
 
@@ -64,9 +70,10 @@ class RunDiagnostics:
     """Per-run flags the sandbox surfaces set and ``vfs.execute`` reads after the run.
 
     ``output_truncated`` is set when a listing builtin wrote fewer results than existed
-    because of ``max_result_items``, and ``notices`` holds the stderr notices it wrote.  ``listing_refused`` is set when the FS-port refused a
-    directory listing for exceeding ``max_result_items``; ``vfs.execute`` fails a just-bash
-    run that set it even if a command caught the refusal.
+    because of ``max_result_items``, and ``notices`` holds the stderr notices it wrote.
+    ``listing_refused`` is set when the FS-port refused a directory listing for exceeding
+    ``max_result_items``; ``vfs.execute`` fails a just-bash run that set it even if a
+    command caught the refusal.
     """
 
     output_truncated: bool = False
@@ -141,6 +148,18 @@ def _decode_raw(raw: bytes, max_read_bytes: int | None, path: str) -> str | dict
         return _error_response("binary_content", "File content is not valid UTF-8")
 
 
+async def _oversized(session: Session, file_meta: FileMeta, max_read_bytes: int) -> bool:
+    """Return whether the current version of ``file_meta`` exceeds ``max_read_bytes``.
+
+    A missing version record passes; the post-read check in ``_decode_raw`` still fires.
+    """
+    version = await session._vfs._meta.get_version(file_meta.id)
+    if version is None or version.size <= max_read_bytes:
+        return False
+    _log.debug("stat: oversized (%d bytes > %d limit) for %s", version.size, max_read_bytes, file_meta.path)
+    return True
+
+
 async def _check_size_before_read(
     session: Session,
     resource_limits: ResourceLimits,
@@ -159,15 +178,7 @@ async def _check_size_before_read(
     """
     if resource_limits.max_read_bytes is None:
         return None
-    file_meta = await session.stat(resolved)
-    ver_meta = await session._vfs._meta.get_version(file_meta.id)
-    if ver_meta is not None and ver_meta.size > resource_limits.max_read_bytes:
-        _log.debug(
-            "stat: oversized (%d bytes > %d limit) for %s",
-            ver_meta.size,
-            resource_limits.max_read_bytes,
-            resolved,
-        )
+    if await _oversized(session, await session.stat(resolved), resource_limits.max_read_bytes):
         return _error_response(
             "oversized_read",
             f"File exceeds max_read_bytes limit ({resource_limits.max_read_bytes} bytes)",
@@ -353,7 +364,7 @@ async def _op_ls(
 async def _op_grep(
     session: Session,
     counter: OperationCounter,
-    max_result_items: int | None,
+    resource_limits: ResourceLimits,
     pattern: str,
     path: str,
     *,
@@ -361,7 +372,7 @@ async def _op_grep(
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    """grep: one page of REGEX matches for ``pattern`` under ``path``.
+    """grep: one page of REGEX matches for ``pattern`` under ``path``, or in the file ``path`` names.
 
     ``recursive=False`` matches only the files directly under ``path``.  Re-raises
     ``ReadBudgetExceededError``, ``ReindexRequiredError``, and ``IndexUnavailableError``
@@ -369,13 +380,80 @@ async def _op_grep(
     """
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
+    page_limit, clamped = _clamp(limit, resource_limits.max_result_items)
+    if not resolved.endswith("/"):
+        try:
+            file_meta = await session.stat(resolved)
+        except (NotFoundError, PermissionDeniedError):
+            # Not a file the principal may read: search it as a directory, whose results
+            # are pruned to readable files, so nothing is disclosed.
+            file_meta = None
+        if file_meta is not None:
+            return await _grep_file(session, resource_limits, pattern, file_meta, page_limit, clamped, cursor)
     # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
     prefix = resolved if resolved.endswith("/") else resolved + "/"
-    page_limit, clamped = _clamp(limit, max_result_items)
     page = await session.search(
         pattern, prefix, SearchType.REGEX, recursive=recursive, limit=page_limit, cursor=cursor
     )
     return _page_dict([_match_item(result) for result in page.items], page, clamped)
+
+
+async def _grep_file(
+    session: Session,
+    resource_limits: ResourceLimits,
+    pattern: str,
+    file_meta: FileMeta,
+    page_limit: int | None,
+    clamped: bool,
+    cursor: str | None,
+) -> dict:
+    """Grep of one file: its matching lines after the cursor's line number, read directly.
+
+    A search scope is a path prefix, so it cannot select exactly one file; the file is
+    read after the same ``max_read_bytes`` check as ``cat``.  The cursor holds the last
+    line number returned and is bound to the pattern and path.
+    """
+    path = file_meta.path
+    bind = {
+        "namespace": session._namespace_id,
+        "principal": session._principal_id,
+        "path": path,
+        "pattern": pattern,
+    }
+    after = 0
+    if cursor is not None:
+        key = decode_cursor(cursor, "grep", bind)
+        if len(key) != 1 or type(key[0]) is not int:
+            raise ValueError("invalid cursor")
+        after = key[0]
+    max_read_bytes = resource_limits.max_read_bytes
+    if max_read_bytes is not None and await _oversized(session, file_meta, max_read_bytes):
+        raise ResourceLimitExceededError(f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)")
+    try:
+        compiled = compile_line_regex(pattern)
+    except RegexCompileError:
+        return _page_dict([], Page(items=[], next_cursor=None), clamped)
+    text = (await session.read(path)).decode("utf-8", errors="replace")
+    matches = [
+        (number, line)
+        for number, line in enumerate(text.splitlines(), start=1)
+        if number > after and compiled.search(line)
+    ]
+    size = page_limit if page_limit is not None else session._vfs._config.page_size
+    shown = matches[:size]
+    next_cursor = encode_cursor("grep", bind, [shown[-1][0]]) if len(matches) > size else None
+    results = [
+        SearchResult(
+            path=path,
+            version_number=file_meta.current_version_number,
+            line_number=number,
+            match_context=line.strip(),
+        )
+        for number, line in shown
+    ]
+    return _page_dict(
+        [_match_item(result) for result in results], Page(items=results, next_cursor=next_cursor), clamped
+    )
 
 
 async def _op_find(
@@ -413,13 +491,16 @@ async def _op_glob(
     max_result_items: int | None,
     pattern: str,
     *,
+    path: str | None = None,
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    """glob: one page of files matching ``pattern`` (GLOB) relative to cwd."""
+    """glob: one page of files matching ``pattern`` (GLOB) under ``path``, or under the cwd without one."""
     counter.check_and_increment()
+    scope = resolve_path(session.pwd(), path) if path is not None else session.pwd()
+    scope = scope if scope.endswith("/") else scope + "/"
     page_limit, clamped = _clamp(limit, max_result_items)
-    page = await session.search(pattern, session.pwd(), SearchType.GLOB, limit=page_limit, cursor=cursor)
+    page = await session.search(pattern, scope, SearchType.GLOB, limit=page_limit, cursor=cursor)
     return _page_dict([{"path": result.path, "score": result.score} for result in page.items], page, clamped)
 
 
@@ -519,7 +600,7 @@ def fs_operations_for(
         head=lambda path, n: _op_head(session, counter, resource_limits, path, n),
         tail=lambda path, n: _op_tail(session, counter, resource_limits, path, n),
         ls=lambda path, **kw: _op_ls(session, counter, mi, path, **kw),
-        grep=lambda pattern, path, **kw: _op_grep(session, counter, mi, pattern, path, **kw),
+        grep=lambda pattern, path, **kw: _op_grep(session, counter, resource_limits, pattern, path, **kw),
         find=lambda path, **kw: _op_find(session, counter, mi, path, **kw),
         glob=lambda pattern, **kw: _op_glob(session, counter, mi, pattern, **kw),
         write=lambda path, content: _op_write(session, counter, resource_limits, path, content),

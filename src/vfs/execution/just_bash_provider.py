@@ -32,6 +32,7 @@ from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 
 from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, UnsupportedOperationError
+from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:
@@ -179,7 +180,7 @@ def _with_lost_notices(stderr: str, notices: list[str]) -> str:
 
 
 def _listing_output(
-    verb: str, lines: list[str], next_cursor: str | None, diagnostics: RunDiagnostics, *, empty_exit: int
+    verb: str, lines: list[str], truncated: bool, diagnostics: RunDiagnostics, *, empty_exit: int
 ) -> ExecResult:
     """Return one page of a listing builtin's output, noting on stderr when more results exist.
 
@@ -187,12 +188,21 @@ def _listing_output(
     the run's ``output_truncated``, since a pipeline hides stderr and exit statuses.
     """
     stderr = ""
-    if next_cursor is not None:
+    if truncated:
         diagnostics.output_truncated = True
         stderr = _TRUNCATION_NOTICE.format(verb=verb, count=len(lines))
         diagnostics.notices.append(stderr)
     stdout = "".join(f"{line}\n" for line in lines)
     return ExecResult(stdout=stdout, stderr=stderr, exit_code=0 if lines else empty_exit)
+
+
+def _combined(results: list[ExecResult], exit_code: int) -> ExecResult:
+    """Return the output of one builtin run once per operand, in operand order."""
+    return ExecResult(
+        stdout="".join(result.stdout for result in results),
+        stderr="".join(result.stderr for result in results),
+        exit_code=exit_code,
+    )
 
 
 class _LsCommand:
@@ -212,11 +222,7 @@ class _LsCommand:
         results = [
             await self._list(operand, resolve_path(cwd, operand), "-l" in flags) for operand in operands or [cwd]
         ]
-        return ExecResult(
-            stdout="".join(result.stdout for result in results),
-            stderr="".join(result.stderr for result in results),
-            exit_code=max(result.exit_code for result in results),
-        )
+        return _combined(results, max(result.exit_code for result in results))
 
     async def _list(self, operand: str, path: str, long: bool) -> ExecResult:
         page = await self._fs_ops.ls(path, long=long)
@@ -230,32 +236,53 @@ class _LsCommand:
             (f"d - {item['name']}" if item["is_dir"] else f"- {item['size']} {item['name']}") if long else item["name"]
             for item in page["items"]
         ]
-        return _listing_output("ls", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=0)
+        return _listing_output("ls", lines, page["next_cursor"] is not None, self._fs_ops.diagnostics, empty_exit=0)
 
 
 class _GrepCommand:
-    """Overrides bash ``grep`` to route to the VFS search index via ``FsOperations``."""
+    """Overrides bash ``grep`` to route to the VFS search index via ``FsOperations``.
 
-    def __init__(self, fs_ops: FsOperations, cwd: str) -> None:
+    Like GNU ``grep``, with no path operand it matches the lines of its standard input
+    (none when nothing was piped), and ``-r``/``-R`` make it search the current directory.
+    """
+
+    def __init__(self, fs_ops: FsOperations, cwd: str, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
         self._cwd = cwd
+        self._ceiling = max_result_items
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        parsed = _parse_options("grep", args, no_ops=("-r", "-R", "-n", "-H", "-E"))
+        parsed = _parse_options("grep", args, supported=("-r", "-R"), no_ops=("-n", "-H", "-E"))
         if isinstance(parsed, ExecResult):
             return parsed
-        _flags, _values, operands = parsed
+        flags, _values, operands = parsed
         if not operands:
             return ExecResult(stderr="grep: missing pattern\n", exit_code=2)
+        pattern, paths = operands[0], operands[1:]
+        if not paths and not flags:
+            return self._filter(pattern, getattr(ctx, "stdin", ""))
         cwd = getattr(ctx, "cwd", self._cwd)
-        page = await self._fs_ops.grep(operands[0], resolve_path(cwd, operands[1]) if len(operands) > 1 else cwd)
+        results = [await self._search(pattern, resolve_path(cwd, path)) for path in paths or [cwd]]
+        return _combined(results, 0 if any(result.exit_code == 0 for result in results) else 1)
+
+    def _filter(self, pattern: str, stdin: str) -> ExecResult:
+        try:
+            compiled = compile_line_regex(pattern)
+        except RegexCompileError:
+            return ExecResult(exit_code=1)
+        matches = [line for line in stdin.splitlines() if compiled.search(line)]
+        shown = matches if self._ceiling is None else matches[: self._ceiling]
+        return _listing_output("grep", shown, len(shown) < len(matches), self._fs_ops.diagnostics, empty_exit=1)
+
+    async def _search(self, pattern: str, path: str) -> ExecResult:
+        page = await self._fs_ops.grep(pattern, path)
         lines = [
             f"{item['path']}:{item['line_number']}:{item['match_context']}"
             if item.get("line_number") is not None
             else f"{item['path']}:{item['match_context']}"
             for item in page["items"]
         ]
-        return _listing_output("grep", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=1)
+        return _listing_output("grep", lines, page["next_cursor"] is not None, self._fs_ops.diagnostics, empty_exit=1)
 
 
 class _FindCommand:
@@ -271,28 +298,34 @@ class _FindCommand:
             return parsed
         _flags, values, operands = parsed
         cwd = getattr(ctx, "cwd", self._cwd)
-        scope = resolve_path(cwd, operands[0]) if operands else cwd
-        page = await self._fs_ops.find(scope, **({"name": values["-name"]} if "-name" in values else {}))
-        lines = [item["path"] for item in page["items"]]
-        return _listing_output("find", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=0)
+        predicates = {"name": values["-name"]} if "-name" in values else {}
+        results = []
+        for scope in [resolve_path(cwd, operand) for operand in operands] or [cwd]:
+            page = await self._fs_ops.find(scope, **predicates)
+            lines = [item["path"] for item in page["items"]]
+            results.append(
+                _listing_output("find", lines, page["next_cursor"] is not None, self._fs_ops.diagnostics, empty_exit=0)
+            )
+        return _combined(results, max(result.exit_code for result in results))
 
 
 class _GlobCommand:
     """Adds a ``glob`` command routing to the VFS search index (parity with Monty)."""
 
-    def __init__(self, fs_ops: FsOperations) -> None:
+    def __init__(self, fs_ops: FsOperations, cwd: str) -> None:
         self._fs_ops = fs_ops
+        self._cwd = cwd
 
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: ARG002
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("glob", args)
         if isinstance(parsed, ExecResult):
             return parsed
         _flags, _values, operands = parsed
         if not operands:
             return ExecResult(stderr="glob: missing pattern\n", exit_code=2)
-        page = await self._fs_ops.glob(operands[0])
+        page = await self._fs_ops.glob(operands[0], path=getattr(ctx, "cwd", self._cwd))
         lines = [item["path"] for item in page["items"]]
-        return _listing_output("glob", lines, page["next_cursor"], self._fs_ops.diagnostics, empty_exit=1)
+        return _listing_output("glob", lines, page["next_cursor"] is not None, self._fs_ops.diagnostics, empty_exit=1)
 
 
 class _MvCommand:
@@ -337,7 +370,7 @@ class JustBashExecutionProvider:
         code: str,
         fs_ops: FsOperations,
         fs_port: Any,
-        resource_limits: ResourceLimits,  # noqa: ARG002 — VFS limits are enforced by the FS-port
+        resource_limits: ResourceLimits,
     ) -> ExecutionResult:
         """Run bash ``code`` over the VFS; route search builtins to the index.
 
@@ -345,7 +378,8 @@ class JustBashExecutionProvider:
         ``max_write_bytes``) are enforced by the ``fs_port``/``fs_ops`` pair that
         ``vfs.execute`` constructs from ``resource_limits`` — every bash file
         operation routes through them — so this provider does not re-enforce them.
-        just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
+        It reads ``max_result_items`` only to cap ``grep`` over piped input, which never
+        reaches the FS-port.  just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
         with their library defaults as an independent guard against runaway scripts.
         """
         from vfs.protocols.execution import ExecutionResult
@@ -356,9 +390,9 @@ class JustBashExecutionProvider:
         # commands= replaces the builtin registry, so rebuild it and override on top.
         registry = create_command_registry()
         registry["ls"] = _LsCommand(fs_ops, fs_port, cwd)
-        registry["grep"] = _GrepCommand(fs_ops, cwd)
+        registry["grep"] = _GrepCommand(fs_ops, cwd, resource_limits.max_result_items)
         registry["find"] = _FindCommand(fs_ops, cwd)
-        registry["glob"] = _GlobCommand(fs_ops)
+        registry["glob"] = _GlobCommand(fs_ops, cwd)
         registry["mv"] = _MvCommand(fs_port, cwd)
 
         shell = Bash(fs=adapter, cwd=cwd, commands=registry)

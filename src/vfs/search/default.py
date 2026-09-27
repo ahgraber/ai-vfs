@@ -3,11 +3,35 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 from pathlib import PurePosixPath
 
 from vfs.models import FileMeta, SearchArtifact, SearchResult, SearchType
 from vfs.protocols.search import FindPredicates, SearchMetaEntry, SearchRequest, SearchResponse
 from vfs.search._regex import RegexCompileError, compile_line_regex
+
+
+def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
+    """Return whether path ``segments`` match glob ``pattern`` segments, the whole path.
+
+    ``*``, ``?``, and ``[...]`` match within one segment; ``**`` matches zero or more
+    whole segments.  Each (segment, pattern) position is decided once, so a pattern with
+    many ``**`` costs time proportional to the two lengths' product, not exponential.
+    """
+
+    @functools.cache
+    def match(index: int, position: int) -> bool:
+        if position == len(pattern):
+            return index == len(segments)
+        if pattern[position] == "**":
+            return match(index, position + 1) or (index < len(segments) and match(index + 1, position))
+        return (
+            index < len(segments)
+            and fnmatch.fnmatchcase(segments[index], pattern[position])
+            and match(index + 1, position + 1)
+        )
+
+    return match(0, 0)
 
 
 class DefaultSearchProvider:
@@ -45,26 +69,12 @@ class DefaultSearchProvider:
         return SearchResponse()
 
     def _glob_search(self, pattern: str, scope: str, entries: list[SearchMetaEntry]) -> list[SearchResult]:
-        recursive = "**" in pattern
-        results = []
-        for entry in entries:
-            if not entry.path.startswith(scope):
-                continue
-            relative = entry.path[len(scope) :]
-            # Non-recursive: only match direct children (no / in relative)
-            if not recursive and "/" in relative:
-                continue
-            # PurePosixPath.match handles ** for 1+ directory depth but
-            # fails when ** matches zero components (e.g. "a.py" vs "**/*.py",
-            # or "pkg/b.py" vs "pkg/**/*.py").  Fall back to fnmatch with
-            # **/ collapsed out of the pattern to cover the zero-depth case.
-            matched = PurePosixPath(relative).match(pattern)
-            if not matched and recursive:
-                collapsed = pattern.replace("**/", "")
-                matched = fnmatch.fnmatch(relative, collapsed)
-            if matched:
-                results.append(SearchResult(path=entry.path, version_number=entry.version_number))
-        return results
+        pattern_segments = pattern.split("/")
+        return [
+            SearchResult(path=entry.path, version_number=entry.version_number)
+            for entry in entries
+            if entry.path.startswith(scope) and _glob_matches(entry.path[len(scope) :].split("/"), pattern_segments)
+        ]
 
     def _find_search(
         self,

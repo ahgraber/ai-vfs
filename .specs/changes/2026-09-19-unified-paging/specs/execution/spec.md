@@ -128,14 +128,15 @@ Serves: posix-order-expectations, bounded-sandbox-output
 
 ### Requirement: ShellOperationsLayer
 
-> Previously: `ls`, `grep`, `find`, and `glob` took no `limit` or `cursor` and returned `{"entries" | "results": [...], "truncated": bool}`; the cap applied after the whole result was built, and non-recursive `grep` post-filtered a recursive search.
+> Previously: `ls`, `grep`, `find`, and `glob` took no `limit` or `cursor` and returned `{"entries" | "results": [...], "truncated": bool}`; the cap applied after the whole result was built, and non-recursive `grep` post-filtered a recursive search; `grep` of a file path matched nothing, and `glob` searched only the current directory.
 
 The `FsOperations` shell wrappers SHALL implement the following dispatch:
 
 - `grep(pattern, path, recursive=True, limit=None, cursor=None)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
   When `recursive=False`, only matches in files directly under the resolved scope are returned, and every page still meets `CollectionPaging` (no empty page that is not the last).
+  When `path` names a visible file, only that file's lines are matched, in line order, and the matches page per `CollectionPaging` like any other result.
 - `find(path, limit=None, cursor=None, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
-- `glob(pattern, limit=None, cursor=None)` → `session.search` with `search_type=GLOB`.
+- `glob(pattern, path=None, limit=None, cursor=None)` → `session.search` with `search_type=GLOB` over `path`, or over the current directory when `path` is `None`.
 - `cat(path)` → `session.read(path)` decoded as strict UTF-8; undecodable content yields a structured error.
   Returns `{"lines": [...], "error": None}`; content split on `\n` only (`\r` kept in line content); trailing-newline presence preserved.
   A path beginning with `//` is accepted as a canonical absolute path by the POSIX path resolver and is permission-checked like any other absolute path.
@@ -236,6 +237,18 @@ Serves: one-paging-contract, bounded-sandbox-output, posix-order-expectations
 - **WHEN** `ls("/p/")` is called and paged with `next_cursor`
 - **THEN** three calls return 100, 100, and 50 items in name order, each child exactly once
 
+#### Scenario: GrepFileOperand
+
+- **GIVEN** files `/p/a.txt` and `/p/a.txt.bak` that both hold matching lines
+- **WHEN** `grep(pattern, "/p/a.txt")` is called
+- **THEN** only the matching lines of `/p/a.txt` are returned, in line order
+
+#### Scenario: GlobInPath
+
+- **GIVEN** the current directory is `/`, and files `/proj/a.py` and `/b.py`
+- **WHEN** `glob("*.py", path="/proj/")` is called
+- **THEN** only `/proj/a.py` is returned
+
 ### Requirement: MontyNativeFilesystemMount
 
 > Previously: native directory listing omitted child directories and had no ceiling.
@@ -318,7 +331,7 @@ Serves: posix-order-expectations, bounded-sandbox-output
 
 ### Requirement: JustBashProvider
 
-> Previously: `ls` used the just-bash builtin over the FS-port, which omitted child directories and had no ceiling; `grep` and `find` capped their output without saying so, dropped every option silently, and a successful run returned no stderr.
+> Previously: `ls` used the just-bash builtin over the FS-port, which omitted child directories and had no ceiling; `grep` and `find` capped their output without saying so, dropped every option silently, ignored standard input and every path operand after the first, and resolved relative operands against the session's directory rather than the shell's; a successful run returned no stderr.
 
 The system SHALL provide a just-bash execution provider that runs bash over the governed VFS by injecting an FS-port-backed filesystem, so that bash builtins (`cat`, `ls`, pipes, redirection) operate on VFS files with the principal's permissions enforced.
 The provider SHALL replace the `grep`, `find`, and `glob` builtins so they resolve to the VFS search index — parity with the Monty search verbs — rather than brute-force file enumeration.
@@ -328,14 +341,18 @@ The `ls`, `grep`, `find`, and `glob` builtins SHALL write at most `max_result_it
 These builtins SHALL accept no paging flags.
 The replaced builtins SHALL accept only these options, alone or combined as short flags, and each option listed as a no-op SHALL NOT change the output:
 
-| Builtin | Supported       | Accepted as no-ops           |
-| ------- | --------------- | ---------------------------- |
-| `ls`    | `-l`            | `-1`, `-a`, `-A`             |
-| `grep`  | none            | `-r`, `-R`, `-n`, `-H`, `-E` |
-| `find`  | `-name PATTERN` | none                         |
-| `glob`  | none            | none                         |
+| Builtin | Supported       | Accepted as no-ops |
+| ------- | --------------- | ------------------ |
+| `ls`    | `-l`            | `-1`, `-a`, `-A`   |
+| `grep`  | `-r`, `-R`      | `-n`, `-H`, `-E`   |
+| `find`  | `-name PATTERN` | none               |
+| `glob`  | none            | none               |
 
 Any other option SHALL make the builtin write `<verb>: unsupported option <option>; supported: <list>` to stderr and exit 2 without running the operation.
+An argument `--` SHALL end the options, so every later argument is an operand.
+`grep`, `find`, and `ls` SHALL process each path operand in turn, and relative operands and the `glob` scope SHALL resolve against the shell's current directory, including after a `cd` in the script.
+`grep PATTERN` with no path operand SHALL match the lines of its standard input (none when nothing was piped), printing each matching line and exiting 1 when none matches, as GNU `grep` does; with `-r` or `-R` and no path operand it SHALL search the current directory.
+Unlike GNU `grep`, which refuses a directory operand without `-r`, `grep` SHALL search a directory operand recursively whether or not `-r` is given, because agents address directories directly; POSIX leaves directory operands undefined.
 The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether the run succeeded or failed.
 When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
 `mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
@@ -440,3 +457,27 @@ Serves: bounded-sandbox-output, posix-order-expectations
 - **GIVEN** a visible file `/p/a.txt`
 - **WHEN** sandboxed bash runs `ls /p/a.txt`
 - **THEN** stdout lists `/p/a.txt` and the exit status is 0
+
+#### Scenario: GrepFiltersPipedInput
+
+- **GIVEN** a file `/p/a.txt` holding the lines `alpha`, `needle one`, and `needle two`
+- **WHEN** sandboxed bash runs `cat /p/a.txt | grep needle`
+- **THEN** stdout is `needle one` and `needle two`, one per line, and the exit status is 0
+
+#### Scenario: GrepWithoutPathReadsInput
+
+- **GIVEN** a matching file `/w/a.txt` and a shell whose current directory is `/w/`
+- **WHEN** sandboxed bash runs `grep needle` with nothing piped, then `grep -r needle`
+- **THEN** the first writes nothing and exits 1, and the second writes the match in `/w/a.txt`
+
+#### Scenario: GrepAndFindEachOperand
+
+- **GIVEN** matching files under `/a/` and `/b/`
+- **WHEN** sandboxed bash runs `grep PATTERN /a /b` and `find /a /b`
+- **THEN** each command writes the results for `/a` followed by the results for `/b`
+
+#### Scenario: RelativeOperandsFollowShellCwd
+
+- **GIVEN** files `/w/sub/a.txt` and `/sub/decoy.txt`
+- **WHEN** sandboxed bash runs `cd /w && ls sub && grep PATTERN sub && find sub && glob 'sub/*'`
+- **THEN** every command addresses `/w/sub/` and none addresses `/sub/`

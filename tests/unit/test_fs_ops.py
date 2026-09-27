@@ -27,7 +27,7 @@ import pytest
 import pytest_asyncio
 
 from vfs.config import VFSConfig
-from vfs.errors import OperationBudgetExceededError, ReindexRequiredError
+from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
 from vfs.execution.fs_ops import FsOperations, OperationCounter, fs_operations_for
 from vfs.protocols.execution import ResourceLimits
 from vfs.session import Session
@@ -950,3 +950,126 @@ async def test_ls_pages_children(env):
     assert [item["name"] for page in pages for item in page["items"]] == (
         [f"d{index:03}" for index in range(100)] + [f"f{index:03}.txt" for index in range(150)]
     )
+
+
+@pytest.mark.asyncio
+async def test_grep_file_operand(env):
+    """GrepFileOperand: a file path matches only that file's lines, in line order, paged by line."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/a.txt", b"needle 1\nplain\nneedle 2\nneedle 3\n", principal_id=agent.id)
+    await vfs_obj.write(ns.id, "/p/a.txt.bak", b"needle bak\n", principal_id=agent.id)
+    counter = OperationCounter(1000)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2), counter)
+
+    pages, cursor = [], None
+    while True:
+        page = await fs_ops.grep("needle", "/p/a.txt", cursor=cursor)
+        pages.append(page)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+
+    assert [[(item["path"], item["line_number"]) for item in page["items"]] for page in pages] == [
+        [("/p/a.txt", 1), ("/p/a.txt", 3)],
+        [("/p/a.txt", 4)],
+    ]
+    assert pages[0]["items"][1]["match_context"] == "needle 2"
+    assert counter.count == 2
+    await session.cd("/p/")
+    relative = await fs_ops.grep("needle", "a.txt")
+    assert [item["line_number"] for item in relative["items"]] == [1, 3]
+
+
+@pytest.mark.asyncio
+async def test_grep_file_and_directory_cursors_refuse_each_other(env):
+    """A cursor from grep of a file is refused by grep of a directory, and the reverse."""
+    vfs_obj, session, ns, agent = env
+    for path in ["/p/a.txt", "/p/b.txt", "/p/c.txt"]:
+        await vfs_obj.write(ns.id, path, b"needle\nneedle\nneedle\n", principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=1))
+    file_cursor = (await fs_ops.grep("needle", "/p/a.txt"))["next_cursor"]
+    directory_cursor = (await fs_ops.grep("needle", "/p/"))["next_cursor"]
+
+    with pytest.raises(ValueError, match="minted for grep"):
+        await fs_ops.grep("needle", "/p/", cursor=file_cursor)
+    with pytest.raises(ValueError, match="minted for search"):
+        await fs_ops.grep("needle", "/p/a.txt", cursor=directory_cursor)
+    with pytest.raises(ValueError, match="minted for grep"):
+        await fs_ops.grep("other", "/p/a.txt", cursor=file_cursor)
+
+
+@pytest.mark.asyncio
+async def test_grep_file_operand_matches_like_directory_search(env):
+    """File mode reports the same match text as directory mode, and an invalid pattern matches nothing."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/a.txt", b"  needle x  \nplain\n", principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits())
+
+    file_mode = await fs_ops.grep("needle", "/p/a.txt")
+    directory_mode = await fs_ops.grep("needle", "/p/")
+    invalid = await fs_ops.grep("needle(", "/p/a.txt")
+
+    assert file_mode["items"] == directory_mode["items"]
+    assert file_mode["items"][0]["match_context"] == "needle x"
+    assert (invalid["items"], invalid["next_cursor"]) == ([], None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [["3"], [1, 2], [True], []])
+async def test_grep_file_cursor_with_malformed_key_refused(env, key):
+    """A file-mode grep cursor holds one line number, or it is an invalid cursor."""
+    from tests import paging_properties
+
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/a.txt", b"needle\nneedle\n", principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=1))
+    cursor = (await fs_ops.grep("needle", "/p/a.txt"))["next_cursor"]
+
+    with pytest.raises(ValueError, match="invalid cursor"):
+        await fs_ops.grep("needle", "/p/a.txt", cursor=paging_properties.with_key(cursor, key))
+
+
+@pytest.mark.asyncio
+async def test_grep_of_a_directory_path_under_a_directory_grant(env):
+    """A principal granted only `/proj/` can grep `/proj` and `.` from it: the path is a directory, not a file."""
+    vfs_obj, _session, ns, agent = env
+    await vfs_obj.write(ns.id, "/proj/a.txt", b"needle\n", principal_id=agent.id)
+    reader = await vfs_obj.create_principal("proj-reader")
+    await vfs_obj.grant(agent.id, reader.id, ns.id, "/proj/", {"read"})
+    session = Session(vfs_obj, ns.id, reader.id)
+    fs_ops = fs_operations_for(session, ResourceLimits())
+
+    bare = await fs_ops.grep("needle", "/proj")
+    await session.cd("/proj/")
+    dot = await fs_ops.grep("needle", ".")
+
+    assert [item["path"] for item in bare["items"]] == ["/proj/a.txt"]
+    assert [item["path"] for item in dot["items"]] == ["/proj/a.txt"]
+
+
+@pytest.mark.asyncio
+async def test_grep_file_operand_over_max_read_bytes_is_refused(env):
+    """A file operand is read directly, so max_read_bytes applies as it does to cat."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/big.txt", b"needle\n" * 10, principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=20))
+
+    with pytest.raises(ResourceLimitExceededError, match="max_read_bytes"):
+        await fs_ops.grep("needle", "/p/big.txt")
+
+
+@pytest.mark.asyncio
+async def test_glob_in_path(env):
+    """GlobInPath: glob searches the given path, and the current directory without one."""
+    vfs_obj, session, ns, agent = env
+    for path in ["/proj/a.py", "/b.py", "/proj/sub/c.py"]:
+        await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits())
+
+    in_path = await fs_ops.glob("*.py", path="/proj/")
+    relative = await fs_ops.glob("*.py", path="proj")
+    at_cwd = await fs_ops.glob("*.py")
+
+    assert [item["path"] for item in in_path["items"]] == ["/proj/a.py"]
+    assert [item["path"] for item in relative["items"]] == ["/proj/a.py"]
+    assert [item["path"] for item in at_cwd["items"]] == ["/b.py"]

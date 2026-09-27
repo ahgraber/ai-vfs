@@ -234,6 +234,59 @@ class TestGlobSearch:
         assert resp.results == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pattern", "expected"),
+    [
+        ("tests/*.py", {"/src/tests/test_main.py"}),
+        ("*/test_*.py", {"/src/tests/test_main.py"}),
+        ("tests/**/*.py", {"/src/tests/test_main.py", "/src/tests/unit/test_deep.py"}),
+        ("**/test_*.py", {"/src/tests/test_main.py", "/src/tests/unit/test_deep.py"}),
+        ("**/unit/*.py", {"/src/tests/unit/test_deep.py"}),
+        ("*.py", {"/src/main.py"}),
+        ("tests/*.PY", set()),
+        ("tests", set()),
+    ],
+)
+async def test_directory_qualified_glob(provider, pattern, expected):
+    """DirectoryQualifiedGlob: a pattern matches the whole relative path, one segment per segment."""
+    entries = _entries_only(["/src/tests/test_main.py", "/src/tests/unit/test_deep.py", "/src/main.py"])
+    request = SearchRequest(
+        query=pattern,
+        scope="/src/",
+        search_type=SearchType.GLOB,
+        search_metas=entries,
+        read_content=_noop_reader(entries),
+    )
+
+    response = await provider.search(request)
+
+    assert {result.path for result in response.results} == expected
+
+
+@pytest.mark.asyncio
+async def test_glob_with_many_double_stars_stays_polynomial(provider):
+    """A pattern of many `**` segments against a deep path is decided without exponential backtracking."""
+    import time
+
+    deep = "/" + "/".join(f"d{index}" for index in range(30)) + "/a.py"
+    entries = _entries_only([deep])
+    started = time.monotonic()
+    results = {}
+    for name, pattern in {"no-match": "**/" * 12 + "nomatch", "match": "**/d3/**/a.py"}.items():
+        request = SearchRequest(
+            query=pattern,
+            scope="/",
+            search_type=SearchType.GLOB,
+            search_metas=entries,
+            read_content=_noop_reader(entries),
+        )
+        results[name] = [result.path for result in (await provider.search(request)).results]
+
+    assert results == {"no-match": [], "match": [deep]}
+    assert time.monotonic() - started < 2
+
+
 # ---------------------------------------------------------------------------
 # Find search
 # ---------------------------------------------------------------------------

@@ -226,6 +226,28 @@ Rejecting unknown options turns a silent wrong answer (`grep -i` running case-se
 - Implement `grep -i -l -c`, `find -type` now: deferred; `-i` needs case-insensitive trigram matching in both native backends, and `-c` would count only the page.
 - Hide dot-named files unless `-a`: rejected; an agent that omits `-a` would miss `.env`-style files with no signal.
 
+### Decision: GrepFileOperandAndPipedInput
+
+**Chosen:** `fs_ops.grep` stats a path without a trailing `/`; when it names a visible file, it reads that file (after the `max_read_bytes` check `cat` uses) and matches its lines with the same RE2 line regex the search uses.
+Its page holds the matches after the cursor's line number, and its cursor is `encode_cursor("grep", {namespace, principal, path, pattern}, [line])`, so a directory-search cursor and a file cursor refuse each other.
+The just-bash `grep` follows GNU `grep`: with no path operand it filters `ctx.stdin` (empty when nothing was piped), capping the output at `max_result_items` with the usual notice, and `-r`/`-R` make it search the current directory instead; `grep`, `find`, and `ls` run once per path operand and resolve operands against the shell's `cwd`; `glob` passes the shell's `cwd` as the new `path` argument.
+
+**Rationale:** just-bash gives a command no signal for whether a pipe exists, so "filter the input when there is any, else search the directory" answered an empty pipe with the whole directory; GNU's rule has no such case (POSIX is silent on `-r`).
+The search scope is a path prefix, so it cannot select exactly one file (`/p/a.txt` also selects `/p/a.txt.bak`); one file is small enough to read directly.
+The shell's `cwd` changes with `cd` while the session's does not, so every builtin resolves against the shell's.
+
+**Alternatives considered:**
+
+- Filter a prefix search down to the one path: rejected; sibling paths use page slots, which yields empty non-final pages.
+- Call `session.cd` whenever the shell's `cwd` changes: rejected; it charges an operation and a permission check before every builtin.
+
+### Decision: GlobWholePathMatch
+
+**Chosen:** `DefaultSearchProvider` matches a GLOB pattern against the path relative to the scope segment by segment: `fnmatch.fnmatchcase` per segment, and `**` matches zero or more segments.
+
+**Rationale:** `PurePosixPath.match` anchors at the right, so the provider rejected every nested path for a pattern without `**`, which also rejected `tests/*.py`.
+`PurePosixPath.full_match` does whole-path matching but needs Python 3.13, and the project supports 3.11.
+
 ### Decision: ExecutionDiagnostics
 
 **Chosen:** `vfs.execute` creates one `RunDiagnostics` per run (`output_truncated: bool`, `listing_refused: bool`) and hands it to `fs_operations_for` and the FS-port with the shared `OperationCounter`.

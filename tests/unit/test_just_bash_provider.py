@@ -507,12 +507,102 @@ async def test_ls_lists_each_operand(env):
 @skip_no_just_bash
 @pytest.mark.asyncio
 async def test_relative_operands_follow_the_shell_cwd(env):
-    """After `cd`, relative ls, grep, and find operands resolve against the shell's directory."""
+    """RelativeOperandsFollowShellCwd: after `cd`, ls, grep, find, and glob address the shell's directory."""
     await _write(env, ["/w/sub/a.txt", "/sub/decoy.txt"])
 
-    result = await _run(env, "cd /w && ls sub && grep needle sub && find sub")
+    result = await _run(env, "cd /w && ls sub && grep needle sub && find sub && glob 'sub/*'")
 
-    assert result.output == "a.txt\n/w/sub/a.txt:1:needle\n/w/sub/a.txt\n"
+    assert result.output == "a.txt\n/w/sub/a.txt:1:needle\n/w/sub/a.txt\n/w/sub/a.txt\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_filters_piped_input(env):
+    """GrepFiltersPipedInput: with no path, grep matches the lines a previous stage wrote."""
+    await _write(env, ["/p/a.txt"], b"alpha\nneedle one\nneedle two\n")
+
+    matched = await _run(env, "cat /p/a.txt | grep needle")
+    unmatched = await _run(env, "cat /p/a.txt | grep zzz; echo exit=$?")
+    capped = await _run(env, "cat /p/a.txt | grep needle", max_result_items=1)
+
+    assert (matched.success, matched.output) == (True, "needle one\nneedle two\n")
+    assert unmatched.output == "exit=1\n"
+    assert (capped.output, capped.output_truncated) == ("needle one\n", True)
+    assert capped.stderr == "grep: output truncated after 1 results; narrow the pattern or path\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_without_path_reads_input(env):
+    """GrepWithoutPathReadsInput: with no path, grep reads its input (GNU); -r/-R search the current directory."""
+    await _write(env, ["/w/a.txt"])
+
+    bare = await _run(env, "cd /w && grep needle; echo exit=$?")
+    empty_pipe = await _run(env, "cd /w && printf '' | grep needle; echo exit=$?")
+    recursive = await _run(env, "cd /w && grep -r needle && grep -R needle")
+
+    assert bare.output == "exit=1\n"
+    assert empty_pipe.output == "exit=1\n"
+    assert recursive.output == "/w/a.txt:1:needle\n/w/a.txt:1:needle\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_and_find_each_operand(env):
+    """GrepAndFindEachOperand: each path operand is searched in turn."""
+    await _write(env, ["/a/x.txt", "/b/y.txt", "/c/z.txt"])
+
+    grep = await _run(env, "grep needle /a /b")
+    find = await _run(env, "find /a /b")
+
+    assert grep.output == "/a/x.txt:1:needle\n/b/y.txt:1:needle\n"
+    assert find.output == "/a/x.txt\n/b/y.txt\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_bash_grep_of_a_file(env):
+    """`grep PATTERN FILE` matches that file's lines only, not a sibling that shares its name as a prefix."""
+    await _write(env, ["/p/a.txt", "/p/a.txt.bak"])
+
+    result = await _run(env, "grep needle /p/a.txt")
+
+    assert (result.success, result.output) == (True, "/p/a.txt:1:needle\n")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_with_a_path_ignores_piped_input(env):
+    """A path operand is searched even when a previous stage wrote input, as bash grep does."""
+    await _write(env, ["/p/a.txt"])
+
+    result = await _run(env, "echo 'needle from stdin' | grep needle /p/a.txt")
+
+    assert result.output == "/p/a.txt:1:needle\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operands", ["/hit /miss", "/miss /hit"])
+async def test_grep_exits_0_when_any_operand_matches(env, operands):
+    """grep exits 0 when any operand matched, whichever order the operands come in."""
+    await _write(env, ["/hit/a.txt"])
+    await _write(env, ["/miss/b.txt"], b"plain\n")
+
+    result = await _run(env, f"grep needle {operands}; echo exit=$?")
+
+    assert result.output == "/hit/a.txt:1:needle\nexit=0\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_of_piped_input_with_an_invalid_pattern_matches_nothing(env):
+    """An RE2-invalid pattern over piped input matches nothing, as it does over the VFS."""
+    await _write(env, ["/p/a.txt"])
+
+    result = await _run(env, "cat /p/a.txt | grep 'needle('; echo exit=$?")
+
+    assert (result.output, result.stderr) == ("exit=1\n", "")
 
 
 @skip_no_just_bash

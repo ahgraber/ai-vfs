@@ -167,12 +167,26 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Keep the remaining `JustBashProvider`, `MontyNativeFilesystemMount`, `FsPortContract`, and `ShellOperationsLayer` scenario tests passing.
 - [x] Wrap the act phase of the new `vfs.execute` tests in `no_task_leaks(action="raise")` and `no_thread_leaks(action="raise")` (pyleak), as `test_execute.py` does today.
 
-## 11. Observability
+## 11. Execution: builtin and GLOB corrections
+
+- [x] `DefaultSearchProvider`: match GLOB patterns segment by segment, with `**` matching zero or more segments.
+- [x] `fs_ops.grep`: match a file operand's lines directly, paged by line with a `grep` cursor.
+- [x] `fs_ops.glob`: take `path` (default: the current directory).
+- [x] just-bash: `grep` filters piped standard input; `grep`, `find`, and `ls` process each operand; operands and the `glob` scope resolve against the shell's `cwd`.
+- [x] Test `tests/unit/test_default_search.py::test_directory_qualified_glob` — evidence for `DirectoryQualifiedGlob`; keep `NonRecursiveGlob` and `RecursiveGlob` passing.
+- [x] Test `tests/unit/test_fs_ops.py::test_grep_file_operand` (paged across pages, cursor misuse refused) — evidence for `GrepFileOperand`.
+- [x] Test `tests/unit/test_fs_ops.py::test_glob_in_path` — evidence for `GlobInPath`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_grep_filters_piped_input` — evidence for `GrepFiltersPipedInput`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_grep_without_path_reads_input` — evidence for `GrepWithoutPathReadsInput`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_grep_and_find_each_operand` — evidence for `GrepAndFindEachOperand`.
+- [x] Test `tests/unit/test_just_bash_provider.py::test_relative_operands_follow_the_shell_cwd` (extended with `glob`) — evidence for `RelativeOperandsFollowShellCwd`.
+
+## 12. Observability
 
 - [ ] Record `search_candidates` once per page with the files examined (GLOB, FIND, brute-force REGEX), candidates verified (native REGEX), or candidates fetched (FULLTEXT).
 - [ ] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value on the order of 10 — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
 
-## 12. Callers, documentation, and verification
+## 13. Callers, documentation, and verification
 
 - [ ] Migrate `demo/backend/agent.py` and `demo/backend/introspect.py` from `list_all` and the old shapes to `iter_list` and `Page`.
 - [ ] Render `ExecutionResult.stderr` and a truncation line in the demo `run_bash` and `run_code` tool output.
@@ -184,7 +198,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [ ] Run `uv run pytest` with Postgres, Mongo, and RustFS up (`podman compose`), then `uv run pytest -m isolate`; record the counts here.
 - [ ] Run `prek` on changed files.
 
-## 13. API review
+## 14. API review
 
 Decision tasks for the user; each ends in a recorded decision, and any change it causes gets its own spec, design, and task edits.
 
