@@ -55,6 +55,7 @@ from vfs.models import (
     SearchArtifact,
     VersionMeta,
 )
+from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.stores._gc_cursor import (
     format_file_gc_cursor,
     format_version_gc_cursor,
@@ -590,17 +591,16 @@ class MongoMetadataStore:
         return [self._doc_to_version(doc) for doc in docs[:limit]], len(docs) > limit
 
     async def get_current_versions(self, namespace_id: str, file_ids: list[str]) -> dict[str, VersionMeta]:
-        """Return the current version of each file among ``file_ids``, in chunks of 500 ids."""
+        """Return the current version of each file among ``file_ids``."""
+        file_docs = self._db.files.find(
+            {"namespace_id": namespace_id, "id": {"$in": file_ids}},
+            {"current_version_id": 1},
+        )
+        current_ids = [doc["current_version_id"] async for doc in file_docs]
         result: dict[str, VersionMeta] = {}
-        for offset in range(0, len(file_ids), 500):
-            file_docs = self._db.files.find(
-                {"namespace_id": namespace_id, "id": {"$in": file_ids[offset : offset + 500]}},
-                {"current_version_id": 1},
-            )
-            current_ids = [doc["current_version_id"] async for doc in file_docs]
-            async for doc in self._db.versions.find({"id": {"$in": current_ids}}):
-                version = self._doc_to_version(doc)
-                result[version.file_id] = version
+        async for doc in self._db.versions.find({"id": {"$in": current_ids}}):
+            version = self._doc_to_version(doc)
+            result[version.file_id] = version
         return result
 
     async def list_files_for_reindex(
@@ -820,7 +820,9 @@ class MongoMetadataStore:
             reclaimable: list[VersionMeta] = []
             cursor = None
             while True:
-                page, cursor = await self.list_reclaimable_versions(policy, namespace_id, after=cursor, limit=1000)
+                page, cursor = await self.list_reclaimable_versions(
+                    policy, namespace_id, after=cursor, limit=DEFAULT_PAGE_SIZE
+                )
                 reclaimable.extend(page)
                 if cursor is None:
                     return reclaimable

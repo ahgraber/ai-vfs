@@ -117,11 +117,42 @@ The key is always a path the principal may read (an item it was shown, or a visi
 
 ### Decision: PageSizeConfig
 
-**Chosen:** `VFSConfig.list_page_size` and `list_page_max` become `page_size` (default 1000) and `page_max` (default 10,000), applied to every collection operation.
-`versions` uses the same default (formerly 50).
+**Chosen:** `VFSConfig.list_page_size` and `list_page_max` become `page_size` (default `DEFAULT_PAGE_SIZE`, 100) and `page_max` (default 10,000), applied to every collection operation.
+`versions` uses the same default.
 
 **Rationale:** One contract, one pair of settings.
 The rename is a breaking config change, accepted pre-1.0 and listed in the README.
+
+### Decision: SizeConstants
+
+**Chosen:** One size, `vfs.paging.DEFAULT_PAGE_SIZE = 100`, serves every place that sets how many items or rows one step handles:
+
+- the default `page_size` of every collection operation;
+- the default sandbox ceiling `ResourceLimits.max_result_items`;
+- the demo tools' output cut;
+- the rows per internal store query when the VFS or a store walks a collection: GLOB and FIND batches (`max(limit + 1, DEFAULT_PAGE_SIZE)`), reindex batches, the GC per-file version walk, and the store GC version pages.
+
+Five other sizes stay, each because its constraint is different:
+
+| Constant                         | Value  | Constraint                                                                                                                    |
+| -------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `page_max`                       | 10,000 | Largest page a program may ask for explicitly                                                                                 |
+| `_REGEX_CANDIDATE_BATCH`         | 64     | Each native REGEX candidate carries its whole indexed text; the batch bounds the texts held in memory                         |
+| `SearchLimits.max_content_reads` | 10     | Blob reads per brute-force REGEX page, which bounds page latency; the brute-force file batch is the remaining budget plus one |
+| `_ID_CHUNK` (SQL stores)         | 500    | One bind parameter per id in an `IN (...)` list; SQLite before 3.32 accepts 999 per statement                                 |
+| `gc_batch_size` (config)         | 1000   | Versions GC reads per unit of work between progress saves; an operator setting, not a query size                              |
+
+MongoDB takes the whole id list in one `$in`: it has no bind-parameter limit, and one page of ids (at most `page_max`) is far below its 16 MB query limit.
+
+**Rationale:** A page is read by a model as well as by code.
+At 100 items, a page of paths costs about 1,000 tokens and a page of grep hits about 3,500, so one tool call stays a small part of a model's context.
+For code, the smaller page costs round trips, not work: each page is one index-served query.
+Internal batches trade only round trips, so they share the same value instead of carrying unrelated numbers.
+
+**Alternatives considered:**
+
+- Separate sizes for code (1,000) and for agents (100): rejected by the user; one size is one rule to explain.
+- A GLOB and FIND batch floor of 256: rejected; it saves round trips only on sparse matches, and a second number costs more to explain than the queries cost to run.
 
 ### Decision: ChildEntries
 
@@ -147,9 +178,9 @@ The store applies `version_number < version_before` and `version_number < key` t
 
 By type:
 
-- **GLOB / FIND:** loop over `list_search_files` batches of `max(limit + 1, 256)` from the cursor path; hand each batch to `DefaultSearchProvider` as `search_metas`; keep results until `limit + 1`.
+- **GLOB / FIND:** loop over `list_search_files` batches of `max(limit + 1, DEFAULT_PAGE_SIZE)` from the cursor path; hand each batch to `DefaultSearchProvider` as `search_metas`; keep results until `limit + 1`.
   Key: `path`.
-- **REGEX, brute force:** loop over `list_search_files` in path order and hand the provider one file per call, so the loop can stop as soon as it holds `limit + 1` results.
+- **REGEX, brute force:** loop over `list_search_files` in path order, in batches of the remaining read budget plus one, and hand the provider one file per call, so the loop can stop as soon as it holds `limit + 1` results.
   One read counter spans the call: each provider call gets a `ContentReader` scoped to its one enumerated version, drawing on the shared counter of `max_content_reads`.
   When the counter runs out with no result, `ReadBudgetExceededError` propagates.
   When it runs out during the look-ahead (at least one result held), the page returns with a `next_cursor` whose key is the scan position — the last file read, past all its lines — so the next page starts after the files already read and never repeats them.
@@ -188,7 +219,7 @@ Its callers move: `SessionFsPort.list` → `list_children`; `demo/backend/agent.
 
 ### Decision: SandboxPageDict
 
-**Chosen:** `ResourceLimits.max_result_items` defaults to 200.
+**Chosen:** `ResourceLimits.max_result_items` defaults to `DEFAULT_PAGE_SIZE` (100).
 `fs_ops` verbs compute `effective = min(limit or ceiling, ceiling)`, call the session operation with `limit=effective` and the caller's `cursor`, and return `{"items", "next_cursor", "truncated_by"}`, with `truncated_by="max_result_items"` only when `limit > ceiling` and more results follow the page (the ceiling cut the page below the caller's `limit`).
 `ls` calls `session.list_children`; `ls(long=True)` looks up sizes for the files on the page with one `get_current_versions` call.
 `grep(recursive=False)` passes `recursive=False` to `search`.
@@ -342,7 +373,7 @@ decode cursor ─► stragglers? ─yes─► ReindexRequiredError
   Mitigation: indexed text is bounded by the indexer's size limit; the batch size is a constant that can be lowered.
 - **Breaking callers:** the demo, `fs_ops`, `fs_port`, and about 200 test call sites use the old shapes.
   Mitigation: tasks migrate each caller; the README lists the changes.
-- **Deep trees on bash glob expansion:** `*` over a directory with more than 200 children now fails.
+- **Deep trees on bash glob expansion:** `*` over a directory with more than 100 children now fails.
   Mitigation: the error names `max_result_items` and the `ls()` verb; the ceiling is configurable per run.
 - **Truncation visibility depends on the agent harness:** `output_truncated` and `stderr` reach the model only if the tool wrapper renders them.
   Mitigation: a task updates the demo tools; the README states the obligation for other integrations.

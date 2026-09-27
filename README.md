@@ -82,7 +82,7 @@ Each fetches one page at a time as you consume it.
 
 ### Sandbox listings
 
-Inside `execute`, listing and search results are capped at `ResourceLimits.max_result_items` (default 200) per call.
+Inside `execute`, listing and search results are capped at `ResourceLimits.max_result_items` (default 100) per call.
 
 - The Monty functions `ls`, `grep`, `find`, and `glob` return a page dict (`items`, `next_cursor`, `truncated_by`) and accept `cursor=`.
   A `next_cursor` marks more pages.
@@ -110,7 +110,7 @@ These settings use the `AIFS_` environment-variable prefix:
 | Setting                          | Default | Purpose                                          |
 | -------------------------------- | ------: | ------------------------------------------------ |
 | `metadata_pool_size`             |    `10` | Base PostgreSQL pool size and overflow limit     |
-| `page_size`                      |  `1000` | Page size when a collection call omits `limit`   |
+| `page_size`                      |   `100` | Page size when a collection call omits `limit`   |
 | `page_max`                       | `10000` | Maximum accepted `limit` for any collection call |
 | `gc_batch_size`                  |  `1000` | Candidate and deletion batch size                |
 | `gc_blob_grace_seconds`          | `86400` | Minimum blob age before orphan reclamation       |

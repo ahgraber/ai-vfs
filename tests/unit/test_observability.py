@@ -19,6 +19,7 @@ from vfs.observability.tracing import (
     search_candidate_histogram,
     vfs_span,
 )
+from vfs.paging import DEFAULT_PAGE_SIZE
 
 
 class TestOTelTracing:
@@ -120,7 +121,7 @@ class TestOTelTracing:
         large_scope = await page_count()
 
         # More than the 11 results plus look-ahead the page collected; at most one batch read.
-        assert 11 < small_scope <= 256
+        assert 11 < small_scope <= DEFAULT_PAGE_SIZE
         assert large_scope == small_scope
 
     @pytest.mark.asyncio

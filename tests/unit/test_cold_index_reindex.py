@@ -24,6 +24,7 @@ import pytest_asyncio
 from vfs.config import VFSConfig
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
 from vfs.models import SearchArtifact, SearchType
+from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.search import SearchLimits
 from vfs.vfs import VFS
 
@@ -131,7 +132,7 @@ async def test_migration_in_progress_serves_both_profiles(vfs_nts):
 async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatch):
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
-    for index in range(201):
+    for index in range(DEFAULT_PAGE_SIZE + 1):
         await vfs_nts.write(
             ns.id,
             f"/files/{index:03}.txt",
@@ -155,11 +156,11 @@ async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatc
     monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", interrupt_second_batch)
     with pytest.raises(RuntimeError, match="interrupted"):
         await vfs_nts.reindex(ns.id, scope="/files/")
-    assert counting.get_count == 200
+    assert counting.get_count == DEFAULT_PAGE_SIZE
 
     monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", original_list)
     assert await vfs_nts.reindex(ns.id, scope="/files/") == 1
-    assert counting.get_count == 201
+    assert counting.get_count == DEFAULT_PAGE_SIZE + 1
 
 
 @pytest.mark.asyncio
@@ -231,7 +232,7 @@ async def test_reindex_under_a_new_serving_profile_ignores_the_old_profiles_curs
     """
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
-    for index in range(201):
+    for index in range(DEFAULT_PAGE_SIZE + 1):
         await vfs_nts.write(ns.id, f"/files/{index:03}.txt", f"content-{index}".encode(), principal_id=agent.id)
     await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
     await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
@@ -252,7 +253,7 @@ async def test_reindex_under_a_new_serving_profile_ignores_the_old_profiles_curs
     await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v3")
     await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
 
-    assert await vfs_nts.reindex(ns.id, scope="/files/") == 201
+    assert await vfs_nts.reindex(ns.id, scope="/files/") == DEFAULT_PAGE_SIZE + 1
 
 
 @pytest.mark.asyncio

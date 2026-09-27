@@ -5,6 +5,8 @@ from __future__ import annotations
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from vfs.paging import DEFAULT_PAGE_SIZE
+
 
 class VFSConfig(BaseSettings):
     """Configuration for the VFS library."""
@@ -23,7 +25,7 @@ class VFSConfig(BaseSettings):
     gc_claim_ttl_seconds: int = 300
     gc_blob_delete_timeout_seconds: int = 10
     metadata_pool_size: int = 10
-    page_size: int = Field(default=1000, ge=1)
+    page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1)
     page_max: int = Field(default=10000, ge=1)
     otel_enabled: bool = True
     audit_log_enabled: bool = True

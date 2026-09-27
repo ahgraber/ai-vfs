@@ -61,7 +61,7 @@ from vfs.observability.tracing import (
     record_search_candidates,
     vfs_span,
 )
-from vfs.paging import Page, decode_cursor, encode_cursor
+from vfs.paging import DEFAULT_PAGE_SIZE, Page, decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates, SearchLimits, SearchMetaEntry, SearchRequest
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
@@ -194,11 +194,10 @@ def _grants_uniform_over_subtree(rules: list[Permission], prefix: str, operation
     )
 
 
-#: Content candidates a native REGEX page verifies per store query.
+#: Content candidates a native REGEX page verifies per store query.  Each candidate carries its
+#: whole indexed text, so this bounds the texts held in memory at once.
 _REGEX_CANDIDATE_BATCH: int = 64
 
-#: Files a brute-force REGEX page selects per store query; each is still read one at a time.
-_BRUTE_FORCE_FILE_BATCH: int = 64
 
 _T = TypeVar("_T")
 
@@ -1554,7 +1553,7 @@ class VFS:
         """Serve GLOB or FIND from path-ordered batches of visible files; key ``(path,)``."""
         after = run.start[0] if run.start else None
         while not run.full:
-            rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, 256))
+            rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, DEFAULT_PAGE_SIZE))
             run.examined += len(rows)
             entries = [_search_entry(file, version) for file, version in rows]
             reader = ContentReader(entries=entries, blob=self._blob, max_reads=0)
@@ -1594,7 +1593,8 @@ class VFS:
                 rows, has_more = pending, True
                 pending = []
             else:
-                rows, has_more = await self._search_files(run, after=after, limit=_BRUTE_FORCE_FILE_BATCH)
+                # One row past the remaining budget, so a spent budget ends the page in the loop.
+                rows, has_more = await self._search_files(run, after=after, limit=budget + 1)
             for file, version in rows:
                 if budget == 0:
                     if not run.collected:
@@ -2102,7 +2102,7 @@ class VFS:
                 namespace_id,
                 scope,
                 after=cursor,
-                limit=200,
+                limit=DEFAULT_PAGE_SIZE,
             )
             if not files:
                 await self._meta.clear_reindex_cursor(cursor_key)
@@ -2159,7 +2159,7 @@ class VFS:
                         count += 1
             cursor = files[-1].id
             await self._meta.set_reindex_cursor(cursor_key, cursor)
-            if len(files) < 200:
+            if len(files) < DEFAULT_PAGE_SIZE:
                 await self._meta.clear_reindex_cursor(cursor_key)
                 return count
 

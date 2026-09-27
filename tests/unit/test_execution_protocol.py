@@ -79,13 +79,13 @@ class TestResourceLimitsDefaults:
     """ExecutionProtocol/ResourceLimitsDefaults: defaults match §8.3."""
 
     def test_defaults(self):
-        """ResourceLimitsDefaults: timeout_seconds=30.0, max_operations=1000, max_result_items=200."""
+        """ResourceLimitsDefaults: timeout_seconds=30.0, max_operations=1000, max_result_items=100."""
         limits = ResourceLimits()
         assert limits.timeout_seconds == 30.0
         assert limits.max_operations == 1000
         assert limits.max_memory_bytes is None
         assert limits.max_read_bytes is None
-        assert limits.max_result_items == 200
+        assert limits.max_result_items == 100
 
     def test_override(self):
         limits = ResourceLimits(timeout_seconds=5.0, max_operations=50, max_read_bytes=1024)

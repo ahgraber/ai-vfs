@@ -44,6 +44,7 @@ from vfs.models import (
     SearchArtifact,
     VersionMeta,
 )
+from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.stores._gc_cursor import (
     format_file_gc_cursor,
     format_version_gc_cursor,
@@ -71,8 +72,9 @@ from vfs.stores.schema import (
 
 _ConnectionBinding = tuple[asyncio.Task[Any], "BaseSqlMetadataStore", AsyncConnection]
 
-#: Rows per statement when ``iter_versions_for_gc`` pages through one file's history.
-_GC_VERSION_PAGE_SIZE = 1000
+#: Ids per ``IN (...)`` list.  Each id is one bind parameter, and SQLite before 3.32 accepts
+#: at most 999 parameters in one statement.
+_ID_CHUNK = 500
 
 
 # Context is copied into child tasks, so consumers must also compare the owning task before
@@ -728,13 +730,13 @@ class BaseSqlMetadataStore(abc.ABC):
         return [self._row_to_version(row) for row in rows[:limit]], len(rows) > limit
 
     async def get_current_versions(self, namespace_id: str, file_ids: list[str]) -> dict[str, VersionMeta]:
-        """Return the current version of each file among ``file_ids``, in chunks of 500 ids."""
+        """Return the current version of each file among ``file_ids``, in chunks of ``_ID_CHUNK`` ids."""
         result: dict[str, VersionMeta] = {}
-        for offset in range(0, len(file_ids), 500):
+        for offset in range(0, len(file_ids), _ID_CHUNK):
             statement = (
                 select(versions)
                 .join(files, _current_version_of_file())
-                .where(files.c.namespace_id == namespace_id, files.c.id.in_(file_ids[offset : offset + 500]))
+                .where(files.c.namespace_id == namespace_id, files.c.id.in_(file_ids[offset : offset + _ID_CHUNK]))
             )
             async with self._operation():
                 rows = (await self._db.execute(statement)).fetchall()
@@ -1011,7 +1013,7 @@ class BaseSqlMetadataStore(abc.ABC):
             cursor = None
             while True:
                 page, cursor = await self.list_reclaimable_versions(
-                    policy, namespace_id, after=cursor, limit=_GC_VERSION_PAGE_SIZE
+                    policy, namespace_id, after=cursor, limit=DEFAULT_PAGE_SIZE
                 )
                 reclaimable.extend(page)
                 if cursor is None:
@@ -1123,12 +1125,12 @@ class BaseSqlMetadataStore(abc.ABC):
             )
             if position is not None:
                 stmt = stmt.where(sa.tuple_(versions.c.created_at, versions.c.version_number) > position)
-            stmt = stmt.order_by(versions.c.created_at, versions.c.version_number).limit(_GC_VERSION_PAGE_SIZE)
+            stmt = stmt.order_by(versions.c.created_at, versions.c.version_number).limit(DEFAULT_PAGE_SIZE)
             async with self._operation():
                 rows = (await self._db.execute(stmt)).fetchall()
             for row in rows:
                 yield self._row_to_version(row)
-            if len(rows) < _GC_VERSION_PAGE_SIZE:
+            if len(rows) < DEFAULT_PAGE_SIZE:
                 return
             position = (rows[-1].created_at, rows[-1].version_number)
 

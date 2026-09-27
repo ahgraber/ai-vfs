@@ -13,6 +13,7 @@ from ulid import ULID
 from vfs.config import VFSConfig
 from vfs.models import FileMeta, GCResult, RetentionPolicy, RetentionTier, VersionMeta
 from vfs.observability.audit import audit_gc_run
+from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.stores._gc_cursor import format_file_gc_cursor, parse_file_gc_cursor
 
 #: The single sweep lease every ``GarbageCollector.run`` must hold (``GCSweepLease``).
@@ -306,7 +307,7 @@ class GarbageCollector:
         """Return the newest non-tombstone version, which tier GC always keeps as current."""
         after = None
         while True:
-            page, has_more = await self._meta.list_versions(file_id, after=after, limit=50)
+            page, has_more = await self._meta.list_versions(file_id, after=after, limit=DEFAULT_PAGE_SIZE)
             for version in page:
                 if not version.is_tombstone:
                     return version.id

@@ -78,7 +78,7 @@ class TestVFSConfigDefaults:
         from vfs.config import VFSConfig
 
         config = VFSConfig()
-        assert config.page_size == 1000
+        assert config.page_size == 100
         assert config.page_max == 10000
 
         monkeypatch.setenv("AIFS_PAGE_SIZE", "25")

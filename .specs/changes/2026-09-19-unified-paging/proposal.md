@@ -98,7 +98,7 @@ In short: every collection query pages in the store with a byte-order keyset, a 
 
 Resolved with the user on 2026-09-25.
 
-- Sandbox ceiling default: 200.
+- Sandbox ceiling default: 100, the same `DEFAULT_PAGE_SIZE` as the library page (revised with the user on 2026-09-27).
   It is a config value, cheap to tune after the first agent runs.
 - `iter_*` take no total cap.
   An async generator stops when the consumer stops, as `grep -r | head` does.

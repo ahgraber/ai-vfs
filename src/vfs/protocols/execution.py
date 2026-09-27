@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from vfs.paging import DEFAULT_PAGE_SIZE
+
 
 @dataclass(frozen=True)
 class ExecutionResult:
@@ -74,7 +76,7 @@ class ResourceLimits:
     max_operations: int = 1000
     max_read_bytes: int | None = None
     max_write_bytes: int | None = None
-    max_result_items: int | None = 200
+    max_result_items: int | None = DEFAULT_PAGE_SIZE
 
 
 @runtime_checkable

@@ -20,6 +20,13 @@ from typing import Any, Generic, TypeVar
 
 _CURSOR_VERSION = 1
 
+DEFAULT_PAGE_SIZE: int = 100
+"""Default page size, sandbox result ceiling, and rows per internal store query.
+
+Small enough that a page stays a small part of a model's context; for code, a smaller page
+costs round trips, not work, because each page is one index-served query.
+"""
+
 T = TypeVar("T")
 
 

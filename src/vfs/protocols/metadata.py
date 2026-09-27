@@ -173,8 +173,7 @@ class MetadataStore(Protocol):
     async def get_current_versions(self, namespace_id: str, file_ids: list[str]) -> dict[str, VersionMeta]:
         """Return the current version of each file in ``namespace_id`` among ``file_ids``, keyed by file id.
 
-        Ids of no file in the namespace are absent from the result.  The store queries in
-        chunks below common bind-parameter limits.
+        Ids of no file in the namespace are absent from the result.
         """
         ...
 

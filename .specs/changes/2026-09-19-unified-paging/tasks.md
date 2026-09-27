@@ -12,7 +12,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Test `tests/unit/test_paging.py::test_cursor_round_trips_key` — encode then decode with the same `op` and `bind` returns the key.
 - [x] Test `tests/unit/test_paging.py::test_cursor_refused_for_other_op_or_bind` — a different `op`, namespace, principal, or argument raises `ValueError` whose message names the minting `op` and arguments — evidence for `CursorRefusedForOtherArguments`, `CursorRefusedForOtherPrincipal` (codec level).
 - [x] Test `tests/unit/test_paging.py::test_malformed_and_legacy_cursors_refused` — non-base64 input, JSON without `v`, and a legacy bare-path list cursor each raise `ValueError`.
-- [x] Rename `VFSConfig.list_page_size`/`list_page_max` to `page_size` (1000) / `page_max` (10000) in `src/vfs/config.py`; update every reader.
+- [x] Rename `VFSConfig.list_page_size`/`list_page_max` to `page_size` (100) / `page_max` (10000) in `src/vfs/config.py`; update every reader.
 - [x] Test `tests/unit/test_config.py::test_page_size_settings` — defaults and env overrides (`AIFS_PAGE_SIZE`, `AIFS_PAGE_MAX`).
 - [x] Add `stderr: str = ""` and `output_truncated: bool = False` to `ExecutionResult`; set `ResourceLimits.max_result_items` default to `200` (`src/vfs/protocols/execution.py`).
 - [x] Test `tests/unit/test_execution_protocol.py::TestExecutionResult::test_success_fields` and `::TestResourceLimitsDefaults::test_defaults` — evidence for `ExecutionResultFields`, `ResourceLimitsDefaults`.
@@ -184,7 +184,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 ## 12. Observability
 
 - [x] Record `search_candidates` once per page with the files examined (GLOB, FIND, brute-force REGEX), candidates verified (native REGEX), or candidates fetched (FULLTEXT).
-- [x] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value at most one batch (256) and unchanged when the scope doubles — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
+- [x] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value at most one batch (100) and unchanged when the scope doubles — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
 
 ## 13. Callers, documentation, and verification
 
@@ -206,5 +206,5 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 Decision tasks for the user; each ends in a recorded decision, and any change it causes gets its own spec, design, and task edits.
 
 - [ ] Review the `versions` history filter `version_before`: keep it, rename it (for example `before`), make the bound inclusive (for example `up_to`), take a range, or drop it in favor of the cursor; record the decision in `design.md` `VersionHistoryPaging`.
-- [ ] decrease default pagesize; ensure size magic numbers are consistent
+- [x] Decrease the default page size and make the size constants consistent: one `DEFAULT_PAGE_SIZE` (100) for pages, the sandbox ceiling, the demo tools, and internal store batches; the remaining sizes and their constraints are in `design.md` `SizeConstants`.
 - [ ] /simplify and /refactor audit

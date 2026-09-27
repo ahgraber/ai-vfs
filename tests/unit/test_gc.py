@@ -927,7 +927,7 @@ class TestTierEvaluator:
                 _tier_version("ns", file_meta.id, number, created_at),
                 expected_version=None if number == 1 else number - 1,
             )
-        monkeypatch.setattr(sql_metadata, "_GC_VERSION_PAGE_SIZE", 2)
+        monkeypatch.setattr(sql_metadata, "DEFAULT_PAGE_SIZE", 2)
         statements: list[str] = []
 
         def record(conn, cursor, statement, parameters, context, executemany):
