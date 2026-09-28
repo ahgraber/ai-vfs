@@ -45,13 +45,13 @@ A `COLLATE "C"` btree also serves `LIKE 'prefix%'` as an index range, so `0006` 
 
 **Chosen:** `MetadataStoreProtocol` collection methods all take `after` (an opaque key tuple, or `None`), `limit`, and optional `read_rules`, and return `(items, has_more)` from a `LIMIT limit + 1` query:
 
-| Method                | Items                                                                                      | Key                    | Order                                    |
-| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------- | ---------------------------------------- |
-| `list_dir`            | `FileMeta`                                                                                 | `path`                 | path                                     |
-| `list_children`       | `FileMeta \| DirectoryEntry`                                                               | `(name, is_dir)`       | name, file before directory on a tie     |
-| `list_versions`       | `VersionMeta`                                                                              | `version_number`       | descending; `version_before` is a filter |
-| `list_search_files`   | `(FileMeta, VersionMeta)` for live files whose current version is not a tombstone          | `path`                 | path                                     |
-| `visible_occurrences` | `(FileMeta, VersionMeta)` whose current version has one of the given `content_hash` values | `(content_hash, path)` | content hash, then path                  |
+| Method                | Items                                                                                      | Key                    | Order                                |
+| --------------------- | ------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------ |
+| `list_dir`            | `FileMeta`                                                                                 | `path`                 | path                                 |
+| `list_children`       | `FileMeta \| DirectoryEntry`                                                               | `(name, is_dir)`       | name, file before directory on a tie |
+| `list_versions`       | `VersionMeta`                                                                              | `version_number`       | descending                           |
+| `list_search_files`   | `(FileMeta, VersionMeta)` for live files whose current version is not a tombstone          | `path`                 | path                                 |
+| `visible_occurrences` | `(FileMeta, VersionMeta)` whose current version has one of the given `content_hash` values | `(content_hash, path)` | content hash, then path              |
 
 `list_search_files` and `visible_occurrences` also take `scope` and an optional `parent_path` (for non-recursive `grep`).
 `count_search_stragglers` gains the same optional `parent_path`, so a non-recursive search checks the freshness of the direct files only; the store normalizes `/src/` to the stored parent key `/src`, as non-recursive `list_dir` already does.
@@ -163,9 +163,29 @@ The name key is the basename for a file and the child segment for a directory, s
 
 ### Decision: VersionHistoryPaging
 
-**Chosen:** `versions(path, *, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]`.
-The store applies `version_number < version_before` and `version_number < key` together.
-`version_before` is part of the cursor binding.
+**Chosen:** `versions(path, *, limit=None, cursor=None) -> Page[VersionMeta]`, newest first.
+The store applies `version_number < key` from the cursor.
+There is no history filter.
+
+**Rationale:** The cursor does the paging.
+The uses a filter would serve are covered without one:
+
+- A known version: `read(path, version_number=N)`.
+- The version k steps back: `versions(path, limit=k + 1).items[k]`.
+  GC leaves gaps in version numbers, and delete and rollback add versions of their own, so position, not arithmetic, finds it.
+- A repair or undo: the version it needs is recent, so the first page holds it.
+
+**Alternatives considered:**
+
+- Keep an exclusive `version_before` filter: rejected.
+  The one case left is a history viewer that opens at an old version N and shows N's older neighbors in one indexed query; without a filter it pages down from the newest version.
+  No caller needs this today.
+- An inclusive `up_to`, a rename to `before`, or a range: rejected for the same reason.
+
+**Revisit when** a history viewer or audit tool needs to open history at an old version.
+Adding a seek then breaks no caller and can serve newer neighbors too, which a `version_before` filter cannot.
+Histories are not bounded today: GC never reclaims tombstones, so a file deleted and recreated many times keeps a long history.
+If long histories matter, a tombstone retention rule fixes the cause.
 
 ### Decision: WorkBoundSearchPipeline
 

@@ -577,15 +577,13 @@ class MongoMetadataStore:
         self,
         file_id: str,
         *,
-        version_before: int | None = None,
         after: int | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], bool]:
-        """Return up to ``limit`` versions newest-first below both bounds, and whether more follow."""
+        """Return up to ``limit`` versions newest-first below ``after``, and whether more follow."""
         query: dict[str, Any] = {"file_id": file_id}
-        bounds = [bound for bound in (version_before, after) if bound is not None]
-        if bounds:
-            query["version_number"] = {"$lt": min(bounds)}
+        if after is not None:
+            query["version_number"] = {"$lt": after}
         cursor = self._db.versions.find(query).sort("version_number", -1).limit(limit + 1)
         docs = [doc async for doc in cursor]
         return [self._doc_to_version(doc) for doc in docs[:limit]], len(docs) > limit

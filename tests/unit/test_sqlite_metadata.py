@@ -416,8 +416,8 @@ class TestFileAndVersionOps:
         assert len(versions) == 3
         assert versions[0].version_number == 3  # newest first
 
-        # Test before cursor
-        versions, _ = await sqlite_store.list_versions(file_meta.id, version_before=3, limit=10_000)
+        # Resume after version 3, as a cursor does
+        versions, _ = await sqlite_store.list_versions(file_meta.id, after=3, limit=10_000)
         assert len(versions) == 2
         assert versions[0].version_number == 2
 

@@ -50,13 +50,13 @@ Capabilities are listed in build-dependency order; `design.md` and `tasks.md` us
 
 **In scope:**
 
-- **storage** — `MetadataStoreProtocol`: `list_versions` takes an opaque keyset position and a `version_before` filter instead of `before`; a set-based candidate query for GLOB/FIND that applies the compiled visibility predicate, path order, keyset, and page bound in the store; a visible-occurrence expansion for a set of content hashes.
+- **storage** — `MetadataStoreProtocol`: `list_versions` takes an opaque keyset position instead of `before`; a set-based candidate query for GLOB/FIND that applies the compiled visibility predicate, path order, keyset, and page bound in the store; a visible-occurrence expansion for a set of content hashes.
   `NativeTextSearchCapability` (storage side): REGEX candidates enumerable in `content_hash` keyset order in bounded batches; FULLTEXT candidates ranked in the store with a `(score, content_hash)` keyset and page bound.
 - **access-control** — `InvisiblePruning` is unchanged in meaning; its equivalence scenarios extend to the store-side candidate and occurrence queries.
 - **file-operations** — `ListDirectoryContents` and the `Page` shape: `items`, `next_cursor`, `truncated_by`; `limit` is a maximum; `next_cursor` is `None` exactly on the last page; no empty non-final pages.
   Cursor contract: live keyset, opaque, bound to the operation and its arguments, no expiry, `readdir` change semantics stated.
   `ListDirectoryChildren` gains a page bound and cursor so the sandbox `ls` path is bounded; it keeps returning child directory prefixes, interleaved with files in name order.
-- **versioning** — `VersionHistoryQuery`: returns `Page`; `version_before` filter replaces `before`; the seek by version number is preserved.
+- **versioning** — `VersionHistoryQuery`: returns `Page`; the cursor replaces `before`.
 - **search** — `SearchResultPaging` becomes a work bound: results cost in proportion to the page and the query's selectivity for stores exposing `NativeTextSearch`.
   This reverses the current clause "the maximum result count bounds the response, not the work".
   Result order contract per type: `ls` order for GLOB and FIND, `grep -r` order for REGEX, rank for FULLTEXT.
@@ -76,7 +76,7 @@ Capabilities are listed in build-dependency order; `design.md` and `tasks.md` us
   The just-bash `ls` and Monty `Path.iterdir` list child directories as well as files (`readdir` reads through `ListDirectoryChildren`).
 - **observability** — the `search_candidates` metric records candidates scanned for the page, not the pruned scope size.
 - Migration note: no table or column changes; one PostgreSQL index migration adds byte-order (`COLLATE "C"`) path indexes so path order is byte order on every backend.
-  `MINOR` bump (pre-1.0) for the public API change (`Page` return type, `version_before`, `iter_*`, removal of `Session.list_all`, sandbox verb page dict).
+  `MINOR` bump (pre-1.0) for the public API change (`Page` return type, removal of the `versions` `before` argument, `iter_*`, removal of `Session.list_all`, sandbox verb page dict).
   Cursors minted before the upgrade are refused with `ValueError`.
 
 **Out of scope:**
@@ -104,8 +104,7 @@ Resolved with the user on 2026-09-25.
   An async generator stops when the consumer stops, as `grep -r | head` does.
 - FULLTEXT re-ranks the term-match candidate set on each page, and the spec states that cost.
   Caching ranks per cursor would make the cursor server state and add expiry, which the no-expiry cursor contract excludes.
-- The history filter is named `version_before`.
-  It matches `FindPredicates.mtime_before` and states that the bound is exclusive.
+- `versions` has no history filter; the cursor is its only position (decided with the user on 2026-09-28, after a review; see `design.md` `VersionHistoryPaging`).
 - A paged `ls` interleaves files and directories in name order, as POSIX `ls` does.
   A single path keyset cannot page a directories-first order without a second pass.
 

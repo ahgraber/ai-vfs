@@ -159,14 +159,12 @@ class MetadataStore(Protocol):
         self,
         file_id: str,
         *,
-        version_before: int | None = None,
         after: int | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], bool]:
         """Return versions of a stable file identity newest-first, and whether more follow.
 
-        ``version_before`` is an exclusive upper bound on ``version_number``; ``after`` is
-        the version number of the last item of the previous page.
+        ``after`` is the version number of the last item of the previous page.
         """
         ...
 

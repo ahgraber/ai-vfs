@@ -74,7 +74,7 @@ A cursor passed to a different call, or minted by an earlier release, raises `Va
 
 `list(path_prefix)` returns the files directly under the prefix; pass `recursive=True` for the whole subtree.
 `list_children` returns the direct files and the child directories (paths ending in `/`).
-`versions(path)` returns history newest first; `version_before=N` keeps only versions numbered below `N`.
+`versions(path)` returns history newest first; to read a known version, pass `version_number=N` to `read`.
 `list` and `list_children` order paths by byte order (what `LC_ALL=C ls` prints) on every backend.
 
 To consume every page, use `iter_list`, `iter_children`, `iter_search`, or `iter_versions` on `VFS` or `Session`.

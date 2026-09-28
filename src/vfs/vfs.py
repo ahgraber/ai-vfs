@@ -1273,18 +1273,16 @@ class VFS:
         principal_id: str,
         limit: int | None = None,
         cursor: str | None = None,
-        version_before: int | None = None,
     ) -> Page[VersionMeta]:
         """Return one page of the version history of the file at ``path``, newest first.
 
-        ``version_before`` keeps only versions numbered below it.  Paging and cursor binding
-        follow :meth:`list`; the cursor is bound to ``path`` and ``version_before`` and
+        Paging and cursor binding follow :meth:`list`; the cursor is bound to ``path`` and
         holds the number of the last version returned.  A path no file owns has an empty
         history.
         """
         _require_canonical(path)
         page_limit = self._page_limit(limit)
-        bind = {"namespace": namespace_id, "principal": principal_id, "path": path, "version_before": version_before}
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
         t0 = time.monotonic()
         with vfs_span(
@@ -1296,9 +1294,7 @@ class VFS:
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
                 return Page(items=[], next_cursor=None)
-            result, has_more = await self._meta.list_versions(
-                file_meta.id, version_before=version_before, after=after, limit=page_limit
-            )
+            result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
             record_op(
                 "versions",
                 (time.monotonic() - t0) * 1000,
@@ -1880,14 +1876,10 @@ class VFS:
             )
         )
 
-    def iter_versions(
-        self, namespace_id: str, path: str, *, principal_id: str, version_before: int | None = None
-    ) -> AsyncIterator[VersionMeta]:
+    def iter_versions(self, namespace_id: str, path: str, *, principal_id: str) -> AsyncIterator[VersionMeta]:
         """Yield every version :meth:`versions` pages through, newest first; fetching follows :meth:`iter_list`."""
         return self._iter_pages(
-            lambda cursor: self.versions(
-                namespace_id, path, principal_id=principal_id, version_before=version_before, cursor=cursor
-            )
+            lambda cursor: self.versions(namespace_id, path, principal_id=principal_id, cursor=cursor)
         )
 
     # --- execute ---

@@ -127,8 +127,8 @@ async def check_list_versions_paged(store: Any) -> None:
         list(range(20, 0, -1)),
     ]
 
-    before_page, has_more = await store.list_versions(file_meta.id, version_before=5, limit=50)
-    assert [item.version_number for item in before_page] == [4, 3, 2, 1]
+    older_page, has_more = await store.list_versions(file_meta.id, after=5, limit=50)
+    assert [item.version_number for item in older_page] == [4, 3, 2, 1]
     assert has_more is False
 
 

@@ -26,13 +26,12 @@ class TestVFSVersions:
         assert versions[0].version_number == 3  # newest first
 
     @pytest.mark.asyncio
-    async def test_versions_limit_and_before(self, vfs_instance):
+    async def test_versions_limit(self, vfs_instance):
         ns, p, admin = await _setup(vfs_instance)
         for i in range(5):
             await vfs_instance.write(ns.id, "/a.py", f"v{i + 1}".encode(), principal_id=p.id)
-        versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id, limit=2, version_before=4)).items
-        assert len(versions) == 2
-        assert versions[0].version_number == 3
+        versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id, limit=2)).items
+        assert [version.version_number for version in versions] == [5, 4]
 
 
 class TestVFSRollback:

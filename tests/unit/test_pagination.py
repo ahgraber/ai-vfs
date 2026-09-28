@@ -284,7 +284,7 @@ async def test_listings_match_model(vfs_instance, case):
 @given(case=paging_properties.VERSIONS_CASES)
 @pytest.mark.asyncio
 async def test_versions_match_model(vfs_instance, case):
-    """versions pages to the model's version numbers for any history length, version_before, and limit."""
+    """versions pages to the model's version numbers for any history length and limit."""
     await paging_properties.check_versions_match_model(vfs_instance, case)
 
 
@@ -455,7 +455,6 @@ async def test_children_and_versions_cursors_refused_for_other_arguments(vfs_ins
             vfs_instance, namespace, principal, path="/data/other-history.txt", cursor=versions_cursor
         ),
         lambda: _versions_page(vfs_instance, other_namespace, principal, cursor=versions_cursor),
-        lambda: _versions_page(vfs_instance, namespace, principal, version_before=3, cursor=versions_cursor),
     ]
     for misuse in children_misuses:
         with pytest.raises(ValueError, match=r"minted for list_children\(.*'/data/'"):
@@ -621,31 +620,6 @@ async def test_history_paged_to_end(vfs_instance):
     )
 
     assert [[version.version_number for version in page.items] for page in pages] == [[5, 4, 3], [2, 1]]
-
-
-@pytest.mark.asyncio
-async def test_version_before_filters(vfs_instance):
-    """VersionBeforeFilters: version_before=4 over 10 versions gives 3, 2, 1 and no cursor."""
-    namespace, principal = await _bootstrap(vfs_instance)
-    await _write_history(vfs_instance, namespace, principal, 10)
-
-    page = await _versions_page(vfs_instance, namespace, principal, version_before=4)
-
-    assert [version.version_number for version in page.items] == [3, 2, 1]
-    assert page.next_cursor is None
-
-
-@pytest.mark.asyncio
-async def test_versions_cursor_bound_to_version_before(vfs_instance):
-    """CursorBoundToVersionBefore: a cursor minted with version_before=8 is refused with 6."""
-    namespace, principal = await _bootstrap(vfs_instance)
-    await _write_history(vfs_instance, namespace, principal, 10)
-    cursor = (await _versions_page(vfs_instance, namespace, principal, version_before=8, limit=2)).next_cursor
-
-    resumed = await _versions_page(vfs_instance, namespace, principal, version_before=8, limit=2, cursor=cursor)
-    assert [version.version_number for version in resumed.items] == [5, 4]
-    with pytest.raises(ValueError, match="minted for versions"):
-        await _versions_page(vfs_instance, namespace, principal, version_before=6, limit=2, cursor=cursor)
 
 
 # --- Search cursors ---

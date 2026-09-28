@@ -61,14 +61,12 @@ class VersionsCase:
     """A history length and one versions query over it."""
 
     count: int
-    version_before: int | None
     page_size: int
 
 
 VERSIONS_CASES = st.builds(
     VersionsCase,
     count=st.integers(min_value=1, max_value=8),
-    version_before=st.none() | st.integers(min_value=1, max_value=10),
     page_size=st.integers(min_value=1, max_value=4),
 )
 
@@ -189,19 +187,14 @@ async def check_listings_match_model(vfs: VFS, case: ListingCase) -> None:
 
 
 async def check_versions_match_model(vfs: VFS, case: VersionsCase) -> None:
-    """ListVersionsNewestFirst, CollectionPaging: pages concatenate to ``count..1`` below ``version_before``."""
+    """ListVersionsNewestFirst, CollectionPaging: pages concatenate to ``count..1``."""
     namespace, admin, _ = await _namespace_with_reader(vfs, {})
     for number in range(1, case.count + 1):
         await vfs.write(namespace.id, "/history.txt", f"v{number}".encode(), principal_id=admin.id)
 
     version_pages, _ = await page_all(
-        lambda **kw: vfs.versions(
-            namespace.id, "/history.txt", principal_id=admin.id, version_before=case.version_before, **kw
-        ),
+        lambda **kw: vfs.versions(namespace.id, "/history.txt", principal_id=admin.id, **kw),
         case.page_size,
     )
 
-    below = case.count + 1 if case.version_before is None else case.version_before
-    assert [version.version_number for version in _items(version_pages)] == [
-        n for n in range(case.count, 0, -1) if n < below
-    ]
+    assert [version.version_number for version in _items(version_pages)] == list(range(case.count, 0, -1))

@@ -320,10 +320,7 @@ async def test_iter_matches_paged_results(small_page_vfs):
             lambda **kw: session.list("./", recursive=False, **kw),
         ),
         "children": (session.iter_children("./"), lambda **kw: session.list_children("./", **kw)),
-        "versions-before": (
-            session.iter_versions("b.txt", version_before=5),
-            lambda **kw: session.versions("b.txt", version_before=5, **kw),
-        ),
+        "versions": (session.iter_versions("b.txt"), lambda **kw: session.versions("b.txt", **kw)),
         **{
             name: (
                 session.iter_search(query, "./", search_type, **options),

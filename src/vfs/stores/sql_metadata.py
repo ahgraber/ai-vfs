@@ -715,15 +715,13 @@ class BaseSqlMetadataStore(abc.ABC):
         self,
         file_id: str,
         *,
-        version_before: int | None = None,
         after: int | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], bool]:
-        """Return up to ``limit`` versions newest-first below both bounds, and whether more follow."""
+        """Return up to ``limit`` versions newest-first below ``after``, and whether more follow."""
         stmt = select(versions).where(versions.c.file_id == file_id)
-        for bound in (version_before, after):
-            if bound is not None:
-                stmt = stmt.where(versions.c.version_number < bound)
+        if after is not None:
+            stmt = stmt.where(versions.c.version_number < after)
         stmt = stmt.order_by(versions.c.version_number.desc()).limit(limit + 1)
         async with self._operation():
             rows = (await self._db.execute(stmt)).fetchall()
