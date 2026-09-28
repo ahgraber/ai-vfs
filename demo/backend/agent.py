@@ -19,6 +19,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from vfs import VFS, ResourceLimits, Session
 from vfs.models import SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
+from vfs.search._regex import RegexCompileError, compile_line_regex
 
 from .history import build_compactor
 
@@ -34,6 +35,12 @@ EXEC_LIMITS = ResourceLimits(
 #: Lines returned by an unbounded `read_file`; longer files are truncated to this window.
 READ_DEFAULT_LINES = 200
 
+#: Characters kept from one tool result; `_cap_output` cuts the rest.
+OUTPUT_MAX_CHARS = 30_000
+
+#: Characters of one line of file text or one search hit the model sees.
+LINE_MAX_CHARS = 2_000
+
 
 @dataclass
 class AgentDeps:
@@ -48,6 +55,29 @@ def _session(deps: AgentDeps) -> Session:
     return Session(deps.vfs, deps.namespace_id, deps.principal_id)
 
 
+def _cap_output(text: str, hint: str = "read a narrower span or narrow the command") -> str:
+    """Return ``text`` cut to ``OUTPUT_MAX_CHARS``: two thirds from its head, one third from its tail.
+
+    The tail keeps the end of a long log, where a build or test run reports its failure.
+    """
+    if len(text) <= OUTPUT_MAX_CHARS:
+        return text
+    head, tail = text[: OUTPUT_MAX_CHARS * 2 // 3], text[-(OUTPUT_MAX_CHARS // 3) :]
+    cut = len(text) - len(head) - len(tail)
+    return f"{head}\n-- {cut} characters cut; {hint} --\n{tail}"
+
+
+def _cap_line(line: str, around: int = 0) -> str:
+    """Return ``line`` cut to a ``LINE_MAX_CHARS`` window centered on offset ``around``."""
+    if len(line) <= LINE_MAX_CHARS:
+        return line
+    start = max(0, min(around - LINE_MAX_CHARS // 2, len(line) - LINE_MAX_CHARS))
+    end = start + LINE_MAX_CHARS
+    return (
+        f"{'…' if start else ''}{line[start:end]}{'…' if end < len(line) else ''} [line of {len(line)} characters cut]"
+    )
+
+
 def _fmt_exec(result) -> str:
     """Render a sandbox run for the model: its output or error, then its stderr and any truncation.
 
@@ -58,7 +88,8 @@ def _fmt_exec(result) -> str:
     if result.success:
         parts = [output or "(ok, no output)"]
     else:
-        parts = [part for part in (output, f"ERROR [{result.error_type}]: {result.error_message}") if part]
+        # The error line goes first: the head of a cut result is always kept.
+        parts = [part for part in (f"ERROR [{result.error_type}]: {result.error_message}", output) if part]
         # A failed shell run's error message is its stderr; show only what stderr adds.
         if result.error_message and stderr.startswith(result.error_message):
             stderr = stderr[len(result.error_message) :].strip()
@@ -66,7 +97,7 @@ def _fmt_exec(result) -> str:
         parts += ["[stderr]", stderr]
     if result.output_truncated:
         parts.append("-- output truncated: a command hit the result limit; narrow the path or pattern --")
-    return "\n".join(parts)
+    return _cap_output("\n".join(parts))
 
 
 def _render_lines(text: str, start: int | None, end: int | None) -> str:
@@ -77,30 +108,44 @@ def _render_lines(text: str, start: int | None, end: int | None) -> str:
     follow-up spans by number. With neither bound the read defaults to the first
     ``READ_DEFAULT_LINES`` lines: a file within that many lines is returned unchanged; a
     longer file is truncated to the window, numbered, and followed by a footer giving the
-    total line count and how to page on.
+    total line count and how to page on. Lines and the whole result are cut to the output limits.
     """
     lines = text.splitlines()
+    capped = [_cap_line(line) for line in lines]
     if start is None and end is None:
         if len(lines) <= READ_DEFAULT_LINES:
-            return text
-        window = "\n".join(f"{n}\t{lines[n - 1]}" for n in range(1, READ_DEFAULT_LINES + 1))
-        return f"{window}\n\n-- showing lines 1-{READ_DEFAULT_LINES} of {len(lines)}; pass start/end to read more --"
+            return _cap_output(text if capped == lines else "\n".join(capped))
+        window = "\n".join(f"{n}\t{capped[n - 1]}" for n in range(1, READ_DEFAULT_LINES + 1))
+        footer = f"-- showing lines 1-{READ_DEFAULT_LINES} of {len(lines)}; pass start/end to read more --"
+        return _cap_output(f"{window}\n\n{footer}")
     lo = max(1, start if start is not None else 1)
     hi = min(len(lines), end if end is not None else len(lines))
     if lo > hi:
         return f"(no lines in requested span; file has {len(lines)} lines)"
-    return "\n".join(f"{n}\t{lines[n - 1]}" for n in range(lo, hi + 1))
+    return _cap_output("\n".join(f"{n}\t{capped[n - 1]}" for n in range(lo, hi + 1)))
 
 
-def _render_hits(results, *, more: bool = False) -> str:
-    """Format search hits as ``path[:line][: matched text]``; ``more`` adds a line saying hits were cut."""
+def _render_hits(results, *, more: bool = False, pattern: str | None = None) -> str:
+    """Format search hits as ``path[:line][: matched text]``; ``more`` adds a line saying hits were cut.
+
+    A long matched line keeps a window around the first match of ``pattern``, or its start
+    when there is no pattern or the pattern does not compile (with RE2, as search does).
+    """
+    try:
+        compiled = compile_line_regex(pattern) if pattern is not None else None
+    except RegexCompileError:
+        compiled = None
     lines: list[str] = []
     for r in results:
         loc = r.path + (f":{r.line_number}" if r.line_number else "")
-        lines.append(f"{loc}: {r.match_context}" if r.match_context else loc)
+        if r.match_context:
+            found = compiled.search(r.match_context) if compiled is not None else None
+            lines.append(f"{loc}: {_cap_line(r.match_context, found.start() if found else 0)}")
+        else:
+            lines.append(loc)
     if more:
         lines.append(f"-- showing the first {len(results)} matches; more may follow, so narrow the query --")
-    return "\n".join(lines) if lines else "(no matches)"
+    return _cap_output("\n".join(lines), "narrow the query") if lines else "(no matches)"
 
 
 # --- code set ---
@@ -166,7 +211,7 @@ async def list_dir(ctx: RunContext[AgentDeps], path: str = "/", recursive: bool 
     shown = entries[:DEFAULT_PAGE_SIZE]
     if len(entries) > len(shown):
         shown.append(f"-- showing {len(shown)} of {len(entries)} entries; list a subdirectory to see more --")
-    return "\n".join(shown)
+    return _cap_output("\n".join(shown), "list a subdirectory")
 
 
 async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "regex") -> str:
@@ -179,7 +224,8 @@ async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "re
     """
     search_type = SearchType.FULLTEXT if mode == "words" else SearchType.REGEX
     page = await _session(ctx.deps).search(query, "/", search_type, limit=DEFAULT_PAGE_SIZE)
-    return _render_hits(page.items, more=page.next_cursor is not None)
+    pattern = query if search_type == SearchType.REGEX else None
+    return _render_hits(page.items, more=page.next_cursor is not None, pattern=pattern)
 
 
 async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name") -> str:

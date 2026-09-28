@@ -16,6 +16,8 @@ import pathlib
 import zipfile
 
 from demo.backend.agent import (
+    LINE_MAX_CHARS,
+    OUTPUT_MAX_CHARS,
     READ_DEFAULT_LINES,
     AgentDeps,
     _collapse_listing,
@@ -368,13 +370,48 @@ def test_fmt_exec_failure_keeps_output_and_stderr_added_after_the_error():
         stderr="ls: cannot access '/x'\ngrep: output truncated after 200 results\n",
     )
     out = _fmt_exec(result)
-    assert out.startswith("/a.txt:1:hit\nERROR [nonzero_exit]")
+    assert out.startswith("ERROR [nonzero_exit]: ls: cannot access '/x'\n/a.txt:1:hit")
     assert out.count("cannot access") == 1
     assert out.endswith("[stderr]\ngrep: output truncated after 200 results")
 
 
 def test_fmt_exec_plain_success_has_no_extra_lines():
     assert _fmt_exec(ExecutionResult(success=True, output="ok")) == "ok"
+
+
+def test_fmt_exec_cuts_long_output_but_keeps_the_error_its_head_and_its_tail():
+    output = "".join(f"line {n}\n" for n in range(20_000))
+    stderr = "".join(f"warning {n}\n" for n in range(20_000))
+    result = ExecutionResult(
+        success=False, output=output, error_type="nonzero_exit", error_message="make: failed", stderr=stderr
+    )
+    out = _fmt_exec(result)
+    assert len(out) <= OUTPUT_MAX_CHARS + 200
+    assert out.startswith("ERROR [nonzero_exit]: make: failed\nline 0\n")
+    assert out.endswith("warning 19999")
+    assert out.count("characters cut") == 1
+
+
+def test_render_lines_cuts_a_long_line_and_gives_its_length():
+    text = "short\n" + "x" * 5_000 + "\nend\n"
+    out = _render_lines(text, None, None).splitlines()
+    assert out[0] == "short" and out[2] == "end"
+    assert len(out[1]) <= LINE_MAX_CHARS + 100
+    assert "5000 characters" in out[1]
+
+
+def test_render_hits_keeps_a_window_around_a_match_deep_in_a_long_line():
+    line = "a" * 5_000 + "NEEDLE" + "b" * 5_000
+    out = _render_hits([SearchResult(path="/min.js", line_number=1, match_context=line)], pattern="NEEDLE")
+    assert "NEEDLE" in out
+    assert len(out) <= LINE_MAX_CHARS + 200
+    assert "10006 characters" in out
+
+
+def test_render_hits_keeps_the_start_of_a_long_line_without_a_pattern():
+    line = "START" + "c" * 5_000
+    out = _render_hits([SearchResult(path="/min.js", line_number=1, match_context=line)])
+    assert "START" in out and "5005 characters" in out
 
 
 def test_enabled_sets_all_expands_to_codemode_and_bash(monkeypatch):
@@ -470,6 +507,14 @@ async def test_search_content_says_when_hits_are_cut(world):
     lines = (await search_content(_ctx(world), "needle")).splitlines()
     assert len([line for line in lines if line.startswith("/many/")]) == 100
     assert "more may follow" in lines[-1]
+
+
+@pytest.mark.asyncio
+async def test_search_content_windows_a_long_line_around_the_match(world):
+    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    await session.write("/min.js", ("a" * 5_000 + "zebra_marker" + "b" * 5_000).encode())
+    out = await search_content(_ctx(world), "zebra_marker")
+    assert "zebra_marker" in out and "characters cut" in out
 
 
 @pytest.mark.asyncio

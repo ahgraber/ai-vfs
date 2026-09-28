@@ -104,6 +104,10 @@ Inside `execute`, listing and search results are capped at `ResourceLimits.max_r
 A truncated builtin can still exit 0, and a pipeline hides its stderr, so in a just-bash run these two fields are the only signal of missing results.
 A tool that passes execution results to a model must show both to the model.
 
+The library does not cut output text: a file read returns the whole file, and `SearchResult.match_context` holds the whole matched line, however long.
+A tool that passes results to a model should cut them first.
+The demo keeps the head and the tail of any tool result over 30,000 characters, and cuts each line of file text or each search hit to 2,000 characters around the match.
+
 Garbage collection uses a durable lease, bounded batches, restart cursors, and a grace period for newly published blobs.
 These settings use the `AIFS_` environment-variable prefix:
 

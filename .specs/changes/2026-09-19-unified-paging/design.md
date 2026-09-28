@@ -287,6 +287,8 @@ After the provider returns, `vfs.execute` builds the final `ExecutionResult`: `s
 The just-bash provider returns `stderr` on success as well as on failure.
 The demo's `run_bash` and `run_python` tools render `stderr` and a truncation line to the model.
 The demo's `run_code` runs its own Monty interpreter outside `vfs.execute` and produces no `ExecutionResult`; the file tools it calls (`list_dir`, `search_content`, `find_files`) add a line when they cut their output.
+The demo also cuts every tool result to 30,000 characters, keeping the head and the tail, and puts a failed run's error line first so the cut never hides it; it cuts each line of file text or search hit to 2,000 characters around the match.
+The library returns whole lines and whole files; the cut belongs at the model boundary, where Claude Code and Codex also put it, so `SearchResult` and the sandbox `grep` keep GNU output.
 
 **Rationale:** Approved by the user (Q1, 2026-09-25).
 Exit statuses cannot carry truncation through a pipeline; a side channel on the result can.
