@@ -32,7 +32,8 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Change `MetadataStoreProtocol` (`src/vfs/protocols/metadata.py`): `list_dir`, `list_children`, `list_versions`, `list_search_files`, `visible_occurrences` take `after`, `limit`, optional `read_rules`, and return `(items, has_more)` per design `StoreCollectionQueries`; `count_search_stragglers` gains optional `parent_path`; remove the unpaged `list_dir` mode and the `include_child_prefixes` flag.
 - [x] SQL: make `list_dir` always paged (remove the 10,000,000 cap and the legacy return).
 - [x] SQL: implement paged `list_children` (child-segment CTE + `(name, is_dir)` keyset + `LIMIT limit + 1`, file before directory on a tie).
-- [x] SQL: implement `list_versions(file_id, *, version_before, after, limit)` with `version_number < min(version_before, after)` descending. `version_before` was removed in the API review.
+- [x] SQL: implement `list_versions(file_id, *, version_before, after, limit)` with `version_number < min(version_before, after)` descending.
+  `version_before` was removed in the API review.
 - [x] SQL: implement `list_search_files(namespace_id, scope, *, parent_path, read_rules, after, limit)` joining each file to its current non-tombstone version.
 - [x] SQL: implement `visible_occurrences(namespace_id, scope, content_hashes, *, parent_path, read_rules, after, limit)` ordered by `(content_hash, path)`.
 - [x] SQL: add `parent_path` to `count_search_stragglers`, normalizing `/src/` to `/src`.
@@ -81,7 +82,8 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 7. Versioning
 
-- [x] Change `VFS.versions` to `(namespace_id, path, *, principal_id, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]` (`op="versions"`, bind includes `version_before`). `version_before` was removed in the API review.
+- [x] Change `VFS.versions` to `(namespace_id, path, *, principal_id, limit=None, cursor=None, version_before=None) -> Page[VersionMeta]` (`op="versions"`, bind includes `version_before`).
+  `version_before` was removed in the API review.
 - [x] Test `tests/integration/test_vfs_versioning.py` and `tests/unit/test_move.py` version-history tests adapted to `Page` — evidence for `ListVersionsNewestFirst`, `HistoryVisibleUnderNewPath`.
 - [x] Test `tests/unit/test_pagination.py::test_history_paged_to_end` — evidence for `HistoryPagedToEnd`.
 - [x] Test `tests/unit/test_pagination.py::test_version_before_filters` — evidence for `VersionBeforeFilters`; removed with the filter and its scenario in the API review.
@@ -124,7 +126,8 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 
 ## 9. Session and iterate-all
 
-- [x] Make `Session.list`, `list_children`, `search`, `versions` return the VFS `Page` unchanged; add `recursive`, `limit`, `cursor`, `version_before` pass-through. `version_before` was removed in the API review.
+- [x] Make `Session.list`, `list_children`, `search`, `versions` return the VFS `Page` unchanged; add `recursive`, `limit`, `cursor`, `version_before` pass-through.
+  `version_before` was removed in the API review.
 - [x] Add `iter_list`, `iter_children`, `iter_search`, `iter_versions` async generators to `VFS`; add delegating versions to `Session` that resolve paths through `cwd`.
 - [x] Remove `Session.list_all`.
 - [x] Test `tests/unit/test_session.py::test_session_collections_return_page` — evidence for `SessionCollectionsReturnPage`; keep `AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough` passing.
@@ -209,3 +212,5 @@ Decision tasks for the user; each ends in a recorded decision, and any change it
   Codex (gpt-6-sol) pressure-tested the removal; the decision, the one remaining use case, and when to revisit are in `design.md` `VersionHistoryPaging`.
 - [x] Decrease the default page size and make the size constants consistent: one `DEFAULT_PAGE_SIZE` (100) for pages, the sandbox ceiling, the demo tools, and internal store batches; the remaining sizes and their constraints are in `design.md` `SizeConstants`.
 - [ ] /simplify and /refactor audit
+- [ ] good tests audit
+- [ ] assess spec drift over implementation
