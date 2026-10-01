@@ -21,6 +21,7 @@ Covers:
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 
 import pytest
@@ -29,7 +30,7 @@ from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
-from vfs.execution.fs_ops import OperationCounter, fs_operations_for
+from vfs.execution.fs_ops import FsOperations, OperationCounter, fs_operations_for
 from vfs.protocols.execution import ResourceLimits
 from vfs.session import Session
 from vfs.vfs import VFS
@@ -108,6 +109,12 @@ class TestOperationCounter:
         c = OperationCounter(0)
         with pytest.raises(OperationBudgetExceededError):
             c.check_and_increment()
+
+
+def test_fs_operations_exposes_only_counted_shell_verbs():
+    """FsOperationsFactory/OnlyShellVerbs: every callable field is a budget-counted shell verb."""
+    shell_verbs = {"cd", "pwd", "cat", "head", "tail", "ls", "grep", "find", "glob", "write"}
+    assert {item.name for item in dataclasses.fields(FsOperations)} == shell_verbs | {"diagnostics"}
 
 
 # ---------------------------------------------------------------------------

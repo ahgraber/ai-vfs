@@ -86,10 +86,11 @@ class RunDiagnostics:
 class FsOperations:
     """Session-bound shell-operation callables for sandboxed execution.
 
-    All public fields are async callables corresponding to the ten shell
-    wrappers (``cd``, ``pwd``, ``cat``, ``head``, ``tail``, ``ls``, ``grep``,
-    ``find``, ``glob``, ``write``) plus internal fields (``read``,
-    ``stat``, ``delete``) for use within the execution layer.
+    The callable fields are the ten shell wrappers (``cd``, ``pwd``, ``cat``,
+    ``head``, ``tail``, ``ls``, ``grep``, ``find``, ``glob``, ``write``); each
+    call is counted against the run's operation budget.  Whole-file reads,
+    writes, stats and deletes go through the FS-port, which ``vfs.execute``
+    builds with the same counter and size limits.
 
     Every callable (except ``pwd`` and ``cd``, which never touch data) resolves
     relative paths through the session's ``cwd`` before invoking the underlying
@@ -110,11 +111,6 @@ class FsOperations:
     find: Any
     glob: Any
     write: Any
-
-    # Internal primitives (not part of the shell surface; used within the execution layer and tests)
-    read: Any
-    stat: Any
-    delete: Any
 
     # Per-run flags the provider sets and ``vfs.execute`` reads after the run
     diagnostics: RunDiagnostics = field(default_factory=RunDiagnostics)
@@ -532,24 +528,6 @@ async def _op_write(
     return {"version_number": version_meta.version_number, "size": version_meta.size, "error": None}
 
 
-async def _op_read(session: Session, path: str, *, version_number: int | None = None) -> bytes:
-    """read: raw byte read; no budget counter."""
-    resolved = resolve_path(session.pwd(), path)
-    return await session.read(resolved, version_number=version_number)
-
-
-async def _op_stat(session: Session, path: str) -> Any:
-    """stat: return FileMeta for path; no budget counter."""
-    resolved = resolve_path(session.pwd(), path)
-    return await session.stat(resolved)
-
-
-async def _op_delete(session: Session, path: str) -> Any:
-    """delete: tombstone path; no budget counter (internal)."""
-    resolved = resolve_path(session.pwd(), path)
-    return await session.delete(resolved)
-
-
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
@@ -594,8 +572,5 @@ def fs_operations_for(
         find=lambda path, **kw: _op_find(session, counter, mi, path, **kw),
         glob=lambda pattern, **kw: _op_glob(session, counter, mi, pattern, **kw),
         write=lambda path, content: _op_write(session, counter, resource_limits, path, content),
-        read=lambda path, **kw: _op_read(session, path, **kw),
-        stat=lambda path: _op_stat(session, path),
-        delete=lambda path: _op_delete(session, path),
         diagnostics=diagnostics if diagnostics is not None else RunDiagnostics(),
     )
