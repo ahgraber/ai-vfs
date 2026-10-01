@@ -4,7 +4,7 @@ Covers four confirmed bugs:
   1. Canonical-path enforcement at the VFS boundary.
   2. Segment-aware permission prefix matching.
   3. LIKE wildcard escaping in SQL prefix queries.
-  4. Concurrent no-CAS write retry on VersionCollisionError.
+  4. Concurrent no-CAS publish retry on VersionCollisionError (write, copy, rollback, delete).
 """
 
 from __future__ import annotations
@@ -540,23 +540,30 @@ class _InjectRaceStore(SQLiteMetadataStore):
         return result
 
 
-@pytest_asyncio.fixture
-async def racing_vfs(tmp_path):
-    """VFS instance backed by the racing store."""
-
-    blob_path = str(tmp_path / "blobs")
+@contextlib.asynccontextmanager
+async def _racing_vfs(tmp_path, store_class: type[_InjectRaceStore], *, inject_path: str):
+    """Yield a VFS whose metadata store is ``store_class`` racing on ``inject_path``."""
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path / 'race.db'}",
-        blob_store_uri=f"file:///{blob_path}/",
+        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
         otel_enabled=False,
         audit_log_enabled=False,
     )
     vfs = VFS(config)
     # Swap the metadata store with the racing version before initialize().
-    vfs._meta = _InjectRaceStore(str(tmp_path / "race.db"), inject_path="/a.txt")
+    vfs._meta = store_class(str(tmp_path / "race.db"), inject_path=inject_path)
     await vfs._meta.initialize()
-    yield vfs
-    await vfs._meta.close()
+    try:
+        yield vfs
+    finally:
+        await vfs._meta.close()
+
+
+@pytest_asyncio.fixture
+async def racing_vfs(tmp_path):
+    """VFS instance backed by the racing store."""
+    async with _racing_vfs(tmp_path, _InjectRaceStore, inject_path="/a.txt") as vfs:
+        yield vfs
 
 
 class TestVersionCollisionError:
@@ -633,6 +640,111 @@ class TestVersionCollisionError:
             v_retry = await racing_vfs.write(ns.id, "/a.txt", b"v_retry", principal_id=admin.id)
         # The injected racer took version 2; VFS retry lands at 3.
         assert v_retry.version_number == 3
+
+    @pytest.mark.asyncio
+    async def test_vfs_rollback_retries_on_injected_race(self, racing_vfs):
+        """RollbackCollisionRetries: a rollback that loses the version number to a racing
+        writer retries and lands on top of it, restoring the target's content."""
+        admin = await racing_vfs.create_principal("admin")
+        ns = await racing_vfs.create_namespace("ns-race", admin.id)
+        await racing_vfs.bootstrap_admin(admin.id, ns.id)
+        await racing_vfs.grant(admin.id, admin.id, ns.id, "/", {"read", "write"})
+        v1 = await racing_vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+
+        async with no_task_leaks(action="raise"):
+            restored = await racing_vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id)
+
+        assert restored.version_number == 3
+        assert restored.parent_version_id == v1.id
+        assert await racing_vfs.read(ns.id, "/a.txt", principal_id=admin.id) == b"v1"
+
+    @pytest.mark.asyncio
+    async def test_vfs_delete_retries_on_injected_race(self, racing_vfs):
+        """DeleteCollisionRetries: a delete that loses the version number to a racing
+        writer retries and tombstones the file on top of it."""
+        admin = await racing_vfs.create_principal("admin")
+        ns = await racing_vfs.create_namespace("ns-race", admin.id)
+        await racing_vfs.bootstrap_admin(admin.id, ns.id)
+        await racing_vfs.grant(admin.id, admin.id, ns.id, "/", {"write", "delete"})
+        await racing_vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+
+        async with no_task_leaks(action="raise"):
+            tombstone = await racing_vfs.delete(ns.id, "/a.txt", principal_id=admin.id)
+
+        assert tombstone.version_number == 3
+        assert tombstone.is_tombstone
+
+    @pytest.mark.asyncio
+    async def test_vfs_copy_retries_on_injected_race(self, tmp_path):
+        """CopyCollisionRetries: a copy onto an existing file that loses the version number to a
+        racing writer retries and lands on top of it."""
+        async with _racing_vfs(tmp_path, _InjectRaceStore, inject_path="/b.txt") as vfs:
+            admin = await vfs.create_principal("admin")
+            ns = await vfs.create_namespace("ns-race", admin.id)
+            await vfs.bootstrap_admin(admin.id, ns.id)
+            await vfs.grant(admin.id, admin.id, ns.id, "/", {"read", "write"})
+            await vfs.write(ns.id, "/a.txt", b"source", principal_id=admin.id)
+            await vfs.write(ns.id, "/b.txt", b"old", principal_id=admin.id)
+
+            async with no_task_leaks(action="raise"):
+                copied = await vfs.copy(ns.id, "/a.txt", "/b.txt", principal_id=admin.id)
+
+            assert copied.version_number == 3
+            assert await vfs.read(ns.id, "/b.txt", principal_id=admin.id) == b"source"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("replacement", ["another file", "no file"])
+    async def test_vfs_rollback_refuses_a_path_no_longer_holding_its_file(self, tmp_path, replacement):
+        """RollbackKeepsFileIdentity: when the retry finds a different file or no file at the
+        path, the rollback raises ConflictError and publishes no version."""
+
+        class _ReplacedAfterRaceStore(_InjectRaceStore):
+            async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
+                injected_before = self._injected
+                result = await super().get_file(namespace_id, path)
+                if injected_before and result is not None and path == self._inject_path:
+                    return None if replacement == "no file" else result.model_copy(update={"id": "another-file"})
+                return result
+
+        async with _racing_vfs(tmp_path, _ReplacedAfterRaceStore, inject_path="/a.txt") as vfs:
+            admin = await vfs.create_principal("admin")
+            ns = await vfs.create_namespace("ns-race", admin.id)
+            await vfs.bootstrap_admin(admin.id, ns.id)
+            await vfs.grant(admin.id, admin.id, ns.id, "/", {"write"})
+            await vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+
+            with pytest.raises(ConflictError):
+                await vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id)
+
+            file_meta = await SQLiteMetadataStore.get_file(vfs._meta, ns.id, "/a.txt")
+            history, _ = await vfs._meta.list_versions(file_meta.id, limit=10)
+            assert [version.version_number for version in history] == [2, 1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["write", "rollback", "delete"])
+    async def test_vfs_publish_raises_collision_when_retries_run_out(self, tmp_path, operation):
+        """PublishCollisionRetriesExhausted: a racer that takes the next version number on every
+        attempt exhausts the retry budget, and the collision reaches the caller."""
+
+        class _AlwaysRacingStore(_InjectRaceStore):
+            async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
+                self._injected = False
+                return await super().get_file(namespace_id, path)
+
+        async with _racing_vfs(tmp_path, _AlwaysRacingStore, inject_path="/a.txt") as vfs:
+            admin = await vfs.create_principal("admin")
+            ns = await vfs.create_namespace("ns-race", admin.id)
+            await vfs.bootstrap_admin(admin.id, ns.id)
+            await vfs.grant(admin.id, admin.id, ns.id, "/", {"write", "delete"})
+            await vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+            calls = {
+                "write": lambda: vfs.write(ns.id, "/a.txt", b"v2", principal_id=admin.id),
+                "rollback": lambda: vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id),
+                "delete": lambda: vfs.delete(ns.id, "/a.txt", principal_id=admin.id),
+            }
+
+            with pytest.raises(VersionCollisionError):
+                await calls[operation]()
 
     @pytest.mark.asyncio
     async def test_vfs_write_cas_conflict_not_retried(self, vfs_instance):

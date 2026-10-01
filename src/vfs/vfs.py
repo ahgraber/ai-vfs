@@ -909,23 +909,29 @@ class VFS:
             otel_enabled=self._config.otel_enabled,
         ):
             await self._check_perm(principal_id, namespace_id, path, "delete")
-            existing = await self._meta.get_file(namespace_id, path)
-            if existing is None:
-                raise NotFoundError(f"File not found: {namespace_id}:{path}")
-
-            now = datetime.now(timezone.utc)
-            tombstone = VersionMeta(
-                id=str(ULID()),
-                file_id=existing.id,
-                namespace_id=namespace_id,
-                version_number=existing.current_version_number + 1,
-                content_hash="",
-                size=0,
-                created_at=now,
-                created_by=principal_id,
-                is_tombstone=True,
-            )
-            await self._meta.put_version(tombstone)
+            # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
+            # retry after a version-number collision re-reads the path.
+            for attempt in range(_MAX_WRITE_RETRIES):
+                existing = await self._meta.get_file(namespace_id, path)
+                if existing is None:
+                    raise NotFoundError(f"File not found: {namespace_id}:{path}")
+                tombstone = VersionMeta(
+                    id=str(ULID()),
+                    file_id=existing.id,
+                    namespace_id=namespace_id,
+                    version_number=existing.current_version_number + 1,
+                    content_hash="",
+                    size=0,
+                    created_at=datetime.now(timezone.utc),
+                    created_by=principal_id,
+                    is_tombstone=True,
+                )
+                try:
+                    await self._meta.put_version(tombstone)
+                    break
+                except VersionCollisionError:
+                    if attempt == _MAX_WRITE_RETRIES - 1:
+                        raise
 
             await audit_delete(
                 self._meta,
@@ -1288,11 +1294,16 @@ class VFS:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
             await self._touch_existing_blob(target.content_hash)
 
-            next_num = existing.current_version_number + 1
-
-            now = datetime.now(timezone.utc)
-            version_id = str(ULID())
+            # Each retry re-reads the file, so a version number taken by a racing writer is
+            # skipped. The target version belongs to this file, so a path that now holds a
+            # different file is a conflict, not a file to restore into.
             for attempt in range(_MAX_WRITE_RETRIES):
+                if attempt > 0:
+                    current = await self._meta.get_file(namespace_id, path)
+                    if current is None or current.id != existing.id:
+                        raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
+                    existing = current
+                version_id = str(ULID())
                 try:
                     async with self._meta.transaction():
                         await self._retouch_blob_or_raise(target.content_hash)
@@ -1301,10 +1312,10 @@ class VFS:
                             id=version_id,
                             file_id=existing.id,
                             namespace_id=namespace_id,
-                            version_number=next_num,
+                            version_number=existing.current_version_number + 1,
                             content_hash=target.content_hash,
                             size=target.size,
-                            created_at=now,
+                            created_at=datetime.now(timezone.utc),
                             created_by=principal_id,
                             parent_version_id=target.id,
                             search_meta=search_meta,
@@ -1317,6 +1328,9 @@ class VFS:
                             f"content hash remained fenced during publication: {target.content_hash}"
                         ) from exc
                     await self._touch_existing_blob(target.content_hash)
+                except VersionCollisionError:
+                    if attempt == _MAX_WRITE_RETRIES - 1:
+                        raise
 
             await audit_rollback(
                 self._meta,
