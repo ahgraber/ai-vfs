@@ -26,7 +26,7 @@ class FullTextMatchMode(Enum):
     """Match mode for FULLTEXT searches.
 
     ``ALL`` requires every query term to appear in a document (strict-AND, the
-    backward-compatible default); ``ANY`` returns every document matching at least one
+    default); ``ANY`` returns every document matching at least one
     query term (ranked-OR).  Applies only to FULLTEXT; ignored for GLOB, FIND, and REGEX.
     """
 
@@ -42,7 +42,7 @@ class RetentionTier(BaseModel):
 
 
 def _default_tiers() -> list[RetentionTier]:
-    """Default Time Machine-style retention tiers per spec DefaultRetention."""
+    """Default Time Machine-style retention tiers."""
     return [
         RetentionTier(max_age=timedelta(hours=24), keep_every=None),
         RetentionTier(max_age=timedelta(days=7), keep_every=timedelta(hours=1)),
@@ -187,12 +187,7 @@ class SearchArtifact:
 
     ``status`` is one of ``"ready"``, ``"failed"``, or ``"unsupported"``.
     ``storage`` is one of ``"inline"``, ``"blob"``, or ``"external"``.
-
-    Usability check (see :meth:`is_usable`): ``status == "ready"`` AND ``content_hash``
-    matches the version's content hash AND ``params_hash`` matches the active provider's
-    config hash.  The text record is content-addressed and resident in the metadata store,
-    so an identity-current artifact's record is always present — there is no separate
-    external-record readability check.
+    :meth:`is_usable` decides whether an artifact can answer a search.
 
     Serialization: use :meth:`to_dict` / :meth:`from_dict` at the store boundary.
     The ``created_at`` datetime is stored as an ISO-8601 string in the serialized form.
@@ -222,7 +217,7 @@ class SearchArtifact:
         Usable means ``ready`` status with a current ``content_hash`` and ``params_hash``.
         The text record is content-addressed and resident in the metadata store, so an
         identity-current artifact's record is always present (blob GC never sweeps a
-        live-referenced ``content_hash``); there is no separate external-record check.
+        live-referenced ``content_hash``).
         """
         if self.status != "ready":
             return False

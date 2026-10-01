@@ -25,7 +25,7 @@ from .history import build_compactor
 
 _log = logging.getLogger(__name__)
 
-# Sandbox budget for a single code-mode run.
+# Sandbox budget for one run_python or run_bash call.
 EXEC_LIMITS = ResourceLimits(
     timeout_seconds=15.0,
     max_operations=200,

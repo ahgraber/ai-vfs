@@ -41,10 +41,8 @@ class ExecutionCapabilities:
 
     ``enforces_memory_limit`` reports whether the provider honours
     ``ResourceLimits.max_memory_bytes`` inside the sandbox.  The other limits are
-    enforced uniformly regardless of provider — the operation budget and
-    ``max_read_bytes``/``max_write_bytes`` by the shared ``SessionFsPort``/counter,
-    and ``timeout_seconds`` by ``vfs.execute``'s wall-clock ``asyncio.wait_for`` —
-    so memory is the only provider-variable guarantee callers must feature-detect.
+    enforced uniformly regardless of provider, so memory is the only provider-variable
+    guarantee callers must feature-detect.
     """
 
     supports_async: bool
@@ -58,11 +56,10 @@ class ResourceLimits:
     """Per-execution resource limits.
 
     ``timeout_seconds`` is the end-to-end wall-clock budget enforced by
-    ``vfs.execute`` via ``asyncio.wait_for``; providers may use it as an inner
-    secondary limit too.  ``max_operations`` caps the number of VFS callbacks
-    (one call to any shell wrapper, or one native-mount file operation, = one
-    operation); a single ``OperationCounter`` shared by ``FsOperations`` and the
-    ``SessionFsPort`` mount enforces this across both surfaces.  ``max_read_bytes``
+    ``vfs.execute``; providers may use it as an inner secondary limit too.
+    ``max_operations`` caps the number of VFS callbacks (one call to any shell
+    wrapper, or one native-mount file operation, = one operation), counted across
+    the injected verbs and the native mount together.  ``max_read_bytes``
     caps the content returned by a single direct read (``cat``/``head``/``tail`` or
     a native-mount read); ``max_write_bytes`` caps the bytes accepted by a single
     write; an oversized read/write is refused rather than causing a host OOM.

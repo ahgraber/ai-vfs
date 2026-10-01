@@ -16,16 +16,15 @@ so files and versions round-trip identically across adapters:
   (plain dicts) — the explicit cross-adapter requirement for Mongo.
 * ``Permission.operations`` (a set) is stored as a sorted list and read back as a ``set``.
 
-Connection model: unlike the SQL base store, Motor's ``AsyncIOMotorClient`` is
-concurrency-safe and owns its own connection pool, so this store needs **no**
-``asyncio.Lock`` and **no** transaction ContextVar — concurrent coroutines can issue
+Connection model: Motor's ``AsyncIOMotorClient`` is concurrency-safe and owns its own
+connection pool, so the store has no transaction ContextVar — concurrent coroutines issue
 operations directly against the client. The client is created lazily in :meth:`initialize`
 (not in ``__init__``), so constructing the store opens no connection.
 
 Transactions: :meth:`transaction` is a documented best-effort no-op on standalone MongoDB
 (see :meth:`transaction`). Multi-document callers must order writes so partial failure is
-non-destructive (see the file-operations ``MoveFile`` design); this store does not thread a
-session through operations or use replica-set transactions.
+non-destructive; this store does not thread a session through operations or use
+replica-set transactions.
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from vfs._paths import dir_prefix, in_trash, parent_key
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import mongo_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -102,16 +102,6 @@ def _fence_released() -> list[dict[str, Any]]:
     ]
 
 
-def _scope_is_trash(scope: str) -> bool:
-    """Return whether ``scope`` is the trash prefix or below it, where trash entries are listed."""
-    return scope == "/.trash" or scope.startswith("/.trash/")
-
-
-def _parent_key(directory: str) -> str:
-    """Return the stored ``parent_path`` key for a directory: ``/src/`` and ``/src`` give ``/src``."""
-    return directory.rstrip("/") or "/"
-
-
 def _search_file_clauses(
     namespace_id: str,
     scope: str,
@@ -123,8 +113,8 @@ def _search_file_clauses(
         {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(scope)}"}}
     ]
     if parent_path is not None:
-        clauses.append({"parent_path": _parent_key(parent_path)})
-    if not _scope_is_trash(scope):
+        clauses.append({"parent_path": parent_key(parent_path)})
+    if not in_trash(scope):
         clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
     if read_rules is not None:
         clauses.append(_visible_files(read_rules))
@@ -157,11 +147,8 @@ class MongoMetadataStore:
         """Store the URI; open no connection.
 
         The resolver passes the full URI (e.g. ``mongodb://host/db``). The client and the
-        resolved database are created in :meth:`initialize`, not here — the URI-resolution
-        unit test asserts no connection is opened at construction. The database name carried
-        in the URI path is resolved from the client in :meth:`initialize` via the stable
-        public ``get_default_database`` API (defaulting to ``"aifs"`` when the path is empty),
-        which avoids depending on the deprecated ``pymongo.uri_parser`` internals.
+        resolved database are created in :meth:`initialize`, not here. The database name is
+        the URI path, defaulting to ``"aifs"`` when the path is empty.
         """
         self._uri = uri
         self._client: AsyncIOMotorClient | None = None
@@ -215,10 +202,8 @@ class MongoMetadataStore:
     async def put_file(self, file_meta: FileMeta) -> None:
         """Insert or replace a file record, keyed by (namespace_id, path).
 
-        On update only the mutable pointer/state fields are overwritten; ``created_at`` is
-        preserved via ``$setOnInsert`` so re-putting an existing path keeps its original
-        creation time. This mirrors the SQL base store, whose upsert ``set_`` list excludes
-        ``created_at``.
+        On update only the mutable pointer/state fields are overwritten, so re-putting an
+        existing path keeps its original ``created_at``.
         """
         owner = await self._db.files.find_one(
             {"namespace_id": file_meta.namespace_id, "path": file_meta.path},
@@ -361,8 +346,8 @@ class MongoMetadataStore:
         if recursive:
             query["path"] = {"$regex": f"^{re.escape(path_prefix)}"}
         else:
-            query["parent_path"] = _parent_key(path_prefix)
-        if not include_trash and not _scope_is_trash(path_prefix):
+            query["parent_path"] = parent_key(path_prefix)
+        if not include_trash and not in_trash(path_prefix):
             query.setdefault("$and", []).append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
         if read_rules is not None:
             query.setdefault("$and", []).append(_visible_files(read_rules))
@@ -382,7 +367,7 @@ class MongoMetadataStore:
         read_rules: list[Permission] | None = None,
     ) -> tuple[list[FileMeta | DirectoryEntry], bool]:
         """Return direct files and child directories of ``path_prefix`` by name, file first on a tie."""
-        prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
+        prefix = dir_prefix(path_prefix)
         clauses: list[dict[str, Any]] = [
             {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(prefix)}"}}
         ]
@@ -523,23 +508,13 @@ class MongoMetadataStore:
     async def put_version(self, version: VersionMeta, *, expected_version: int | None = None) -> None:
         """Persist a new version and advance the file's current-version pointer.
 
-        When ``expected_version`` is set, the version document is INSERTED FIRST, then the
-        pointer is advanced with an atomic ``find_one_and_update`` filtered by
-        ``current_version_number == expected_version``. Insert-before-pointer ordering matters
-        because there is no transaction to roll back on standalone MongoDB: were the pointer
-        advanced first and the insert then failed (e.g. the unique
-        ``(namespace_id, file_path, version_number)`` index, or a transient error), the
-        pointer would reference a version that was never inserted. With insert-first the
-        version always exists before the pointer moves. If the CAS matches no file document —
-        the file was concurrently advanced, or does not exist — the just-inserted version is
-        deleted and :class:`~vfs.errors.ConflictError` is raised, preserving the
-        no-orphan-on-conflict contract.
+        With ``expected_version`` set, the pointer advances only while the file's current
+        version number equals it; otherwise :class:`~vfs.errors.ConflictError` is raised and
+        no orphan version is left behind.
 
-        Between the insert and the pointer advance a concurrent latest-version read may
-        briefly observe the new version before it is pointed-to (or, on conflict, before it
-        is removed). This is an accepted best-effort-store tradeoff — the spec declares
-        standalone MongoDB non-atomic for multi-document writes — not present on the SQL
-        adapters, which serialize on a single connection.
+        Standalone MongoDB has no multi-document transaction, so a concurrent latest-version
+        read may briefly observe the new version before the pointer reaches it (or, on
+        conflict, before it is removed).
         """
         version_doc = self._version_to_doc(version)
         pointer = {
@@ -549,6 +524,9 @@ class MongoMetadataStore:
             "is_deleted": version.is_tombstone,
         }
 
+        # Insert before advancing the pointer: with no transaction to roll back, a pointer
+        # advanced first would reference a version whose insert then failed. A pointer update
+        # that matches no file (concurrently advanced, or missing) deletes the insert instead.
         try:
             await self._db.versions.insert_one(version_doc)
         except DuplicateKeyError as exc:
@@ -609,13 +587,9 @@ class MongoMetadataStore:
         after: str | None,
         limit: int,
     ) -> list[FileMeta]:
-        """Return live files in stable identity order for resumable reindexing.
-
-        Trash entries are included exactly when ``scope`` is in the trash, matching the set
-        ``count_search_stragglers`` checks for the same scope.
-        """
+        """Return live files in stable identity order for resumable reindexing."""
         path_match: dict[str, Any] = {"$regex": f"^{re.escape(scope)}"}
-        if not _scope_is_trash(scope):
+        if not in_trash(scope):
             path_match["$not"] = {"$regex": "^/\\.trash/"}
         query: dict[str, Any] = {"namespace_id": namespace_id, "path": path_match, "is_deleted": False}
         if after is not None:
@@ -731,12 +705,10 @@ class MongoMetadataStore:
     # --- Search metadata ---
 
     def native_text_search(self):
-        """Return None; MongoDB does not expose the NativeTextSearch capability.
+        """Return ``None``: MongoDB provides no native text index through this adapter.
 
-        MongoDB has no native FTS5/tsvector equivalent accessible through this adapter.
-        Regex and fulltext searches on a MongoDB backend are permanently deferred for this
-        phase: fulltext is rejected as unsupported; regex is unavailable via the
-        accelerated path and no brute-force fallback is provided for Mongo this phase.
+        REGEX falls back to the guarded brute-force reader, and FULLTEXT raises
+        ``SearchTypeUnsupportedError``.
         """
         return None
 
@@ -745,10 +717,7 @@ class MongoMetadataStore:
         await self._db.versions.update_one({"id": version_id}, {"$set": {"search_meta": search_meta}})
 
     async def get_search_meta_batch(self, version_ids: list[str]) -> dict[str, dict]:
-        """Return the search_meta manifest for each of the given version IDs.
-
-        Version IDs with no matching record are omitted from the result.
-        """
+        """Return the search_meta manifest for each of the given version IDs."""
         if not version_ids:
             return {}
         cursor = self._db.versions.find(
@@ -758,11 +727,8 @@ class MongoMetadataStore:
         return {doc["id"]: (doc.get("search_meta") or {}) async for doc in cursor}
 
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
-        """Merge a single provider artifact into the search_meta manifest.
-
-        Uses ``$set`` with a dotted key so only the named provider key is
-        overwritten; other provider keys in the manifest are preserved.
-        """
+        """Merge a single provider artifact into the search_meta manifest."""
+        # A dotted $set key overwrites only this provider's entry.
         await self._db.versions.update_one(
             {"id": version_id},
             {"$set": {f"search_meta.{provider_key}": artifact.to_dict()}},
@@ -773,13 +739,8 @@ class MongoMetadataStore:
     async def set_name(self, entity_type: str, entity_id: str, display_name: str) -> None:
         """Register or replace the display name for an entity.
 
-        Registering or renaming the *same* entity updates its display name (the upsert is
-        keyed by ``(entity_type, entity_id)``). Claiming a ``display_name`` already held by a
-        *different* entity of the same ``entity_type`` violates the unique
-        ``(entity_type, display_name)`` index; the resulting
-        :class:`~pymongo.errors.DuplicateKeyError` is translated to
-        :class:`~vfs.errors.ConflictError`. There is no transaction to poison on standalone
-        MongoDB, so the store stays usable after the rejected write.
+        Registering or renaming the same entity updates its display name; a name held by
+        another entity of the same ``entity_type`` raises :class:`~vfs.errors.ConflictError`.
         """
         try:
             await self._db.names.update_one(
@@ -807,13 +768,7 @@ class MongoMetadataStore:
         after: str | None = None,
         limit: int | None = None,
     ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
-        """Return reclaimable versions in pages of at most ``limit`` versions.
-
-        Files are visited in ``(namespace_id, id)`` order and each file's excess versions
-        newest-first, so a page may stop inside one file's history; the cursor then names
-        that file and the last version returned. A call also visits at most ``limit`` files,
-        so a page's work is bounded whatever the length of any one history.
-        """
+        """Return reclaimable versions; see ``MetadataStore.list_reclaimable_versions``."""
         if limit is None:
             reclaimable: list[VersionMeta] = []
             cursor = None
@@ -913,12 +868,7 @@ class MongoMetadataStore:
         *,
         after: tuple[datetime, int] | None = None,
     ) -> AsyncIterator[VersionMeta]:
-        """Yield a file's non-tombstone versions ordered by (created_at, version_number).
-
-        ``after`` resumes strictly after that position. Designed as a coarse enumerator for
-        the tier-window evaluator in :class:`~vfs.gc.GarbageCollector`; adapters stay
-        agnostic about tier semantics.
-        """
+        """Yield a file's non-tombstone versions ordered by (created_at, version_number), after ``after``."""
         query: dict[str, Any] = {"namespace_id": namespace_id, "file_id": file_id, "is_tombstone": False}
         if after is not None:
             created_at = after[0].isoformat()
@@ -944,12 +894,13 @@ class MongoMetadataStore:
     async def touch_blob(self, content_hash: str) -> bool:
         """Register or refresh a blob unless a live reclaim claim owns it.
 
-        MongoDB rejects ``$expr`` in an upsert's filter, so the server-clock fence check and
-        the registration are two statements: refresh the row if no live fence holds it;
-        otherwise insert the row if it is absent.  The insert leaves an existing (fenced)
-        row unchanged, so a live fence is never overwritten; a race with a concurrent
-        writer or an expiring fence returns ``False`` and the caller retries.
+        Returns ``False`` on a race with a concurrent writer or an expiring fence; the
+        caller retries.
         """
+        # MongoDB rejects $expr in an upsert's filter, so the server-clock fence check and the
+        # registration are two statements: refresh the row if no live fence holds it, else
+        # insert it if absent. The insert leaves an existing (fenced) row unchanged, so a live
+        # fence is never overwritten.
         if await self._refresh_unfenced_blob(content_hash):
             return True
         try:
@@ -1069,11 +1020,9 @@ class MongoMetadataStore:
         return [doc["content_hash"] async for doc in cursor]
 
     async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
-        """Acquire an absent, expired, or already-owned GC lease.
-
-        As in :meth:`touch_blob`, the server-clock expiry check cannot sit in an upsert's
-        filter: take over an expired or owned lease first, then create an absent one.
-        """
+        """Acquire an absent, expired, or already-owned GC lease."""
+        # As in touch_blob, the server-clock expiry check cannot sit in an upsert's filter:
+        # take over an expired or owned lease first, then create an absent one.
         taken = await self._db.gc_leases.update_one(
             {
                 "name": name,
@@ -1206,8 +1155,8 @@ class MongoMetadataStore:
         This yields without opening a session, so multi-document writes are not rolled back
         as a unit, even on a replica set that could support a transaction. Callers performing
         multi-document mutations MUST NOT rely on rollback for non-destructiveness; they MUST
-        order writes so partial failure is non-destructive (see the file-operations ``MoveFile`` design). This is the
-        deliberate Phase 2 design decision — no session is threaded through operations.
+        order writes so partial failure is non-destructive. No session is threaded through
+        operations.
         """
         yield
 

@@ -53,15 +53,13 @@ class Session:
         return self._cwd
 
     async def cd(self, path: str) -> None:
-        """Change cwd after verifying read permission on the resolved target.
+        """Change cwd to ``path`` after checking read permission on it.
 
-        The resolved target is normalized as a directory prefix (always trailing ``/``,
-        except for root) so it both matches the ``CdDotDot`` spec scenario and aligns
-        with permission grants that store directory-style ``path_prefix`` values.
-        ``cwd`` is updated only if the permission check succeeds; on denial,
-        ``PermissionDeniedError`` propagates and ``cwd`` is unchanged.
+        The new cwd is normalized as a directory prefix, always ending in ``/``.
+        On ``PermissionDeniedError`` the cwd is unchanged.
         """
         resolved = resolve_path(self._cwd, path)
+        # The directory form aligns with grants, which store directory-style path prefixes.
         if not resolved.endswith("/"):
             resolved += "/"
         await self._vfs._check_perm(self._principal_id, self._namespace_id, resolved, "read")
@@ -70,7 +68,7 @@ class Session:
     # --- VFS proxies — each resolves path args through cwd before delegating ---
 
     async def stat(self, path: str) -> FileMeta:
-        """Return file metadata for ``path`` (resolved through ``cwd``)."""
+        """Return file metadata for ``path``."""
         return await self._vfs.stat(self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id)
 
     async def list(
@@ -81,7 +79,7 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta]:
-        """Return one page of files under ``path_prefix`` (resolved through ``cwd``)."""
+        """Return one page of files under ``path_prefix``."""
         return await self._vfs.list(
             self._namespace_id,
             resolve_path(self._cwd, path_prefix),
@@ -108,7 +106,7 @@ class Session:
         )
 
     async def read(self, path: str, *, version_number: int | None = None) -> bytes:
-        """Read content of ``path`` (resolved through ``cwd``)."""
+        """Read content of ``path``."""
         return await self._vfs.read(
             self._namespace_id,
             resolve_path(self._cwd, path),
@@ -123,7 +121,7 @@ class Session:
         *,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Write ``content`` to ``path`` (resolved through ``cwd``)."""
+        """Write ``content`` to ``path``."""
         return await self._vfs.write(
             self._namespace_id,
             resolve_path(self._cwd, path),
@@ -133,7 +131,7 @@ class Session:
         )
 
     async def delete(self, path: str) -> VersionMeta:
-        """Tombstone ``path`` (resolved through ``cwd``)."""
+        """Tombstone ``path``."""
         return await self._vfs.delete(
             self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id
         )
@@ -145,7 +143,7 @@ class Session:
         *,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Copy ``src`` to ``dst`` (both resolved through ``cwd``)."""
+        """Copy ``src`` to ``dst``."""
         return await self._vfs.copy(
             self._namespace_id,
             resolve_path(self._cwd, src),
@@ -155,7 +153,7 @@ class Session:
         )
 
     async def move(self, src: str, dst: str, *, replace: bool = False) -> VersionMeta:
-        """Move ``src`` to ``dst`` (both resolved through ``cwd``)."""
+        """Move ``src`` to ``dst``."""
         return await self._vfs.move(
             self._namespace_id,
             resolve_path(self._cwd, src),
@@ -171,7 +169,7 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[VersionMeta]:
-        """Return one page of the version history of ``path`` (resolved through ``cwd``), newest first."""
+        """Return one page of the version history of ``path``, newest first."""
         return await self._vfs.versions(
             self._namespace_id,
             resolve_path(self._cwd, path),
@@ -181,7 +179,7 @@ class Session:
         )
 
     async def rollback(self, path: str, target_version: int) -> VersionMeta:
-        """Roll ``path`` (resolved through ``cwd``) back to ``target_version``."""
+        """Roll ``path`` back to ``target_version``."""
         return await self._vfs.rollback(
             self._namespace_id,
             resolve_path(self._cwd, path),
@@ -201,12 +199,10 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[SearchResult]:
-        """Return one page of results for ``query`` in ``scope`` (resolved through ``cwd``).
+        """Return one page of results for ``query`` in ``scope``.
 
-        ``find_predicates`` is forwarded to the underlying ``vfs.search`` call unchanged.
         ``match_mode`` applies only to ``FULLTEXT`` searches (``ALL`` = strict-AND,
-        ``ANY`` = ranked-OR) and is ignored for GLOB, FIND, and REGEX; it is forwarded
-        to ``vfs.search`` unchanged.
+        ``ANY`` = ranked-OR) and is ignored for GLOB, FIND, and REGEX.
         """
         return await self._vfs.search(
             self._namespace_id,
@@ -224,7 +220,7 @@ class Session:
     # --- iterate all — each resolves path args through cwd, then delegates to the VFS iterator ---
 
     def iter_list(self, path_prefix: str, *, recursive: bool = False) -> AsyncIterator[FileMeta]:
-        """Yield every file under ``path_prefix`` (resolved through ``cwd``), one page at a time."""
+        """Yield every file under ``path_prefix``, one page at a time."""
         return self._vfs.iter_list(
             self._namespace_id,
             resolve_path(self._cwd, path_prefix),
@@ -233,7 +229,7 @@ class Session:
         )
 
     def iter_children(self, path_prefix: str) -> AsyncIterator[FileMeta | DirectoryEntry]:
-        """Yield every direct file and child directory of ``path_prefix`` (resolved through ``cwd``)."""
+        """Yield every direct file and child directory of ``path_prefix``."""
         return self._vfs.iter_children(
             self._namespace_id, resolve_path(self._cwd, path_prefix), principal_id=self._principal_id
         )
@@ -248,7 +244,7 @@ class Session:
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
     ) -> AsyncIterator[SearchResult]:
-        """Yield every result for ``query`` in ``scope`` (resolved through ``cwd``)."""
+        """Yield every result for ``query`` in ``scope``."""
         return self._vfs.iter_search(
             self._namespace_id,
             query,
@@ -261,7 +257,7 @@ class Session:
         )
 
     def iter_versions(self, path: str) -> AsyncIterator[VersionMeta]:
-        """Yield every version of ``path`` (resolved through ``cwd``), newest first."""
+        """Yield every version of ``path``, newest first."""
         return self._vfs.iter_versions(
             self._namespace_id,
             resolve_path(self._cwd, path),

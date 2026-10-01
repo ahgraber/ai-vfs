@@ -11,12 +11,16 @@ import inspect
 import logging
 import math
 import posixpath
+import tempfile
 import time
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+import uuid
 
 import blake3
+import setproctitle
 from ulid import ULID
 
+from vfs._paths import in_trash, parent_key
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -32,6 +36,10 @@ from vfs.errors import (
     SearchTypeUnsupportedError,
     VersionCollisionError,
 )
+from vfs.execution import registry
+from vfs.execution.fs_ops import OperationCounter, RunDiagnostics, fs_operations_for
+from vfs.execution.fs_port import SessionFsPort
+from vfs.gc import GarbageCollector
 from vfs.models import (
     AuditEvent,
     DirectoryEntry,
@@ -62,18 +70,16 @@ from vfs.observability.tracing import (
     vfs_span,
 )
 from vfs.paging import DEFAULT_PAGE_SIZE, Page, decode_cursor, encode_cursor
-from vfs.protocols.search import FindPredicates, SearchLimits, SearchMetaEntry, SearchRequest
+from vfs.protocols.execution import ExecutionProvider, ExecutionResult, ResourceLimits
+from vfs.protocols.search import FindPredicates, NativeTextSearch, SearchLimits, SearchMetaEntry, SearchRequest
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.search.default import DefaultSearchProvider
 from vfs.search.reader import ContentReader
+from vfs.session import Session
 from vfs.stores.cached_blob import CachedBlobStore
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-
-if TYPE_CHECKING:
-    from vfs.execution.fs_ops import RunDiagnostics
-    from vfs.protocols.execution import ExecutionProvider, ExecutionResult
 
 _log = logging.getLogger(__name__)
 
@@ -175,8 +181,37 @@ def _require_canonical(path: str) -> None:
 
 def _require_public_destination(path: str) -> None:
     """Reject caller-selected paths in the reserved trash namespace."""
-    if path == "/.trash" or path.startswith("/.trash/"):
+    if in_trash(path):
         raise ValueError(f"destination path uses the reserved trash prefix: {path!r}")
+
+
+def _decode_error_artifact(provider_key: str, params_hash: str, content_hash: str) -> SearchArtifact:
+    """Return the ``unsupported`` artifact recorded for content that is not valid UTF-8."""
+    return SearchArtifact(
+        status="unsupported",
+        schema_version=1,
+        provider_key=provider_key,
+        provider_version="2",
+        params_hash=params_hash,
+        content_hash=content_hash,
+        created_at=datetime.now(timezone.utc),
+        storage="inline",
+        error_code="decode_error",
+        error_message="content is not valid UTF-8",
+    )
+
+
+def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
+    """Return a new ``FileMeta`` for ``path``; ``current_version_number`` 0 means no version exists yet."""
+    now = datetime.now(timezone.utc)
+    return FileMeta(
+        namespace_id=namespace_id,
+        path=path,
+        current_version_id="",
+        current_version_number=0,
+        created_at=now,
+        updated_at=now,
+    )
 
 
 def _grants_uniform_over_subtree(rules: list[Permission], prefix: str, operations: set[str]) -> bool:
@@ -239,10 +274,6 @@ _SEARCH_KEY_FIELDS: dict[str, Callable[[Any], bool]] = {
 }
 
 
-def _in_trash(path: str) -> bool:
-    return path == "/.trash" or path.startswith("/.trash/")
-
-
 def _search_start(
     key: list[Any], search_type: SearchType, *, native: bool, scope: str, parent_path: str | None
 ) -> tuple[Any, ...]:
@@ -268,8 +299,8 @@ def _search_start(
     path = key[shape.index("path")]
     if (
         not path.startswith(scope)
-        or (parent_path is not None and (posixpath.dirname(path) or "/") != (parent_path.rstrip("/") or "/"))
-        or (_in_trash(path) and not _in_trash(scope))
+        or (parent_path is not None and (posixpath.dirname(path) or "/") != parent_key(parent_path))
+        or (in_trash(path) and not in_trash(scope))
     ):
         raise ValueError("invalid cursor")
     return tuple(key)
@@ -367,26 +398,6 @@ def _child_key(child: FileMeta | DirectoryEntry) -> tuple[str, bool]:
     return posixpath.basename(child.path), False
 
 
-async def _drain_pages(
-    fetch: Callable[..., Awaitable[tuple[list[Any], bool]]],
-    key: Callable[[Any], Any],
-    page_size: int,
-) -> list[Any]:
-    """Return every item of a paged store query, following it to its last page.
-
-    ``fetch`` takes ``after`` and ``limit``; ``key`` maps the last item of a page to the
-    ``after`` of the next.  The cost is proportional to the whole result.
-    """
-    items: list[Any] = []
-    after = None
-    while True:
-        page, has_more = await fetch(after=after, limit=page_size)
-        items.extend(page)
-        if not has_more:
-            return items
-        after = key(page[-1])
-
-
 def _is_retryable_move_transaction_error(exc: BaseException) -> bool:
     """Return whether an exception chain contains a serialization/deadlock SQLSTATE."""
     pending: list[BaseException] = [exc]
@@ -448,14 +459,11 @@ class VFS:
     def _maybe_wrap_cache(self, store, uri: str):
         cache_enabled = self._config.blob_cache_enabled
         if cache_enabled is None:
-            # Auto: disable for local FS
             if uri.startswith("file:///"):
                 return store
             cache_enabled = True
         if not cache_enabled:
             return store
-        import tempfile
-
         cache_dir = self._config.blob_cache_dir or tempfile.mkdtemp(prefix="vfs-cache-")
         return CachedBlobStore(store, cache_dir, self._config.blob_cache_max_size_mb)
 
@@ -463,22 +471,15 @@ class VFS:
         """Initialize storage backends and optionally set the process title."""
         await self._meta.initialize()
         if set_proc_title:
-            import setproctitle
-
             setproctitle.setproctitle("ai-vfs: service")
 
     async def close(self) -> None:
-        """Close storage connections.
-
-        The inner blob store may expose either a synchronous or an asynchronous
-        ``close()``; both are handled. Adapters without any ``close()`` (e.g.
-        :class:`LocalFSBlobStore`) are tolerated via the ``getattr(..., None)`` guard.
-        The inner store is released BEFORE the disk-cache wrapper so a remote-adapter's
-        connection pool is torn down deterministically while the cache wrapper is still
-        intact.
-        """
+        """Close the metadata store and blob stores."""
         await self._meta.close()
         inner = self._blob._inner if isinstance(self._blob, CachedBlobStore) else self._blob
+        # The inner store is released before the disk-cache wrapper, so a remote adapter's
+        # connection pool is torn down while the cache wrapper is still intact. Its close()
+        # may be sync, async, or absent (LocalFSBlobStore).
         closer = getattr(inner, "close", None)
         if closer is not None:
             result = closer()
@@ -576,6 +577,23 @@ class VFS:
         if not await self._blob.exists(content_hash):
             raise NotFoundError(f"content was reclaimed before it could be referenced again: {content_hash}")
 
+    async def _serving_params_hash(self, nts: NativeTextSearch) -> str:
+        """Return the params hash new artifacts use: the stored profile's, else the store default."""
+        profile = await self._meta.get_index_profile(nts.provider_key)
+        return nts.params_hash if profile is None else profile[0]
+
+    async def _require_index_profile(self, provider_key: str) -> tuple[NativeTextSearch, str, set[str]]:
+        """Return the native capability with its serving and accepted params hashes.
+
+        Raises ``ValueError`` when the store has no native capability for ``provider_key``.
+        """
+        nts = self._meta.native_text_search()
+        if nts is None or nts.provider_key != provider_key:
+            raise ValueError(f"native search provider is unavailable: {provider_key}")
+        profile = await self._meta.get_index_profile(provider_key)
+        serving, accepted = (nts.params_hash, set()) if profile is None else profile
+        return nts, serving, accepted
+
     async def _propagate_search_meta(self, source: VersionMeta, new_version_id: str) -> dict:
         """Copy an accepted manifest or derive the native artifact under the serving profile."""
         nts = self._meta.native_text_search()
@@ -591,24 +609,12 @@ class VFS:
             else:
                 if artifact.content_hash == source.content_hash and artifact.params_hash in accepted:
                     return source.search_meta
-        profile = await self._meta.get_index_profile(nts.provider_key)
-        serving = nts.params_hash if profile is None else profile[0]
+        serving = await self._serving_params_hash(nts)
         content = await self._blob.get(source.content_hash)
         try:
             text = content.decode("utf-8")
         except UnicodeDecodeError:
-            derived = SearchArtifact(
-                status="unsupported",
-                schema_version=1,
-                provider_key=nts.provider_key,
-                provider_version="2",
-                params_hash=serving,
-                content_hash=source.content_hash,
-                created_at=datetime.now(timezone.utc),
-                storage="inline",
-                error_code="decode_error",
-                error_message="content is not valid UTF-8",
-            )
+            derived = _decode_error_artifact(nts.provider_key, serving, source.content_hash)
         else:
             derived = await nts.index_text(new_version_id, source.content_hash, serving, text)
         return {**source.search_meta, nts.provider_key: derived.to_dict()}
@@ -739,21 +745,14 @@ class VFS:
             content_hash = blake3.blake3(content).hexdigest()
             await self._register_and_put_blob(content_hash, content)
 
-            # Non-native provider indexing (DefaultSearchProvider returns None; kept for
-            # future custom providers that implement index() without NativeTextSearch).
+            # Non-native providers may return a SearchArtifact from index(); the default
+            # provider returns None.
             existing = await self._meta.get_file(namespace_id, path)
-            file_meta = existing or FileMeta(
-                namespace_id=namespace_id,
-                path=path,
-                current_version_id="",
-                current_version_number=0,
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-            )
+            file_meta = existing or _new_file_meta(namespace_id, path)
             _artifact = await self._search.index(path, content, file_meta)
             # External boundary: SearchProvider.index() must return SearchArtifact | None.
-            # A raw dict return is the pre-phase2-search protocol; raise a clear TypeError
-            # rather than letting the AttributeError surface deep in the call chain.
+            # Any other return (e.g. a raw dict) is out of contract; fail here with a clear
+            # TypeError rather than an AttributeError deep in the call chain.
             if _artifact is not None and not isinstance(_artifact, SearchArtifact):
                 raise TypeError(
                     f"SearchProvider.index() must return SearchArtifact | None; "
@@ -770,8 +769,7 @@ class VFS:
             nts_text: str | None = None
             nts_unsupported_meta: dict | None = None
             if nts is not None:
-                profile = await self._meta.get_index_profile(nts.provider_key)
-                nts_params_hash = nts.params_hash if profile is None else profile[0]
+                nts_params_hash = await self._serving_params_hash(nts)
                 try:
                     nts_text = content.decode("utf-8")
                 except UnicodeDecodeError:
@@ -782,18 +780,7 @@ class VFS:
                         path,
                         content_hash,
                     )
-                    _unsupported = SearchArtifact(
-                        status="unsupported",
-                        schema_version=1,
-                        provider_key=nts.provider_key,
-                        provider_version="2",
-                        params_hash=nts_params_hash,
-                        content_hash=content_hash,
-                        created_at=datetime.now(timezone.utc),
-                        storage="inline",
-                        error_code="decode_error",
-                        error_message="content is not valid UTF-8",
-                    )
+                    _unsupported = _decode_error_artifact(nts.provider_key, nts_params_hash, content_hash)
                     nts_unsupported_meta = {nts.provider_key: _unsupported.to_dict()}
 
             # Retry on VersionCollisionError (concurrent no-CAS write took the same
@@ -808,24 +795,18 @@ class VFS:
                         await self._register_and_put_blob(content_hash, content)
                         restart_blob = False
                     existing = await self._meta.get_file(namespace_id, path)
-                    file_meta = existing or FileMeta(
-                        namespace_id=namespace_id,
-                        path=path,
-                        current_version_id="",
-                        current_version_number=0,
-                        created_at=datetime.now(timezone.utc),
-                        updated_at=datetime.now(timezone.utc),
-                    )
+                    file_meta = existing or _new_file_meta(namespace_id, path)
                 version_number = 1 if existing is None else existing.current_version_number + 1
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
 
                 try:
-                    if nts is not None:
-                        # index_text and put_version share one transaction so a rollback
-                        # of either leaves no orphan text artifact or version row.
-                        async with self._meta.transaction():
-                            await self._retouch_blob_or_raise(content_hash)
+                    # index_text and put_version share one transaction so a rollback
+                    # of either leaves no orphan text artifact or version row.
+                    async with self._meta.transaction():
+                        await self._retouch_blob_or_raise(content_hash)
+                        version_search_meta = base_search_meta
+                        if nts is not None:
                             if nts_text is not None:
                                 nts_artifact = await nts.index_text(
                                     version_id, content_hash, nts_params_hash, nts_text
@@ -836,21 +817,6 @@ class VFS:
                                 }
                             else:
                                 version_search_meta = {**base_search_meta, **(nts_unsupported_meta or {})}
-                            version = VersionMeta(
-                                id=version_id,
-                                file_id=file_meta.id,
-                                namespace_id=namespace_id,
-                                version_number=version_number,
-                                content_hash=content_hash,
-                                size=len(content),
-                                created_at=now,
-                                created_by=principal_id,
-                                search_meta=version_search_meta,
-                            )
-                            if existing is None:
-                                await self._meta.put_file(file_meta)
-                            await self._meta.put_version(version, expected_version=expected_version)
-                    else:
                         version = VersionMeta(
                             id=version_id,
                             file_id=file_meta.id,
@@ -860,13 +826,11 @@ class VFS:
                             size=len(content),
                             created_at=now,
                             created_by=principal_id,
-                            search_meta=base_search_meta,
+                            search_meta=version_search_meta,
                         )
-                        async with self._meta.transaction():
-                            await self._retouch_blob_or_raise(content_hash)
-                            if existing is None:
-                                await self._meta.put_file(file_meta)
-                            await self._meta.put_version(version, expected_version=expected_version)
+                        if existing is None:
+                            await self._meta.put_file(file_meta)
+                        await self._meta.put_version(version, expected_version=expected_version)
                     break
                 except _BlobFenceConflictError as exc:
                     if attempt == _MAX_WRITE_RETRIES - 1:
@@ -1013,14 +977,7 @@ class VFS:
             for attempt in range(_MAX_WRITE_RETRIES):
                 dst_file = await self._meta.get_file(namespace_id, dst)
                 dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
-                dst_file = dst_file or FileMeta(
-                    namespace_id=namespace_id,
-                    path=dst,
-                    current_version_id="",
-                    current_version_number=0,
-                    created_at=datetime.now(timezone.utc),
-                    updated_at=datetime.now(timezone.utc),
-                )
+                dst_file = dst_file or _new_file_meta(namespace_id, dst)
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
                 try:
@@ -1089,11 +1046,16 @@ class VFS:
         displaced: list[tuple[str, str, str]] = []
         async with self._meta.transaction():
             if src.endswith("/"):
-                source_files = await _drain_pages(
-                    lambda **page: self._meta.list_dir(namespace_id, src, recursive=True, include_trash=True, **page),
-                    lambda file: file.path,
-                    self._config.page_max,
-                )
+                source_files: list[FileMeta] = []
+                after = None
+                while True:
+                    page, has_more = await self._meta.list_dir(
+                        namespace_id, src, recursive=True, include_trash=True, after=after, limit=self._config.page_max
+                    )
+                    source_files.extend(page)
+                    if not has_more:
+                        break
+                    after = page[-1].path
                 if not source_files:
                     raise NotFoundError(f"Source not found: {namespace_id}:{src}")
                 source_ids = {file.id for file in source_files}
@@ -1242,8 +1204,7 @@ class VFS:
                         raise ConflictError("move transaction failed after three attempts") from exc
                     raise
 
-            moved_file = await self._meta.get_file_by_id(moved[0][0])
-            current_version = await self._meta.get_version(moved_file.id)
+            current_version = await self._meta.get_version(moved[0][0])
             if current_version is None:
                 raise NotFoundError(f"Source version not found after move: {namespace_id}:{dst}")
             await audit_move(
@@ -1327,7 +1288,7 @@ class VFS:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
             await self._touch_existing_blob(target.content_hash)
 
-            next_num = (existing.current_version_number + 1) if existing else 1
+            next_num = existing.current_version_number + 1
 
             now = datetime.now(timezone.utc)
             version_id = str(ULID())
@@ -1448,8 +1409,7 @@ class VFS:
             "recursive": recursive,
         }
         if search_type == SearchType.FULLTEXT:
-            profile = await self._meta.get_index_profile(nts.provider_key)
-            bind["params_hash"] = nts.params_hash if profile is None else profile[0]
+            bind["params_hash"] = await self._serving_params_hash(nts)
         parent_path = None if recursive else scope
         start = (
             _search_start(
@@ -1912,12 +1872,6 @@ class VFS:
         ``ExecutionResult(success=False, ...)``; no raw traceback, host path, or
         adapter-internal detail appears in ``error_message``.
         """
-        from vfs.execution.fs_ops import OperationCounter, RunDiagnostics, fs_operations_for
-        from vfs.execution.fs_port import SessionFsPort
-        from vfs.execution.registry import resolve_execution_provider
-        from vfs.protocols.execution import ExecutionResult, ResourceLimits
-        from vfs.session import Session
-
         # --- Tier 1: validate args and check permission (raises, never returns ExecutionResult) ---
         _require_canonical(cwd)
 
@@ -1939,7 +1893,7 @@ class VFS:
         await self._check_perm(principal_id, namespace_id, cwd, "execute")
 
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
-        provider = resolve_execution_provider(provider_name, self._config)
+        provider = registry.resolve_execution_provider(provider_name, self._config)
 
         # --- Construct session, FsOperations, and the FS-port the provider mounts ---
         session = Session(self, namespace_id, principal_id)
@@ -2052,35 +2006,24 @@ class VFS:
             )
             return result
 
-    # --- Native search (straggler path) ---
-
     # --- GC / reindex ---
 
     async def run_gc(self, namespace_id: str | None = None):
         """Run garbage collection and return a GCResult."""
-        from vfs.gc import GarbageCollector
-
         gc = GarbageCollector(self._meta, self._blob, self._config)
         return await gc.run(namespace_id)
 
     async def reindex(self, namespace_id: str, provider_name: str = "default", scope: str = "/") -> int:
         """Backfill search metadata for files in scope; returns the count of versions updated.
 
-        When the metadata store exposes the ``NativeTextSearch`` capability,
-        ``index_text`` is called for each file inside a transaction so the text
-        artifact and the updated ``search_meta`` are committed atomically.
-        Binary (non-UTF-8) files receive an ``unsupported`` artifact.
-
-        Falls back to ``DefaultSearchProvider.index()`` when the native
-        capability is absent (which always returns ``None`` for the default
-        provider, so ``count`` only increments on non-default providers).
+        With the store's ``NativeTextSearch`` capability, each file's text artifact and
+        ``search_meta`` update commit together, and binary (non-UTF-8) files receive an
+        ``unsupported`` artifact.  Without it, the search provider indexes each file; the
+        default provider indexes nothing, so the count is then 0.
         """
         _require_canonical(scope)
         nts = self._meta.native_text_search()
-        profile = await self._meta.get_index_profile(nts.provider_key) if nts is not None else None
-        serving_params_hash = (
-            nts.params_hash if nts is not None and profile is None else profile[0] if profile else None
-        )
+        serving_params_hash = await self._serving_params_hash(nts) if nts is not None else None
         # Reindex converges on the serving profile: an artifact under an accepted previous
         # profile still serves searches, but reindex rewrites it so the old profile can retire.
         serving_only = {serving_params_hash}
@@ -2130,18 +2073,7 @@ class VFS:
                             file.path,
                             ver.content_hash,
                         )
-                        unsupported = SearchArtifact(
-                            status="unsupported",
-                            schema_version=1,
-                            provider_key=nts.provider_key,
-                            provider_version="2",
-                            params_hash=serving_params_hash,
-                            content_hash=ver.content_hash,
-                            created_at=datetime.now(timezone.utc),
-                            storage="inline",
-                            error_code="decode_error",
-                            error_message="content is not valid UTF-8",
-                        )
+                        unsupported = _decode_error_artifact(nts.provider_key, serving_params_hash, ver.content_hash)
                         await self._meta.update_search_artifact(ver.id, nts.provider_key, unsupported)
                     count += 1
                 else:
@@ -2157,22 +2089,14 @@ class VFS:
 
     async def index_profile_migrate(self, provider_key: str, new_params_hash: str) -> None:
         """Begin a dual-profile migration with ``new_params_hash`` serving new writes."""
-        nts = self._meta.native_text_search()
-        if nts is None or nts.provider_key != provider_key:
-            raise ValueError(f"native search provider is unavailable: {provider_key}")
-        profile = await self._meta.get_index_profile(provider_key)
-        serving, accepted = (nts.params_hash, set()) if profile is None else profile
+        _, serving, accepted = await self._require_index_profile(provider_key)
         # The accepted set holds only previously serving profiles still honored; readers add
         # the serving profile themselves, so an empty set means no migration is in progress.
         await self._meta.set_index_profile(provider_key, new_params_hash, (accepted | {serving}) - {new_params_hash})
 
     async def index_profile_retire(self, provider_key: str, params_hash: str) -> None:
         """Retire a non-serving profile and sweep its derived text artifacts."""
-        nts = self._meta.native_text_search()
-        if nts is None or nts.provider_key != provider_key:
-            raise ValueError(f"native search provider is unavailable: {provider_key}")
-        profile = await self._meta.get_index_profile(provider_key)
-        serving, accepted = (nts.params_hash, set()) if profile is None else profile
+        nts, serving, accepted = await self._require_index_profile(provider_key)
         if params_hash == serving:
             raise ValueError("cannot retire the serving index profile")
         await self._meta.set_index_profile(provider_key, serving, accepted - {params_hash})
@@ -2269,8 +2193,6 @@ class VFS:
 
     async def create_principal(self, display_name: str, principal_type: str = "agent") -> Principal:
         """Create and register a principal (UUID4 id), returning the Principal record."""
-        import uuid
-
         p = Principal(
             id=str(uuid.uuid4()),
             display_name=display_name,

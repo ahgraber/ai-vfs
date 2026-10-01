@@ -9,7 +9,7 @@ Architecture
 passes the async ``FsOperations`` callables as ``external_functions``, and awaits
 ``monty.run_async(...)`` on the host event loop.  pydantic-monty awaits
 coroutine-returning external functions on the host event loop natively, so no
-thread bridging is needed (confirmed by Decision (e) and empirical testing).
+thread bridging is needed.
 
 VFS error unwrapping
 --------------------
@@ -58,8 +58,7 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# Public shell-wrapper names exposed to the sandbox (the ten shell ops).
-# These match the FsOperations field names and the shell-ops table in the design.
+# Shell-wrapper names exposed to the sandbox; each must match an FsOperations field.
 _SHELL_FUNCTION_NAMES = (
     "cd",
     "pwd",
@@ -210,6 +209,5 @@ def _safe_error_message(exc: MontyError, inner: Exception | None) -> str:
     raw = str(exc) if inner is None else f"{type(inner).__name__}: {inner}"
     msg = _HOST_PATH_RE.sub("<path>", raw)
     msg = " ".join(msg.split()) or "Sandbox execution error"
-    # Replace dotted internal module paths with their bare class name.
     msg = _MODULE_PATH_RE.sub(lambda m: m.group(0).rsplit(".", 1)[-1], msg)
     return msg

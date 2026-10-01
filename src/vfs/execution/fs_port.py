@@ -14,7 +14,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NoReturn
 
+from vfs._paths import dir_prefix
 from vfs.errors import NotFoundError, ResourceLimitExceededError, UnsupportedOperationError
+from vfs.execution.fs_ops import _oversized
 from vfs.protocols.fs_port import FsStat
 from vfs.session import resolve_path
 
@@ -35,10 +37,9 @@ class SessionFsPort:
     This is the surface a sandbox mounts as its native filesystem (Monty
     ``AbstractOS``, just-bash ``IFileSystem``), so it — not just the injected
     ``FsOperations`` verbs — must enforce ``ResourceLimits``.  Each operation is
-    charged against the shared ``OperationCounter`` (the ``max_operations``
-    budget), reads are refused when the target exceeds ``max_read_bytes``
-    (checked via ``stat`` before the blob is fetched), and writes are refused
-    when the payload exceeds ``max_write_bytes``.  ``resource_limits`` /
+    charged against the shared ``max_operations`` budget, reads are refused
+    before the blob is fetched when the target exceeds ``max_read_bytes``, and
+    writes are refused when the payload exceeds ``max_write_bytes``.  ``resource_limits`` /
     ``counter`` default to ``None`` (no enforcement) for direct/trusted
     construction; ``vfs.execute`` always supplies both for sandboxed runs.
     """
@@ -77,9 +78,7 @@ class SessionFsPort:
         """
         if self._limits is None or self._limits.max_read_bytes is None:
             return
-        file_meta = await self._session.stat(resolved)
-        ver = await self._session._vfs._meta.get_version(file_meta.id)
-        if ver is not None and ver.size > self._limits.max_read_bytes:
+        if await _oversized(self._session, await self._session.stat(resolved), self._limits.max_read_bytes):
             raise ResourceLimitExceededError(
                 f"File exceeds max_read_bytes limit ({self._limits.max_read_bytes} bytes)"
             )
@@ -119,7 +118,7 @@ class SessionFsPort:
         """
         self._account()
         resolved = self._resolve(path)
-        prefix = resolved if resolved.endswith("/") else resolved + "/"
+        prefix = dir_prefix(resolved)
         ceiling = self._limits.max_result_items if self._limits is not None else None
         if ceiling is None:
             return [child.path async for child in self._session.iter_children(prefix)]
@@ -143,7 +142,7 @@ class SessionFsPort:
         except NotFoundError:
             # Not a file — it may be an implicit directory prefix (has children).
             # One entry settles it, so ask for a single-row page rather than the subtree.
-            prefix = resolved if resolved.endswith("/") else resolved + "/"
+            prefix = dir_prefix(resolved)
             page = await self._session.list(prefix, recursive=True, limit=1)
             if page.items:
                 return FsStat(size=0, is_dir=True, version_number=None)

@@ -4,23 +4,11 @@ Importable only when the ``s3`` extra (``aiobotocore``) is installed; the URI re
 guards the import and raises an actionable error otherwise. ``aiobotocore`` is imported
 at module scope, so this module must not be imported unless the driver is present.
 
-Mirrors the observable behavior of :class:`~vfs.stores.local_blob.LocalFSBlobStore`:
-
-* Blobs are keyed under a sharded ``{prefix}/{hash[0:2]}/{hash[2:4]}/{hash}`` layout
-  (or ``{hash[0:2]}/{hash[2:4]}/{hash}`` when ``prefix`` is empty).
-* ``put`` is idempotent: a ``head_object`` short-circuits when the key already exists.
-* ``get`` raises :class:`vfs.errors.NotFoundError` for missing keys.
-* ``delete`` is a no-op when the key is absent (S3 ``delete_object`` is idempotent).
-* ``put_stream`` / ``get_stream`` raise :class:`NotImplementedError`.
-* ``list_hashes`` paginates the configured prefix and yields content hashes only.
+Mirrors the observable behavior of :class:`~vfs.stores.local_blob.LocalFSBlobStore`.
 
 Connection model: an :class:`aiobotocore.session.AioSession` client is **lazily** opened
-on first use via :meth:`_ensure_client` and held for the store's lifetime, released by
-:meth:`close`. Construction opens no connection — the URI-resolution unit test asserts
-``self._client is None`` at construction. The aiobotocore client is an async context
-manager whose ``__aexit__`` releases the underlying ``aiohttp`` connection pool; we
-capture it on an :class:`contextlib.AsyncExitStack` so :meth:`close` can release it
-deterministically.
+on first use and held for the store's lifetime, released by :meth:`close`. Construction
+opens no connection.
 
 Credentials, region, and endpoint URL come from the standard botocore environment
 (``AWS_ACCESS_KEY_ID``, ``AWS_SECRET_ACCESS_KEY``, ``AWS_REGION``,
@@ -55,8 +43,8 @@ def _is_not_found(exc: ClientError) -> bool:
 class S3BlobStore:
     """BlobStore implementation backed by S3 (or any S3-compatible service) via aiobotocore.
 
-    See the module docstring for the connection model, key layout, and the credential /
-    endpoint configuration contract.
+    See the module docstring for the connection model and the credential / endpoint
+    configuration contract.
     """
 
     def __init__(self, uri: str) -> None:
@@ -64,8 +52,7 @@ class S3BlobStore:
 
         Accepts ``s3://bucket``, ``s3://bucket/prefix``, or
         ``s3://bucket/sub/prefix``. The prefix may be empty; a missing bucket raises
-        ``ValueError``. The resolver passes the full URI here — the URI-resolution unit
-        test asserts no connection is opened at construction time.
+        ``ValueError``.
         """
         parts = urlsplit(uri)
         if not parts.netloc:
@@ -89,12 +76,7 @@ class S3BlobStore:
     # --- Key layout ---
 
     def _key(self, content_hash: str) -> str:
-        """Return the S3 object key for the given content hash.
-
-        Mirrors :meth:`vfs.stores.local_blob.LocalFSBlobStore._path` as a key prefix:
-        ``{prefix}/{hash[0:2]}/{hash[2:4]}/{hash}`` (without a prefix segment when the
-        configured prefix is empty).
-        """
+        """Return the sharded key ``{prefix}/{hash[0:2]}/{hash[2:4]}/{hash}`` (no prefix segment when empty)."""
         sharded = f"{content_hash[0:2]}/{content_hash[2:4]}/{content_hash}"
         return f"{self._prefix}/{sharded}" if self._prefix else sharded
 
@@ -103,11 +85,8 @@ class S3BlobStore:
     async def _ensure_client(self) -> Any:
         """Open the aiobotocore client on first use; return the cached client otherwise.
 
-        The client is created via ``session.create_client("s3")`` (an async context
-        manager) and entered on an :class:`AsyncExitStack` so :meth:`close` releases it
-        cleanly even if it was never opened. Concurrent first-use is serialized by
-        ``self._open_lock`` with a double-checked ``self._client`` guard, so at most one
-        client (and its underlying ``aiohttp`` pool) is ever created per store instance.
+        At most one client (and its ``aiohttp`` pool) is created per store instance, even
+        under concurrent first use.
         """
         if self._client is not None:
             return self._client
@@ -128,12 +107,7 @@ class S3BlobStore:
     # --- BlobStore protocol ---
 
     async def put(self, content_hash: str, data: bytes) -> None:
-        """Upload ``data`` under the content-hash key; no-op if it already exists.
-
-        A ``head_object`` short-circuits when the key is already present, matching
-        :meth:`LocalFSBlobStore.put`'s idempotence contract. Non-404 ``ClientError``
-        propagates.
-        """
+        """Upload ``data`` under the content-hash key; no-op if it already exists."""
         client = await self._ensure_client()
         key = self._key(content_hash)
         try:
@@ -159,15 +133,11 @@ class S3BlobStore:
             return await body.read()
 
     async def delete(self, content_hash: str) -> None:
-        """Delete the object; no-op when the key is absent.
-
-        S3 ``delete_object`` is idempotent and does not raise for missing keys, but a
-        ``NoSuchKey`` / 404 surfacing from some S3-compatible backends is also treated
-        as a no-op to match :meth:`LocalFSBlobStore.delete`.
-        """
+        """Delete the object; no-op when the key is absent."""
         client = await self._ensure_client()
         key = self._key(content_hash)
         try:
+            # Some S3-compatible backends report NoSuchKey / 404 for a missing key.
             await client.delete_object(Bucket=self._bucket, Key=key)
         except ClientError as exc:
             if not _is_not_found(exc):

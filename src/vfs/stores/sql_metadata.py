@@ -8,9 +8,8 @@ GC queries, entity persistence, and transaction handling.  Concrete adapters
 hooks: how to build the engine, which ``insert`` construct implements ``ON CONFLICT``,
 and an optional post-connect step.
 
-The single shared schema (``vfs.stores.schema``) and the single CAS implementation here
-are the point of the SQLAlchemy-Core decision in the Phase 2 design: SQLite and PostgreSQL
-share one schema and one concurrency-control path rather than two divergent ones.
+With the single shared schema (``vfs.stores.schema``) and the single CAS implementation
+here, SQLite and PostgreSQL share one schema and one concurrency-control path.
 """
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from ulid import ULID
 
+from vfs._paths import dir_prefix, in_trash, parent_key
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import sql_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -102,16 +102,6 @@ def _fence_released() -> Any:
     )
 
 
-def _scope_is_trash(scope: str) -> bool:
-    """Return whether ``scope`` is the trash prefix or below it, where trash entries are listed."""
-    return scope == "/.trash" or scope.startswith("/.trash/")
-
-
-def _parent_key(directory: str) -> str:
-    """Return the stored ``parent_path`` key for a directory: ``/src/`` and ``/src`` give ``/src``."""
-    return directory.rstrip("/") or "/"
-
-
 def _current_version_of_file() -> Any:
     """Return the join condition "this version is its file's current version".
 
@@ -176,10 +166,10 @@ class BaseSqlMetadataStore(abc.ABC):
     # --- Lifecycle ---
 
     async def initialize(self) -> None:
-        """Create the engine and initialize the SQLite development schema.
+        """Create the engine and the schema (``metadata.create_all``).
 
-        ``metadata.create_all`` keeps the store self-contained for tests and the
-        default profile; production schema evolution is owned by the Alembic migrations.
+        Adapters that require a migrated schema override this; production schema evolution
+        is owned by the Alembic migrations.
         """
         self._engine = self._create_engine()
         async with self._engine.begin() as conn:
@@ -412,7 +402,7 @@ class BaseSqlMetadataStore(abc.ABC):
         read_rules: list[Permission] | None = None,
     ) -> tuple[list[FileMeta], bool]:
         """Return up to ``limit`` live files after path ``after`` in byte order, and whether more follow."""
-        scope_is_trash = path_prefix == "/.trash" or path_prefix.startswith("/.trash/")
+        scope_is_trash = in_trash(path_prefix)
         predicates: list[Any] = [
             files.c.namespace_id == namespace_id,
             files.c.is_deleted == False,  # noqa: E712 — SQL boolean comparison
@@ -420,7 +410,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if recursive:
             predicates.append(path_startswith(files.c.path, path_prefix))
         else:
-            predicates.append(files.c.parent_path == _parent_key(path_prefix))
+            predicates.append(files.c.parent_path == parent_key(path_prefix))
         if not include_trash and not scope_is_trash:
             predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
         if read_rules is not None:
@@ -446,7 +436,7 @@ class BaseSqlMetadataStore(abc.ABC):
         read_rules: list[Permission] | None = None,
     ) -> tuple[list[FileMeta | DirectoryEntry], bool]:
         """Return direct files and child directories of ``path_prefix`` by name, file first on a tie."""
-        prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
+        prefix = dir_prefix(path_prefix)
         suffix = sa.func.substr(files.c.path, len(prefix) + 1)
         if self._engine is not None and self._engine.dialect.name == "postgresql":
             slash_position = sa.func.strpos(suffix, "/")
@@ -583,8 +573,8 @@ class BaseSqlMetadataStore(abc.ABC):
             path_startswith(files.c.path, scope),
         ]
         if parent_path is not None:
-            predicates.append(files.c.parent_path == _parent_key(parent_path))
-        if not _scope_is_trash(scope):
+            predicates.append(files.c.parent_path == parent_key(parent_path))
+        if not in_trash(scope):
             predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
         if read_rules is not None:
             predicates.append(sql_visible_predicate(read_rules, _permission_path()))
@@ -622,12 +612,8 @@ class BaseSqlMetadataStore(abc.ABC):
     async def put_version(self, version: VersionMeta, *, expected_version: int | None = None) -> None:
         """Persist a new version and advance the file's current-version pointer.
 
-        When ``expected_version`` is set, the pointer is advanced with a
-        ``WHERE current_version_number = expected_version`` compare-and-swap. If that matches
-        no row — the file was concurrently advanced, or does not exist — ``ConflictError`` is
-        raised at the write site; the enclosing :meth:`_operation` rolls the pending write
-        back, leaving no orphan version row. The CAS update precedes the version insert so a
-        mismatch inserts nothing.
+        With ``expected_version`` set, a file whose current version number differs (or that
+        does not exist) raises ``ConflictError`` and leaves no orphan version row.
         """
         async with self._operation():
             now = version.created_at.isoformat()
@@ -672,7 +658,8 @@ class BaseSqlMetadataStore(abc.ABC):
                 )
             else:
                 # Compare-and-swap at the write site: advance the pointer only while the file is
-                # still at expected_version. Zero matched rows => conflict.
+                # still at expected_version. Zero matched rows => conflict. The CAS precedes the
+                # version insert so a mismatch inserts nothing.
                 result = await self._db.execute(
                     update(files)
                     .where(
@@ -694,17 +681,15 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
         """Return the specified version, or the latest, for a stable file identity."""
-        file_predicate = files.c.id == file_id
-        requested_version = version_number
         stmt = (
             select(versions, files.c.path.label("_resolved_path"))
             .join(files, files.c.id == versions.c.file_id)
-            .where(file_predicate)
+            .where(files.c.id == file_id)
         )
-        if requested_version is None:
+        if version_number is None:
             stmt = stmt.order_by(versions.c.version_number.desc()).limit(1)
         else:
-            stmt = stmt.where(versions.c.version_number == requested_version)
+            stmt = stmt.where(versions.c.version_number == version_number)
         async with self._operation():
             row = (await self._db.execute(stmt)).first()
         if row is None:
@@ -749,16 +734,12 @@ class BaseSqlMetadataStore(abc.ABC):
         after: str | None,
         limit: int,
     ) -> list[FileMeta]:
-        """Return live files in stable identity order for resumable reindexing.
-
-        Trash entries are included exactly when ``scope`` is in the trash, matching the set
-        ``count_search_stragglers`` checks for the same scope.
-        """
+        """Return live files in stable identity order for resumable reindexing."""
         predicates = [
             files.c.namespace_id == namespace_id,
             path_startswith(files.c.path, scope),
             files.c.is_deleted == False,  # noqa: E712
-            *([] if _scope_is_trash(scope) else [sa.not_(path_startswith(files.c.path, "/.trash/"))]),
+            *([] if in_trash(scope) else [sa.not_(path_startswith(files.c.path, "/.trash/"))]),
         ]
         if after is not None:
             predicates.append(files.c.id > after)
@@ -900,10 +881,7 @@ class BaseSqlMetadataStore(abc.ABC):
             await self._db.execute(update(versions).where(versions.c.id == version_id).values(search_meta=search_meta))
 
     async def get_search_meta_batch(self, version_ids: list[str]) -> dict[str, dict]:
-        """Return the search_meta manifest for each of the given version IDs.
-
-        Version IDs with no matching record are omitted from the result.
-        """
+        """Return the search_meta manifest for each of the given version IDs."""
         if not version_ids:
             return {}
         async with self._operation():
@@ -915,24 +893,11 @@ class BaseSqlMetadataStore(abc.ABC):
         return {row.id: (row.search_meta if row.search_meta else {}) for row in rows}
 
     def native_text_search(self):
-        """Return None; this base class does not implement NativeTextSearch.
-
-        Concrete subclasses (:class:`~vfs.stores.sqlite_metadata.SQLiteMetadataStore`
-        and :class:`~vfs.stores.postgres_metadata.PostgresMetadataStore`) override this
-        to return a live capability when the backing store is ready.  Returning None
-        causes the VFS to fall back to brute-force regex (guarded reader) or reject
-        fulltext as unsupported.
-        """
+        """Return ``None``; subclasses that provide the capability override this."""
         return None
 
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
-        """Merge a single provider artifact into the search_meta manifest.
-
-        Reads the current manifest, sets the ``provider_key`` entry to the
-        serialized artifact, and writes the updated manifest back — all under
-        ``_operation()`` so the read-modify-write is serialized on the shared
-        connection.
-        """
+        """Merge a single provider artifact into the search_meta manifest."""
         async with self._operation():
             row = (await self._db.execute(select(versions.c.search_meta).where(versions.c.id == version_id))).first()
             if row is None:
@@ -947,16 +912,8 @@ class BaseSqlMetadataStore(abc.ABC):
     async def set_name(self, entity_type: str, entity_id: str, display_name: str) -> None:
         """Register or replace the display name for an entity.
 
-        Registering or renaming the *same* entity updates its display name (the upsert's
-        ``ON CONFLICT (entity_type, entity_id) DO UPDATE`` handles the PK conflict).
-        Claiming a ``display_name`` already held by a *different* entity of the same
-        ``entity_type`` violates the ``UNIQUE(entity_type, display_name)`` constraint and
-        raises :class:`~vfs.errors.ConflictError` rather than leaking a raw DB error.
-
-        On the unique-constraint violation the :class:`~sqlalchemy.exc.IntegrityError` is
-        translated to ``ConflictError`` and re-raised inside :meth:`_operation`, which rolls
-        the failed statement back — keeping the connection usable (notably on Postgres,
-        where the aborted statement otherwise poisons the transaction).
+        Registering or renaming the same entity updates its display name; a name held by
+        another entity of the same ``entity_type`` raises :class:`~vfs.errors.ConflictError`.
         """
         async with self._operation():
             try:
@@ -971,7 +928,9 @@ class BaseSqlMetadataStore(abc.ABC):
             except sa.exc.IntegrityError as exc:
                 # The display-name unique constraint is the only IntegrityError reachable here;
                 # the PK conflict is absorbed by the upsert's DO UPDATE above. Re-raise as
-                # ConflictError inside _operation() so the wrapper rolls back.
+                # ConflictError inside _operation() so the wrapper rolls the failed statement
+                # back, keeping the connection usable (on Postgres an aborted statement
+                # otherwise poisons the transaction).
                 raise ConflictError(
                     f"display name {display_name!r} is already in use for entity_type {entity_type!r}"
                 ) from exc
@@ -999,13 +958,7 @@ class BaseSqlMetadataStore(abc.ABC):
         after: str | None = None,
         limit: int | None = None,
     ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
-        """Return reclaimable versions in pages of at most ``limit`` versions.
-
-        Files are visited in ``(namespace_id, id)`` order and each file's excess versions
-        newest-first, so a page may stop inside one file's history; the cursor then names
-        that file and the last version returned. A call also visits at most ``limit`` files,
-        so a page's work is bounded whatever the length of any one history.
-        """
+        """Return reclaimable versions; see ``MetadataStore.list_reclaimable_versions``."""
         if limit is None:
             reclaimable: list[VersionMeta] = []
             cursor = None
@@ -1108,12 +1061,7 @@ class BaseSqlMetadataStore(abc.ABC):
         *,
         after: tuple[datetime, int] | None = None,
     ) -> AsyncIterator[VersionMeta]:
-        """Yield a file's non-tombstone versions ordered by (created_at, version_number).
-
-        ``after`` resumes strictly after that position. Designed as a coarse enumerator for
-        the tier-window evaluator in :class:`~vfs.gc.GarbageCollector`; adapters stay
-        agnostic about tier semantics.
-        """
+        """Yield a file's non-tombstone versions ordered by (created_at, version_number), after ``after``."""
         position: tuple[str, int] | None = None if after is None else (after[0].isoformat(), after[1])
         while True:
             stmt = select(versions).where(
@@ -1411,20 +1359,8 @@ class BaseSqlMetadataStore(abc.ABC):
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
         """Bind a pooled connection to the current task for one atomic unit of work."""
-        binding = _connection_binding.get()
-        current = asyncio.current_task()
-        if binding is not None and binding[0] is current and binding[1] is self:
+        async with self._operation():
             yield
-            return
-        if self._engine is None:
-            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
-        async with self._engine.begin() as conn:
-            token = _connection_binding.set((current, self, conn))
-            try:
-                yield
-            finally:
-                self._last_connection = conn
-                _connection_binding.reset(token)
 
     # --- Row mapping helpers ---
 
@@ -1444,7 +1380,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     @staticmethod
     def _row_to_version(row: sa.Row) -> VersionMeta:
-        version = VersionMeta(
+        return VersionMeta(
             id=row.id,
             file_id=row.file_id,
             namespace_id=row.namespace_id,
@@ -1457,4 +1393,3 @@ class BaseSqlMetadataStore(abc.ABC):
             search_meta=row.search_meta if row.search_meta else {},
             parent_version_id=row.parent_version_id,
         )
-        return version

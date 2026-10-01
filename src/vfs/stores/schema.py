@@ -162,7 +162,7 @@ def path_order(column: sa.sql.expression.ColumnElement) -> sa.sql.expression.Col
 
 
 def _bool() -> sa.types.TypeEngine:
-    """Boolean stored as a 0/1 integer flag without a CHECK constraint (matches the Phase 1 schema)."""
+    """Boolean stored as a 0/1 integer flag without a CHECK constraint."""
     return sa.Boolean(create_constraint=False)
 
 

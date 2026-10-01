@@ -34,7 +34,6 @@ def resolve_context_window(
     api_key: str,
     *,
     fallback: int,
-    timeout: float = 5.0,
 ) -> tuple[int, str]:
     """Return `(window_tokens, source)` for `model`, falling back to `fallback` on any failure.
 
@@ -47,7 +46,7 @@ def resolve_context_window(
         response = httpx.get(
             f"{base_url.rstrip('/')}/models",
             headers={"Authorization": f"Bearer {api_key}"},
-            timeout=timeout,
+            timeout=5.0,
         )
         response.raise_for_status()
         entries = response.json().get("data", [])

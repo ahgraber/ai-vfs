@@ -165,11 +165,8 @@ class XlsxExtractor:
     Reads with ``data_only=True``, so cells show the value cached by the application
     that last saved the file. openpyxl has no formula engine, so a formula whose
     result was never cached (e.g. a programmatically generated workbook) reads as an
-    empty cell rather than being recomputed.
-
-    Read-time recalculation (Option 2) would require a calc engine — routing through
-    LibreOffice when `soffice` is present, mirroring OfficeTextExtractor — and is
-    deliberately not done here.
+    empty cell rather than being recomputed; recalculating would need a calc engine
+    (for example LibreOffice).
     """
 
     def suffixes(self) -> tuple[str, ...]:

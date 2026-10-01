@@ -49,17 +49,15 @@ _PG_PARAMS_HASH: str = hashlib.sha256(b"postgres:tsvector+trgm:english:v1").hexd
 def _fulltext_tsquery(query: str, mode: FullTextMatchMode) -> sa.ColumnElement | None:
     """Return the tsquery for a FULLTEXT query under the ``'simple'`` config, or ``None`` when it has no terms.
 
-    ``'simple'`` is non-stemming and removes no stop-words (the Postgres analog of SQLite's
-    ``unicode61`` word tokenizer), so per-term presence is exact and a sub-trigram term such
-    as ``s3`` is representable.  ``ALL`` is one ``plainto_tsquery`` over the whole query
-    (every term must appear); ``ANY`` OR-combines one ``plainto_tsquery`` per
-    whitespace-separated term with ``||``.  User terms are bound parameters only, and
-    ``plainto_tsquery`` normalizes any input to lexemes, so no term can inject SQL or raise
-    a syntax error.
+    No term can inject SQL or raise a syntax error: terms are bound parameters only, and
+    ``plainto_tsquery`` normalizes any input to lexemes.
     """
     terms = query.split()
     if not terms:
         return None
+    # 'simple' is non-stemming and removes no stop-words (the analog of SQLite's unicode61),
+    # so per-term presence is exact and a sub-trigram term such as ``s3`` is representable.
+    # ALL is one plainto_tsquery over the whole query; ANY OR-combines one per term with ||.
     simple = sa.literal_column("'simple'")
     if mode == FullTextMatchMode.ANY:
         return functools.reduce(
@@ -71,13 +69,8 @@ def _fulltext_tsquery(query: str, mode: FullTextMatchMode) -> sa.ColumnElement |
 class _PostgresNativeTextSearch:
     """NativeTextSearch capability backed by PostgreSQL ``pg_trgm`` (regex) and ``to_tsvector`` / ``ts_rank`` (fulltext).
 
-    CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content (raw text),
-    making the metadata database content-bearing at the same sensitivity tier as the blob
-    store.  Protect accordingly: encryption at rest, least-privilege DB roles, restricted
-    backups/replicas/analytics access.  Text artifacts are content-addressed (shared across
-    namespaces at rest); namespace isolation is enforced at the query boundary only.
-    GC deletes text artifacts when their content hash is orphaned (no remaining version
-    references) or when a params_hash profile is retired.
+    CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content; see
+    :class:`~vfs.protocols.search.NativeTextSearch`.
 
     Regex candidates: ``raw_text LIKE '%literal%'`` on the regex's mandatory literal, served
     by the ``gin_trgm_ops`` GIN index on ``raw_text``; the VFS verifies each candidate line
@@ -108,11 +101,7 @@ class _PostgresNativeTextSearch:
         params_hash: str,
         text: str,
     ) -> SearchArtifact:
-        """Upsert a content-addressed text record inside the caller's version transaction.
-
-        Returns a ``ready`` ``external`` ``SearchArtifact`` referencing the text record.
-        Infrastructure failures propagate as exceptions and abort the enclosing transaction.
-        """
+        """Upsert the content-addressed text record; see ``NativeTextSearch.index_text``."""
         now = datetime.now(timezone.utc).isoformat()
         async with self._store._operation():
             await self._store._db.execute(
@@ -180,17 +169,16 @@ class _PostgresNativeTextSearch:
     ) -> list[tuple[str, str]]:
         """Return REGEX candidates in ``content_hash`` order, pruned by ``raw_text LIKE '%literal%'``.
 
-        ``LIKE`` is served by the ``gin_trgm_ops`` index and has no line semantics, so it
-        never drops a content whose match sits on a later line.  The prune must not use
-        ``raw_text ~ :pattern``: PostgreSQL anchors ``^`` and ``$`` to the whole document, so
-        an anchored pattern such as ``^import`` would drop a content whose match is on a
-        later line.  The literal is mandatory for every match, so a pruned content could not
-        have matched.
+        The prune never drops a content whose match sits on a later line.
         """
         accepted, serving = await self._profiles()
         sta = search_text_artifacts
         predicates = self._candidate_predicates(namespace_id, scope, parent_path, read_rules, accepted)
         if literal is not None:
+            # LIKE (served by the gin_trgm_ops index) has no line semantics. The prune must not
+            # use ``raw_text ~ :pattern``: PostgreSQL anchors ^ and $ to the whole document, so
+            # an anchored pattern such as ^import would drop a content whose match is on a later
+            # line. The literal is mandatory for every match, so a pruned content cannot match.
             predicates.append(sta.c.raw_text.like(f"%{like_escape(literal)}%", escape="\\"))
         if start_at is not None:
             predicates.append(sta.c.content_hash >= start_at)
@@ -296,21 +284,13 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
     ``detail`` columns as native ``JSONB`` on PostgreSQL, so those fields round-trip as
     structured JSON automatically.
 
-    Connection model: like the SQLite adapter, a single long-lived
-    :class:`~sqlalchemy.ext.asyncio.AsyncConnection` is held for the store's lifetime.
-    Every operation runs under the base store's ``asyncio.Lock`` and commits (or rolls
-    back) at its own boundary unless wrapped in :meth:`transaction`. This keeps the CAS and
-    transaction semantics identical across both SQL backends. The lock serializes
-    operations on one store instance; connection pooling for concurrency is a deliberate
-    future optimization, not built now.
+    Each operation, or each :meth:`transaction` block, checks out one connection from a pool
+    of ``pool_size`` connections plus as many overflow connections.
+    :meth:`initialize` creates the pool but no schema: it refuses to start unless the schema
+    is at ``REQUIRED_SCHEMA_REVISION``, since schema changes belong to the Alembic migrations.
 
-    Schema creation uses ``metadata.create_all`` (inherited :meth:`initialize`) so the
-    store is self-contained for tests; production schema evolution is owned by the Alembic
-    migrations.
-
-    :meth:`native_text_search` exposes the :class:`_PostgresNativeTextSearch` capability
-    (``pg_trgm`` GIN + ``to_tsvector`` fulltext) when asyncpg is present (always, since
-    this class is only importable when ``asyncpg`` is installed).
+    :meth:`native_text_search` always returns the :class:`_PostgresNativeTextSearch`
+    capability (``pg_trgm`` GIN + ``to_tsvector`` fulltext).
     """
 
     def __init__(self, uri: str, *, pool_size: int = 10) -> None:
@@ -318,11 +298,11 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
 
         The resolver passes the full URI (e.g. ``postgresql://user:pass@host:5432/db``);
         SQLAlchemy needs the ``postgresql+asyncpg`` driver name. No connection is opened
-        here — that happens in :meth:`initialize`.
+        here — that happens in :meth:`initialize`. ``pool_size`` sizes the connection pool.
 
         TLS note: SQLAlchemy's asyncpg dialect expects ``ssl=`` (not libpq's ``sslmode=``)
         in the URL query string, so a ``?sslmode=...`` copied from a psycopg DSN will not
-        take effect here. Connection tuning (TLS, pooling) is deferred by design.
+        take effect here.
         """
         super().__init__()
         self._url = make_url(uri).set(drivername="postgresql+asyncpg")

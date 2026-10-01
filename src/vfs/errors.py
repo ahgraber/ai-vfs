@@ -43,11 +43,10 @@ class IndexUnavailableError(VFSError):
 
 
 class ReindexRequiredError(VFSError):
-    """Too many files lack a fresh search index; run ``vfs.reindex`` before searching.
+    """Files in the search scope lack a fresh search index; run ``vfs.reindex`` before searching.
 
-    Raised when the straggler count (files without a usable search artifact)
-    exceeds the ``SearchLimits.max_content_reads`` budget.  Serving the search
-    would require unbounded blob reads, which is never performed silently.
+    Raised when any file in the search scope lacks a usable search artifact, rather
+    than serving the search from blob reads.
     Run ``vfs.reindex(namespace_id)`` to rebuild the index.
     """
 
@@ -55,9 +54,9 @@ class ReindexRequiredError(VFSError):
 class OperationBudgetExceededError(VFSError):
     """The shell-operations budget for a single execution was exhausted.
 
-    Raised by the ``OperationCounter`` wrapper inside ``fs_operations_for`` when
-    the number of VFS callback invocations reaches ``ResourceLimits.max_operations``.
-    The underlying VFS operation is NOT invoked when this error is raised.
+    Raised when the number of VFS callback invocations reaches
+    ``ResourceLimits.max_operations``.  The underlying VFS operation is NOT invoked when
+    this error is raised.
     """
 
 

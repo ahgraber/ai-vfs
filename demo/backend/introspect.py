@@ -1,6 +1,6 @@
 """Read-only VFS introspection — a window into the live store the agent mutates.
 
-`tree`/`cat`/`view_diff` become read-only functions the app exposes as JSON, so an
+`tree`/`read_file`/`diff` are read-only functions the app exposes as JSON, so an
 inspector panel can render the live tree, a file's current version, and diffs
 between versions while you chat. All reads go through a full-visibility principal;
 none of these mutate anything.

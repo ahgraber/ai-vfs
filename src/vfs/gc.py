@@ -4,19 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-import json
 import time
 from typing import Sequence
 
+import setproctitle
 from ulid import ULID
 
 from vfs.config import VFSConfig
 from vfs.models import FileMeta, GCResult, RetentionPolicy, RetentionTier, VersionMeta
 from vfs.observability.audit import audit_gc_run
 from vfs.paging import DEFAULT_PAGE_SIZE
-from vfs.stores._gc_cursor import format_file_gc_cursor, parse_file_gc_cursor
+from vfs.stores._gc_cursor import (
+    format_file_gc_cursor,
+    format_tier_gc_cursor,
+    parse_file_gc_cursor,
+    parse_tier_gc_cursor,
+)
 
-#: The single sweep lease every ``GarbageCollector.run`` must hold (``GCSweepLease``).
+#: The single sweep lease every ``GarbageCollector.run`` must hold.
 _GC_LEASE_NAME = "gc:*"
 
 
@@ -106,23 +111,6 @@ class _TierWindows:
         return not keep
 
 
-def _parse_tier_cursor(cursor: str | None) -> tuple[str | None, tuple[datetime, int] | None]:
-    """Split a tier-GC checkpoint into the last file's cursor and, when inside it, the position.
-
-    ``[namespace_id, file_id]`` means that file is done; ``[namespace_id, file_id,
-    created_at, version_number]`` means the sweep stopped inside it after that version.
-    """
-    if cursor is None:
-        return None, None
-    parts = json.loads(cursor) if cursor.startswith("[") else cursor.split("\0")
-    if len(parts) == 2:
-        return format_file_gc_cursor(parts[0], parts[1]), None
-    if len(parts) != 4:
-        raise ValueError("invalid tier GC cursor")
-    namespace_id, file_id, created_at, version_number = parts
-    return format_file_gc_cursor(namespace_id, file_id), (datetime.fromisoformat(created_at), int(version_number))
-
-
 class GarbageCollector:
     """Two-phase garbage collector: version GC then blob GC."""
 
@@ -141,31 +129,23 @@ class GarbageCollector:
 
         * **Simple path** (default, ``retention_tiers`` is ``None``): calls
           ``_version_gc``, which applies ``max_recent_versions`` via
-          ``list_reclaimable_versions``. Backward-compatible; existing deployments
-          that rely only on ``retention_max_recent`` are unaffected.
+          ``list_reclaimable_versions``.
         * **Tier path** (``retention_tiers`` is a non-empty list of tier dicts):
           calls ``_tier_version_gc`` with a ``RetentionPolicy`` built from both
           ``retention_tiers`` and ``retention_max_recent``.  Tier GC never reclaims
           tombstone versions; for deleted files the last content version is treated
           as current (over-retention, never loss).
 
-        Per-namespace ``Namespace.retention_policy`` overrides are not yet wired
-        (no ``get_namespace`` on the ``MetadataStore`` protocol); that is a future
-        extension. The config-level policy applies uniformly to all namespaces.
+        ``Namespace.retention_policy`` is ignored; the config-level policy applies to
+        every namespace.
         """
-        try:
-            import setproctitle
-
-            setproctitle.setproctitle("ai-vfs: gc")
-        except ModuleNotFoundError:
-            pass
+        setproctitle.setproctitle("ai-vfs: gc")
 
         # One lease for every sweep, whatever its namespace scope: each sweep also runs the
         # global blob phase, and the contract allows one sweep at a time across all replicas.
-        lease_name = _GC_LEASE_NAME
         owner = str(ULID())
         lease_ttl = timedelta(seconds=self._config.gc_claim_ttl_seconds)
-        if not await self._meta.acquire_gc_lease(lease_name, owner, lease_ttl):
+        if not await self._meta.acquire_gc_lease(_GC_LEASE_NAME, owner, lease_ttl):
             return GCResult(
                 versions_reclaimed=0,
                 blobs_reclaimed=0,
@@ -173,7 +153,7 @@ class GarbageCollector:
                 reason="lease held",
             )
 
-        self._lease = (lease_name, owner, lease_ttl)
+        self._lease = (_GC_LEASE_NAME, owner, lease_ttl)
         self._lease_renewed_at = time.monotonic()
         try:
             if self._config.retention_tiers:
@@ -184,7 +164,7 @@ class GarbageCollector:
                 versions_reclaimed = await self._tier_version_gc(namespace_id, policy)
             else:
                 versions_reclaimed = await self._version_gc(namespace_id)
-            blobs_reclaimed = await self._blob_gc(owner, lease_name, lease_ttl)
+            blobs_reclaimed = await self._blob_gc(owner)
             await audit_gc_run(
                 self._meta,
                 namespace_id=namespace_id,
@@ -198,7 +178,7 @@ class GarbageCollector:
             )
         finally:
             self._lease = None
-            await self._meta.release_gc_lease(lease_name, owner)
+            await self._meta.release_gc_lease(_GC_LEASE_NAME, owner)
 
     async def _version_gc(self, namespace_id: str | None) -> int:
         policy = RetentionPolicy(
@@ -245,7 +225,7 @@ class GarbageCollector:
         if now is None:
             now = datetime.now(timezone.utc)
         cursor_name = f"gc:{namespace_id or '*'}:tier-versions"
-        files_after, resume_position = _parse_tier_cursor(await self._meta.get_gc_cursor(cursor_name))
+        files_after, resume_position = parse_tier_gc_cursor(await self._meta.get_gc_cursor(cursor_name))
         count = 0
         if resume_position is not None:
             resumed = await self._meta.get_file_by_id(parse_file_gc_cursor(files_after)[1])
@@ -291,13 +271,10 @@ class GarbageCollector:
                 await self._meta.delete_versions(pending)
                 deleted += len(pending)
                 pending, read = [], 0
-                position = [
-                    file_meta.namespace_id,
-                    file_meta.id,
-                    version.created_at.isoformat(),
-                    version.version_number,
-                ]
-                await self._meta.set_gc_cursor(cursor_name, json.dumps(position))
+                position = format_tier_gc_cursor(
+                    file_meta.namespace_id, file_meta.id, version.created_at, version.version_number
+                )
+                await self._meta.set_gc_cursor(cursor_name, position)
         await self._renew_lease_if_due("version")
         await self._meta.delete_versions(pending)
         await self._meta.set_gc_cursor(cursor_name, file_cursor)
@@ -339,11 +316,11 @@ class GarbageCollector:
         if time.monotonic() - self._lease_renewed_at >= self._lease[2].total_seconds() / 3:
             await self._renew_lease_or_stop(phase)
 
-    async def _blob_gc(self, owner: str, lease_name: str, lease_ttl: timedelta) -> int:
+    async def _blob_gc(self, owner: str) -> int:
         """Sweep registry-selected orphaned blobs under durable reclaim fences."""
         nts = self._meta.native_text_search()
         count = 0
-        cursor_name = f"{lease_name}:blobs"
+        cursor_name = f"{_GC_LEASE_NAME}:blobs"
         after = await self._meta.get_gc_cursor(cursor_name)
         grace = timedelta(seconds=self._config.gc_blob_grace_seconds)
         claim_ttl = timedelta(seconds=self._config.gc_claim_ttl_seconds)

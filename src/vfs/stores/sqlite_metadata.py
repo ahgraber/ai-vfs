@@ -69,13 +69,8 @@ class _SQLiteNativeTextSearch:
     whole-word tokens via the ``unicode61`` table (``search_fts_words``).  Both derive from
     the same content-addressed ``raw_text``.
 
-    CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content (raw text),
-    making the metadata database content-bearing at the same sensitivity tier as the blob
-    store.  Protect accordingly: encryption at rest, least-privilege DB roles, restricted
-    backups/replicas/analytics access.  Text artifacts are content-addressed (shared across
-    namespaces at rest); namespace isolation is enforced at the query boundary only.
-    GC deletes text artifacts when their content hash is orphaned (no remaining version
-    references) or when a params_hash profile is retired.
+    CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content; see
+    :class:`~vfs.protocols.search.NativeTextSearch`.
 
     All methods re-use the store's ``_operation()`` context so they compose correctly
     inside a ``transaction()`` block (the task-bound connection makes ``_operation()``
@@ -105,16 +100,7 @@ class _SQLiteNativeTextSearch:
         params_hash: str,
         text: str,
     ) -> SearchArtifact:
-        """Upsert a content-addressed text record inside the caller's version transaction.
-
-        Called from within ``VFS.write``'s ``transaction()`` block so that a rollback of
-        the version write also rolls back the text artifact.  The upsert is idempotent:
-        re-indexing the same ``(provider_key, params_hash, content_hash)`` with identical
-        text is a no-op at the DB level.
-
-        Returns a ``ready`` ``external`` ``SearchArtifact`` referencing the text record.
-        Infrastructure failures propagate as exceptions and abort the enclosing transaction.
-        """
+        """Upsert the content-addressed text record; see ``NativeTextSearch.index_text``."""
         now = datetime.now(timezone.utc).isoformat()
         async with self._store._operation():
             # Upsert into the canonical text store (raw_text is the verification substrate).
@@ -224,15 +210,15 @@ class _SQLiteNativeTextSearch:
     ) -> list[tuple[str, float]]:
         """Return FULLTEXT candidates ranked by FTS5 BM25 over the ``unicode61`` word index.
 
-        The score is ``-rank`` (higher is better).  Each whitespace-separated token is quoted
-        as an FTS5 phrase with internal ``"`` doubled, so user input never acts as an FTS5
-        operator (``c++`` raises no syntax error and ``OR`` is a word, not an operator).
-        ``ALL`` joins the phrases with a space (every term must appear); ``ANY`` joins them
-        with `` OR ``; BM25 already ranks documents matching more and rarer terms higher.
+        The score is ``-rank`` (higher is better).  User input never acts as an FTS5
+        operator: ``c++`` raises no syntax error and ``OR`` is a word, not an operator.
         """
         tokens = query.split()
         if not tokens:
             return []
+        # Each token becomes an FTS5 phrase with internal ``"`` doubled. ALL joins the phrases
+        # with a space (every term must appear); ANY joins them with OR. BM25 already ranks
+        # documents matching more and rarer terms higher.
         phrases = ['"' + token.replace('"', '""') + '"' for token in tokens]
         fts_query = (" OR " if mode == FullTextMatchMode.ANY else " ").join(phrases)
         accepted, serving = await self._profiles()
@@ -273,12 +259,8 @@ class _SQLiteNativeTextSearch:
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:
-        """Delete text artifacts for orphaned content hashes or retired params profiles.
-
-        Called by the GC sweep.  The raw-text store (``search_text_artifacts``) and both
-        derived FTS5 indexes (``search_fts`` trigram, ``search_fts_words`` word) are pruned
-        together to keep all three consistent.
-        """
+        """Delete text artifacts for orphaned content hashes or retired params profiles."""
+        # The raw-text store and both derived FTS5 indexes are pruned together to stay consistent.
         async with self._store._operation():
             if content_hashes:
                 ph = ",".join("?" * len(content_hashes))
@@ -349,12 +331,9 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
 
     async def initialize(self) -> None:
-        """Initialize the base schema, then attempt to set up the FTS5 derived index.
+        """Initialize the base schema, then attempt to set up the FTS5 derived indexes.
 
-        The FTS5 virtual table ``search_fts`` requires SQLite ≥ 3.34 for the ``trigram``
-        tokenizer.  If creation fails (older SQLite build), a warning is logged and
-        :meth:`native_text_search` returns ``None`` — regex searches fall back to
-        brute-force via the guarded reader; fulltext remains unsupported.
+        If setup fails, a warning is logged and :meth:`native_text_search` returns ``None``.
         """
         await super().initialize()
         await self._setup_fts5()
@@ -442,10 +421,5 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
             )
 
     def native_text_search(self) -> _SQLiteNativeTextSearch | None:
-        """Return the FTS5-backed NativeTextSearch capability, or None if unavailable.
-
-        ``None`` is returned when the SQLite build does not support the trigram tokenizer
-        (SQLite < 3.34.0).  In that case the VFS falls back to brute-force regex via the
-        guarded reader, and fulltext search is unsupported.
-        """
+        """Return the FTS5-backed NativeTextSearch capability, or None if unavailable."""
         return self._nts

@@ -51,8 +51,7 @@ def resolve_execution_provider(name: str, config: VFSConfig) -> ExecutionProvide
     name:
         Provider name string (e.g. ``"monty"``).
     config:
-        VFS configuration (currently unused; reserved for future provider
-        configuration forwarding).
+        VFS configuration (unused).
 
     Raises
     ------

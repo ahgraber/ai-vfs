@@ -113,6 +113,17 @@ class NativeTextSearch(Protocol):
     always comes from the visible version (path, version number); the text record's stored
     fields are never used as result identity.
 
+    Confidentiality
+    ---------------
+    A store with this capability keeps decoded file content (raw text) in the metadata
+    database, making that database content-bearing at the same sensitivity tier as the
+    blob store.  Protect it accordingly: encryption at rest, least-privilege database
+    roles, restricted backup, replica, and analytics access.  Text records are
+    content-addressed, so one record is shared across namespaces at rest; namespace
+    isolation is enforced at the query boundary only.  GC deletes a text record when its
+    content hash has no remaining version references or its ``params_hash`` profile is
+    retired.
+
     Attributes
     ----------
     provider_key : str

@@ -8,7 +8,7 @@ the asynchronous FS-port — and therefore the VFS's permission and audit
 enforcement.
 
 Monty dispatches these filesystem callbacks **off** the host event-loop thread
-(spike-verified: ``same_thread = False``). Each synchronous callback bridges to
+(``same_thread = False``). Each synchronous callback bridges to
 the async FS-port via ``asyncio.run_coroutine_threadsafe(coro, host_loop).result()``,
 which blocks only the calling worker thread while the coroutine runs on the host
 loop — no re-entrancy and no loop starvation.
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic_monty import AbstractOS, MontyFileHandle, StatResult
 from pydantic_monty.os_access import path_from_arg
 
-from vfs.errors import VFSError
+from vfs.errors import NotFoundError, VFSError
 
 if TYPE_CHECKING:
     from vfs.protocols.fs_port import FsPort
@@ -137,8 +137,6 @@ class MontyVfsOS(AbstractOS):
         return len(data)
 
     def _append(self, path: str, data: bytes) -> None:
-        from vfs.errors import NotFoundError
-
         try:
             existing = self._await(self._fs.read(path))
         except NotFoundError:

@@ -19,7 +19,7 @@ Architecture
   write a truncation notice to stderr and set the run's ``output_truncated``, and they
   refuse any option outside their table with exit status 2.
 
-Spike-resolved behavior (see ``design.md``): ``commands=`` *replaces* the builtin
+``commands=`` *replaces* the builtin
 registry rather than merging, so the full builtin set is rebuilt via
 ``create_command_registry()`` and the search verbs are overridden on top.
 """
@@ -32,6 +32,7 @@ from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 
 from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, UnsupportedOperationError
+from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.session import resolve_path
 
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
     from just_bash import CommandContext
 
     from vfs.execution.fs_ops import FsOperations, RunDiagnostics
-    from vfs.protocols.execution import ExecutionResult, ResourceLimits
     from vfs.protocols.fs_port import FsPort
 
 
@@ -208,17 +208,16 @@ def _combined(results: list[ExecResult], exit_code: int) -> ExecResult:
 class _LsCommand:
     """Replaces bash ``ls`` with the injected ``ls`` verb: files, dot-named files, and child directories by name."""
 
-    def __init__(self, fs_ops: FsOperations, fs_port: FsPort, cwd: str) -> None:
+    def __init__(self, fs_ops: FsOperations, fs_port: FsPort) -> None:
         self._fs_ops = fs_ops
         self._fs_port = fs_port
-        self._cwd = cwd
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("ls", args, supported=("-l",), no_ops=("-1", "-a", "-A"))
         if isinstance(parsed, ExecResult):
             return parsed
         flags, _values, operands = parsed
-        cwd = getattr(ctx, "cwd", self._cwd)
+        cwd = ctx.cwd
         results = [
             await self._list(operand, resolve_path(cwd, operand), "-l" in flags) for operand in operands or [cwd]
         ]
@@ -246,9 +245,8 @@ class _GrepCommand:
     (none when nothing was piped), and ``-r``/``-R`` make it search the current directory.
     """
 
-    def __init__(self, fs_ops: FsOperations, cwd: str, max_result_items: int | None) -> None:
+    def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
-        self._cwd = cwd
         self._ceiling = max_result_items
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
@@ -260,8 +258,8 @@ class _GrepCommand:
             return ExecResult(stderr="grep: missing pattern\n", exit_code=2)
         pattern, paths = operands[0], operands[1:]
         if not paths and not flags:
-            return self._filter(pattern, getattr(ctx, "stdin", ""))
-        cwd = getattr(ctx, "cwd", self._cwd)
+            return self._filter(pattern, ctx.stdin)
+        cwd = ctx.cwd
         results = [await self._search(pattern, resolve_path(cwd, path)) for path in paths or [cwd]]
         return _combined(results, 0 if any(result.exit_code == 0 for result in results) else 1)
 
@@ -288,16 +286,15 @@ class _GrepCommand:
 class _FindCommand:
     """Overrides bash ``find`` to route to the VFS search index via ``FsOperations``."""
 
-    def __init__(self, fs_ops: FsOperations, cwd: str) -> None:
+    def __init__(self, fs_ops: FsOperations) -> None:
         self._fs_ops = fs_ops
-        self._cwd = cwd
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("find", args, valued=("-name",), combined=False)
         if isinstance(parsed, ExecResult):
             return parsed
         _flags, values, operands = parsed
-        cwd = getattr(ctx, "cwd", self._cwd)
+        cwd = ctx.cwd
         predicates = {"name": values["-name"]} if "-name" in values else {}
         results = []
         for scope in [resolve_path(cwd, operand) for operand in operands] or [cwd]:
@@ -312,9 +309,8 @@ class _FindCommand:
 class _GlobCommand:
     """Adds a ``glob`` command routing to the VFS search index (parity with Monty)."""
 
-    def __init__(self, fs_ops: FsOperations, cwd: str) -> None:
+    def __init__(self, fs_ops: FsOperations) -> None:
         self._fs_ops = fs_ops
-        self._cwd = cwd
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("glob", args)
@@ -323,7 +319,7 @@ class _GlobCommand:
         _flags, _values, operands = parsed
         if not operands:
             return ExecResult(stderr="glob: missing pattern\n", exit_code=2)
-        page = await self._fs_ops.glob(operands[0], path=getattr(ctx, "cwd", self._cwd))
+        page = await self._fs_ops.glob(operands[0], path=ctx.cwd)
         lines = [item["path"] for item in page["items"]]
         return _listing_output("glob", lines, page["next_cursor"] is not None, self._fs_ops.diagnostics, empty_exit=1)
 
@@ -337,9 +333,8 @@ class _MvCommand:
     ``vfs.execute`` reports it as a structured ``permission_denied``.
     """
 
-    def __init__(self, fs_port: FsPort, cwd: str) -> None:
+    def __init__(self, fs_port: FsPort) -> None:
         self._fs = fs_port
-        self._cwd = cwd
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         replace = "-f" in args
@@ -349,7 +344,7 @@ class _MvCommand:
         positional = [arg for arg in args if not arg.startswith("-")]
         if len(positional) != 2:
             return ExecResult(stderr="mv: expected SRC and DST\n", exit_code=2)
-        cwd = getattr(ctx, "cwd", self._cwd)
+        cwd = ctx.cwd
         try:
             await self._fs.move(resolve_path(cwd, positional[0]), resolve_path(cwd, positional[1]), replace=replace)
         except (DestinationExistsError, NotFoundError, ConflictError, ValueError) as exc:
@@ -382,18 +377,16 @@ class JustBashExecutionProvider:
         reaches the FS-port.  just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
         with their library defaults as an independent guard against runaway scripts.
         """
-        from vfs.protocols.execution import ExecutionResult
-
         cwd = getattr(fs_port, "cwd", "/")
         adapter = _JustBashFs(fs_port)
 
         # commands= replaces the builtin registry, so rebuild it and override on top.
         registry = create_command_registry()
-        registry["ls"] = _LsCommand(fs_ops, fs_port, cwd)
-        registry["grep"] = _GrepCommand(fs_ops, cwd, resource_limits.max_result_items)
-        registry["find"] = _FindCommand(fs_ops, cwd)
-        registry["glob"] = _GlobCommand(fs_ops, cwd)
-        registry["mv"] = _MvCommand(fs_port, cwd)
+        registry["ls"] = _LsCommand(fs_ops, fs_port)
+        registry["grep"] = _GrepCommand(fs_ops, resource_limits.max_result_items)
+        registry["find"] = _FindCommand(fs_ops)
+        registry["glob"] = _GlobCommand(fs_ops)
+        registry["mv"] = _MvCommand(fs_port)
 
         shell = Bash(fs=adapter, cwd=cwd, commands=registry)
         # A VFS error raised inside the FS-port adapter (e.g. PermissionDeniedError)
@@ -414,10 +407,8 @@ class JustBashExecutionProvider:
             stderr=stderr,
         )
 
-    def capabilities(self) -> ExecutionCapabilities:  # noqa: F821 — forward ref resolved below
+    def capabilities(self) -> ExecutionCapabilities:
         """Return just-bash provider capabilities (async, bash, tier ``just-bash``)."""
-        from vfs.protocols.execution import ExecutionCapabilities
-
         return ExecutionCapabilities(
             supports_async=True, language="bash", tier="just-bash", enforces_memory_limit=False
         )

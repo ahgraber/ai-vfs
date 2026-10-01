@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from vfs._paths import dir_prefix
 from vfs.models import Permission
 
 
@@ -11,8 +12,7 @@ def prefix_matches(path_prefix: str, path: str) -> bool:
     """Return whether ``path`` is inside ``path_prefix`` at a segment boundary."""
     if path == path_prefix:
         return True
-    directory_prefix = path_prefix if path_prefix.endswith("/") else path_prefix + "/"
-    return path.startswith(directory_prefix)
+    return path.startswith(dir_prefix(path_prefix))
 
 
 def allowed(rules: Iterable[Permission], path: str, operation: str) -> bool:

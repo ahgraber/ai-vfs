@@ -7,6 +7,7 @@ checkpoint in that form resumes.
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 
 
@@ -55,3 +56,25 @@ def parse_version_gc_cursor(cursor: str | None) -> tuple[str | None, str | None,
         return str(parts[0]), str(parts[1]), int(parts[2])
     except (TypeError, ValueError) as exc:
         raise ValueError("invalid GC cursor") from exc
+
+
+def format_tier_gc_cursor(namespace_id: str, file_id: str, created_at: datetime, version_number: int) -> str:
+    """Encode a tier-GC position inside ``file_id`` after the version ``(created_at, version_number)``."""
+    return json.dumps([namespace_id, file_id, created_at.isoformat(), version_number])
+
+
+def parse_tier_gc_cursor(cursor: str | None) -> tuple[str | None, tuple[datetime, int] | None]:
+    """Split a tier-GC checkpoint into the last file's cursor and, when inside it, the position.
+
+    ``[namespace_id, file_id]`` means that file is done; ``[namespace_id, file_id,
+    created_at, version_number]`` means the sweep stopped inside it after that version.
+    """
+    if cursor is None:
+        return None, None
+    parts = _parts(cursor)
+    if len(parts) == 2:
+        return format_file_gc_cursor(parts[0], parts[1]), None
+    if len(parts) != 4:
+        raise ValueError("invalid tier GC cursor")
+    namespace_id, file_id, created_at, version_number = parts
+    return format_file_gc_cursor(namespace_id, file_id), (datetime.fromisoformat(created_at), int(version_number))

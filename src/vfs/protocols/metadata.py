@@ -183,7 +183,11 @@ class MetadataStore(Protocol):
         after: str | None,
         limit: int,
     ) -> list[FileMeta]:
-        """Return live files in stable identity order for resumable reindexing."""
+        """Return live files in stable identity order for resumable reindexing.
+
+        Trash entries are included exactly when ``scope`` is in the trash, matching the set
+        ``count_search_stragglers`` checks for the same scope.
+        """
         ...
 
     async def count_search_stragglers(
@@ -292,8 +296,13 @@ class MetadataStore(Protocol):
     ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
         """Return reclaimable versions in pages of at most ``limit`` versions.
 
-        A page may stop inside one file's history; the opaque cursor resumes there. A call
-        visits at most ``limit`` files, so its work is bounded whatever any history's length.
+        With ``limit`` the result is ``(versions, next_cursor)``, ``next_cursor`` being
+        ``None`` on the last page; without ``limit`` it is every reclaimable version as one list.
+
+        Files are visited in ``(namespace_id, id)`` order and each file's excess versions
+        newest-first, so a page may stop inside one file's history; the opaque cursor resumes
+        there. A call visits at most ``limit`` files, so its work is bounded whatever any
+        history's length.
         """
         ...
 

@@ -23,6 +23,7 @@ import logging
 import posixpath
 from typing import TYPE_CHECKING, Any
 
+from vfs._paths import dir_prefix
 from vfs.errors import (
     NotFoundError,
     OperationBudgetExceededError,
@@ -30,7 +31,7 @@ from vfs.errors import (
     ResourceLimitExceededError,
 )
 from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType
-from vfs.paging import Page, decode_cursor, encode_cursor
+from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.session import resolve_path
@@ -171,10 +172,6 @@ async def _check_size_before_read(
     Returns a structured error dict when ``resource_limits.max_read_bytes`` is set and
     ``VersionMeta.size`` exceeds it, so the caller can return the error immediately
     without ever fetching the blob content.
-
-    ``session.stat`` is called first (enforces read permission, raises NotFoundError when
-    absent).  ``_meta.get_version`` is called to retrieve the size.  If the version
-    record is absent the guard passes — the post-read check in ``_decode_raw`` still fires.
     """
     if resource_limits.max_read_bytes is None:
         return None
@@ -184,6 +181,25 @@ async def _check_size_before_read(
             f"File exceeds max_read_bytes limit ({resource_limits.max_read_bytes} bytes)",
         )
     return None
+
+
+async def _read_text(
+    session: Session,
+    counter: OperationCounter,
+    resource_limits: ResourceLimits,
+    path: str,
+) -> str | dict:
+    """Count one operation and read ``path`` as strict UTF-8 under ``max_read_bytes``.
+
+    Returns the decoded text, or the error-response dict a read verb returns as is.
+    """
+    counter.check_and_increment()
+    resolved = resolve_path(session.pwd(), path)
+    early_error = await _check_size_before_read(session, resource_limits, resolved)
+    if early_error is not None:
+        return early_error
+    raw = await session.read(resolved)
+    return _decode_raw(raw, resource_limits.max_read_bytes, resolved)
 
 
 def _clamp(limit: int | None, max_result_items: int | None) -> tuple[int | None, bool]:
@@ -199,7 +215,7 @@ def _clamp(limit: int | None, max_result_items: int | None) -> tuple[int | None,
     return min(limit, max_result_items), limit > max_result_items
 
 
-def _page_dict(items: list[dict], page: Page[Any], clamped: bool) -> dict:
+def _page_dict(items: list[dict], next_cursor: str | None, clamped: bool) -> dict:
     """Return the marshalable page dict a verb returns for one page of ``items``.
 
     ``truncated_by`` names ``max_result_items`` only when the ceiling cut the page below
@@ -207,8 +223,8 @@ def _page_dict(items: list[dict], page: Page[Any], clamped: bool) -> dict:
     """
     return {
         "items": items,
-        "next_cursor": page.next_cursor,
-        "truncated_by": "max_result_items" if clamped and page.next_cursor is not None else None,
+        "next_cursor": next_cursor,
+        "truncated_by": "max_result_items" if clamped and next_cursor is not None else None,
     }
 
 
@@ -251,18 +267,10 @@ async def _op_cat(
     - ``lines``: list of str (split on ``\n`` only; ``\r`` kept in content)
     - ``error``: None on success, or a dict with ``code`` and ``message`` on failure.
 
-    Size check: ``_check_size_before_read`` stats the file first when
-    ``max_read_bytes`` is set; if the stored size exceeds the limit the error
-    is returned before the blob is fetched, preventing a host OOM.
-    ``_decode_raw`` provides a belt-and-braces post-read size check.
+    A file over ``max_read_bytes`` is refused with an error dict before its content
+    is fetched.
     """
-    counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
-    early_error = await _check_size_before_read(session, resource_limits, resolved)
-    if early_error is not None:
-        return early_error
-    raw = await session.read(resolved)
-    decoded = _decode_raw(raw, resource_limits.max_read_bytes, resolved)
+    decoded = await _read_text(session, counter, resource_limits, path)
     if isinstance(decoded, dict):
         return decoded
     lines = decoded.split("\n")
@@ -276,17 +284,8 @@ async def _op_head(
     path: str,
     n: int,
 ) -> dict:
-    """head: return first ``n`` lines.
-
-    Stats before reading when ``max_read_bytes`` is set (same guard as ``cat``).
-    """
-    counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
-    early_error = await _check_size_before_read(session, resource_limits, resolved)
-    if early_error is not None:
-        return early_error
-    raw = await session.read(resolved)
-    decoded = _decode_raw(raw, resource_limits.max_read_bytes, resolved)
+    """head: return the first ``n`` lines, under the same read checks as ``cat``."""
+    decoded = await _read_text(session, counter, resource_limits, path)
     if isinstance(decoded, dict):
         return decoded
     sliced = decoded.split("\n")[:n] if n > 0 else []
@@ -300,17 +299,8 @@ async def _op_tail(
     path: str,
     n: int,
 ) -> dict:
-    """tail: return last ``n`` lines.
-
-    Stats before reading when ``max_read_bytes`` is set (same guard as ``cat``).
-    """
-    counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
-    early_error = await _check_size_before_read(session, resource_limits, resolved)
-    if early_error is not None:
-        return early_error
-    raw = await session.read(resolved)
-    decoded = _decode_raw(raw, resource_limits.max_read_bytes, resolved)
+    """tail: return the last ``n`` lines, under the same read checks as ``cat``."""
+    decoded = await _read_text(session, counter, resource_limits, path)
     if isinstance(decoded, dict):
         return decoded
     all_lines = decoded.split("\n")
@@ -337,7 +327,7 @@ async def _op_ls(
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
     # The slashed prefix keeps a bare "/proj" from listing a sibling "/projector/".
-    prefix = resolved if resolved.endswith("/") else resolved + "/"
+    prefix = dir_prefix(resolved)
     page_limit, clamped = _clamp(limit, max_result_items)
     page = await session.list_children(prefix, limit=page_limit, cursor=cursor)
     sizes: dict[str, int] = {}
@@ -358,7 +348,7 @@ async def _op_ls(
         if long:
             item["size"] = None if is_dir else sizes.get(child.id)
         items.append(item)
-    return _page_dict(items, page, clamped)
+    return _page_dict(items, page.next_cursor, clamped)
 
 
 async def _op_grep(
@@ -391,11 +381,11 @@ async def _op_grep(
         if file_meta is not None:
             return await _grep_file(session, resource_limits, pattern, file_meta, page_limit, clamped, cursor)
     # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
-    prefix = resolved if resolved.endswith("/") else resolved + "/"
+    prefix = dir_prefix(resolved)
     page = await session.search(
         pattern, prefix, SearchType.REGEX, recursive=recursive, limit=page_limit, cursor=cursor
     )
-    return _page_dict([_match_item(result) for result in page.items], page, clamped)
+    return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
 
 
 async def _grep_file(
@@ -432,7 +422,7 @@ async def _grep_file(
     try:
         compiled = compile_line_regex(pattern)
     except RegexCompileError:
-        return _page_dict([], Page(items=[], next_cursor=None), clamped)
+        return _page_dict([], None, clamped)
     text = (await session.read(path)).decode("utf-8", errors="replace")
     matches = [
         (number, line)
@@ -451,9 +441,7 @@ async def _grep_file(
         )
         for number, line in shown
     ]
-    return _page_dict(
-        [_match_item(result) for result in results], Page(items=results, next_cursor=next_cursor), clamped
-    )
+    return _page_dict([_match_item(result) for result in results], next_cursor, clamped)
 
 
 async def _op_find(
@@ -482,7 +470,7 @@ async def _op_find(
     page = await session.search(
         query, resolved, SearchType.FIND, find_predicates=find_preds, limit=page_limit, cursor=cursor
     )
-    return _page_dict([_match_item(result) for result in page.items], page, clamped)
+    return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
 
 
 async def _op_glob(
@@ -498,10 +486,12 @@ async def _op_glob(
     """glob: one page of files matching ``pattern`` (GLOB) under ``path``, or under the cwd without one."""
     counter.check_and_increment()
     scope = resolve_path(session.pwd(), path) if path is not None else session.pwd()
-    scope = scope if scope.endswith("/") else scope + "/"
+    scope = dir_prefix(scope)
     page_limit, clamped = _clamp(limit, max_result_items)
     page = await session.search(pattern, scope, SearchType.GLOB, limit=page_limit, cursor=cursor)
-    return _page_dict([{"path": result.path, "score": result.score} for result in page.items], page, clamped)
+    return _page_dict(
+        [{"path": result.path, "score": result.score} for result in page.items], page.next_cursor, clamped
+    )
 
 
 async def _op_write(

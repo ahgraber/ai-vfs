@@ -85,7 +85,7 @@ class DefaultSearchProvider:
     ) -> list[SearchResult]:
         """Match entries against the name query and optional find_predicates conjunctively.
 
-        The ``query`` is the primary name fnmatch pattern (Phase 1 behavior, always applied).
+        The ``query`` is the primary name fnmatch pattern, always applied.
         ``find_predicates`` supplies additional optional filters — name, size range,
         modification-time bounds, and live/tombstone type — that are combined conjunctively
         with each other and with the ``query`` name match.
@@ -95,7 +95,6 @@ class DefaultSearchProvider:
             if not entry.path.startswith(scope):
                 continue
             name = PurePosixPath(entry.path).name
-            # Primary name match (Phase 1 backward-compatible behavior)
             if not fnmatch.fnmatch(name, query):
                 continue
             # Additional predicates from find_predicates (all optional, conjunctive)
