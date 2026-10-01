@@ -581,7 +581,8 @@ class TestAuditSearchNamesGC:
             ev = None if i == 1 else i - 1
             await sqlite_store.put_version(v, expected_version=ev)
         policy = RetentionPolicy(max_recent_versions=1)
-        reclaimable = await sqlite_store.list_reclaimable_versions(policy, "ns1")
+        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, "ns1", limit=10)
+        assert cursor is None
         # version 1 kept (keep_first_version=True), version 3 kept (most recent)
         # version 2 is reclaimable
         assert len(reclaimable) == 1
@@ -611,7 +612,8 @@ class TestAuditSearchNamesGC:
             )
         policy = RetentionPolicy(max_recent_versions=0, keep_current_version=keep_current)
 
-        reclaimable = await sqlite_store.list_reclaimable_versions(policy, "ns1")
+        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, "ns1", limit=10)
+        assert cursor is None
 
         assert sorted(version.version_number for version in reclaimable) == expected
 

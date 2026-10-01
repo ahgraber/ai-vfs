@@ -55,7 +55,6 @@ from vfs.models import (
     SearchArtifact,
     VersionMeta,
 )
-from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.stores._gc_cursor import (
     format_file_gc_cursor,
     format_version_gc_cursor,
@@ -766,19 +765,9 @@ class MongoMetadataStore:
         namespace_id: str | None = None,
         *,
         after: str | None = None,
-        limit: int | None = None,
-    ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
-        """Return reclaimable versions; see ``MetadataStore.list_reclaimable_versions``."""
-        if limit is None:
-            reclaimable: list[VersionMeta] = []
-            cursor = None
-            while True:
-                page, cursor = await self.list_reclaimable_versions(
-                    policy, namespace_id, after=cursor, limit=DEFAULT_PAGE_SIZE
-                )
-                reclaimable.extend(page)
-                if cursor is None:
-                    return reclaimable
+        limit: int,
+    ) -> tuple[list[VersionMeta], str | None]:
+        """Return a page of reclaimable versions; see ``MetadataStore.list_reclaimable_versions``."""
         # Versions only append, so the newest content version is the current one, or the last
         # content of a deleted file; keeping at least one honors ``keep_current_version``.
         keep_recent = max(policy.max_recent_versions, 1 if policy.keep_current_version else 0)

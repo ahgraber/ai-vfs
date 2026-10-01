@@ -292,12 +292,11 @@ class MetadataStore(Protocol):
         namespace_id: str | None = None,
         *,
         after: str | None = None,
-        limit: int | None = None,
-    ) -> list[VersionMeta] | tuple[list[VersionMeta], str | None]:
-        """Return reclaimable versions in pages of at most ``limit`` versions.
+        limit: int,
+    ) -> tuple[list[VersionMeta], str | None]:
+        """Return one page of at most ``limit`` reclaimable versions and the next cursor.
 
-        With ``limit`` the result is ``(versions, next_cursor)``, ``next_cursor`` being
-        ``None`` on the last page; without ``limit`` it is every reclaimable version as one list.
+        ``next_cursor`` is ``None`` on the last page.
 
         Files are visited in ``(namespace_id, id)`` order and each file's excess versions
         newest-first, so a page may stop inside one file's history; the opaque cursor resumes

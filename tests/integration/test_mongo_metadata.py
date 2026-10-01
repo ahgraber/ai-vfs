@@ -399,7 +399,8 @@ async def test_list_reclaimable_versions(mongo_store):
         )
 
     policy = RetentionPolicy(max_recent_versions=1, keep_first_version=True)
-    reclaimable = await mongo_store.list_reclaimable_versions(policy, "ns1")
+    reclaimable, cursor = await mongo_store.list_reclaimable_versions(policy, "ns1", limit=10)
+    assert cursor is None
     assert {v.version_number for v in reclaimable} == {2, 3}
 
 
@@ -419,7 +420,10 @@ async def test_zero_recent_versions_still_keeps_the_current_version(mongo_store,
             _version("ns1", created.id, 4, content_hash="tombstone", is_tombstone=True), expected_version=3
         )
 
-    reclaimable = await mongo_store.list_reclaimable_versions(RetentionPolicy(max_recent_versions=0), "ns1")
+    reclaimable, cursor = await mongo_store.list_reclaimable_versions(
+        RetentionPolicy(max_recent_versions=0), "ns1", limit=10
+    )
+    assert cursor is None
 
     assert [version.version_number for version in reclaimable] == [2]
 

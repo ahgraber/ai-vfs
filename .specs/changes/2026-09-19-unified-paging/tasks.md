@@ -211,6 +211,8 @@ Decision tasks for the user; each ends in a recorded decision, and any change it
 - [x] Review the `versions` history filter `version_before`: dropped; the cursor is the only position.
   Codex (gpt-6-sol) pressure-tested the removal; the decision, the one remaining use case, and when to revisit are in `design.md` `VersionHistoryPaging`.
 - [x] Decrease the default page size and make the size constants consistent: one `DEFAULT_PAGE_SIZE` (100) for pages, the sandbox ceiling, the demo tools, and internal store batches; the remaining sizes and their constraints are in `design.md` `SizeConstants`.
+- [x] Make `limit` required on `MetadataStore.list_reclaimable_versions` so it has one return shape, `(versions, next_cursor)`, and remove the no-limit drain from both stores; versioning `TierBasedRetention` delta.
+  The SQLite and Mongo reclaimable tests page with `limit` and assert the last page's cursor is `None`.
 - [ ] /simplify and /refactor audit
 - [ ] good tests audit
 - [ ] assess spec drift over implementation
