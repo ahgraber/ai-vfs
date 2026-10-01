@@ -1,6 +1,6 @@
 """Unit tests for vfs.execute, Session.execute, and Session.search find_predicates.
 
-Covers (from chunk 3 tasks):
+Covers:
   VfsExecutePermission/ExecuteRequiresPermission
   VfsExecutePermission/ExecuteCwdDenied
   ExecuteGrantedAllows (fake provider, no Monty dependency)
@@ -18,14 +18,14 @@ Architecture note
 All tests drive through a real SQLite-backed VFS.  Provider dispatch is tested
 via a minimal in-test ``FakeProvider`` that conforms to the ``ExecutionProvider``
 protocol without any external dependencies.  The Monty-adapter scenario
-(ExecuteGrantedAllows with the real MontyExecutionProvider) lands in chunk 4.
+(ExecuteGrantedAllows with the real MontyExecutionProvider) lives in test_monty_provider.py.
 """
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
@@ -114,7 +114,7 @@ async def env(vfs_inst):
     """Bootstrap namespace + admin + agent principals.
 
     Returns (vfs, ns, admin_principal, agent_principal).
-    The admin has full rights; the agent starts with read/write only on '/'.
+    The admin has full rights; the agent has read/write/delete (no execute) on '/'.
     """
     ns = await vfs_inst.create_namespace("exec-ns", "admin")
     admin = await vfs_inst.create_principal("admin")
@@ -122,33 +122,6 @@ async def env(vfs_inst):
     agent = await vfs_inst.create_principal("agent")
     await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete"})
     return vfs_inst, ns, admin, agent
-
-
-# ---------------------------------------------------------------------------
-# Helper: register FakeProvider under a test name inside the registry
-# ---------------------------------------------------------------------------
-
-
-def _patch_registry(provider: FakeProvider):
-    """Context manager that injects ``provider`` under the key ``"fake"``."""
-    from vfs.execution import registry
-
-    original = dict(registry._EXECUTION_PROVIDERS)
-
-    def _resolve(name, config):  # noqa: ARG001
-        if name == "fake":
-            return provider
-        # fall through to normal resolution for any other name
-        from vfs.execution.registry import resolve_execution_provider as _real
-
-        # avoid infinite recursion — call original with a clean registry
-        spec = original.get(name)
-        if spec is None:
-            known = ", ".join(sorted(original))
-            raise ValueError(f"Unknown execution provider {name!r}. Known providers: {known or '(none registered)'}.")
-        return _real.__wrapped__(name, config) if hasattr(_real, "__wrapped__") else _real(name, config)
-
-    return patch.object(registry, "resolve_execution_provider", side_effect=_resolve)
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +139,6 @@ class TestExecuteRequiresPermission:
     @pytest.mark.asyncio
     async def test_no_execute_perm_raises(self, env):
         vfs, ns, admin, agent = env
-        # agent has read/write/delete but NOT execute on '/'
         provider = FakeProvider()
 
         from vfs.execution import registry
@@ -194,7 +166,6 @@ class TestExecuteRequiresPermission:
         provider was never constructed (not just never *called*).
         """
         vfs, ns, admin, agent = env
-        # agent has read/write/delete but NOT execute on '/'
 
         construction_calls: list = []
 
@@ -267,7 +238,6 @@ class TestExecuteCwdDenied:
     @pytest.mark.asyncio
     async def test_execute_on_ungranted_cwd_raises(self, env):
         vfs, ns, admin, agent = env
-        # Grant execute only on /workspace/ (not root)
         await vfs.grant(admin.id, agent.id, ns.id, "/workspace/", {"execute"})
 
         provider = FakeProvider()
@@ -314,7 +284,7 @@ class TestExecuteCwdDenied:
 
 
 # ---------------------------------------------------------------------------
-# ExecuteGrantedAllows (fake provider; Monty scenario is chunk 4)
+# ExecuteGrantedAllows (fake provider)
 # ---------------------------------------------------------------------------
 
 
@@ -322,7 +292,7 @@ class TestExecuteGrantedAllowsFakeProvider:
     """Execute with a FakeProvider succeeds end-to-end.
 
     The Monty-named scenario (ExecuteGrantedAllows with MontyExecutionProvider)
-    is implemented in chunk 4 (test_monty_provider.py).
+    is in test_monty_provider.py.
     """
 
     @pytest.mark.asyncio
@@ -476,7 +446,6 @@ class TestUnknownProviderRejected:
         even if the provider name is invalid.
         """
         vfs, ns, admin, agent = env
-        # agent has read/write/delete but NOT execute — permission check fires first.
         with pytest.raises(PermissionDeniedError):
             await vfs.execute(
                 "pass",
@@ -546,13 +515,8 @@ _TRANSLATION_TABLE = [
 
 
 class TestErrorTranslationTable:
-    """VfsExecuteErrorTranslation — each VFS error maps to the spec's error_type.
-
-    Each case:
-    1. Grants execute permission so the dispatch path is reached.
-    2. Uses a FakeProvider that raises the specified exception.
-    3. Asserts the returned ExecutionResult has the expected error_type.
-    4. Asserts error_message contains neither '/Users' nor 'Traceback'.
+    """VfsExecuteErrorTranslation: each VFS error raised by the provider maps to its documented
+    ``error_type``, and ``error_message`` carries no host path or traceback.
     """
 
     @pytest.mark.asyncio
@@ -652,7 +616,6 @@ class TestTimeoutReturnsStructuredResult:
         vfs, ns, admin, agent = env
         await vfs.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
 
-        # Provider sleeps 10 s; timeout is 0.05 s — will be cancelled
         sleeping_provider = FakeProvider(sleep_seconds=10.0)
 
         from vfs.execution import registry
@@ -689,7 +652,6 @@ class TestExecutePermissionStorable:
         vfs, ns, admin, agent = env
         await vfs.grant(admin.id, agent.id, ns.id, "/workspace/", {"execute"})
 
-        # Verify via check_permission at the metadata layer
         has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/workspace/", "execute")
         assert has_perm is True
 
@@ -697,7 +659,6 @@ class TestExecutePermissionStorable:
     async def test_execute_permission_not_granted_by_default(self, env):
         """Agent without explicit execute grant is denied."""
         vfs, ns, admin, agent = env
-        # agent has read/write/delete from fixture, but not execute
         has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/", "execute")
         assert has_perm is False
 
@@ -735,7 +696,6 @@ class TestSessionExecuteProxiesToVfs:
                     "cwd": kwargs.get("cwd"),
                 }
             )
-            # Return a success result directly — no real dispatch
             return ExecutionResult(success=True, output="tracked")
 
         vfs.execute = _tracking_execute

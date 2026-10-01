@@ -7,28 +7,11 @@ whether pruning happens in process or inside a store query.
 
 from __future__ import annotations
 
-from typing import Any
-
 from vfs.models import SearchType
 from vfs.vfs import VFS
 
 #: One distinct content at every path, so a content-matching search matches every path.
 _CONTENT = b"shared token\n"
-
-#: Result-page size used when paging a search to its end.
-_PAGE = 100
-
-
-async def search_all(vfs: VFS, namespace_id: str, query: str, scope: str, search_type: SearchType, **kwargs: Any):
-    """Return every result of a search, following its cursor to the last page."""
-    results = []
-    cursor = None
-    while True:
-        page = await vfs.search(namespace_id, query, scope, search_type, limit=_PAGE, cursor=cursor, **kwargs)
-        results.extend(page.items)
-        cursor = page.next_cursor
-        if cursor is None:
-            return results
 
 
 async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_types: list[SearchType]) -> None:
@@ -73,7 +56,11 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
 
     queries = {SearchType.GLOB: "**/*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
     for search_type in search_types:
-        results = await search_all(vfs, namespace.id, queries[search_type], "/", search_type, principal_id=reader.id)
-        found = [result.path for result in results]
+        found = [
+            result.path
+            async for result in vfs.iter_search(
+                namespace.id, queries[search_type], "/", search_type, principal_id=reader.id
+            )
+        ]
         assert len(found) == len(set(found)), f"{search_type.value}: a path repeats across pages"
         assert set(found) == expected, f"{search_type.value}: results differ from the per-path read decision"

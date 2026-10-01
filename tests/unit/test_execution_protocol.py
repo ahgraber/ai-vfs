@@ -76,7 +76,7 @@ class TestExecutionCapabilities:
 
 
 class TestResourceLimitsDefaults:
-    """ExecutionProtocol/ResourceLimitsDefaults: defaults match §8.3."""
+    """ExecutionProtocol/ResourceLimitsDefaults: defaults are the documented values."""
 
     def test_defaults(self):
         """ResourceLimitsDefaults: timeout_seconds=30.0, max_operations=1000, max_result_items=100."""

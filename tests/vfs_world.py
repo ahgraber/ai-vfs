@@ -1,0 +1,42 @@
+"""Namespace and principal bootstrap recipes shared by the VFS test suites."""
+
+from __future__ import annotations
+
+from collections.abc import Set
+
+from vfs.models import Namespace, Principal
+from vfs.vfs import VFS
+
+
+async def self_admin(
+    vfs: VFS, operations: Set[str], *, admin_name: str, namespace_name: str
+) -> tuple[Namespace, Principal]:
+    """Create a principal that owns a new namespace and holds ``operations`` on ``/``.
+
+    The principal is also the namespace's bootstrap admin.
+    """
+    principal = await vfs.create_principal(admin_name)
+    namespace = await vfs.create_namespace(namespace_name, principal.id)
+    await vfs.bootstrap_admin(principal.id, namespace.id)
+    await vfs.grant(principal.id, principal.id, namespace.id, "/", set(operations))
+    return namespace, principal
+
+
+async def admin_and_agent(
+    vfs: VFS,
+    operations: Set[str],
+    *,
+    namespace_name: str = "ns",
+    admin_name: str = "admin",
+    agent_name: str = "agent",
+) -> tuple[Namespace, Principal, Principal]:
+    """Create a namespace with a bootstrap admin and an agent holding ``operations`` on ``/``.
+
+    Returns ``(namespace, admin, agent)``.
+    """
+    namespace = await vfs.create_namespace(namespace_name, "admin")
+    admin = await vfs.create_principal(admin_name)
+    await vfs.bootstrap_admin(admin.id, namespace.id)
+    agent = await vfs.create_principal(agent_name)
+    await vfs.grant(admin.id, agent.id, namespace.id, "/", set(operations))
+    return namespace, admin, agent

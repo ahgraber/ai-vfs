@@ -146,8 +146,6 @@ class TestAccessControl:
         has_read = await vfs_instance._meta.check_permission(recipient.id, ns.id, "/workspace/file.txt", "read")
         assert has_read is True
 
-    # --- New scenarios from PermissionGranting spec edit ---
-
     @pytest.mark.asyncio
     async def test_non_admin_cannot_grant(self, vfs_instance, admin_factory):
         """PermissionGranting: principal lacking admin on the target subtree cannot grant."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tests.integration._mongo import mongo_database
+from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
 from vfs.models import SearchType
@@ -16,11 +17,9 @@ async def _setup_session(vfs, *, cwd: str = "/workspace") -> tuple[Session, str,
 
     Optionally pre-positions the session at ``cwd``.
     """
-    ns = await vfs.create_namespace("test-ws", "admin")
-    admin = await vfs.create_principal("test-admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    p = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, p.id, ns.id, "/", {"read", "write", "delete"})
+    ns, _, p = await admin_and_agent(
+        vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
+    )
     session = Session(vfs, ns.id, p.id)
     if cwd != "/":
         await session.cd(cwd)

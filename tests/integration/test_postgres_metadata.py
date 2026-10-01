@@ -63,12 +63,10 @@ async def _create_file(store, ns: str, path: str) -> FileMeta:
 async def worker_dsn():
     """Provision a dedicated PostgreSQL database for this xdist worker, yield a DSN for it.
 
-    Finding 3: the previous fixture dropped+recreated ALL tables in whatever
-    ``AIVFS_TEST_POSTGRES_DSN`` pointed at, so parallel xdist workers clobbered each other
-    and a misconfigured DSN could destroy non-test tables. Instead, each worker owns a database
-    named ``aivfs_test_<worker>``. We connect to a *maintenance* database (the DSN with its
-    database swapped to ``postgres``) with an AUTOCOMMIT engine, DROP/CREATE the worker's
-    database there, and never touch the tables of the DSN's own database.
+    Each xdist worker owns a database named ``aivfs_test_<worker>``, so workers never share
+    tables and the DSN's own database is untouched. We connect to a *maintenance* database
+    (the DSN with its database swapped to ``postgres``) with an AUTOCOMMIT engine and
+    DROP/CREATE the worker's database there.
 
     The configured role must have ``CREATEDB`` (the default superuser does). Skips cleanly
     if the maintenance connection fails.
@@ -223,7 +221,7 @@ async def test_round_trip_jsonb(pg_store):
 
 @pytest.mark.asyncio
 async def test_read_leaves_no_open_transaction(pg_store):
-    """Finding 2 on Postgres: a read commits inside _operation(), so the held connection is
+    """A read commits inside _operation(), so the held connection is
     not left idle-in-transaction afterward."""
     base = FileMeta(
         namespace_id="ns1",
@@ -657,8 +655,7 @@ class TestPostgresNativeTextSearch:
 
         The reference check and the text-artifact deletion run in one BaseSqlMetadataStore
         transaction (the same path SQLite uses), so a live-referenced content_hash keeps both its
-        blob and its text artifacts — the invariant the removed query-time existence re-check
-        incidentally guarded.
+        blob and its text artifacts.
         """
         from vfs.config import VFSConfig
         from vfs.gc import GarbageCollector

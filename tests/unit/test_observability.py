@@ -6,9 +6,10 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.vfs_world import admin_and_agent
 
 from vfs.models import AuditEvent
-from vfs.observability.audit import _current_trace_id, audit, audit_execute, audit_write
+from vfs.observability.audit import audit, audit_execute, audit_write
 from vfs.observability.tracing import (
     blob_histogram,
     op_counter,
@@ -467,11 +468,9 @@ def _spy_audit(vfs):
 
 
 async def _bootstrap(vfs, ns_name, perms):
-    ns = await vfs.create_namespace(ns_name, "admin")
-    admin = await vfs.create_principal(f"admin-{ns_name}")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs.create_principal(f"agent-{ns_name}")
-    await vfs.grant(admin.id, agent.id, ns.id, "/", perms)
+    ns, _, agent = await admin_and_agent(
+        vfs, perms, namespace_name=ns_name, admin_name=f"admin-{ns_name}", agent_name=f"agent-{ns_name}"
+    )
     return ns, agent
 
 
@@ -749,7 +748,7 @@ class TestCopyMoveAuditRegression:
 
     @pytest.mark.asyncio
     async def test_partially_applied_replace_move_audits_what_completed(self, otel_vfs_instance, monkeypatch):
-        """design.md Risks: on a best-effort store the audit event lists what completed.
+        """On a best-effort store the audit event lists what completed.
 
         ``transaction()`` is a no-op here, as on standalone MongoDB, so the occupant's
         displacement persists when the source rename then fails.

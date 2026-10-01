@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import pytest
+from tests.vfs_world import self_admin
 from ulid import ULID
 
 from vfs.errors import NotFoundError
 
 
 async def _bootstrap(vfs):
-    principal = await vfs.create_principal("identity-admin")
-    namespace = await vfs.create_namespace("identity-namespace", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"read", "write", "delete"})
-    return namespace, principal
+    return await self_admin(
+        vfs, {"read", "write", "delete"}, admin_name="identity-admin", namespace_name="identity-namespace"
+    )
 
 
 @pytest.mark.asyncio

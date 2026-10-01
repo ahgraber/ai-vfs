@@ -8,12 +8,11 @@ by line with RE2) or ``fulltext_candidates``, expanded to the entries that hold 
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any
 
-from ulid import ULID
+from tests.store_builders import create_file, make_version
 
-from vfs.models import FileMeta, SearchResult, SearchType, VersionMeta
+from vfs.models import SearchResult, SearchType
 from vfs.protocols.search import SearchRequest, SearchResponse
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
@@ -29,27 +28,9 @@ async def ensure_files(store: Any, request: SearchRequest) -> None:
     for entry in request.search_metas:
         if await store.get_file(NAMESPACE, entry.path) is not None:
             continue
-        now = datetime.now(timezone.utc)
-        file_meta = FileMeta(
-            namespace_id=NAMESPACE,
-            path=entry.path,
-            current_version_id="",
-            current_version_number=0,
-            created_at=now,
-            updated_at=now,
-        )
-        await store.put_file(file_meta)
+        file_meta = await create_file(store, NAMESPACE, entry.path)
         await store.put_version(
-            VersionMeta(
-                id=str(ULID()),
-                file_id=file_meta.id,
-                namespace_id=NAMESPACE,
-                version_number=1,
-                content_hash=entry.content_hash,
-                size=entry.size,
-                created_at=now,
-                created_by="test",
-            )
+            make_version(NAMESPACE, file_meta.id, 1, entry.content_hash, size=entry.size, created_by="test")
         )
 
 

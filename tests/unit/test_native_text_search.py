@@ -19,7 +19,6 @@ Covers:
 from __future__ import annotations
 
 import dataclasses
-from datetime import datetime, timezone
 import importlib.util
 import logging
 import re
@@ -31,11 +30,13 @@ import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, paging_properties
 from tests.bulk_seed import seed_files
+from tests.store_builders import create_file, make_version, utc_now
+from tests.vfs_world import admin_and_agent
 from ulid import ULID
 
 from vfs.config import VFSConfig
 from vfs.gc import GarbageCollector
-from vfs.models import FileMeta, FullTextMatchMode, SearchType, VersionMeta
+from vfs.models import FullTextMatchMode, SearchType, VersionMeta
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 from vfs.vfs import VFS
@@ -45,40 +46,12 @@ from vfs.vfs import VFS
 # ---------------------------------------------------------------------------
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _hash(text: str) -> str:
     return _blake3.blake3(text.encode()).hexdigest()
 
 
 def _version(ns: str, file_id: str, num: int, content_hash: str = "hash1") -> VersionMeta:
-    return VersionMeta(
-        id=str(ULID()),
-        file_id=file_id,
-        namespace_id=ns,
-        version_number=num,
-        content_hash=content_hash,
-        size=4,
-        created_at=_now(),
-        created_by="p1",
-    )
-
-
-async def _create_file(store, ns: str, path: str) -> FileMeta:
-    """Create the file row that versions attach to, before its first version."""
-    now = _now()
-    file_meta = FileMeta(
-        namespace_id=ns,
-        path=path,
-        current_version_id="",
-        current_version_number=0,
-        created_at=now,
-        updated_at=now,
-    )
-    await store.put_file(file_meta)
-    return file_meta
+    return make_version(ns, file_id, num, content_hash)
 
 
 class _CountingBlobStore:
@@ -125,11 +98,7 @@ async def _setup_vfs(vfs: VFS, ops: set[str] | None = None):
 
     ``ops`` overrides the operations granted to the agent (default read+write).
     """
-    ns = await vfs.create_namespace("ns", "admin")
-    admin = await vfs.create_principal("admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, agent.id, ns.id, "/", ops or {"read", "write"})
+    ns, _, agent = await admin_and_agent(vfs, ops or {"read", "write"})
     return ns, agent
 
 
@@ -215,7 +184,7 @@ class TestNativeTextSearchStorage:
         nts = nts_store.native_text_search()
         content_hash = _hash("rolled back content")
         version_id = str(ULID())
-        file_meta = await _create_file(nts_store, "ns", "/rb.txt")
+        file_meta = await create_file(nts_store, "ns", "/rb.txt")
 
         # Wrap in a transaction that we force to roll back.
         with pytest.raises(RuntimeError):
@@ -254,7 +223,7 @@ class TestNativeTextSearchStorage:
         await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
 
         # Write and immediately remove the only version reference.
-        file_meta = await _create_file(nts_store, "ns", "/orphan.txt")
+        file_meta = await create_file(nts_store, "ns", "/orphan.txt")
         v = _version("ns", file_meta.id, 1, content_hash)
         await nts_store.put_version(v)
         assert await nts_store.has_version_references(content_hash)
@@ -283,8 +252,7 @@ class TestNativeTextSearchStorage:
 
         The reference check and the text-artifact deletion are atomic (one metadata transaction
         holding the store lock), so a live-referenced hash is never swept — neither its blob nor
-        its text artifacts.  This pins the invariant the removed query-time existence re-check
-        incidentally guarded; cross-store concurrency is exercised by the delegated integration test.
+        its text artifacts.  Cross-store concurrency is exercised by the delegated integration test.
         """
         from vfs.config import VFSConfig
 
@@ -297,7 +265,7 @@ class TestNativeTextSearchStorage:
         await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
 
         # A live (non-tombstone) version references the content at check time.
-        file_meta = await _create_file(nts_store, "ns", "/live.txt")
+        file_meta = await create_file(nts_store, "ns", "/live.txt")
         v = _version("ns", file_meta.id, 1, content_hash)
         await nts_store.put_version(v)
         assert await nts_store.has_version_references(content_hash)
@@ -540,8 +508,7 @@ class TestNativeTextSearchCapability:
 
         Each SearchResult from a REGEX search must have line_number (1-based) and
         match_context (stripped matching line text) populated — fields verified against
-        the DefaultSearchProvider brute-force baseline.  This is the assertion gap that
-        previously let the missing-fields bug through unit testing.
+        the DefaultSearchProvider brute-force baseline.
         """
         ns, agent = await _setup_vfs(vfs_nts)
         content = b"line one\n# TODO: something important\nline three\n"
@@ -579,11 +546,9 @@ class TestNativeTextSearchCapability:
     async def test_anchored_pattern_matches_non_first_line(self, vfs_nts):
         """Cross-backend identity / anchoring: `^`-anchored regex matches per line, not per document.
 
-        Guards the fix that dropped PostgreSQL's whole-document anchor-sensitive `~` prune
-        (a `~` prune anchors `^`/`$` to the whole text, so it would false-negative a file
-        whose match is on a non-first line). RE2 per-line verification finds it. The SQLite
-        leg exercises the shared per-line logic here; the PostgreSQL SQL path is verified by
-        the podman integration suite.
+        RE2 per-line verification finds a match on a non-first line; a whole-document `~` prune
+        would anchor `^`/`$` to the whole text and miss it. The SQLite leg exercises the shared
+        per-line logic here; the PostgreSQL SQL path is verified by the podman integration suite.
         """
         ns, agent = await _setup_vfs(vfs_nts)
         content = b"header line\nimport os\nimport sys\n"
@@ -596,11 +561,10 @@ class TestNativeTextSearchCapability:
 
     @pytest.mark.asyncio
     async def test_alternation_no_false_negatives(self, vfs_nts):
-        """Regression: alternation in pattern must not cause false negatives.
+        """An alternation pattern never causes false negatives.
 
-        Before the fix, ``mandatory_literal("foo|barbaz")`` extracted "barbaz" as the
-        FTS5 prune literal.  Documents matching only the "foo" branch were never
-        examined by ``re.search`` — a confirmed false negative.
+        ``mandatory_literal("foo|barbaz")`` is ``None``, so documents matching only the
+        "foo" branch are still examined by ``re.search``.
         """
         ns, agent = await _setup_vfs(vfs_nts)
 
@@ -619,7 +583,7 @@ class TestNativeTextSearchCapability:
 
     @pytest.mark.asyncio
     async def test_fulltext_injection_safe_operators(self, vfs_nts):
-        """S1: FTS5 special tokens in fulltext query must not raise or silently become operators.
+        """FTS5 special tokens in fulltext query must not raise or silently become operators.
 
         ``c++`` would raise an FTS5 syntax error if passed raw.
         ``foo OR barbaz`` would match boolean OR if passed raw — tokens must be literal.
@@ -735,8 +699,7 @@ class TestNativeTextSearchCapability:
     async def test_params_hash_drift_is_straggler_fails_loud(self, vfs_nts):
         """A ready artifact whose params_hash no longer matches the active provider is a straggler.
 
-        The former straggler path verified (REGEX) or approximated (FULLTEXT) such entries
-        in-process; the native path now fails loud (ReindexRequiredError) for both search types —
+        The native path fails loud (ReindexRequiredError) for both search types;
         reindex is the remedy, and no lazy backfill occurs (the artifact stays stale).
         """
         from datetime import datetime, timezone
@@ -965,7 +928,7 @@ class TestFulltextWordRepresentation:
             provider_version="1",
             params_hash=nts.params_hash,
             content_hash=ver.content_hash,
-            created_at=_now(),
+            created_at=utc_now(),
             storage="external",
             artifact_ref=None,
         )
@@ -1073,8 +1036,7 @@ class TestDerivedIndexRebuild:
     async def test_rebuild_runs_on_reinitialize(self, tmp_path):
         """The anti-join rebuild runs on a fresh ``initialize()`` (resumable across restarts).
 
-        Exercises the full `initialize()` → `_setup_fts5` → `_backfill_word_index` path on a
-        second store instance over the same database, not a direct `_backfill_word_index()` call.
+        Driven by ``initialize()`` on a second store instance over the same database.
         """
         db_path = str(tmp_path / "reinit.db")
         store = SQLiteMetadataStore(db_path)

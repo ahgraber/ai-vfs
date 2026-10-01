@@ -28,22 +28,23 @@ brute-force (guarded reader, succeeds within budget).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import hashlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from tests.bulk_seed import seed_files
+from tests.store_builders import utc_now
+from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
 from vfs.errors import SearchTypeUnsupportedError
-from vfs.models import FullTextMatchMode, SearchResult, SearchType
+from vfs.models import FullTextMatchMode, SearchType
 from vfs.protocols.search import (
     FindPredicates,
     SearchMetaEntry,
     SearchRequest,
-    SearchResponse,
 )
 from vfs.search.default import DefaultSearchProvider
 from vfs.search.reader import ContentReader
@@ -61,10 +62,6 @@ def _stub_nts(real_nts=None) -> MagicMock:
     stub.params_hash = real_nts.params_hash if real_nts is not None else "test"
     stub.accepted_params_hashes = AsyncMock(return_value={stub.params_hash})
     return stub
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class _MockBlob:
@@ -91,7 +88,7 @@ def _entry(
         path=path,
         content_hash=ch,
         size=size if size is not None else len(content),
-        updated_at=updated_at or _now(),
+        updated_at=updated_at or utc_now(),
         version_number=1,
         is_deleted=is_deleted,
     )
@@ -114,7 +111,7 @@ def _reader_for(path_content: dict[str, bytes], max_reads: int = 100) -> tuple[l
                 path=path,
                 content_hash=ch,
                 size=len(content),
-                updated_at=_now(),
+                updated_at=utc_now(),
                 version_number=1,
             )
         )
@@ -129,11 +126,7 @@ def _reader_for(path_content: dict[str, bytes], max_reads: int = 100) -> tuple[l
 
 async def _setup_vfs(vfs: VFS) -> tuple:
     """Bootstrap admin + agent; returns (namespace, principal, admin)."""
-    ns = await vfs.create_namespace("ns", "admin")
-    admin = await vfs.create_principal("admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    p = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, p.id, ns.id, "/", {"read", "write"})
+    ns, admin, p = await admin_and_agent(vfs, {"read", "write"})
     return ns, p, admin
 
 
@@ -408,7 +401,7 @@ class TestMongoRegexDeferred:
 class TestFindByNamePatternUnchanged:
     @pytest.mark.asyncio
     async def test_name_query_unchanged(self):
-        """FindByNamePatternUnchanged: Phase 1 name-pattern behavior preserved."""
+        """FindByNamePatternUnchanged: name-pattern find behaves as a plain name match."""
         provider = DefaultSearchProvider()
         entries = [
             _entry("/a.py"),
@@ -522,7 +515,7 @@ class TestFindByModifiedTime:
     @pytest.mark.asyncio
     async def test_mtime_after_filters_old_entries(self):
         """FindByModifiedTime: mtime_after returns only entries modified after the threshold."""
-        now = _now()
+        now = utc_now()
         provider = DefaultSearchProvider()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
@@ -545,7 +538,7 @@ class TestFindByModifiedTime:
     @pytest.mark.asyncio
     async def test_mtime_before_filters_recent_entries(self):
         """mtime_before returns only entries modified before the threshold."""
-        now = _now()
+        now = utc_now()
         provider = DefaultSearchProvider()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
@@ -628,7 +621,7 @@ class TestFindConjunctivePredicates:
     async def test_name_and_size_max(self):
         """FindConjunctivePredicates: name pattern AND size_max applied conjunctively."""
         provider = DefaultSearchProvider()
-        now = _now()
+        now = utc_now()
         entries = [
             _entry("/src/a.py", size=500, updated_at=now - timedelta(minutes=10)),
             _entry("/src/b.py", size=50_000, updated_at=now - timedelta(days=30)),
@@ -652,7 +645,7 @@ class TestFindConjunctivePredicates:
     async def test_all_predicates_must_match(self):
         """All set predicates must match; one failing predicate excludes the entry."""
         provider = DefaultSearchProvider()
-        now = _now()
+        now = utc_now()
         entries = [
             # matches name and size but not mtime
             _entry("/a.py", size=100, updated_at=now - timedelta(days=5)),
@@ -674,7 +667,7 @@ class TestFindConjunctivePredicates:
 
     @pytest.mark.asyncio
     async def test_no_predicates_returns_all(self):
-        """find_predicates=None behaves as Phase 1 (name query only)."""
+        """find_predicates=None is a name query only."""
         provider = DefaultSearchProvider()
         entries = [
             _entry("/a.py"),

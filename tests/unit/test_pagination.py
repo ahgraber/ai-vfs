@@ -6,6 +6,7 @@ from hypothesis import HealthCheck, example, given, settings
 import pytest
 import sqlalchemy as sa
 from tests import paging_properties
+from tests.vfs_world import self_admin
 
 from vfs.config import VFSConfig
 from vfs.models import FullTextMatchMode, SearchType
@@ -13,11 +14,9 @@ from vfs.vfs import VFS
 
 
 async def _bootstrap(vfs):
-    principal = await vfs.create_principal("pagination-admin")
-    namespace = await vfs.create_namespace("pagination-namespace", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"admin", "read", "write", "delete"})
-    return namespace, principal
+    return await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="pagination-admin", namespace_name="pagination-namespace"
+    )
 
 
 @pytest.mark.asyncio

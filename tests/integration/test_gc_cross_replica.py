@@ -3,7 +3,7 @@
 Two ``VFS`` instances share one metadata database and one blob directory, the way two app
 replicas share production storage.  Each interleaving is forced by pausing one replica at a
 checkpoint with an ``asyncio.Event`` while the other acts, so the test is deterministic
-without multiple processes (``design.md`` Verification notes).
+without multiple processes.
 
 Scenarios: ``PublishDuringSweepNeverLoses``, ``ReviveDuringSweepNeverLoses``,
 ``TextArtifactGcFollowsContentOrphan``, ``LiveReferencedContentNeverSwept`` and
@@ -22,6 +22,7 @@ import pytest
 import pytest_asyncio
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import migrated_database
+from tests.vfs_world import self_admin
 
 from vfs.config import VFSConfig
 from vfs.models import SearchType
@@ -70,10 +71,9 @@ async def replicas(metadata_uri, tmp_path) -> AsyncIterator[tuple[VFS, VFS]]:
 
 
 async def _bootstrap(vfs: VFS) -> tuple[str, str]:
-    principal = await vfs.create_principal("replica-admin")
-    namespace = await vfs.create_namespace("replica-namespace", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"admin", "read", "write", "delete"})
+    namespace, principal = await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="replica-admin", namespace_name="replica-namespace"
+    )
     return namespace.id, principal.id
 
 

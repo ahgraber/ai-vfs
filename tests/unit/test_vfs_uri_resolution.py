@@ -205,7 +205,7 @@ class TestOptionalAdapterResolution:
 
 
 class TestProcessIdentification:
-    """ProcessIdentification (design D11): VFS.initialize sets the process title when running as a service."""
+    """ProcessIdentification: VFS.initialize sets the process title when running as a service."""
 
     @pytest.mark.asyncio
     async def test_initialize_sets_process_title(self, tmp_path, monkeypatch):

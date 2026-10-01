@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
@@ -86,11 +87,7 @@ async def vfs_nts(tmp_path):
 
 async def _setup_vfs(vfs: VFS):
     """Bootstrap namespace + agent; returns (namespace, agent_principal)."""
-    ns = await vfs.create_namespace("ns", "admin")
-    admin = await vfs.create_principal("admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, agent.id, ns.id, "/", {"read", "write"})
+    ns, _, agent = await admin_and_agent(vfs, {"read", "write"})
     return ns, agent
 
 
@@ -519,15 +516,14 @@ class TestColdIndexFailsLoud:
 
 
 class TestBinaryUnsupportedSkipsBudget:
-    """B2 regression: identity-matched 'unsupported' artifacts do not consume straggler budget."""
+    """Identity-matched 'unsupported' artifacts do not consume straggler budget."""
 
     @pytest.mark.asyncio
     async def test_binary_files_beyond_budget_do_not_raise_after_reindex(self, vfs_nts):
-        """B2: 11+ binary files + budget 10 → reindex → regex search succeeds with text results.
+        """Identity-matched 'unsupported' artifacts (binary files) are not stragglers.
 
-        Before the fix, every binary file (status='unsupported') was classified as a
-        straggler.  With >max_content_reads binary files in scope, every search raised
-        ReindexRequiredError even immediately after reindex.
+        With more binary files than ``max_content_reads`` in scope, a regex search still
+        succeeds after reindex.
         """
         ns, agent = await _setup_vfs(vfs_nts)
 
@@ -566,12 +562,6 @@ class TestBinaryUnsupportedSkipsBudget:
         await vfs_nts.reindex(ns.id)
         results = (await vfs_nts.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=agent.id)).items
         assert {r.path for r in results} == {"/text.txt"}
-
-
-# NOTE: the former S2 "external record missing → reclassified as straggler" defense is removed.
-# The native path no longer re-checks record existence per query; instead blob GC is made atomic
-# (NativeTextSearchStorage/LiveReferencedContentNeverSwept), so a live-referenced content_hash is
-# never swept and an identity-current 'ready' artifact always has its record present.
 
 
 class TestUndecodableContentIsUnsupported:

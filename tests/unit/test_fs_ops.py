@@ -10,25 +10,26 @@ Covers:
   ShellOperationsLayer/GlobPatternMatch
   ShellOperationsLayer/LsStructuredOutput
   ShellOperationsLayer/LsLongIncludesSize
-  ShellOperationsLayer/LsSynthesizesDirectories  [reviewer finding 4]
+  ShellOperationsLayer/LsSynthesizesDirectories
   ShellOperationsLayer/OversizedReadReturnsError
-  ShellOperationsLayer/OversizedStatBeforeRead   [reviewer finding 5]
+  ShellOperationsLayer/OversizedStatBeforeRead
   ShellOperationsLayer/BinaryFileReturnsError
   ShellOperationsLayer/HeadTailSlice
-  ShellOperationsLayer/WriteReturnsMarshalableDict  [reviewer finding 1]
-  ShellOperationsLayer/GrepRecursiveParam           [reviewer finding 7]
+  ShellOperationsLayer/WriteReturnsMarshalableDict
+  ShellOperationsLayer/GrepRecursiveParam
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pytest
 import pytest_asyncio
+from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
-from vfs.execution.fs_ops import FsOperations, OperationCounter, fs_operations_for
+from vfs.execution.fs_ops import OperationCounter, fs_operations_for
 from vfs.protocols.execution import ResourceLimits
 from vfs.session import Session
 from vfs.vfs import VFS
@@ -38,17 +39,15 @@ from vfs.vfs import VFS
 # ---------------------------------------------------------------------------
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 async def _setup_vfs(vfs: VFS):
     """Bootstrap a namespace and a principal with full access; return (ns, principal)."""
-    ns = await vfs.create_namespace("testns", "admin")
-    admin = await vfs.create_principal("admin-user")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs.create_principal("agent-user")
-    await vfs.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "admin"})
+    ns, _, agent = await admin_and_agent(
+        vfs,
+        {"read", "write", "delete", "admin"},
+        namespace_name="testns",
+        admin_name="admin-user",
+        agent_name="agent-user",
+    )
     return ns, agent
 
 
@@ -124,18 +123,15 @@ class TestRelativePathResolved:
         """cat("utils.py") on session with cwd="/src/" calls read("/src/utils.py")."""
         vfs_obj, session, ns, agent = env
 
-        # Write a file at the absolute path we expect to be resolved.
         content = b"def hello(): pass\n"
         await vfs_obj.write(ns.id, "/src/utils.py", content, principal_id=agent.id)
 
-        # Change session cwd to /src/
         await session.cd("/src/")
         assert session.pwd() == "/src/"
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
 
-        # cat("utils.py") should resolve to /src/utils.py
         result = await fs_ops.cat("utils.py")
         assert result["error"] is None
         assert "def hello(): pass" in result["lines"]
@@ -158,11 +154,9 @@ class TestBudgetExceededOnOverflow:
         limits = ResourceLimits(max_operations=1000)
         fs_ops = fs_operations_for(session, limits)
 
-        # Exhaust 1000 operations using pwd (cheapest wrapper, no real I/O beyond counter).
         for _ in range(1000):
             await fs_ops.pwd()
 
-        # The 1001st must raise before any VFS call.
         with pytest.raises(OperationBudgetExceededError):
             await fs_ops.pwd()
 
@@ -174,7 +168,6 @@ class TestBudgetExceededOnOverflow:
         limits = ResourceLimits(max_operations=0)
         fs_ops = fs_operations_for(session, limits)
 
-        # Even the very first call should be rejected.
         with pytest.raises(OperationBudgetExceededError):
             await fs_ops.pwd()
 
@@ -196,13 +189,11 @@ class TestCounterFreshPerExecution:
         fs_ops_a = fs_operations_for(session, limits)
         fs_ops_b = fs_operations_for(session, limits)
 
-        # Exhaust A
         await fs_ops_a.pwd()
         await fs_ops_a.pwd()
         with pytest.raises(OperationBudgetExceededError):
             await fs_ops_a.pwd()
 
-        # B must still have a full budget.
         await fs_ops_b.pwd()
         await fs_ops_b.pwd()
         with pytest.raises(OperationBudgetExceededError):
@@ -222,7 +213,6 @@ class TestGrepDispatchesToSearch:
         """grep(pattern, path) invokes REGEX search and returns matching hits."""
         vfs_obj, session, ns, agent = env
 
-        # Write files: one that matches, one that doesn't.
         await vfs_obj.write(ns.id, "/src/match.py", b"def hello(): pass\n", principal_id=agent.id)
         await vfs_obj.write(ns.id, "/src/nomatch.py", b"x = 1\n", principal_id=agent.id)
 
@@ -419,7 +409,6 @@ class TestOversizedWriteReturnsError:
         assert result["error"] is not None
         assert result["error"]["code"] == "oversized_write"
         assert result["version_number"] is None
-        # Nothing was written — the file does not exist.
         from vfs.errors import NotFoundError
 
         with pytest.raises(NotFoundError):
@@ -502,7 +491,7 @@ class TestHeadTailSlice:
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 1: write() returns marshalable dict
+# write() returns marshalable dict
 # ---------------------------------------------------------------------------
 
 
@@ -549,7 +538,7 @@ class TestWriteReturnsMarshalableDict:
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 4: ls synthesizes directory entries
+# ls synthesizes directory entries
 # ---------------------------------------------------------------------------
 
 
@@ -573,17 +562,14 @@ class TestLsSynthesizesDirectories:
         entries = result["items"]
         paths = {e["path"] for e in entries}
 
-        # File at depth 1 should appear as a file entry
         assert "/proj/file.txt" in paths
         file_entry = next(e for e in entries if e["path"] == "/proj/file.txt")
         assert file_entry["is_dir"] is False
 
-        # Subdirectory should appear as a synthesized dir entry
         assert "/proj/sub/" in paths
         dir_entry = next(e for e in entries if e["path"] == "/proj/sub/")
         assert dir_entry["is_dir"] is True
         assert dir_entry["name"] == "sub"
-        # Synthesized dirs carry None for VFS-owned fields
         assert dir_entry["version_number"] is None
         assert dir_entry["updated_at"] is None
 
@@ -666,7 +652,6 @@ class TestLsSynthesizesDirectories:
         result = await fs_ops.ls("/tree/")
         paths = {e["path"] for e in result["items"]}
 
-        # Only "/tree/a/" should appear; "/tree/a/b/" should NOT
         assert "/tree/a/" in paths
         assert "/tree/a/b/" not in paths
 
@@ -696,7 +681,7 @@ class TestLsSynthesizesDirectories:
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 5: max_read_bytes enforced before blob fetch
+# max_read_bytes enforced before blob fetch
 # ---------------------------------------------------------------------------
 
 
@@ -767,7 +752,7 @@ class TestOversizedStatBeforeRead:
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 7: grep recursive param honored
+# grep recursive param honored
 # ---------------------------------------------------------------------------
 
 
@@ -805,7 +790,6 @@ class TestGrepRecursiveParam:
         result = await fs_ops.grep("hello", "/dir2/", recursive=True)
         paths = {r["path"] for r in result["items"]}
 
-        # Both files should appear
         assert "/dir2/top.py" in paths
         assert "/dir2/sub/nested.py" in paths
 
@@ -879,6 +863,17 @@ async def test_verb_ceiling_not_named_when_nothing_follows(env, verb):
     assert (len(page["items"]), page["next_cursor"], page["truncated_by"]) == (30, None, None)
 
 
+async def _pages(call, *args, **kwargs) -> list[dict]:
+    """Return every page of a paged verb call, following ``next_cursor`` to the last page."""
+    pages, cursor = [], None
+    while True:
+        page = await call(*args, cursor=cursor, **kwargs)
+        pages.append(page)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return pages
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verb", ["ls", "grep", "find", "glob"])
 async def test_verb_cursor_continues(env, verb):
@@ -888,13 +883,7 @@ async def test_verb_cursor_continues(env, verb):
     counter = OperationCounter(1000)
     call = _verb_calls(fs_operations_for(session, ResourceLimits(max_result_items=50), counter))[verb]
 
-    pages, cursor = [], None
-    while True:
-        page = await call(cursor=cursor)
-        pages.append(page)
-        cursor = page["next_cursor"]
-        if cursor is None:
-            break
+    pages = await _pages(call)
 
     paths = [item["path"] for page in pages for item in page["items"]]
     assert [len(page["items"]) for page in pages] == [50, 50, 20]
@@ -916,13 +905,7 @@ async def test_non_recursive_grep_pages(env):
     await seed_files(vfs_obj._meta, ns.id, {**direct, **deeper}, indexed=True)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=10))
 
-    pages, cursor = [], None
-    while True:
-        page = await fs_ops.grep("needle", "/src/", recursive=False, cursor=cursor)
-        pages.append(page)
-        cursor = page["next_cursor"]
-        if cursor is None:
-            break
+    pages = await _pages(fs_ops.grep, "needle", "/src/", recursive=False)
 
     assert sorted(item["path"] for page in pages for item in page["items"]) == sorted(direct)
     assert [len(page["items"]) for page in pages] == [10, 10, 10]
@@ -938,13 +921,7 @@ async def test_ls_pages_children(env):
         await vfs_obj.write(ns.id, f"/p/d{index:03}/x.txt", b"x", principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=100))
 
-    pages, cursor = [], None
-    while True:
-        page = await fs_ops.ls("/p/", cursor=cursor)
-        pages.append(page)
-        cursor = page["next_cursor"]
-        if cursor is None:
-            break
+    pages = await _pages(fs_ops.ls, "/p/")
 
     assert [len(page["items"]) for page in pages] == [100, 100, 50]
     assert [item["name"] for page in pages for item in page["items"]] == (
@@ -961,13 +938,7 @@ async def test_grep_file_operand(env):
     counter = OperationCounter(1000)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2), counter)
 
-    pages, cursor = [], None
-    while True:
-        page = await fs_ops.grep("needle", "/p/a.txt", cursor=cursor)
-        pages.append(page)
-        cursor = page["next_cursor"]
-        if cursor is None:
-            break
+    pages = await _pages(fs_ops.grep, "needle", "/p/a.txt")
 
     assert [[(item["path"], item["line_number"]) for item in page["items"]] for page in pages] == [
         [("/p/a.txt", 1), ("/p/a.txt", 3)],

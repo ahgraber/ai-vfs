@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
+from tests.store_builders import create_file, make_version
 
 from vfs.config import VFSConfig
 from vfs.gc import GarbageCollector, evaluate_tier_retention
@@ -34,44 +35,6 @@ async def make_stores(tmp_path):
         await meta.close()
 
 
-def _version(ns, file_id, num, content_hash="h1"):
-    from datetime import datetime, timezone
-
-    from ulid import ULID
-
-    from vfs.models import VersionMeta
-
-    return VersionMeta(
-        id=str(ULID()),
-        file_id=file_id,
-        namespace_id=ns,
-        version_number=num,
-        content_hash=content_hash,
-        size=4,
-        created_at=datetime.now(timezone.utc),
-        created_by="p1",
-    )
-
-
-async def _create_file(meta, ns: str, path: str):
-    """Create the file row that versions attach to, before its first version."""
-    from datetime import datetime, timezone
-
-    from vfs.models import FileMeta
-
-    now = datetime.now(timezone.utc)
-    file_meta = FileMeta(
-        namespace_id=ns,
-        path=path,
-        current_version_id="",
-        current_version_number=0,
-        created_at=now,
-        updated_at=now,
-    )
-    await meta.put_file(file_meta)
-    return file_meta
-
-
 class TestGarbageCollector:
     @pytest.mark.asyncio
     async def test_repair_finds_unregistered_blob_and_deletes_nothing(self, vfs_instance):
@@ -93,9 +56,9 @@ class TestGarbageCollector:
     async def test_version_gc_respects_max_recent(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=2, audit_log_enabled=False)
-        file_meta = await _create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, "ns1", "/a.py")
         for i in range(1, 6):
-            v = _version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_meta.id, i, f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
@@ -117,10 +80,10 @@ class TestGarbageCollector:
         )
         files = []
         for index in range(3):
-            file_meta = await _create_file(meta, "ns1", f"/{index}.py")
+            file_meta = await create_file(meta, "ns1", f"/{index}.py")
             for number in range(1, 4):
                 await meta.put_version(
-                    _version("ns1", file_meta.id, number, f"h{index}-{number}"),
+                    make_version("ns1", file_meta.id, number, f"h{index}-{number}"),
                     expected_version=None if number == 1 else number - 1,
                 )
             files.append(file_meta)
@@ -136,9 +99,9 @@ class TestGarbageCollector:
     async def test_version_gc_keeps_first_version(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=1, audit_log_enabled=False)
-        file_meta = await _create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, "ns1", "/a.py")
         for i in range(1, 4):
-            v = _version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_meta.id, i, f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
@@ -151,9 +114,9 @@ class TestGarbageCollector:
     async def test_version_gc_keeps_current(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=1, audit_log_enabled=False)
-        file_meta = await _create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, "ns1", "/a.py")
         for i in range(1, 4):
-            v = _version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_meta.id, i, f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
@@ -182,8 +145,8 @@ class TestGarbageCollector:
         content_hash = "referenced_hash_00000000000000"
         await meta.touch_blob(content_hash)
         await blob.put(content_hash, b"data")
-        file_meta = await _create_file(meta, "ns1", "/a.py")
-        v = _version("ns1", file_meta.id, 1, content_hash)
+        file_meta = await create_file(meta, "ns1", "/a.py")
+        v = make_version("ns1", file_meta.id, 1, content_hash)
         await meta.put_version(v, expected_version=None)
         gc = GarbageCollector(meta, blob, config)
         result = await gc.run()
@@ -503,11 +466,11 @@ class TestGarbageCollector:
         meta, blob = await make_stores()
         file_metas = {}
         for path in ("/a.py", "/b.py", "/c.py"):
-            file_meta = await _create_file(meta, "ns1", path)
+            file_meta = await create_file(meta, "ns1", path)
             file_metas[path] = file_meta
             for version_number in range(1, 4):
                 await meta.put_version(
-                    _version("ns1", file_meta.id, version_number, f"{path}-{version_number}"),
+                    make_version("ns1", file_meta.id, version_number, f"{path}-{version_number}"),
                     expected_version=None if version_number == 1 else version_number - 1,
                 )
         gc = GarbageCollector(
@@ -545,7 +508,7 @@ class TestGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_delete_versions_batched_under_bind_limit(self):
-        versions = [_version("ns", f"/file-{index}", 1, f"hash-{index}") for index in range(5000)]
+        versions = [make_version("ns", f"/file-{index}", 1, f"hash-{index}") for index in range(5000)]
 
         class FakeMetadata:
             def __init__(self):
@@ -586,7 +549,7 @@ class TestGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_gc_run_sets_process_title(self, make_stores, monkeypatch):
-        """ProcessIdentification (design D11): GarbageCollector.run sets the process title."""
+        """ProcessIdentification: GarbageCollector.run sets the process title."""
         import setproctitle
 
         captured: list[str] = []
@@ -608,7 +571,6 @@ class TestGarbageCollector:
 
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=1, audit_log_enabled=False)
-        # Seed an audit event for an unrelated prior operation.
         seeded = AuditEvent(
             event_id=str(ULID()),
             timestamp=datetime.now(timezone.utc),
@@ -618,13 +580,11 @@ class TestGarbageCollector:
             path="/a.py",
         )
         await meta.append_audit_event(seeded)
-        # Populate enough versions to trigger reclamation.
-        file_meta = await _create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, "ns1", "/a.py")
         for i in range(1, 5):
-            v = _version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_meta.id, i, f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(v, expected_version=ev)
-        # Drop an orphaned blob.
         await blob.put("orphan_hash_xxxxxxxxxxxxxxxxxxxxx", b"orphan")
 
         before = await meta._execute_fetchall("SELECT event_id FROM audit_events")
@@ -636,7 +596,6 @@ class TestGarbageCollector:
 
         after = await meta._execute_fetchall("SELECT event_id FROM audit_events")
         after_ids = sorted(r[0] for r in after)
-        # Seeded audit row MUST survive; GC adds no audit rows when audit_log_enabled=False.
         assert seeded.event_id in after_ids
         assert after_ids == before_ids
 
@@ -658,9 +617,9 @@ class TestGarbageCollector:
             retention_tiers=[{"max_age": _10yr_secs, "keep_every": _10yr_secs}],
             audit_log_enabled=False,
         )
-        file_meta = await _create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, "ns1", "/a.py")
         for i in range(1, 5):
-            v = _version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_meta.id, i, f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
@@ -678,14 +637,14 @@ class TestGarbageCollector:
         shared_hash = "shared_hash_xxxxxxxxxxxxxxxxxxxxxxxx"
         await blob.put(shared_hash, b"shared content")
         # ns1: 3 versions of /a.py with the shared content; older ones become reclaimable.
-        file_a = await _create_file(meta, "ns1", "/a.py")
+        file_a = await create_file(meta, "ns1", "/a.py")
         for i in range(1, 4):
-            v = _version("ns1", file_a.id, i, shared_hash)
+            v = make_version("ns1", file_a.id, i, shared_hash)
             ev = None if i == 1 else i - 1
             await meta.put_version(v, expected_version=ev)
         # ns2: a single version pointing at the same hash — this reference must keep the blob alive.
-        file_b = await _create_file(meta, "ns2", "/b.py")
-        v_other = _version("ns2", file_b.id, 1, shared_hash)
+        file_b = await create_file(meta, "ns2", "/b.py")
+        v_other = make_version("ns2", file_b.id, 1, shared_hash)
         await meta.put_version(v_other, expected_version=None)
 
         gc = GarbageCollector(meta, blob, config)
@@ -768,9 +727,7 @@ class TestTierEvaluator:
         retained = {v.id for v in versions} - reclaimable
 
         assert len(retained) == 7, f"expected 7 retained, got {len(retained)}"
-        # The current version must be in the retained set.
         assert current_version_id in retained
-        # The first version (v1, oldest) must be in the retained set.
         first_id = min(versions, key=lambda v: (v.created_at, v.version_number)).id
         assert first_id in retained
 
@@ -872,11 +829,9 @@ class TestTierEvaluator:
         # In shuffled order:
         reclaimable_shuf = evaluate_tier_retention([v13, v14, v12], policy, now, None)
 
-        # In every case v12 (oldest in the window, smallest created_at) must survive.
         assert v12.id not in reclaimable_fwd
         assert v12.id not in reclaimable_rev
         assert v12.id not in reclaimable_shuf
-        # v13 and v14 are always reclaimable (same window, not the survivor).
         assert v13.id in reclaimable_fwd and v14.id in reclaimable_fwd
         assert reclaimable_fwd == reclaimable_rev == reclaimable_shuf
 
@@ -889,7 +844,7 @@ class TestTierEvaluator:
 
         store = SQLiteMetadataStore(":memory:")
         await store.initialize()
-        file_meta = await _create_file(store, "ns", "/f.py")
+        file_meta = await create_file(store, "ns", "/f.py")
 
         now = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
         # Insert 3 versions with explicit created_at values (out of sequence to prove ordering).
@@ -919,7 +874,7 @@ class TestTierEvaluator:
         from vfs.stores import sql_metadata
 
         meta, _blob = await make_stores()
-        file_meta = await _create_file(meta, "ns", "/f.py")
+        file_meta = await create_file(meta, "ns", "/f.py")
         base = datetime(2024, 1, 1, tzinfo=timezone.utc)
         created = [base + timedelta(hours=hour) for hour in (0, 1, 1, 2, 3)]
         for number, created_at in enumerate(created, start=1):
@@ -953,7 +908,7 @@ class TestTierEvaluator:
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=False)
         gc = GarbageCollector(meta, blob, config)
-        file_meta = await _create_file(meta, "ns", "/f.py")
+        file_meta = await create_file(meta, "ns", "/f.py")
 
         now = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         # 10 versions: 2 per hour over 5 hours.
@@ -964,7 +919,6 @@ class TestTierEvaluator:
                 created = now - timedelta(hours=hour + 1) + timedelta(minutes=minute)
                 versions.append(_tier_version("ns", file_meta.id, version_num, created))
 
-        # Insert in version_number order.
         for i, v in enumerate(sorted(versions, key=lambda v: v.version_number)):
             ev = None if i == 0 else i
             await meta.put_version(v, expected_version=ev)
@@ -976,7 +930,6 @@ class TestTierEvaluator:
             keep_current_version=True,
         )
 
-        # Pre-compute expected reclaimable set from the pure evaluator.
         all_versions = sorted(versions, key=lambda v: (v.created_at, v.version_number))
         current_version_id = max(versions, key=lambda v: v.version_number).id
         expected_reclaimable = evaluate_tier_retention(all_versions, policy, now, current_version_id)
@@ -984,7 +937,6 @@ class TestTierEvaluator:
         reclaimed_count = await gc._tier_version_gc("ns", policy, now=now)
 
         assert reclaimed_count == len(expected_reclaimable)
-        # Verify surviving versions are the expected ones.
         remaining = (await meta.list_versions(file_meta.id, limit=50))[0]
         remaining_ids = {v.id for v in remaining}
         expected_retained = {v.id for v in versions} - expected_reclaimable
@@ -995,7 +947,7 @@ class TestTierEvaluator:
         """One file with 10 versions, two per hour over five hours, and its tier policy."""
         from vfs.models import RetentionPolicy, RetentionTier
 
-        file_meta = await _create_file(meta, "ns", "/f.py")
+        file_meta = await create_file(meta, "ns", "/f.py")
         versions = []
         for hour in range(4, -1, -1):
             for minute in (0, 30):

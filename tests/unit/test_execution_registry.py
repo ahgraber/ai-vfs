@@ -1,7 +1,6 @@
 """Unit tests for the execution provider registry (``resolve_execution_provider``).
 
-Covers the ``ExecutionProviderRegistry`` requirement scenarios (tasks.md group
-"execution — registry & extras"):
+Covers the ``ExecutionProviderRegistry`` requirement scenarios:
   ExecutionProviderRegistry/UnknownProviderRejected
   ExecutionProviderRegistry/MissingMontyExtraRaises
   ExecutionProviderRegistry/MissingJustBashExtraRaises

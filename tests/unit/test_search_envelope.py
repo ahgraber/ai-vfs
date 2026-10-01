@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pytest
+from tests.store_builders import utc_now
 
 from vfs.models import FileMeta, SearchArtifact, SearchType
 from vfs.protocols.search import (
@@ -25,10 +26,6 @@ from vfs.search.reader import ContentReader
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _artifact(
@@ -48,7 +45,7 @@ def _artifact(
         provider_version="0.1.0",
         params_hash=params_hash,
         content_hash=content_hash,
-        created_at=_now(),
+        created_at=utc_now(),
         storage=storage,
         artifact_ref=artifact_ref,
         error_code=error_code,
@@ -69,7 +66,7 @@ def _entry(path: str) -> SearchMetaEntry:
         path=path,
         content_hash="00",
         size=0,
-        updated_at=_now(),
+        updated_at=utc_now(),
         version_number=1,
     )
 
@@ -106,10 +103,9 @@ class TestSearchArtifactUsability:
     def test_external_ready_matching_is_usable(self):
         """An external `ready` artifact with matching hashes is usable.
 
-        The former external-record readability/identity check (and its `external_readable` /
-        `external_identity_match` params) is removed: the text record is content-addressed and
-        resident in the metadata store, so an identity-current artifact's record is always present
-        (blob GC never sweeps a live-referenced content_hash).
+        The text record is content-addressed and resident in the metadata store, so an
+        identity-current artifact's record is always present (blob GC never sweeps a
+        live-referenced content_hash).
         """
         art = _artifact(status="ready", storage="external", artifact_ref="sha256:abc")
         assert art.is_usable(current_content_hash="abcdef", accepted_params_hashes={"params1"}) is True
@@ -209,7 +205,7 @@ class TestSearchArtifactRoundTrip:
             provider_version="0.1",
             params_hash="ph",
             content_hash="ch",
-            created_at=_now(),
+            created_at=utc_now(),
             storage="inline",
         )
         restored = SearchArtifact.from_dict(art.to_dict())
@@ -227,7 +223,7 @@ class TestSearchArtifactRoundTrip:
             provider_version="0.1.0",
             params_hash="ph1",
             content_hash="ch1",
-            created_at=_now(),
+            created_at=utc_now(),
             storage="external",
             artifact_ref="sha256:abcdef0123456789",
         )
@@ -251,7 +247,7 @@ class TestDefaultProviderProtocol:
     async def test_index_returns_none(self):
         """IndexReturnsArtifactOrNone: DefaultSearchProvider.index() returns None."""
         provider = DefaultSearchProvider()
-        now = _now()
+        now = utc_now()
         meta = FileMeta(
             namespace_id="ns",
             path="/a.py",

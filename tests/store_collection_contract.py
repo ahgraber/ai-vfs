@@ -8,9 +8,9 @@ assertions.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any
 
+from tests.store_builders import create_file, make_version, utc_now
 from ulid import ULID
 
 from vfs.models import DirectoryEntry, FileMeta, Permission, VersionMeta
@@ -18,42 +18,18 @@ from vfs.models import DirectoryEntry, FileMeta, Permission, VersionMeta
 NS = "ns1"
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 async def put_file(
     store: Any, path: str, *, content_hash: str = "h0", tombstone: bool = False, ns: str = NS
 ) -> FileMeta:
     """Create a file at ``path`` whose current version holds ``content_hash``."""
-    now = _now()
-    file_meta = FileMeta(
-        namespace_id=ns,
-        path=path,
-        current_version_id="",
-        current_version_number=0,
-        created_at=now,
-        updated_at=now,
-    )
-    await store.put_file(file_meta)
-    version = VersionMeta(
-        id=str(ULID()),
-        file_id=file_meta.id,
-        namespace_id=ns,
-        version_number=1,
-        content_hash=content_hash,
-        size=1,
-        created_at=now,
-        created_by="p1",
-        is_tombstone=tombstone,
-    )
-    await store.put_version(version)
+    file_meta = await create_file(store, ns, path)
+    await store.put_version(make_version(ns, file_meta.id, 1, content_hash, is_tombstone=tombstone, size=1))
     return file_meta
 
 
 def read_rules(*, granted: str = "/", denied: tuple[str, ...] = ()) -> list[Permission]:
     """Return rules granting read on ``granted`` and nothing on each ``denied`` prefix."""
-    now = _now()
+    now = utc_now()
     rules = [
         Permission(
             id=str(ULID()),
@@ -114,7 +90,7 @@ async def check_list_versions_paged(store: Any) -> None:
                 version_number=number,
                 content_hash=f"h{number}",
                 size=1,
-                created_at=_now(),
+                created_at=utc_now(),
                 created_by="p1",
             )
         )
@@ -292,7 +268,7 @@ async def check_get_current_versions(store: Any) -> None:
             version_number=2,
             content_hash="h-new",
             size=1,
-            created_at=_now(),
+            created_at=utc_now(),
             created_by="p1",
         )
     )

@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime, timezone
 import posixpath
 
 from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
+from tests.store_builders import create_file, make_version, utc_now
 
 from vfs.config import VFSConfig
 from vfs.errors import ConflictError, VersionCollisionError
@@ -30,10 +30,6 @@ from vfs.vfs import VFS, _require_canonical
 # ---------------------------------------------------------------------------
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _perm(ns: str, principal: str, prefix: str, ops: set[str], pid: str = "pid1") -> Permission:
     return Permission(
         id=pid,
@@ -41,38 +37,12 @@ def _perm(ns: str, principal: str, prefix: str, ops: set[str], pid: str = "pid1"
         namespace_id=ns,
         path_prefix=prefix,
         operations=ops,
-        created_at=_now(),
+        created_at=utc_now(),
     )
 
 
 def _version(ns: str, file_id: str, num: int, *, content_hash: str = "h1") -> VersionMeta:
-    from ulid import ULID
-
-    return VersionMeta(
-        id=str(ULID()),
-        file_id=file_id,
-        namespace_id=ns,
-        version_number=num,
-        content_hash=content_hash,
-        size=10,
-        created_at=_now(),
-        created_by="writer",
-    )
-
-
-async def _create_file(store, ns: str, path: str) -> FileMeta:
-    """Create the file row that versions attach to, before its first version."""
-    now = _now()
-    file_meta = FileMeta(
-        namespace_id=ns,
-        path=path,
-        current_version_id="",
-        current_version_number=0,
-        created_at=now,
-        updated_at=now,
-    )
-    await store.put_file(file_meta)
-    return file_meta
+    return make_version(ns, file_id, num, content_hash, size=10, created_by="writer")
 
 
 @pytest_asyncio.fixture
@@ -406,12 +376,11 @@ class TestSegmentAwarePermissions:
 
     @pytest.mark.asyncio
     async def test_trailing_slash_admin_grant_self_check_passes(self, vfs_instance):
-        """Regression: non-root admin whose only grant is '/team/' must pass
-        check_permission(..., '/team/', 'admin') so VFS.grant() on that prefix succeeds.
+        """A non-root admin whose only grant is '/team/' passes
+        check_permission(..., '/team/', 'admin'), so VFS.grant() on that prefix succeeds.
 
-        Before the fix, check_permission stripped the trailing slash via normpath
-        ('/team/' → '/team'), making the exact-match fail and grant() raise
-        PermissionDeniedError even though the principal held the '/team/' admin grant.
+        The trailing slash is preserved: normalizing '/team/' to '/team' would fail the
+        exact-match and make grant() raise PermissionDeniedError.
         """
         from vfs.errors import PermissionDeniedError
 
@@ -443,7 +412,7 @@ class TestLikeEscaping:
     @pytest.mark.asyncio
     async def test_underscore_not_matched_as_wildcard(self, sqlite_store):
         """Files under /my_dir/ must NOT appear when listing /myXdir/."""
-        now = _now()
+        now = utc_now()
         await sqlite_store.put_file(
             FileMeta(
                 namespace_id="ns",
@@ -479,7 +448,7 @@ class TestLikeEscaping:
     @pytest.mark.asyncio
     async def test_underscore_prefix_finds_own_file(self, sqlite_store):
         """Listing /my_dir/ must return files actually under /my_dir/."""
-        now = _now()
+        now = utc_now()
         await sqlite_store.put_file(
             FileMeta(
                 namespace_id="ns",
@@ -497,7 +466,7 @@ class TestLikeEscaping:
     @pytest.mark.asyncio
     async def test_percent_in_prefix_matches_literally(self, sqlite_store):
         """A path containing '%' is found when listed by its exact prefix."""
-        now = _now()
+        now = utc_now()
         await sqlite_store.put_file(
             FileMeta(
                 namespace_id="ns",
@@ -515,7 +484,7 @@ class TestLikeEscaping:
     @pytest.mark.asyncio
     async def test_percent_does_not_match_arbitrary_paths(self, sqlite_store):
         """Listing /data%2F/ must not return paths that merely satisfy /data??/."""
-        now = _now()
+        now = utc_now()
         await sqlite_store.put_file(
             FileMeta(
                 namespace_id="ns",
@@ -572,17 +541,8 @@ class _InjectRaceStore(SQLiteMetadataStore):
 
 
 @pytest_asyncio.fixture
-async def racing_store(tmp_path):
-    store = _InjectRaceStore(str(tmp_path / "race.db"), inject_path="/a.txt")
-    await store.initialize()
-    yield store
-    await store.close()
-
-
-@pytest_asyncio.fixture
 async def racing_vfs(tmp_path):
     """VFS instance backed by the racing store."""
-    from vfs.stores.local_blob import LocalFSBlobStore
 
     blob_path = str(tmp_path / "blobs")
     config = VFSConfig(
@@ -606,7 +566,7 @@ class TestVersionCollisionError:
     async def test_store_raises_version_collision_on_duplicate_version_number(self, sqlite_store):
         """BaseSqlMetadataStore.put_version must raise VersionCollisionError (not
         IntegrityError) when two no-CAS writes collide on the same version_number."""
-        file_meta = await _create_file(sqlite_store, "ns", "/a.txt")
+        file_meta = await create_file(sqlite_store, "ns", "/a.txt")
         v1 = _version("ns", file_meta.id, 1)
         await sqlite_store.put_version(v1)
 
@@ -621,7 +581,7 @@ class TestVersionCollisionError:
             version_number=2,
             content_hash="h_racer",
             size=10,
-            created_at=_now(),
+            created_at=utc_now(),
             created_by="racer",
         )
         await sqlite_store.put_version(v2)
@@ -636,7 +596,7 @@ class TestVersionCollisionError:
             version_number=2,
             content_hash="h_duplicate",
             size=10,
-            created_at=_now(),
+            created_at=utc_now(),
             created_by="racer2",
         )
         with pytest.raises(VersionCollisionError):
@@ -645,7 +605,7 @@ class TestVersionCollisionError:
     @pytest.mark.asyncio
     async def test_cas_conflict_still_raises_conflict_error(self, sqlite_store):
         """expected_version mismatch must still raise ConflictError, not VersionCollisionError."""
-        file_meta = await _create_file(sqlite_store, "ns", "/b.txt")
+        file_meta = await create_file(sqlite_store, "ns", "/b.txt")
         v1 = _version("ns", file_meta.id, 1)
         await sqlite_store.put_version(v1)
         v2 = _version("ns", file_meta.id, 2)
@@ -665,7 +625,7 @@ class TestVersionCollisionError:
         v1 = await racing_vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
         assert v1.version_number == 1
 
-        # Second write: racing_store will inject a competing version 2 between
+        # Second write: the racing metadata store will inject a competing version 2 between
         # get_file and put_version, forcing a VersionCollisionError on the first
         # attempt. The retry reads version 2 (from the injected racer) and
         # successfully writes version 3.

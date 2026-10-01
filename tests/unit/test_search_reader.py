@@ -8,9 +8,8 @@ Covers: GuardedContentReader/ReadsEnumeratedVersionNotLatest,
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import pytest
+from tests.store_builders import utc_now
 
 from vfs.errors import PermissionDeniedError, ReadBudgetExceededError
 from vfs.protocols.search import SearchMetaEntry
@@ -19,10 +18,6 @@ from vfs.search.reader import ContentReader
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 class _MockBlob:
@@ -44,7 +39,7 @@ def _entry(path: str, content_hash: str, *, version_id: str | None = None) -> Se
         path=path,
         content_hash=content_hash,
         size=0,
-        updated_at=_now(),
+        updated_at=utc_now(),
         version_number=1,
     )
 

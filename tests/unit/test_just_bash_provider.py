@@ -3,8 +3,7 @@
 All tests are gated by ``HAS_JUST_BASH``; they skip automatically where the
 ``just-bash`` extra is absent and run normally in dev (``uv sync --extra just-bash``).
 
-Covers the ``JustBashProvider`` requirement scenarios (tasks.md group
-"execution — just-bash provider"):
+Covers the ``JustBashProvider`` requirement scenarios:
   JustBashProvider/BashCatReadsVfsFile
   JustBashProvider/BashWritePersistsVersion
   JustBashProvider/GrepRoutesToSearchIndex
@@ -228,8 +227,8 @@ class TestBashRespectsPermissions:
 class TestBashNonZeroExitReportsFailure:
     """A script that exits non-zero is reported as a failure with its stderr.
 
-    Regression: the provider previously hardcoded ``success=True`` and discarded
-    ``exit_code``/``stderr``, so a failing command looked successful.
+    The result carries the script's ``exit_code`` and ``stderr`` rather than a hardcoded success:
+    a failing command must not look successful.
     """
 
     @skip_no_just_bash

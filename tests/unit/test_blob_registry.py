@@ -5,17 +5,14 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
+from tests.vfs_world import self_admin
 
 from vfs import vfs as vfs_module
 from vfs.errors import ConflictError, NotFoundError
 
 
 async def _bootstrap(vfs):
-    principal = await vfs.create_principal("blob-admin")
-    namespace = await vfs.create_namespace("blob-namespace", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"read", "write"})
-    return namespace, principal
+    return await self_admin(vfs, {"read", "write"}, admin_name="blob-admin", namespace_name="blob-namespace")
 
 
 @pytest.mark.asyncio

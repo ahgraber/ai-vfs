@@ -5,17 +5,16 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
+from tests.vfs_world import self_admin
 
-from vfs.errors import NotFoundError, PermissionDeniedError
+from vfs.errors import NotFoundError
 from vfs.models import SearchType
 
 
 async def _bootstrap(vfs):
-    principal = await vfs.create_principal("trash-admin")
-    namespace = await vfs.create_namespace("trash-namespace", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"admin", "read", "write", "delete"})
-    return namespace, principal
+    return await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-namespace"
+    )
 
 
 async def _displace(vfs, namespace_id: str, principal_id: str):

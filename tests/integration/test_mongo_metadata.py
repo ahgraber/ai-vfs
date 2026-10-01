@@ -208,9 +208,6 @@ async def test_put_version_insert_failure_leaves_pointer_unadvanced(mongo_store)
     ordering). Pre-insert a version doc colliding on the unique
     (namespace_id, file_path, version_number) index so the next real insert raises before
     any pointer move; the file must remain at version 1.
-
-    # boundary-hardening (archived change): DuplicateKeyError is now translated to
-    # VersionCollisionError at the store boundary; callers must not catch the raw driver error.
     """
     # Establish version 1.
     created = await _create_file(mongo_store, "ns1", "/a.py")
@@ -560,7 +557,7 @@ async def test_gc_lease_conditional_update(mongo_store):
 
 @pytest.mark.asyncio
 async def test_skewed_replica_clock_cannot_take_a_live_lease_or_fence(mongo_store, monkeypatch):
-    """design.md Risks: expiry and grace are judged on the server clock, not the caller's."""
+    """Expiry and grace are judged on the server clock, not the caller's."""
     from vfs.stores import mongo_metadata
 
     assert await mongo_store.acquire_gc_lease("gc:*", "replica-a", timedelta(minutes=5)) is True

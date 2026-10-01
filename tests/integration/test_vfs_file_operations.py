@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from tests.store_probes import audit_operations
+from tests.vfs_world import admin_and_agent
 
 # --- Helpers ---
 
@@ -13,11 +15,13 @@ async def _setup_ns_principal(vfs):
     Returns (namespace, agent_principal, admin_principal). Existing callers that ignore
     the admin handle can unpack as `ns, p, _ = ...` or `ns, p, admin = ...`.
     """
-    ns = await vfs.create_namespace("test-ws", "admin")
-    admin = await vfs.create_principal("test-admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    p = await vfs.create_principal("agent-alice")
-    await vfs.grant(admin.id, p.id, ns.id, "/", {"read", "write", "delete"})
+    ns, admin, p = await admin_and_agent(
+        vfs,
+        {"read", "write", "delete"},
+        namespace_name="test-ws",
+        admin_name="test-admin",
+        agent_name="agent-alice",
+    )
     return ns, p, admin
 
 
@@ -150,19 +154,12 @@ class TestVFSWrite:
     async def test_write_creates_audit_event(self, vfs_instance):
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"x", principal_id=p.id)
-        rows = await vfs_instance._meta._execute_fetchall(
-            "SELECT operation FROM audit_events WHERE namespace_id=?", (ns.id,)
-        )
-        ops = [r[0] for r in rows]
+        ops = await audit_operations(vfs_instance, ns.id)
         assert "write" in ops
 
     @pytest.mark.asyncio
     async def test_write_updates_search_meta(self, vfs_instance):
-        """Search provider returning SearchArtifact should populate version.search_meta.
-
-        # phase2-search (archived change): SearchProvider.index() now returns
-        # SearchArtifact | None, not a raw dict.  The stub below uses the current protocol.
-        """
+        """Search provider returning SearchArtifact should populate version.search_meta."""
         from datetime import datetime, timezone
 
         from vfs.models import SearchArtifact
@@ -171,7 +168,6 @@ class TestVFSWrite:
 
         class MockSearchProvider:
             async def index(self, path, content, metadata):
-                # phase2-search protocol: return SearchArtifact, not a raw dict
                 return SearchArtifact(
                     status="ready",
                     schema_version=1,
@@ -290,10 +286,7 @@ class TestVFSDelete:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         await vfs_instance.delete(ns.id, "/a.py", principal_id=p.id)
-        rows = await vfs_instance._meta._execute_fetchall(
-            "SELECT operation FROM audit_events WHERE namespace_id=?", (ns.id,)
-        )
-        ops = [r[0] for r in rows]
+        ops = await audit_operations(vfs_instance, ns.id)
         assert "delete" in ops
 
 
@@ -352,10 +345,7 @@ class TestVFSCopy:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         await vfs_instance.copy(ns.id, "/a.py", "/b.py", principal_id=p.id)
-        rows = await vfs_instance._meta._execute_fetchall(
-            "SELECT operation FROM audit_events WHERE namespace_id=?", (ns.id,)
-        )
-        ops = [r[0] for r in rows]
+        ops = await audit_operations(vfs_instance, ns.id)
         assert "copy" in ops
 
 
@@ -444,10 +434,7 @@ class TestVFSMove:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         await vfs_instance.move(ns.id, "/a.py", "/b.py", principal_id=p.id)
-        rows = await vfs_instance._meta._execute_fetchall(
-            "SELECT operation FROM audit_events WHERE namespace_id=?", (ns.id,)
-        )
-        ops = [r[0] for r in rows]
+        ops = await audit_operations(vfs_instance, ns.id)
         assert "move" in ops
 
 

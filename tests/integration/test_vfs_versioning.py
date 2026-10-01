@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import pytest
+from tests.store_probes import audit_operations
+from tests.vfs_world import admin_and_agent
 
 
 async def _setup(vfs):
     """Bootstrap an admin + agent. Returns (namespace, agent_principal, admin_principal)."""
-    ns = await vfs.create_namespace("test-ws", "admin")
-    admin = await vfs.create_principal("test-admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    p = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, p.id, ns.id, "/", {"read", "write", "delete"})
+    ns, admin, p = await admin_and_agent(
+        vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
+    )
     return ns, p, admin
 
 
@@ -68,10 +68,7 @@ class TestVFSRollback:
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2", principal_id=p.id)
         await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
-        rows = await vfs_instance._meta._execute_fetchall(
-            "SELECT operation FROM audit_events WHERE namespace_id=?", (ns.id,)
-        )
-        ops = [r[0] for r in rows]
+        ops = await audit_operations(vfs_instance, ns.id)
         assert "rollback" in ops
 
     @pytest.mark.asyncio

@@ -1,15 +1,4 @@
-"""Tests for DefaultSearchProvider — Phase 2 SearchRequest API.
-
-The Phase 1 positional-argument API (query, scope, search_type, candidates, fetcher) has
-been replaced with :class:`~vfs.protocols.search.SearchRequest`.  All tests are adapted
-to the new shapes; no assertions have been weakened.
-
-Dropped tests from Phase 1:
-- ``test_none_candidates``: ``None`` is not a valid ``list[SearchMetaEntry]``;
-  ``test_empty_candidates`` covers the equivalent empty-list case.
-- ``test_without_fetcher_returns_empty``: no-reader graceful-degradation no longer exists;
-  replaced by ``test_zero_budget_raises`` which asserts the stricter new contract.
-"""
+"""Tests for DefaultSearchProvider over the SearchRequest API."""
 
 from __future__ import annotations
 
@@ -421,8 +410,7 @@ class TestRegexSearch:
     async def test_zero_budget_raises(self, provider):
         """max_reads=0 raises ReadBudgetExceededError on the first in-scope file.
 
-        Replaces Phase 1 ``test_without_fetcher_returns_empty``: the no-reader
-        graceful-degradation path no longer exists; budget exhaustion fails loud.
+        Budget exhaustion fails loud; there is no graceful-degradation path.
         """
         entries, reader = _reader_for({"/src/main.py": b"TODO\n"}, max_reads=0)
         req = SearchRequest(

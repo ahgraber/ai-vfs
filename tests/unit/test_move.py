@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 import pytest
+from tests.vfs_world import self_admin
 
 from vfs.config import VFSConfig
 from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, PermissionDeniedError
@@ -15,11 +16,7 @@ from vfs.vfs import VFS
 
 
 async def _bootstrap(vfs):
-    principal = await vfs.create_principal("move-admin")
-    namespace = await vfs.create_namespace("move-namespace", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"read", "write", "delete"})
-    return namespace, principal
+    return await self_admin(vfs, {"read", "write", "delete"}, admin_name="move-admin", namespace_name="move-namespace")
 
 
 @pytest.mark.asyncio
@@ -137,6 +134,41 @@ async def test_subtree_move(vfs_instance):
         ] == [2, 1]
         with pytest.raises(NotFoundError):
             await vfs_instance.stat(namespace.id, source_path, principal_id=principal.id)
+
+
+@pytest.mark.asyncio
+async def test_subtree_move_spanning_several_listing_pages(tmp_path):
+    """A subtree larger than ``page_max`` is listed page by page, so an occupant under a late page is displaced."""
+    config = VFSConfig(
+        metadata_store_uri=f"sqlite:///{tmp_path / 'test.db'}",
+        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+        otel_enabled=False,
+        page_size=1,
+        page_max=2,
+    )
+    vfs = VFS(config)
+    await vfs.initialize()
+    try:
+        namespace, principal = await _bootstrap(vfs)
+        names = ["a.md", "b.md", "c.md", "d/e.md", "f.md"]
+        for name in names:
+            await vfs.write(namespace.id, f"/src/{name}", name.encode(), principal_id=principal.id)
+        await vfs.write(namespace.id, "/dst/f.md", b"occupant", principal_id=principal.id)
+
+        await vfs.move(namespace.id, "/src/", "/dst/", principal_id=principal.id, replace=True)
+
+        trash = [
+            file.path
+            async for file in vfs.iter_list(namespace.id, "/.trash/", recursive=True, principal_id=principal.id)
+        ]
+        assert len(trash) == 1
+        assert await vfs.read(namespace.id, trash[0], principal_id=principal.id) == b"occupant"
+        for name in names:
+            assert await vfs.read(namespace.id, f"/dst/{name}", principal_id=principal.id) == name.encode()
+            with pytest.raises(NotFoundError):
+                await vfs.stat(namespace.id, f"/src/{name}", principal_id=principal.id)
+    finally:
+        await vfs.close()
 
 
 @pytest.mark.asyncio
@@ -296,11 +328,9 @@ async def test_move_rejects_a_destination_inside_its_own_source(vfs_instance, mo
 
 
 async def _bootstrap_admin(vfs):
-    admin = await vfs.create_principal("move-owner")
-    namespace = await vfs.create_namespace("owned-namespace", admin.id)
-    await vfs.bootstrap_admin(admin.id, namespace.id)
-    await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write", "delete"})
-    return namespace, admin
+    return await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="move-owner", namespace_name="owned-namespace"
+    )
 
 
 async def _restricted_agent(vfs, namespace_id, admin_id, grants):

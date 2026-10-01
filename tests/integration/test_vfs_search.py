@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from tests.vfs_world import admin_and_agent
 
 from vfs.models import SearchType
 
 
 async def _setup(vfs):
     """Bootstrap an admin + agent. Returns (namespace, agent_principal, admin_principal)."""
-    ns = await vfs.create_namespace("test-ws", "admin")
-    admin = await vfs.create_principal("test-admin")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    p = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, p.id, ns.id, "/", {"read", "write"})
+    ns, admin, p = await admin_and_agent(vfs, {"read", "write"}, namespace_name="test-ws", admin_name="test-admin")
     return ns, p, admin
 
 

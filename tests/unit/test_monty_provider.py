@@ -4,13 +4,13 @@ All tests in this module are gated by ``HAS_MONTY``; they skip automatically in
 environments without the ``monty`` extra and run normally in dev
 (``uv sync --extra monty``).
 
-Covers (tasks.md group "Monty Adapter + Packaging"):
+Covers:
   MontyProviderIntegration/SimpleExpressionReturnsOutput
   MontyProviderIntegration/GrepBridgesAsyncSearch
   MontyProviderIntegration/MontyInternalTimeoutProducesProviderError
   MontyProviderIntegration/EventLoopHeartbeatDuringExecution
   ExecutionProviderRegistry/RegistryResolvesMonty
-  VfsExecutePermission/ExecuteGrantedAllows (Monty scenario, chunk-3 deferred)
+  VfsExecutePermission/ExecuteGrantedAllows
   VfsErrorPropagation/PermissionDeniedSurvivesMonty
 """
 
@@ -133,7 +133,7 @@ class TestRegistryResolvesMonty:
 
 
 # ---------------------------------------------------------------------------
-# VfsExecutePermission/ExecuteGrantedAllows (Monty scenario — chunk-3 deferred)
+# VfsExecutePermission/ExecuteGrantedAllows
 # ---------------------------------------------------------------------------
 
 
@@ -381,7 +381,7 @@ class TestVfsErrorPropagation:
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 1: write() from sandbox returns marshalable dict
+# write() from sandbox returns marshalable dict
 # ---------------------------------------------------------------------------
 
 
@@ -448,7 +448,7 @@ cat_result
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 3: sentinel must not mask unrelated errors
+# sentinel must not mask unrelated errors
 # ---------------------------------------------------------------------------
 
 
@@ -525,7 +525,7 @@ undefined_name  # NameError: this is the actual terminating error
 
 
 # ---------------------------------------------------------------------------
-# Reviewer finding 8: _safe_error_message strips internal module paths
+# _safe_error_message strips internal module paths
 # ---------------------------------------------------------------------------
 
 
