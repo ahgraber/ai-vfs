@@ -880,18 +880,6 @@ class BaseSqlMetadataStore(abc.ABC):
         async with self._operation():
             await self._db.execute(update(versions).where(versions.c.id == version_id).values(search_meta=search_meta))
 
-    async def get_search_meta_batch(self, version_ids: list[str]) -> dict[str, dict]:
-        """Return the search_meta manifest for each of the given version IDs."""
-        if not version_ids:
-            return {}
-        async with self._operation():
-            rows = (
-                await self._db.execute(
-                    select(versions.c.id, versions.c.search_meta).where(versions.c.id.in_(version_ids))
-                )
-            ).fetchall()
-        return {row.id: (row.search_meta if row.search_meta else {}) for row in rows}
-
     def native_text_search(self):
         """Return ``None``; subclasses that provide the capability override this."""
         return None

@@ -242,15 +242,6 @@ class MetadataStore(Protocol):
         """Attach provider-returned search metadata to a version record."""
         ...
 
-    async def get_search_meta_batch(self, version_ids: list[str]) -> dict[str, dict]:
-        """Return the ``search_meta`` manifest for each of the given version IDs.
-
-        Keys in the returned dict are version IDs; values are the raw
-        ``search_meta`` dicts (provider key → serialized artifact dict).
-        Version IDs with no matching record are omitted from the result.
-        """
-        ...
-
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
         """Set a single provider artifact in the ``search_meta`` manifest.
 

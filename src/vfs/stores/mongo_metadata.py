@@ -715,16 +715,6 @@ class MongoMetadataStore:
         """Update the search_meta field on a version record."""
         await self._db.versions.update_one({"id": version_id}, {"$set": {"search_meta": search_meta}})
 
-    async def get_search_meta_batch(self, version_ids: list[str]) -> dict[str, dict]:
-        """Return the search_meta manifest for each of the given version IDs."""
-        if not version_ids:
-            return {}
-        cursor = self._db.versions.find(
-            {"id": {"$in": version_ids}},
-            projection={"id": 1, "search_meta": 1},
-        )
-        return {doc["id"]: (doc.get("search_meta") or {}) async for doc in cursor}
-
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
         """Merge a single provider artifact into the search_meta manifest."""
         # A dotted $set key overwrites only this provider's entry.
