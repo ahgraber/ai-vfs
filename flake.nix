@@ -1,5 +1,5 @@
 {
-  description = "A simple flake to install dependencies for ai-zk";
+  description = "Dev shell for ai-vfs (container tooling for integration tests)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -29,15 +29,16 @@
           #   Compose reference implementation, most reliable for this fixture's
           #   healthchecks) plus podman-compose as a Docker-free fallback.
           #
-          #   One-time setup, then run the tests:
+          #   The podman shim initializes and starts the machine on first use; to do it by hand:
           #     podman machine init        # creates the applehv VM
           #     podman machine start       # boots it (exposes a Docker-compat socket)
+          #   Then run the tests:
           #     podman compose -f tests/integration/docker-compose.yaml up -d
           #     uv run pytest tests/integration -q
           #     podman compose -f tests/integration/docker-compose.yaml down -v
           #
-          # Lazy bring-up (see containerShellHook below): the shellHook defines `podman` / `docker`
-          # wrapper functions so the FIRST command that needs the daemon ensures the machine's
+          # Lazy bring-up (see containerShimPkgs below): `podman` / `docker` PATH shims
+          # make the FIRST command that needs the daemon check that the machine's
           # API socket is live — (re)starting the machine if the socket is missing. Nothing
           # touches the daemon merely by entering the shell. On macOS the socket lives under
           # /tmp, which the OS reaps after ~3 days (leaving the VM "running" but unreachable), so
@@ -118,7 +119,7 @@
         in
         # pkgs.devshell.mkShell {
         pkgs.mkShell {
-          name = "aizk-devshell";
+          name = "aivfs-devshell";
 
           # buildInputs = [
           #   nodeEnv.nodejs

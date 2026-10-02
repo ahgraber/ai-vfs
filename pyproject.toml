@@ -51,7 +51,7 @@ codemode = ["ai-vfs[monty,just-bash]", "pydantic-ai-harness[code-mode]>=0.7.0"]
 [dependency-groups]
 # for local development groups;
 # not exposed to user-facing install api
-# e.g., cannot do `uv add aifs[dev]`
+# e.g., cannot do `uv add ai-vfs[dev]`
 dev = [
     "defusedxml>=0.7.1",
     "fastapi>=0.138.0",
@@ -181,6 +181,6 @@ show_missing = true
 release-branch = "main"
 tag-prefix = "v"
 allow-dirty = false
-changelog-path = "CHANGELOG"
+changelog-path = "CHANGELOG.md"
 changelog-template = "- {message} [{hash}]"
 commit-message = "bump: {old_ver} → {new_ver}"
