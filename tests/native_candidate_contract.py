@@ -5,6 +5,10 @@ Each ``check_*`` coroutine takes an initialized, empty relational metadata store
 ``NativeTextSearchStorage`` or search ``NativeTextSearchCapability``.  Candidate batches
 start at a position inclusively, so a walk resumes at the last candidate of the previous
 batch and drops it.
+
+``check_regex_page_work_bounded_by_candidates`` and ``check_straggler_between_pages_fails_loud``
+instead take an initialized ``VFS`` over such a store and drive the scenario through
+``VFS.search``.
 """
 
 from __future__ import annotations
@@ -13,10 +17,15 @@ import random
 from typing import Any
 
 from hypothesis import strategies as st
+import pytest
+from tests.bulk_seed import seed_files
 from tests.store_collection_contract import NS, put_file, read_rules
+from tests.vfs_world import self_admin
 from ulid import ULID
 
-from vfs.models import FullTextMatchMode, VersionMeta
+from vfs.errors import ReindexRequiredError
+from vfs.models import FullTextMatchMode, SearchType, VersionMeta
+from vfs.vfs import VFS
 
 
 async def _index(store: Any, path: str, content_hash: str, text: str, *, params_hash: str | None = None, ns: str = NS):
@@ -202,3 +211,73 @@ async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
         accepted = await nts.accepted_params_hashes()
         assert isinstance(accepted, set)
         assert accepted == expected
+
+
+async def check_regex_page_work_bounded_by_candidates(vfs: VFS) -> None:
+    """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates over ``vfs``'s native store.
+
+    10,000 fresh-indexed files; a literal admits 5 contents.  The first page (limit=2) reads
+    no blob, and the candidates and occurrence rows it examines number about 5, not 10,000.
+    """
+    ns, admin = await self_admin(
+        vfs, {"admin", "read", "write"}, admin_name="bounded-admin", namespace_name="bounded-namespace"
+    )
+    nts = vfs._meta.native_text_search()
+    await nts.index_text(str(ULID()), "filler-hash", nts.params_hash, "filler line")
+    matching = {f"/match-{i}.txt": f"match-hash-{i}" for i in range(5)}
+    for i, content_hash in enumerate(matching.values()):
+        await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {i}")
+    await seed_files(vfs._meta, ns.id, {f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)}, indexed=True)
+    await seed_files(vfs._meta, ns.id, matching, indexed=True)
+    candidates_read, occurrences_read = [], []
+    original_candidates, original_occurrences = nts.regex_candidates, vfs._meta.visible_occurrences
+
+    async def count_candidates(*args, **kwargs):
+        rows = await original_candidates(*args, **kwargs)
+        candidates_read.append(len(rows))
+        return rows
+
+    async def count_occurrences(*args, **kwargs):
+        rows, has_more = await original_occurrences(*args, **kwargs)
+        occurrences_read.append(len(rows))
+        return rows, has_more
+
+    nts.regex_candidates = count_candidates
+    vfs._meta.native_text_search = lambda: nts
+    vfs._meta.visible_occurrences = count_occurrences
+    blob_reads = 0
+    original_get = vfs._blob.get
+
+    async def count_get(content_hash):
+        nonlocal blob_reads
+        blob_reads += 1
+        return await original_get(content_hash)
+
+    vfs._blob.get = count_get
+
+    page = await vfs.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+
+    assert len(page.items) == 2
+    assert page.next_cursor is not None
+    assert blob_reads == 0
+    assert sum(candidates_read) <= 5
+    assert sum(occurrences_read) <= 5
+
+
+async def check_straggler_between_pages_fails_loud(vfs: VFS) -> None:
+    """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2."""
+    ns, admin = await self_admin(
+        vfs, {"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
+    )
+    for index in range(3):
+        await vfs.write(ns.id, f"/f{index}.txt", b"needle\n", principal_id=admin.id)
+    first = await vfs.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=1)
+    assert first.next_cursor is not None
+
+    straggler = await vfs._meta.get_file(ns.id, "/f2.txt")
+    await vfs._meta.update_search_meta(straggler.current_version_id, {})
+
+    with pytest.raises(ReindexRequiredError):
+        await vfs.search(
+            ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=1, cursor=first.next_cursor
+        )

@@ -26,12 +26,10 @@ import hashlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import pytest_asyncio
 from tests.bulk_seed import seed_files
 from tests.store_builders import utc_now
 from tests.vfs_world import admin_and_agent
 
-from vfs.config import VFSConfig
 from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
 from vfs.protocols.search import (
@@ -123,20 +121,10 @@ async def _setup_vfs(vfs: VFS) -> tuple:
     return ns, p, admin
 
 
-@pytest_asyncio.fixture
-async def vfs_instance(tmp_path):
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-    )
-    vfs = VFS(config)
-    await vfs.initialize()
-    yield vfs
-    await vfs.close()
+@pytest.fixture
+def vfs_instance(vfs_inst):
+    """Audit-off VFS: this module overrides the shared audit-on ``vfs_instance``."""
+    return vfs_inst
 
 
 # ---------------------------------------------------------------------------

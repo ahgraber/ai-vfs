@@ -44,7 +44,6 @@ from vfs.errors import (
 )
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 from vfs.session import Session
-from vfs.vfs import VFS
 
 # ---------------------------------------------------------------------------
 # Fake provider (no Monty required)
@@ -89,24 +88,6 @@ class FakeProvider:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def vfs_inst(tmp_path):
-    """Lightweight VFS backed by SQLite + local FS blob."""
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    v = VFS(config)
-    await v.initialize()
-    yield v
-    await v.close()
 
 
 @pytest_asyncio.fixture
@@ -222,11 +203,6 @@ class TestExecuteRequiresPermission:
             )
 
         assert session_inits == [], "Session should not be constructed before permission check passes"
-
-
-# ---------------------------------------------------------------------------
-# VfsExecutePermission/ExecuteCwdDenied
-# ---------------------------------------------------------------------------
 
 
 class TestExecuteCwdDenied:
@@ -381,11 +357,6 @@ class TestExecuteAudited:
         assert execute_events[0].detail["error_type"] == "not_found"
 
 
-# ---------------------------------------------------------------------------
-# ExecutionProviderRegistry/UnknownProviderRejected
-# ---------------------------------------------------------------------------
-
-
 class TestUnknownProviderRejected:
     """ExecutionProviderRegistry/UnknownProviderRejected.
 
@@ -456,11 +427,6 @@ class TestUnknownProviderRejected:
             )
 
 
-# ---------------------------------------------------------------------------
-# ExecutionProviderRegistry/MissingMontyExtraRaises
-# ---------------------------------------------------------------------------
-
-
 class TestMissingMontyExtraRaises:
     """ExecutionProviderRegistry/MissingMontyExtraRaises.
 
@@ -469,7 +435,6 @@ class TestMissingMontyExtraRaises:
     """
 
     def test_missing_monty_raises_import_error_with_install_hint(self):
-        from vfs.config import VFSConfig
         from vfs.execution.registry import resolve_execution_provider
 
         config = VFSConfig()
@@ -597,11 +562,6 @@ class TestErrorTranslationTable:
         assert "MARKER_destination" not in (result.error_message or "")
 
 
-# ---------------------------------------------------------------------------
-# VfsExecuteErrorTranslation/TimeoutReturnsStructuredResult
-# ---------------------------------------------------------------------------
-
-
 class TestTimeoutReturnsStructuredResult:
     """VfsExecuteErrorTranslation/TimeoutReturnsStructuredResult.
 
@@ -636,11 +596,6 @@ class TestTimeoutReturnsStructuredResult:
         assert result.error_message is not None
 
 
-# ---------------------------------------------------------------------------
-# AccessControl/ExecutePermissionStorable
-# ---------------------------------------------------------------------------
-
-
 class TestExecutePermissionStorable:
     """AccessControl/ExecutePermissionStorable.
 
@@ -661,11 +616,6 @@ class TestExecutePermissionStorable:
         vfs, ns, admin, agent = env
         has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/", "execute")
         assert has_perm is False
-
-
-# ---------------------------------------------------------------------------
-# SessionProxy/SessionExecuteProxiesToVfs
-# ---------------------------------------------------------------------------
 
 
 class TestSessionExecuteProxiesToVfs:
@@ -734,11 +684,6 @@ class TestSessionExecuteProxiesToVfs:
             vfs.execute = original_execute
 
         assert cwd_at_dispatch == ["/data/"]
-
-
-# ---------------------------------------------------------------------------
-# SessionSearch/FindPredicatesPassthrough
-# ---------------------------------------------------------------------------
 
 
 class TestFindPredicatesPassthrough:

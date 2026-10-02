@@ -21,23 +21,17 @@ Run all legs (requires Docker):
 
 from __future__ import annotations
 
-import contextlib
 from datetime import datetime, timedelta, timezone
-import importlib.util
-import os
 from typing import AsyncIterator
 
 import pytest
 import pytest_asyncio
-from tests.integration._postgres import migrate_to_head
+from tests.integration._mongo import mongo_database
+from tests.integration._postgres import migrated_database
 from ulid import ULID
 
 from vfs.gc import GarbageCollector, evaluate_tier_retention
 from vfs.models import FileMeta, RetentionPolicy, RetentionTier, VersionMeta
-from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-
-_POSTGRES_DSN = os.environ.get("AIVFS_TEST_POSTGRES_DSN")
-_MONGO_URI = os.environ.get("AIVFS_TEST_MONGO_URI")
 
 # ---------------------------------------------------------------------------
 # Fixed dataset
@@ -143,96 +137,29 @@ async def _populate_and_collect(store) -> set[str]:
 
 
 @pytest_asyncio.fixture
-async def sqlite_store():
-    store = SQLiteMetadataStore(":memory:")
-    await store.initialize()
-    yield store
-    await store.close()
-
-
-@pytest_asyncio.fixture
 async def postgres_store():
-    if importlib.util.find_spec("asyncpg") is None or not _POSTGRES_DSN:
-        pytest.skip("requires asyncpg and AIVFS_TEST_POSTGRES_DSN")
-    from sqlalchemy.engine import make_url
-    from sqlalchemy.exc import SQLAlchemyError
-    from sqlalchemy.ext.asyncio import create_async_engine
+    async with migrated_database("tier_retention") as dsn:
+        from vfs.stores.postgres_metadata import PostgresMetadataStore
 
-    from vfs.stores.postgres_metadata import PostgresMetadataStore
-
-    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    base_url = make_url(_POSTGRES_DSN)
-    maint_url = base_url.set(database="postgres", drivername="postgresql+asyncpg")
-    db_name = f"aivfs_tier_test_{worker}"
-    # str(URL) masks the password as "***"; render_as_string(hide_password=False) exposes it
-    # for the adapter so asyncpg does not receive a literal three-asterisk password string.
-    worker_dsn = base_url.set(database=db_name).render_as_string(hide_password=False)
-
-    engine = create_async_engine(maint_url, isolation_level="AUTOCOMMIT")
-    from sqlalchemy import text
-
-    try:
-        async with engine.connect() as conn:
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
-            await conn.execute(text(f'CREATE DATABASE "{db_name}"'))
-    except (SQLAlchemyError, OSError) as exc:  # OSError: server unreachable (connection refused)
-        pytest.skip(f"cannot provision Postgres tier-test database: {exc}")
-    finally:
-        await engine.dispose()
-
-    # The server is reachable from here on, so a migration or startup failure is a real
-    # failure, not a skip.
-    await migrate_to_head(worker_dsn)
-    store = PostgresMetadataStore(worker_dsn)
-    await store.initialize()
-
-    yield store
-
-    await store.close()
-    with contextlib.suppress(Exception):
-        engine2 = create_async_engine(maint_url, isolation_level="AUTOCOMMIT")
-        async with engine2.connect() as conn:
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{db_name}"'))
-        await engine2.dispose()
+        store = PostgresMetadataStore(dsn)
+        await store.initialize()
+        try:
+            yield store
+        finally:
+            await store.close()
 
 
 @pytest_asyncio.fixture
 async def mongo_store():
-    if importlib.util.find_spec("motor") is None or not _MONGO_URI:
-        pytest.skip("requires motor and AIVFS_TEST_MONGO_URI")
-    from motor.motor_asyncio import AsyncIOMotorClient
-    from pymongo.errors import PyMongoError
+    async with mongo_database("tier_retention") as uri:
+        from vfs.stores.mongo_metadata import MongoMetadataStore
 
-    from vfs.stores.mongo_metadata import MongoMetadataStore
-
-    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    test_db = f"aivfs_tier_test_{worker}"
-    base = _MONGO_URI.rstrip("/")
-    scheme, _, remainder = base.partition("://")
-    host_part = remainder.split("/", 1)[0]
-    worker_uri = f"{scheme}://{host_part}/{test_db}"
-
-    cleanup_client = AsyncIOMotorClient(worker_uri)
-    try:
-        await cleanup_client.drop_database(test_db)
-    except (PyMongoError, OSError) as exc:
-        pytest.skip(f"MongoDB unreachable: {exc}")
-    finally:
-        cleanup_client.close()
-
-    store = MongoMetadataStore(worker_uri)
-    try:
-        await store.initialize()
-    except (PyMongoError, OSError) as exc:
-        await store.close()
-        pytest.skip(f"MongoDB store initialization failed: {exc}")
-
-    yield store
-
-    with contextlib.suppress(Exception):
-        if store._client is not None:
-            await store._client.drop_database(test_db)
-    await store.close()
+        store = MongoMetadataStore(uri)
+        try:
+            await store.initialize()
+            yield store
+        finally:
+            await store.close()
 
 
 # ---------------------------------------------------------------------------

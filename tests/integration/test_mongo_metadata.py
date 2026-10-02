@@ -15,13 +15,16 @@ server is unreachable, so the default test run stays green without a database.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import importlib.util
 import os
 
 import pytest
 import pytest_asyncio
 from tests import store_collection_contract
+from tests.access_search_contract import COMPILER_CORPUS, COMPILER_RULE_SETS, rules_from
+from tests.integration._mongo import mongo_database
+from tests.store_builders import create_file, make_version, utc_now
 from ulid import ULID
 
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -35,62 +38,23 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 @pytest_asyncio.fixture
 async def mongo_store():
-    """A connected MongoMetadataStore against this xdist worker's own database.
+    """A connected MongoMetadataStore over this xdist worker's own empty database.
 
-    Each worker owns a database named ``aivfs_test_<worker>`` derived from the base URI, so
-    parallel xdist workers never clobber each other. The worker database is dropped up front
-    with a short-lived dedicated client (closed in ``finally``) for a clean slate, then the
-    store is constructed and ``initialize()``-d exactly once. ``initialize()`` reassigns
-    ``self._client`` without closing the prior one, so it must run only once per store
-    instance to avoid leaking a Motor client/connection pool. Skips cleanly if the server is
-    unreachable.
+    ``initialize()`` reassigns ``self._client`` without closing the prior one, so it runs
+    exactly once per store instance to avoid leaking a Motor client/connection pool.  The
+    store closes before ``mongo_database`` drops the database.
     """
-    from motor.motor_asyncio import AsyncIOMotorClient
-    from pymongo.errors import PyMongoError
+    async with mongo_database("metadata") as uri:
+        from vfs.stores.mongo_metadata import MongoMetadataStore
 
-    from vfs.stores.mongo_metadata import MongoMetadataStore
-
-    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    test_db = f"aivfs_test_{worker}"
-
-    # Swap the database segment of the base URI to the per-worker database.
-    base = _URI.rstrip("/")
-    # Strip any existing trailing /<db> path before appending the worker db.
-    scheme, _, remainder = base.partition("://")
-    host_part = remainder.split("/", 1)[0]
-    worker_uri = f"{scheme}://{host_part}/{test_db}"
-
-    # Drop the worker database for a clean slate with a dedicated short-lived client.
-    cleanup_client = AsyncIOMotorClient(worker_uri)
-    try:
-        await cleanup_client.drop_database(test_db)
-    except (PyMongoError, OSError) as exc:  # unreachable server / auth failure
-        pytest.skip(f"MongoDB worker database unreachable at AIVFS_TEST_MONGO_URI: {exc}")
-    finally:
-        cleanup_client.close()
-
-    store = MongoMetadataStore(worker_uri)
-    try:
-        await store.initialize()
-    except (PyMongoError, OSError) as exc:  # unreachable server / auth failure
-        await store.close()
-        pytest.skip(f"MongoDB worker database unreachable at AIVFS_TEST_MONGO_URI: {exc}")
-
-    yield store
-
-    try:
-        if store._client is not None:
-            await store._client.drop_database(test_db)
-    except (PyMongoError, OSError):
-        pass  # best-effort teardown; the next run drops it anyway
-    finally:
-        await store.close()
+        store = MongoMetadataStore(uri)
+        try:
+            await store.initialize()
+            yield store
+        finally:
+            await store.close()
 
 
 @pytest.mark.asyncio
@@ -98,9 +62,9 @@ async def test_round_trip_subdocuments(mongo_store):
     """MongoAdapterRoundTrip: file + version with non-empty search_meta, an audit event with
     non-empty detail, and a permission with operations all round-trip, with search_meta and
     detail stored as native dict subdocuments (not JSON strings)."""
-    now = _now()
+    now = utc_now()
     search_meta = {"lang": "python", "tags": ["a", "b"], "nested": {"score": 0.5}}
-    created = await _create_file(mongo_store, "ns1", "/src/a.py")
+    created = await create_file(mongo_store, "ns1", "/src/a.py")
     version = VersionMeta(
         id=str(ULID()),
         file_id=created.id,
@@ -168,7 +132,7 @@ async def test_cas_conflict_at_write_site(mongo_store):
     """MongoCASConflict: a file advanced to version 5 rejects put_version(expected=3) via
     find_one_and_update returning no document, leaves the pointer at 5, and inserts no orphan
     version document."""
-    created = await _create_file(mongo_store, "ns1", "/a.py")
+    created = await create_file(mongo_store, "ns1", "/a.py")
     for i in range(1, 6):
         version = VersionMeta(
             id=str(ULID()),
@@ -177,7 +141,7 @@ async def test_cas_conflict_at_write_site(mongo_store):
             version_number=i,
             content_hash=f"h{i}",
             size=10,
-            created_at=_now(),
+            created_at=utc_now(),
             created_by="principal1",
         )
         await mongo_store.put_version(version, expected_version=None if i == 1 else i - 1)
@@ -189,7 +153,7 @@ async def test_cas_conflict_at_write_site(mongo_store):
         version_number=6,
         content_hash="h6",
         size=10,
-        created_at=_now(),
+        created_at=utc_now(),
         created_by="principal1",
     )
     with pytest.raises(ConflictError):
@@ -210,7 +174,7 @@ async def test_put_version_insert_failure_leaves_pointer_unadvanced(mongo_store)
     any pointer move; the file must remain at version 1.
     """
     # Establish version 1.
-    created = await _create_file(mongo_store, "ns1", "/a.py")
+    created = await create_file(mongo_store, "ns1", "/a.py")
     await mongo_store.put_version(_version("ns1", created.id, 1, content_hash="h1"), expected_version=None)
 
     # Pre-insert a version doc with the SAME (file_id, version_number=2) so the
@@ -237,7 +201,7 @@ async def test_audit_event_unique_event_id_enforced(mongo_store):
     event_id = str(ULID())
     event = AuditEvent(
         event_id=event_id,
-        timestamp=_now(),
+        timestamp=utc_now(),
         namespace_id="ns1",
         principal_id="principal1",
         operation="write",
@@ -249,7 +213,7 @@ async def test_audit_event_unique_event_id_enforced(mongo_store):
 
     duplicate = AuditEvent(
         event_id=event_id,
-        timestamp=_now(),
+        timestamp=utc_now(),
         namespace_id="ns1",
         principal_id="principal1",
         operation="delete",
@@ -263,26 +227,11 @@ async def test_audit_event_unique_event_id_enforced(mongo_store):
 
 @pytest.mark.asyncio
 async def test_set_name_duplicate_raises_conflict_and_store_stays_usable(mongo_store):
-    """A different entity claiming an existing display name raises ConflictError and the
-    store stays usable afterward: the original mapping holds, new non-conflicting names are
-    accepted, and same-entity renames still work."""
-    await mongo_store.set_name("namespace", "id_A", "shared")
-
-    with pytest.raises(ConflictError):
-        await mongo_store.set_name("namespace", "id_B", "shared")
-
-    # The store is still usable after the rejected write (no transaction to poison).
-    assert await mongo_store.resolve_name("namespace", "shared") == "id_A"
-    await mongo_store.set_name("namespace", "id_C", "other")
-    assert await mongo_store.resolve_name("namespace", "other") == "id_C"
-
-    # The legitimate same-entity rename still works.
-    await mongo_store.set_name("namespace", "id_A", "renamed")
-    assert await mongo_store.resolve_name("namespace", "renamed") == "id_A"
+    await store_collection_contract.check_set_name_duplicate_raises_conflict_and_store_stays_usable(mongo_store)
 
 
 def _file(ns: str, path: str, *, is_deleted: bool = False) -> FileMeta:
-    now = _now()
+    now = utc_now()
     return FileMeta(
         namespace_id=ns,
         path=path,
@@ -294,35 +243,10 @@ def _file(ns: str, path: str, *, is_deleted: bool = False) -> FileMeta:
     )
 
 
-async def _create_file(store, ns: str, path: str) -> FileMeta:
-    """Create the file row that versions attach to, before its first version."""
-    now = _now()
-    file_meta = FileMeta(
-        namespace_id=ns,
-        path=path,
-        current_version_id="",
-        current_version_number=0,
-        created_at=now,
-        updated_at=now,
-    )
-    await store.put_file(file_meta)
-    return file_meta
-
-
 def _version(
     ns: str, file_id: str, num: int, *, content_hash: str = "hash1", is_tombstone: bool = False
 ) -> VersionMeta:
-    return VersionMeta(
-        id=str(ULID()),
-        file_id=file_id,
-        namespace_id=ns,
-        version_number=num,
-        content_hash=content_hash,
-        size=42,
-        created_at=_now(),
-        created_by="principal1",
-        is_tombstone=is_tombstone,
-    )
+    return make_version(ns, file_id, num, content_hash, is_tombstone=is_tombstone, size=42, created_by="principal1")
 
 
 @pytest.mark.asyncio
@@ -343,11 +267,7 @@ async def test_list_dir_non_recursive_and_recursive(mongo_store):
 @pytest.mark.asyncio
 async def test_list_dir_excludes_deleted(mongo_store):
     """list_dir must not return files with is_deleted=True (the regex query filters them)."""
-    await mongo_store.put_file(_file("ns1", "/src/live.py"))
-    await mongo_store.put_file(_file("ns1", "/src/gone.py", is_deleted=True))
-
-    results, _ = await mongo_store.list_dir("ns1", "/src/", limit=10_000)
-    assert {r.path for r in results} == {"/src/live.py"}
+    await store_collection_contract.check_list_dir_excludes_deleted(mongo_store)
 
 
 @pytest.mark.asyncio
@@ -363,7 +283,7 @@ async def test_check_permission_most_specific_prefix_wins(mongo_store):
             namespace_id="ns1",
             path_prefix="/",
             operations={"read"},
-            created_at=_now(),
+            created_at=utc_now(),
         )
     )
     await mongo_store.set_permission(
@@ -373,7 +293,7 @@ async def test_check_permission_most_specific_prefix_wins(mongo_store):
             namespace_id="ns1",
             path_prefix="/src/",
             operations={"read", "write"},
-            created_at=_now(),
+            created_at=utc_now(),
         )
     )
 
@@ -391,7 +311,7 @@ async def test_list_reclaimable_versions(mongo_store):
     excess beyond max_recent_versions, except version 1 is retained when
     keep_first_version is true. With 4 versions and N=1: keep v4 (most recent), keep v1
     (first), reclaim v2 and v3. Mirrors the SQLite logic."""
-    created = await _create_file(mongo_store, "ns1", "/a.py")
+    created = await create_file(mongo_store, "ns1", "/a.py")
     for i in range(1, 5):
         await mongo_store.put_version(
             _version("ns1", created.id, i, content_hash=f"h{i}"),
@@ -409,7 +329,7 @@ async def test_list_reclaimable_versions(mongo_store):
 async def test_zero_recent_versions_still_keeps_the_current_version(mongo_store, deleted):
     """RetentionPolicyModel on the document family: first and current versions survive
     ``max_recent_versions=0``; for a deleted file the last content version stands in."""
-    created = await _create_file(mongo_store, "ns1", "/a.md")
+    created = await create_file(mongo_store, "ns1", "/a.md")
     for number in (1, 2, 3):
         await mongo_store.put_version(
             _version("ns1", created.id, number, content_hash=f"a-{number}"),
@@ -430,31 +350,12 @@ async def test_zero_recent_versions_still_keeps_the_current_version(mongo_store,
 
 @pytest.mark.asyncio
 async def test_list_reclaimable_versions_bounds_a_page_within_one_long_history(mongo_store):
-    """VersionGarbageCollection on the document family: a page holds at most ``limit``
-    versions even when one file's history alone exceeds it."""
-    created = await _create_file(mongo_store, "ns1", "/log.txt")
-    for number in range(1, 10):
-        await mongo_store.put_version(
-            _version("ns1", created.id, number, content_hash=f"log-{number}"),
-            expected_version=None if number == 1 else number - 1,
-        )
-    policy = RetentionPolicy(max_recent_versions=2)
-
-    pages = []
-    cursor = None
-    while True:
-        page, cursor = await mongo_store.list_reclaimable_versions(policy, "ns1", after=cursor, limit=3)
-        pages.append([version.version_number for version in page])
-        if cursor is None:
-            break
-
-    assert all(len(page) <= 3 for page in pages)
-    assert sorted(number for page in pages for number in page) == [2, 3, 4, 5, 6, 7]
+    await store_collection_contract.check_list_reclaimable_versions_bounds_a_page_within_one_long_history(mongo_store)
 
 
 @pytest.mark.asyncio
 async def test_iter_versions_for_gc_resumes_after_a_position(mongo_store):
-    created = await _create_file(mongo_store, "ns1", "/log.txt")
+    created = await create_file(mongo_store, "ns1", "/log.txt")
     for number in range(1, 5):
         await mongo_store.put_version(
             _version("ns1", created.id, number, content_hash=f"log-{number}"),
@@ -472,7 +373,7 @@ async def test_iter_versions_for_gc_resumes_after_a_position(mongo_store):
 
 @pytest.mark.asyncio
 async def test_list_files_for_gc_pages_in_identity_order(mongo_store):
-    created = [await _create_file(mongo_store, "ns1", f"/{name}.md") for name in "abc"]
+    created = [await create_file(mongo_store, "ns1", f"/{name}.md") for name in "abc"]
     expected = sorted(file.id for file in created)
 
     first, cursor = await mongo_store.list_files_for_gc("ns1", after=None, limit=2)
@@ -486,14 +387,7 @@ async def test_list_files_for_gc_pages_in_identity_order(mongo_store):
 async def test_get_version_latest(mongo_store):
     """get_version(version_number=None) returns the newest version via sort on version_number
     descending. Mirrors the SQLite latest-version semantics."""
-    created = await _create_file(mongo_store, "ns1", "/a.py")
-    await mongo_store.put_version(_version("ns1", created.id, 1, content_hash="h1"), expected_version=None)
-    await mongo_store.put_version(_version("ns1", created.id, 2, content_hash="h2"), expected_version=1)
-
-    latest = await mongo_store.get_version(created.id)
-    assert latest is not None
-    assert latest.version_number == 2
-    assert latest.content_hash == "h2"
+    await store_collection_contract.check_get_version_latest(mongo_store)
 
 
 # --- identity moves, trash, blob fences, GC lease, pruned listing ---
@@ -502,16 +396,16 @@ async def test_get_version_latest(mongo_store):
 @pytest.mark.asyncio
 async def test_rename_cas_destination_exists_and_prefix_rename_order(mongo_store, monkeypatch):
     """RenameCASOnSourcePath, RenameOntoOwnedPathIsDistinctError, SubtreeMovePartialOnBestEffortStore."""
-    moving = await _create_file(mongo_store, "ns1", "/a.md")
-    await _create_file(mongo_store, "ns1", "/b.md")
+    moving = await create_file(mongo_store, "ns1", "/a.md")
+    await create_file(mongo_store, "ns1", "/b.md")
 
     with pytest.raises(ConflictError):
         await mongo_store.rename_file(moving.id, "/not-its-path.md", "/c.md")
     with pytest.raises(DestinationExistsError):
         await mongo_store.rename_file(moving.id, "/a.md", "/b.md")
 
-    first = await _create_file(mongo_store, "ns1", "/src/1.md")
-    second = await _create_file(mongo_store, "ns1", "/src/2.md")
+    first = await create_file(mongo_store, "ns1", "/src/1.md")
+    second = await create_file(mongo_store, "ns1", "/src/2.md")
     original_rename = mongo_store.rename_file
 
     async def fail_on_second(file_id, src_path, dst_path):
@@ -584,20 +478,18 @@ async def test_skewed_replica_clock_cannot_take_a_live_lease_or_fence(mongo_stor
 @pytest.mark.asyncio
 async def test_predicate_compiler_matches_evaluator_on_mongo(mongo_store):
     """AggregatePruningMatchesPerPathCheck with the compiled predicate run by the server."""
-    from tests.unit.test_permission_aggregate import _COMPILER_CORPUS, _COMPILER_RULE_SETS, _rules_from
-
     from vfs.access.evaluate import visible
     from vfs.access.predicate import mongo_visible_predicate
 
-    for path in _COMPILER_CORPUS:
+    for path in COMPILER_CORPUS:
         await mongo_store.put_file(_file("ns1", path))
 
-    for rule_values in _COMPILER_RULE_SETS:
-        rules = _rules_from(rule_values)
+    for rule_values in COMPILER_RULE_SETS:
+        rules = rules_from(rule_values)
         query = {"namespace_id": "ns1", **mongo_visible_predicate(rules)}
         matched = {doc["path"] async for doc in mongo_store._db.files.find(query)}
 
-        assert matched == visible(rules, _COMPILER_CORPUS), rule_values
+        assert matched == visible(rules, COMPILER_CORPUS), rule_values
 
 
 @pytest.mark.asyncio
@@ -612,7 +504,7 @@ async def test_paged_list_prunes_in_store_so_the_cursor_names_a_visible_path(mon
             namespace_id="ns1",
             path_prefix="/pub/",
             operations={"read"},
-            created_at=_now(),
+            created_at=utc_now(),
         )
     ]
 
@@ -630,7 +522,7 @@ async def test_paged_list_prunes_in_store_so_the_cursor_names_a_visible_path(mon
 @pytest.mark.asyncio
 async def test_displace_to_trash_and_restore(mongo_store):
     """TrashPrefix on the document family: identity-scoped trash path, former path, restore."""
-    occupant = await _create_file(mongo_store, "ns1", "/b.md")
+    occupant = await create_file(mongo_store, "ns1", "/b.md")
 
     trashed = await mongo_store.displace_to_trash(occupant.id)
     await mongo_store.restore_from_trash(occupant.id, trashed.path, "/restored/b.md")
@@ -648,7 +540,7 @@ def _read_rules(*prefixes: str) -> list[Permission]:
             namespace_id="ns1",
             path_prefix=prefix,
             operations={"read"},
-            created_at=_now(),
+            created_at=utc_now(),
         )
         for prefix in prefixes
     ]
@@ -657,7 +549,7 @@ def _read_rules(*prefixes: str) -> list[Permission]:
 @pytest.mark.asyncio
 async def test_put_file_refuses_a_path_owned_by_another_live_file(mongo_store):
     """PathOwnedByOneFile on the document family, with a live owner."""
-    owner = await _create_file(mongo_store, "ns1", "/a.md")
+    owner = await create_file(mongo_store, "ns1", "/a.md")
     intruder = _file("ns1", "/a.md")
 
     with pytest.raises(DestinationExistsError):
@@ -669,28 +561,17 @@ async def test_put_file_refuses_a_path_owned_by_another_live_file(mongo_store):
 
 @pytest.mark.asyncio
 async def test_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(mongo_store):
-    """The occupancy check runs before any rename, so a free destination that sorts first
-    is not taken before the occupied one fails."""
-    free = await _create_file(mongo_store, "ns1", "/a/w.md")
-    moving = await _create_file(mongo_store, "ns1", "/a/x.md")
-    occupant = await _create_file(mongo_store, "ns1", "/b/x.md")
-
-    with pytest.raises(DestinationExistsError):
-        await mongo_store.rename_prefix("ns1", "/a/", "/b/")
-
-    assert (await mongo_store.get_file_by_id(free.id)).path == "/a/w.md"
-    assert (await mongo_store.get_file_by_id(moving.id)).path == "/a/x.md"
-    assert (await mongo_store.get_file_by_id(occupant.id)).path == "/b/x.md"
+    await store_collection_contract.check_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(mongo_store)
 
 
 @pytest.mark.asyncio
 async def test_child_listing_prunes_by_read_rules_and_hides_the_trash(mongo_store):
     """ListDirectoryChildren on the document family: a child prefix appears only for a
     visible descendant, and a root listing never shows the trash prefix."""
-    await _create_file(mongo_store, "ns1", "/c.md")
-    await _create_file(mongo_store, "ns1", "/pub/a.md")
-    await _create_file(mongo_store, "ns1", "/priv/b.md")
-    displaced = await _create_file(mongo_store, "ns1", "/pub/d.md")
+    await create_file(mongo_store, "ns1", "/c.md")
+    await create_file(mongo_store, "ns1", "/pub/a.md")
+    await create_file(mongo_store, "ns1", "/priv/b.md")
+    displaced = await create_file(mongo_store, "ns1", "/pub/d.md")
     await mongo_store.displace_to_trash(displaced.id)
 
     children, _ = await mongo_store.list_children("ns1", "/", limit=100, read_rules=_read_rules("/c.md", "/pub/"))
@@ -700,8 +581,8 @@ async def test_child_listing_prunes_by_read_rules_and_hides_the_trash(mongo_stor
 
 @pytest.mark.asyncio
 async def test_trash_child_listing_follows_the_former_path(mongo_store):
-    readable = await _create_file(mongo_store, "ns1", "/pub/d.md")
-    hidden = await _create_file(mongo_store, "ns1", "/priv/e.md")
+    readable = await create_file(mongo_store, "ns1", "/pub/d.md")
+    hidden = await create_file(mongo_store, "ns1", "/priv/e.md")
     await mongo_store.displace_to_trash(readable.id)
     await mongo_store.displace_to_trash(hidden.id)
 
@@ -714,9 +595,9 @@ async def test_trash_child_listing_follows_the_former_path(mongo_store):
 
 @pytest.mark.asyncio
 async def test_listing_hides_trash_outside_a_trash_scope_and_follows_the_former_path_inside(mongo_store):
-    live = await _create_file(mongo_store, "ns1", "/pub/a.md")
-    readable = await _create_file(mongo_store, "ns1", "/pub/d.md")
-    hidden = await _create_file(mongo_store, "ns1", "/priv/e.md")
+    live = await create_file(mongo_store, "ns1", "/pub/a.md")
+    readable = await create_file(mongo_store, "ns1", "/pub/d.md")
+    hidden = await create_file(mongo_store, "ns1", "/priv/e.md")
     readable_trash = await mongo_store.displace_to_trash(readable.id)
     await mongo_store.displace_to_trash(hidden.id)
     rules = _read_rules("/pub/", "/.trash/")
@@ -731,7 +612,7 @@ async def test_listing_hides_trash_outside_a_trash_scope_and_follows_the_former_
 @pytest.mark.asyncio
 async def test_listing_the_bare_trash_scope_returns_visible_entries(mongo_store):
     """TrashPrefix: `/.trash` and `/.trash/` are the same trash scope, as on the SQL stores."""
-    readable = await _create_file(mongo_store, "ns1", "/pub/d.md")
+    readable = await create_file(mongo_store, "ns1", "/pub/d.md")
     trashed = await mongo_store.displace_to_trash(readable.id)
 
     listed, _ = await mongo_store.list_dir(
@@ -756,8 +637,8 @@ async def test_reindex_cursor_round_trip(mongo_store):
 @pytest.mark.asyncio
 async def test_reindex_enumerates_trash_entries_only_for_a_trash_scope(mongo_store):
     """Reindex covers the set the straggler count checks: trash entries only in a trash scope."""
-    occupant = await _create_file(mongo_store, "ns1", "/b.md")
-    live = await _create_file(mongo_store, "ns1", "/c.md")
+    occupant = await create_file(mongo_store, "ns1", "/b.md")
+    live = await create_file(mongo_store, "ns1", "/c.md")
     trashed = await mongo_store.displace_to_trash(occupant.id)
 
     in_trash = await mongo_store.list_files_for_reindex("ns1", "/.trash/", after=None, limit=10)
@@ -769,17 +650,7 @@ async def test_reindex_enumerates_trash_entries_only_for_a_trash_scope(mongo_sto
 
 @pytest.mark.asyncio
 async def test_restore_from_trash_refuses_a_source_moved_concurrently(mongo_store):
-    """The restore compares against the trash path the caller observed, so a move that ran
-    in between raises ConflictError instead of being overridden."""
-    occupant = await _create_file(mongo_store, "ns1", "/b.md")
-    trashed = await mongo_store.displace_to_trash(occupant.id)
-    await mongo_store.rename_file(occupant.id, trashed.path, "/elsewhere/b.md")
-
-    with pytest.raises(ConflictError):
-        await mongo_store.restore_from_trash(occupant.id, trashed.path, "/restored/b.md")
-
-    current = await mongo_store.get_file_by_id(occupant.id)
-    assert (current.path, current.former_path) == ("/elsewhere/b.md", "/b.md")
+    await store_collection_contract.check_restore_from_trash_refuses_a_source_moved_concurrently(mongo_store)
 
 
 @pytest.mark.asyncio
@@ -789,7 +660,7 @@ async def test_straggler_count_covers_the_visible_scope(mongo_store):
     provider = "provider"
 
     async def file_with_artifact(path: str, artifact_params_hash: str | None) -> FileMeta:
-        created = await _create_file(mongo_store, "ns1", path)
+        created = await create_file(mongo_store, "ns1", path)
         version = _version("ns1", created.id, 1, content_hash=f"hash-{path}")
         if artifact_params_hash is not None:
             version = version.model_copy(
@@ -817,7 +688,7 @@ async def test_straggler_count_covers_the_visible_scope(mongo_store):
             namespace_id="ns1",
             path_prefix="/pub/",
             operations={"read"},
-            created_at=_now(),
+            created_at=utc_now(),
         )
     ]
 
@@ -826,26 +697,9 @@ async def test_straggler_count_covers_the_visible_scope(mongo_store):
     assert count == 2
 
 
-async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
-    """Follow ``list_dir`` one entry per page, so every page after the first uses the keyset."""
-    paths: list[str] = []
-    after = None
-    while True:
-        entries, has_more = await store.list_dir(ns, prefix, after=after, limit=1)
-        paths.extend(entry.path for entry in entries)
-        if not has_more:
-            return paths
-        after = entries[-1].path
-
-
 @pytest.mark.asyncio
 async def test_path_order_is_byte_order(mongo_store):
-    """ListDirectoryContents/PathOrderIsByteOrder: paths page in byte (code-point) order."""
-    for path in ("/d/a.txt", "/d/B.txt", "/d/_x.txt", "/p/é.txt", "/p/z.txt", "/p/Z.txt"):
-        await _create_file(mongo_store, "ns1", path)
-
-    assert await _page_through_list_dir(mongo_store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
-    assert await _page_through_list_dir(mongo_store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]
+    await store_collection_contract.check_path_order_is_byte_order(mongo_store)
 
 
 # --- Collection-query contract (shared with the other store suites) ---

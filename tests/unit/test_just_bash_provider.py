@@ -24,7 +24,6 @@ import pytest_asyncio
 from vfs.config import VFSConfig
 from vfs.errors import VFSError
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
-from vfs.vfs import VFS
 
 HAS_JUST_BASH = importlib.util.find_spec("just_bash") is not None
 
@@ -34,24 +33,6 @@ skip_no_just_bash = pytest.mark.skipif(not HAS_JUST_BASH, reason="just-bash not 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def vfs_inst(tmp_path):
-    """Lightweight in-process VFS backed by SQLite + local FS blob."""
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    v = VFS(config)
-    await v.initialize()
-    yield v
-    await v.close()
 
 
 @pytest_asyncio.fixture

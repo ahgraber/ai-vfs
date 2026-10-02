@@ -29,14 +29,13 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, paging_properties
-from tests.bulk_seed import seed_files
 from tests.store_builders import create_file, make_version, utc_now
 from tests.vfs_world import admin_and_agent
 from ulid import ULID
 
 from vfs.config import VFSConfig
 from vfs.gc import GarbageCollector
-from vfs.models import FullTextMatchMode, SearchType, VersionMeta
+from vfs.models import FullTextMatchMode, SearchType
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 from vfs.vfs import VFS
@@ -48,10 +47,6 @@ from vfs.vfs import VFS
 
 def _hash(text: str) -> str:
     return _blake3.blake3(text.encode()).hexdigest()
-
-
-def _version(ns: str, file_id: str, num: int, content_hash: str = "hash1") -> VersionMeta:
-    return make_version(ns, file_id, num, content_hash)
 
 
 class _CountingBlobStore:
@@ -100,27 +95,6 @@ async def _setup_vfs(vfs: VFS, ops: set[str] | None = None):
     """
     ns, _, agent = await admin_and_agent(vfs, ops or {"read", "write"})
     return ns, agent
-
-
-@pytest_asyncio.fixture
-async def vfs_nts(tmp_path):
-    """VFS backed by SQLite with FTS5; skip if FTS5 unavailable."""
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    vfs = VFS(config)
-    await vfs.initialize()
-    if vfs._meta.native_text_search() is None:
-        await vfs.close()
-        pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
-    yield vfs
-    await vfs.close()
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +165,7 @@ class TestNativeTextSearchStorage:
             async with nts_store.transaction():
                 await nts.index_text(version_id, content_hash, nts.params_hash, "rolled back content")
                 # Also write a version row to verify both are rolled back together.
-                v = _version("ns", file_meta.id, 1, content_hash)
+                v = make_version("ns", file_meta.id, 1, content_hash)
                 await nts_store.put_version(v)
                 raise RuntimeError("force rollback")
 
@@ -209,7 +183,6 @@ class TestNativeTextSearchStorage:
     @pytest.mark.asyncio
     async def test_text_artifact_gc_follows_content_orphan(self, nts_store, tmp_path):
         """TextArtifactGcFollowsContentOrphan: GC deletes text artifact when blob is orphaned."""
-        from vfs.config import VFSConfig
 
         blob_store = LocalFSBlobStore(tmp_path / "blobs")
         nts = nts_store.native_text_search()
@@ -224,7 +197,7 @@ class TestNativeTextSearchStorage:
 
         # Write and immediately remove the only version reference.
         file_meta = await create_file(nts_store, "ns", "/orphan.txt")
-        v = _version("ns", file_meta.id, 1, content_hash)
+        v = make_version("ns", file_meta.id, 1, content_hash)
         await nts_store.put_version(v)
         assert await nts_store.has_version_references(content_hash)
 
@@ -254,7 +227,6 @@ class TestNativeTextSearchStorage:
         holding the store lock), so a live-referenced hash is never swept — neither its blob nor
         its text artifacts.  Cross-store concurrency is exercised by an integration test.
         """
-        from vfs.config import VFSConfig
 
         blob_store = LocalFSBlobStore(tmp_path / "blobs")
         nts = nts_store.native_text_search()
@@ -266,7 +238,7 @@ class TestNativeTextSearchStorage:
 
         # A live (non-tombstone) version references the content at check time.
         file_meta = await create_file(nts_store, "ns", "/live.txt")
-        v = _version("ns", file_meta.id, 1, content_hash)
+        v = make_version("ns", file_meta.id, 1, content_hash)
         await nts_store.put_version(v)
         assert await nts_store.has_version_references(content_hash)
 
@@ -1206,61 +1178,9 @@ async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **k
     return pages
 
 
-async def check_regex_page_work_bounded_by_candidates(vfs) -> None:
-    """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates over ``vfs``'s native store.
-
-    10,000 fresh-indexed files; a literal admits 5 contents.  The first page (limit=2) reads
-    no blob, and the candidates and occurrence rows it examines number about 5, not 10,000.
-    """
-    admin = await vfs.create_principal("bounded-admin")
-    ns = await vfs.create_namespace("bounded-namespace", admin.id)
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    await vfs.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write"})
-    nts = vfs._meta.native_text_search()
-    await nts.index_text(str(ULID()), "filler-hash", nts.params_hash, "filler line")
-    matching = {f"/match-{i}.txt": f"match-hash-{i}" for i in range(5)}
-    for i, content_hash in enumerate(matching.values()):
-        await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {i}")
-    await seed_files(vfs._meta, ns.id, {f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)}, indexed=True)
-    await seed_files(vfs._meta, ns.id, matching, indexed=True)
-    candidates_read, occurrences_read = [], []
-    original_candidates, original_occurrences = nts.regex_candidates, vfs._meta.visible_occurrences
-
-    async def count_candidates(*args, **kwargs):
-        rows = await original_candidates(*args, **kwargs)
-        candidates_read.append(len(rows))
-        return rows
-
-    async def count_occurrences(*args, **kwargs):
-        rows, has_more = await original_occurrences(*args, **kwargs)
-        occurrences_read.append(len(rows))
-        return rows, has_more
-
-    nts.regex_candidates = count_candidates
-    vfs._meta.native_text_search = lambda: nts
-    vfs._meta.visible_occurrences = count_occurrences
-    blob_reads = 0
-    original_get = vfs._blob.get
-
-    async def count_get(content_hash):
-        nonlocal blob_reads
-        blob_reads += 1
-        return await original_get(content_hash)
-
-    vfs._blob.get = count_get
-
-    page = await vfs.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
-
-    assert len(page.items) == 2
-    assert page.next_cursor is not None
-    assert blob_reads == 0
-    assert sum(candidates_read) <= 5
-    assert sum(occurrences_read) <= 5
-
-
 @pytest.mark.asyncio
 async def test_regex_page_work_bounded_by_candidates(vfs_nts):
-    await check_regex_page_work_bounded_by_candidates(vfs_nts)
+    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(vfs_nts)
 
 
 @pytest.mark.asyncio

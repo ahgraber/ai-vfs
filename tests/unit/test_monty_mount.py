@@ -21,27 +21,10 @@ from pathlib import PurePosixPath
 import pytest
 import pytest_asyncio
 
-from vfs.config import VFSConfig
 from vfs.protocols.execution import ResourceLimits
-from vfs.vfs import VFS
 
 HAS_MONTY = importlib.util.find_spec("pydantic_monty") is not None
 skip_no_monty = pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not installed")
-
-
-@pytest_asyncio.fixture
-async def vfs_inst(tmp_path):
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{tmp_path / 'test.db'}",
-        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    v = VFS(config)
-    await v.initialize()
-    yield v
-    await v.close()
 
 
 @pytest_asyncio.fixture

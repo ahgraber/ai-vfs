@@ -8,26 +8,15 @@ from unittest.mock import AsyncMock
 
 from hypothesis import example, given, settings, strategies as st
 import pytest
-import pytest_asyncio
 from sqlalchemy import select
 from tests import access_search_contract
+from tests.access_search_contract import COMPILER_CORPUS, COMPILER_RULE_SETS, permission, rules_from
 
 from vfs.access.evaluate import allowed, visible
 from vfs.access.predicate import mongo_visible_predicate, sql_visible_predicate
-from vfs.models import DirectoryEntry, FileMeta, Permission, SearchType
+from vfs.models import DirectoryEntry, FileMeta, SearchType
 from vfs.stores.schema import files
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-
-
-def _permission(prefix: str, operations: set[str]) -> Permission:
-    return Permission(
-        id=f"permission:{prefix}",
-        principal_id="principal",
-        namespace_id="namespace",
-        path_prefix=prefix,
-        operations=operations,
-        created_at=datetime.now(timezone.utc),
-    )
 
 
 def _reference_readable(rule_values: dict[str, set[str]], path: str) -> bool:
@@ -75,27 +64,19 @@ def test_visible_matches_per_path_check_property(rule_values, paths):
     The per-path check is an independent reference implementation, so the property fails if
     the shared evaluator gets the most-specific rule or the segment boundary wrong.
     """
-    rules = [_permission(prefix, operations) for prefix, operations in rule_values.items()]
+    rules = [permission(prefix, operations) for prefix, operations in rule_values.items()]
 
     expected = {path for path in paths if _reference_readable(rule_values, path)}
     assert visible(rules, paths) == expected
     assert {path for path in paths if allowed(rules, path, "read")} == expected
 
 
-@pytest_asyncio.fixture
-async def sqlite_store():
-    store = SQLiteMetadataStore(":memory:")
-    await store.initialize()
-    yield store
-    await store.close()
-
-
 @pytest.mark.asyncio
 async def test_predicate_compiler_matches_evaluator_on_sqlite(sqlite_store):
     rules = [
-        _permission("/", {"read"}),
-        _permission("/private", {"write"}),
-        _permission("/private/public", {"read"}),
+        permission("/", {"read"}),
+        permission("/private", {"write"}),
+        permission("/private/public", {"read"}),
     ]
     paths = ["/a.txt", "/private/hidden.txt", "/private/public/readable.txt", "/z/file.txt"]
     for path in paths:
@@ -123,43 +104,6 @@ async def test_predicate_compiler_matches_evaluator_on_sqlite(sqlite_store):
     assert {row.path for row in rows} == visible(rules, paths)
 
 
-# Corpus and rule sets shared by both compiler-equivalence tests.  Prefixes and paths
-# carry SQL ``LIKE`` wildcards (``_``, ``%``) and a regex metacharacter (``.``) so an
-# unescaped pattern in either compiler matches a path the evaluator denies.  ``/z`` and
-# ``/z/file.txt`` sit under a ``/z/`` grant so a compiler that strips the trailing slash
-# is caught making the bare prefix path visible.
-_COMPILER_CORPUS = [
-    "/a_b",
-    "/a_b/secret.txt",
-    "/axb/secret.txt",
-    "/a%b/secret.txt",
-    "/aZZb/secret.txt",
-    "/a.b/secret.txt",
-    "/axb",
-    "/z",
-    "/z/file.txt",
-    "/private/hidden.txt",
-    "/private/public/readable.txt",
-    "/plain/file.txt",
-]
-
-_COMPILER_RULE_SETS = [
-    {"/a_b/": {"read"}},
-    {"/a%b/": {"read"}},
-    {"/a.b/": {"read"}},
-    {"/z/": {"read"}},
-    {"/a_b": {"read"}},
-    {"/": {"read"}, "/a_b/": {"write"}},
-    {"/": {"read"}, "/a%b/": set()},
-    {"/": {"read"}, "/private": {"write"}, "/private/public": {"read"}},
-    {"/": set()},
-]
-
-
-def _rules_from(rule_values: dict[str, set[str]]) -> list[Permission]:
-    return [_permission(prefix, operations) for prefix, operations in rule_values.items()]
-
-
 @pytest.mark.asyncio
 async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_store):
     """AggregatePruningMatchesPerPathCheck: the compiled SQL predicate is the evaluator.
@@ -167,7 +111,7 @@ async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_sto
     The evaluator is the independent oracle; the compiled predicate runs in the database
     over the same corpus.  A grant on ``/a_b/`` must not make ``/axb/secret.txt`` visible.
     """
-    for path in _COMPILER_CORPUS:
+    for path in COMPILER_CORPUS:
         await sqlite_store.put_file(
             FileMeta(
                 namespace_id="namespace",
@@ -179,8 +123,8 @@ async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_sto
             )
         )
 
-    for rule_values in _COMPILER_RULE_SETS:
-        rules = _rules_from(rule_values)
+    for rule_values in COMPILER_RULE_SETS:
+        rules = rules_from(rule_values)
         async with sqlite_store._operation():
             rows = (
                 await sqlite_store._db.execute(
@@ -191,7 +135,7 @@ async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_sto
                 )
             ).fetchall()
 
-        assert {row.path for row in rows} == visible(rules, _COMPILER_CORPUS), (
+        assert {row.path for row in rows} == visible(rules, COMPILER_CORPUS), (
             f"SQL predicate diverged from the evaluator for rules {rule_values}"
         )
 
@@ -239,7 +183,7 @@ _PREDICATE_RULES = st.dictionaries(
 @pytest.mark.asyncio
 async def test_sql_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule_values, paths):
     """AggregatePruningMatchesPerPathCheck: SQL-compiled visibility equals the evaluator."""
-    rules = _rules_from(rule_values)
+    rules = rules_from(rule_values)
     store = SQLiteMetadataStore(":memory:")
     await store.initialize()
     try:
@@ -273,7 +217,7 @@ async def test_sql_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule
 @given(rule_values=_PREDICATE_RULES, paths=st.sets(_PREDICATE_PATHS, min_size=1, max_size=15))
 def test_mongo_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule_values, paths):
     """AggregatePruningMatchesPerPathCheck on the document family's compiled predicate."""
-    rules = _rules_from(rule_values)
+    rules = rules_from(rule_values)
 
     compiled = mongo_visible_predicate(rules)
 
@@ -282,12 +226,12 @@ def test_mongo_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule_val
 
 def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
     """AggregatePruningMatchesPerPathCheck on the document family's compiled predicate."""
-    for rule_values in _COMPILER_RULE_SETS:
-        rules = _rules_from(rule_values)
+    for rule_values in COMPILER_RULE_SETS:
+        rules = rules_from(rule_values)
         compiled = mongo_visible_predicate(rules)
-        matched = {path for path in _COMPILER_CORPUS if _mongo_clause_matches(compiled, path, "path")}
+        matched = {path for path in COMPILER_CORPUS if _mongo_clause_matches(compiled, path, "path")}
 
-        assert matched == visible(rules, _COMPILER_CORPUS), (
+        assert matched == visible(rules, COMPILER_CORPUS), (
             f"Mongo predicate diverged from the evaluator for rules {rule_values}"
         )
 
@@ -295,9 +239,9 @@ def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
 @pytest.mark.asyncio
 async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
     rules = [
-        _permission("/", {"read"}),
-        _permission("/private", {"write"}),
-        _permission("/private/public", {"read"}),
+        permission("/", {"read"}),
+        permission("/private", {"write"}),
+        permission("/private/public", {"read"}),
     ]
     for path in ("/a.txt", "/private/hidden.txt", "/private/public/readable.txt"):
         await sqlite_store.put_file(

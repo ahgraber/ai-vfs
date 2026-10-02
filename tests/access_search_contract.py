@@ -3,15 +3,68 @@
 The checks run a search to its last page through the public ``VFS.search`` API and compare
 the result paths with a per-path ``check_permission`` decision, so the equivalence holds
 whether pruning happens in process or inside a store query.
+
+``COMPILER_CORPUS`` and ``COMPILER_RULE_SETS`` are the inputs every visibility-predicate
+compiler test compares against the evaluator, whichever store runs the compiled predicate.
 """
 
 from __future__ import annotations
 
-from vfs.models import SearchType
+from tests.store_builders import utc_now
+
+from vfs.models import Permission, SearchType
 from vfs.vfs import VFS
 
 #: The same content at every path, so a content-matching search matches every path.
 _CONTENT = b"shared token\n"
+
+# Prefixes and paths carry SQL ``LIKE`` wildcards (``_``, ``%``) and a regex metacharacter
+# (``.``) so an unescaped pattern in either compiler matches a path the evaluator denies.
+# ``/z`` and ``/z/file.txt`` sit under a ``/z/`` grant so a compiler that strips the trailing
+# slash is caught making the bare prefix path visible.
+COMPILER_CORPUS = [
+    "/a_b",
+    "/a_b/secret.txt",
+    "/axb/secret.txt",
+    "/a%b/secret.txt",
+    "/aZZb/secret.txt",
+    "/a.b/secret.txt",
+    "/axb",
+    "/z",
+    "/z/file.txt",
+    "/private/hidden.txt",
+    "/private/public/readable.txt",
+    "/plain/file.txt",
+]
+
+COMPILER_RULE_SETS = [
+    {"/a_b/": {"read"}},
+    {"/a%b/": {"read"}},
+    {"/a.b/": {"read"}},
+    {"/z/": {"read"}},
+    {"/a_b": {"read"}},
+    {"/": {"read"}, "/a_b/": {"write"}},
+    {"/": {"read"}, "/a%b/": set()},
+    {"/": {"read"}, "/private": {"write"}, "/private/public": {"read"}},
+    {"/": set()},
+]
+
+
+def permission(prefix: str, operations: set[str]) -> Permission:
+    """Build one rule of the compiler tests' principal on ``prefix``."""
+    return Permission(
+        id=f"permission:{prefix}",
+        principal_id="principal",
+        namespace_id="namespace",
+        path_prefix=prefix,
+        operations=operations,
+        created_at=utc_now(),
+    )
+
+
+def rules_from(rule_values: dict[str, set[str]]) -> list[Permission]:
+    """Build the rules of one ``{path_prefix: operations}`` entry of ``COMPILER_RULE_SETS``."""
+    return [permission(prefix, operations) for prefix, operations in rule_values.items()]
 
 
 async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_types: list[SearchType]) -> None:

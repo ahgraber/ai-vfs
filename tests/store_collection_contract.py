@@ -3,17 +3,19 @@
 Each ``check_*`` coroutine takes an initialized, empty metadata store and asserts one
 scenario of storage ``MetadataStoreProtocol`` or file-operations ``ListDirectoryChildren``.
 The per-store suites call them from thin test wrappers, so every family runs the same
-assertions.
+assertions.  ``check_sql_*`` checks apply to the SQLite and Postgres families only.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from tests.store_builders import create_file, make_version, utc_now
 from ulid import ULID
 
-from vfs.models import DirectoryEntry, FileMeta, Permission, VersionMeta
+from vfs.errors import ConflictError, DestinationExistsError
+from vfs.models import DirectoryEntry, FileMeta, Permission, RetentionPolicy, VersionMeta
 
 NS = "ns1"
 
@@ -292,3 +294,158 @@ async def check_count_stragglers_respects_parent_path(store: Any) -> None:
 
     assert recursive == 1
     assert direct == 0
+
+
+async def check_path_order_is_byte_order(store: Any) -> None:
+    """ListDirectoryContents/PathOrderIsByteOrder: paths page in byte (code-point) order.
+
+    ``list_dir`` is followed one entry per page, so every page after the first uses the keyset.
+    """
+    for path in ("/l/a.txt", "/l/B.txt", "/l/_x.txt", "/u/é.txt", "/u/z.txt", "/u/Z.txt"):
+        await create_file(store, NS, path)
+
+    async def paths_one_per_page(prefix: str) -> list[str]:
+        pages = await _pages(lambda **kw: store.list_dir(NS, prefix, **kw), lambda item: item.path, 1)
+        return [item.path for page in pages for item in page]
+
+    assert await paths_one_per_page("/l/") == ["/l/B.txt", "/l/_x.txt", "/l/a.txt"]
+    assert await paths_one_per_page("/u/") == ["/u/Z.txt", "/u/z.txt", "/u/é.txt"]
+
+
+# --- Store scenarios that every family runs unchanged ---
+
+
+async def check_list_dir_excludes_deleted(store: Any) -> None:
+    """list_dir must not return files with is_deleted=True."""
+    now = utc_now()
+    await store.put_file(
+        FileMeta(
+            namespace_id=NS,
+            path="/src/live.py",
+            current_version_id="v1",
+            current_version_number=1,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    await store.put_file(
+        FileMeta(
+            namespace_id=NS,
+            path="/src/gone.py",
+            current_version_id="v2",
+            current_version_number=2,
+            created_at=now,
+            updated_at=now,
+            is_deleted=True,
+        )
+    )
+
+    results, _ = await store.list_dir(NS, "/src/", limit=10_000)
+
+    assert {r.path for r in results} == {"/src/live.py"}
+
+
+async def check_get_version_latest(store: Any) -> None:
+    """get_version without a version number returns the newest version."""
+    file_meta = await create_file(store, NS, "/a.py")
+    await store.put_version(make_version(NS, file_meta.id, 1, "h1"), expected_version=None)
+    await store.put_version(make_version(NS, file_meta.id, 2, "h2"), expected_version=1)
+
+    latest = await store.get_version(file_meta.id)
+
+    assert latest is not None
+    assert latest.version_number == 2
+    assert latest.content_hash == "h2"
+
+
+async def check_set_name_duplicate_raises_conflict_and_store_stays_usable(store: Any) -> None:
+    """A different entity claiming an existing display name raises ConflictError, the store
+    stays usable after the rejected write, and same-entity rename still works."""
+    await store.set_name("namespace", "id_A", "shared")
+
+    with pytest.raises(ConflictError):
+        await store.set_name("namespace", "id_B", "shared")
+
+    # The original mapping holds, and a fresh, non-conflicting write succeeds.
+    assert await store.resolve_name("namespace", "shared") == "id_A"
+    await store.set_name("namespace", "id_C", "other")
+    assert await store.resolve_name("namespace", "other") == "id_C"
+
+    # The legitimate same-entity rename still works.
+    await store.set_name("namespace", "id_A", "renamed")
+    assert await store.resolve_name("namespace", "renamed") == "id_A"
+
+
+async def check_list_reclaimable_versions_bounds_a_page_within_one_long_history(store: Any) -> None:
+    """VersionGarbageCollection: a page holds at most ``limit`` versions even when one
+    file's history alone exceeds it, and the pages together hold exactly the excess."""
+    file_meta = await create_file(store, NS, "/log.txt")
+    for number in range(1, 10):
+        await store.put_version(
+            make_version(NS, file_meta.id, number, f"log-{number}"),
+            expected_version=None if number == 1 else number - 1,
+        )
+    policy = RetentionPolicy(max_recent_versions=2)
+
+    pages = []
+    cursor = None
+    while True:
+        page, cursor = await store.list_reclaimable_versions(policy, NS, after=cursor, limit=3)
+        pages.append([version.version_number for version in page])
+        if cursor is None:
+            break
+
+    assert all(len(page) <= 3 for page in pages)
+    assert sorted(number for page in pages for number in page) == [2, 3, 4, 5, 6, 7]
+
+
+async def check_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(store: Any) -> None:
+    """The occupancy check runs before any rename, so a free destination that sorts first
+    is not taken before the occupied one fails."""
+    free = await create_file(store, NS, "/a/w.md")
+    moving = await create_file(store, NS, "/a/x.md")
+    occupant = await create_file(store, NS, "/b/x.md")
+
+    with pytest.raises(DestinationExistsError):
+        await store.rename_prefix(NS, "/a/", "/b/")
+
+    assert (await store.get_file_by_id(free.id)).path == "/a/w.md"
+    assert (await store.get_file_by_id(moving.id)).path == "/a/x.md"
+    assert (await store.get_file_by_id(occupant.id)).path == "/b/x.md"
+
+
+async def check_restore_from_trash_refuses_a_source_moved_concurrently(store: Any) -> None:
+    """The restore compares against the trash path the caller observed, so a move that ran
+    in between raises ConflictError instead of being overridden."""
+    occupant = await create_file(store, NS, "/b.md")
+    trashed = await store.displace_to_trash(occupant.id)
+    await store.rename_file(occupant.id, trashed.path, "/elsewhere/b.md")
+
+    with pytest.raises(ConflictError):
+        await store.restore_from_trash(occupant.id, trashed.path, "/restored/b.md")
+
+    current = await store.get_file_by_id(occupant.id)
+    assert (current.path, current.former_path) == ("/elsewhere/b.md", "/b.md")
+
+
+# --- SQL families only ---
+
+
+async def check_sql_read_leaves_no_open_transaction(store: Any) -> None:
+    """A read commits inside ``_operation()``, so the connection is not idle-in-transaction afterward.
+
+    SQLite and Postgres only: the check reads the SQLAlchemy connection's transaction state.
+    """
+    await store.put_file(
+        FileMeta(
+            namespace_id=NS,
+            path="/a.py",
+            current_version_id="v1",
+            current_version_number=1,
+            created_at=utc_now(),
+            updated_at=utc_now(),
+        )
+    )
+
+    assert await store.get_file(NS, "/a.py") is not None
+    assert store._db.in_transaction() is False

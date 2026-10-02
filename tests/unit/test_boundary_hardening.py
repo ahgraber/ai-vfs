@@ -46,26 +46,10 @@ def _version(ns: str, file_id: str, num: int, *, content_hash: str = "h1") -> Ve
     return make_version(ns, file_id, num, content_hash, size=10, created_by="writer")
 
 
-@pytest_asyncio.fixture
-async def sqlite_store():
-    store = SQLiteMetadataStore(":memory:")
-    await store.initialize()
-    yield store
-    await store.close()
-
-
-@pytest_asyncio.fixture
-async def vfs_instance(tmp_path):
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{tmp_path / 'test.db'}",
-        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-    )
-    vfs = VFS(config)
-    await vfs.initialize()
-    yield vfs
-    await vfs.close()
+@pytest.fixture
+def vfs_instance(vfs_inst):
+    """Audit-off VFS: this module overrides the shared audit-on ``vfs_instance``."""
+    return vfs_inst
 
 
 # ---------------------------------------------------------------------------

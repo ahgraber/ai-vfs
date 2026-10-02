@@ -15,7 +15,6 @@ server is unreachable, so the default test run stays green without a database.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import os
@@ -25,8 +24,9 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, store_collection_contract
-from tests.integration._postgres import migrate_to_head
+from tests.integration._postgres import migrated_database
 from tests.native_search_harness import native_search
+from tests.store_builders import create_file, utc_now
 from ulid import ULID
 
 from vfs.errors import ConflictError
@@ -40,71 +40,15 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-async def _create_file(store, ns: str, path: str) -> FileMeta:
-    """Create the file row that versions attach to, before its first version."""
-    now = _now()
-    file_meta = FileMeta(
-        namespace_id=ns,
-        path=path,
-        current_version_id="",
-        current_version_number=0,
-        created_at=now,
-        updated_at=now,
-    )
-    await store.put_file(file_meta)
-    return file_meta
-
-
 @pytest_asyncio.fixture(scope="session")
 async def worker_dsn():
-    """Provision a dedicated PostgreSQL database for this xdist worker, yield a DSN for it.
+    """Yield a DSN for this xdist worker's own migrated PostgreSQL database.
 
-    Each xdist worker owns a database named ``aivfs_test_<worker>``, so workers never share
-    tables and the DSN's own database is untouched. We connect to a *maintenance* database
-    (the DSN with its database swapped to ``postgres``) with an AUTOCOMMIT engine and
-    DROP/CREATE the worker's database there.
-
-    The configured role must have ``CREATEDB`` (the default superuser does). Skips cleanly
-    if the maintenance connection fails.
+    The database lives for the whole worker session; ``pg_store`` empties its tables before
+    each test.  The configured role must have ``CREATEDB`` (the default superuser does).
     """
-    from sqlalchemy import text
-    from sqlalchemy.engine import make_url
-    from sqlalchemy.exc import SQLAlchemyError
-    from sqlalchemy.ext.asyncio import create_async_engine
-
-    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    test_db = f"aivfs_test_{worker}"
-
-    base_url = make_url(_DSN).set(drivername="postgresql+asyncpg")
-    maint_url = base_url.set(database="postgres")
-    maint_engine = create_async_engine(maint_url, isolation_level="AUTOCOMMIT")
-
-    try:
-        async with maint_engine.connect() as conn:
-            # WITH FORCE terminates any lingering connections to the test DB before dropping.
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{test_db}" WITH (FORCE)'))
-            await conn.execute(text(f'CREATE DATABASE "{test_db}"'))
-    except (SQLAlchemyError, OSError) as exc:  # unreachable server / auth / missing CREATEDB
-        await maint_engine.dispose()
-        pytest.skip(f"PostgreSQL maintenance connection failed at AIVFS_TEST_POSTGRES_DSN: {exc}")
-
-    # str(URL) masks the password as "***"; render_as_string(hide_password=False) exposes it
-    # for the adapter so asyncpg does not receive a literal three-asterisk password string.
-    dsn = base_url.set(database=test_db).render_as_string(hide_password=False)
-    await migrate_to_head(dsn)
-    yield dsn
-
-    try:
-        async with maint_engine.connect() as conn:
-            await conn.execute(text(f'DROP DATABASE IF EXISTS "{test_db}" WITH (FORCE)'))
-    except (SQLAlchemyError, OSError):
-        pass  # best-effort teardown; the next run recreates it anyway
-    finally:
-        await maint_engine.dispose()
+    async with migrated_database("metadata") as dsn:
+        yield dsn
 
 
 @pytest_asyncio.fixture
@@ -114,7 +58,7 @@ async def pg_store(worker_dsn):
     The schema comes from ``alembic upgrade head`` once per worker database (see
     ``worker_dsn``), so the PostgreSQL-only indexes exist; truncating every table before each
     test isolates reruns. This is safe because each worker owns its own
-    ``aivfs_test_<worker>`` database; we never touch the tables of the original DSN's database.
+    ``aivfs_metadata_<worker>`` database; we never touch the tables of the original DSN's database.
     """
     from sqlalchemy import text
 
@@ -155,9 +99,9 @@ async def sqlite_nts():
 async def test_round_trip_jsonb(pg_store):
     """PostgresAdapterRoundTrip: file + version with non-empty search_meta, an audit event
     with non-empty detail, and a permission with operations all round-trip via JSONB."""
-    now = _now()
+    now = utc_now()
     search_meta = {"lang": "python", "tags": ["a", "b"], "nested": {"score": 0.5}}
-    file_meta = await _create_file(pg_store, "ns1", "/src/a.py")
+    file_meta = await create_file(pg_store, "ns1", "/src/a.py")
     version = VersionMeta(
         id=str(ULID()),
         file_id=file_meta.id,
@@ -221,27 +165,14 @@ async def test_round_trip_jsonb(pg_store):
 
 @pytest.mark.asyncio
 async def test_read_leaves_no_open_transaction(pg_store):
-    """A read commits inside _operation(), so the held connection is
-    not left idle-in-transaction afterward."""
-    base = FileMeta(
-        namespace_id="ns1",
-        path="/a.py",
-        current_version_id="v0",
-        current_version_number=1,
-        created_at=_now(),
-        updated_at=_now(),
-    )
-    await pg_store.put_file(base)
-    result = await pg_store.get_file("ns1", "/a.py")
-    assert result is not None
-    assert pg_store._db.in_transaction() is False
+    await store_collection_contract.check_sql_read_leaves_no_open_transaction(pg_store)
 
 
 @pytest.mark.asyncio
 async def test_cas_conflict_at_write_site(pg_store):
     """CASConflictDetected: a file advanced to version 5 rejects put_version(expected=3),
     leaves the pointer at 5, and inserts no orphan version row."""
-    file_meta = await _create_file(pg_store, "ns1", "/a.py")
+    file_meta = await create_file(pg_store, "ns1", "/a.py")
     for i in range(1, 6):
         version = VersionMeta(
             id=str(ULID()),
@@ -250,7 +181,7 @@ async def test_cas_conflict_at_write_site(pg_store):
             version_number=i,
             content_hash=f"h{i}",
             size=10,
-            created_at=_now(),
+            created_at=utc_now(),
             created_by="principal1",
         )
         await pg_store.put_version(version, expected_version=None if i == 1 else i - 1)
@@ -262,7 +193,7 @@ async def test_cas_conflict_at_write_site(pg_store):
         version_number=6,
         content_hash="h6",
         size=10,
-        created_at=_now(),
+        created_at=utc_now(),
         created_by="principal1",
     )
     with pytest.raises(ConflictError):
@@ -284,8 +215,8 @@ async def test_transaction_rollback_on_error(pg_store):
         path="/base.py",
         current_version_id="v0",
         current_version_number=1,
-        created_at=_now(),
-        updated_at=_now(),
+        created_at=utc_now(),
+        updated_at=utc_now(),
     )
     await pg_store.put_file(base)
 
@@ -297,8 +228,8 @@ async def test_transaction_rollback_on_error(pg_store):
                     path="/in_txn.py",
                     current_version_id="v1",
                     current_version_number=1,
-                    created_at=_now(),
-                    updated_at=_now(),
+                    created_at=utc_now(),
+                    updated_at=utc_now(),
                 )
             )
             raise RuntimeError("boom")
@@ -314,19 +245,7 @@ async def test_set_name_duplicate_raises_conflict_and_store_stays_usable(pg_stor
     store stays usable afterward against a live asyncpg connection. This exercises the
     real-IntegrityError recovery path: the failed INSERT aborts the asyncpg transaction,
     so set_name must roll back before the store can serve further requests."""
-    await pg_store.set_name("namespace", "id_A", "shared")
-
-    with pytest.raises(ConflictError):
-        await pg_store.set_name("namespace", "id_B", "shared")
-
-    # After the aborted statement the connection is recovered and usable.
-    assert await pg_store.resolve_name("namespace", "shared") == "id_A"
-    await pg_store.set_name("namespace", "id_C", "other")
-    assert await pg_store.resolve_name("namespace", "other") == "id_C"
-
-    # The legitimate same-entity rename still works.
-    await pg_store.set_name("namespace", "id_A", "renamed")
-    assert await pg_store.resolve_name("namespace", "renamed") == "id_A"
+    await store_collection_contract.check_set_name_duplicate_raises_conflict_and_store_stays_usable(pg_store)
 
 
 # ---------------------------------------------------------------------------
@@ -348,7 +267,7 @@ def _search_meta_entry(path: str, content_hash: str):
         path=path,
         content_hash=content_hash,
         size=len(content_hash),
-        updated_at=_now(),
+        updated_at=utc_now(),
         version_number=1,
     )
 
@@ -669,7 +588,7 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
 
         # A live (non-tombstone) version references the content.
-        file_meta = await _create_file(pg_store, "ns", "/live.txt")
+        file_meta = await create_file(pg_store, "ns", "/live.txt")
         v = VersionMeta(
             id=str(ULID()),
             file_id=file_meta.id,
@@ -677,7 +596,7 @@ class TestPostgresNativeTextSearch:
             version_number=1,
             content_hash=content_hash,
             size=len(content),
-            created_at=_now(),
+            created_at=utc_now(),
             created_by="tester",
         )
         await pg_store.put_version(v, expected_version=None)
@@ -875,8 +794,8 @@ def _file_meta(path: str) -> FileMeta:
         path=path,
         current_version_id="",
         current_version_number=0,
-        created_at=_now(),
-        updated_at=_now(),
+        created_at=utc_now(),
+        updated_at=utc_now(),
     )
 
 
@@ -1256,18 +1175,6 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
             await vfs.close()
 
 
-async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
-    """Follow ``list_dir`` one entry per page, so every page after the first uses the keyset."""
-    paths: list[str] = []
-    after = None
-    while True:
-        entries, has_more = await store.list_dir(ns, prefix, after=after, limit=1)
-        paths.extend(entry.path for entry in entries)
-        if not has_more:
-            return paths
-        after = entries[-1].path
-
-
 @pytest.mark.asyncio
 async def test_path_order_is_byte_order_under_non_c_locale():
     """PathOrderIsByteOrder, ChildrenUnicodeByteOrder: an ICU-collated database pages paths in byte order.
@@ -1285,11 +1192,7 @@ async def test_path_order_is_byte_order_under_non_c_locale():
         store = PostgresMetadataStore(dsn)
         await store.initialize()
         try:
-            for path in ("/l/a.txt", "/l/B.txt", "/l/_x.txt", "/u/é.txt", "/u/z.txt", "/u/Z.txt"):
-                await _create_file(store, "ns1", path)
-
-            assert await _page_through_list_dir(store, "ns1", "/l/") == ["/l/B.txt", "/l/_x.txt", "/l/a.txt"]
-            assert await _page_through_list_dir(store, "ns1", "/u/") == ["/u/Z.txt", "/u/z.txt", "/u/é.txt"]
+            await store_collection_contract.check_path_order_is_byte_order(store)
             await store_collection_contract.check_list_children_order(store)
             await store_collection_contract.check_search_files_byte_order(store)
         finally:
@@ -1412,17 +1315,13 @@ async def pg_vfs(tmp_path):
 @pytest.mark.asyncio
 async def test_regex_page_work_bounded_by_candidates(pg_vfs):
     """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates on Postgres."""
-    from tests.unit.test_native_text_search import check_regex_page_work_bounded_by_candidates
-
-    await check_regex_page_work_bounded_by_candidates(pg_vfs)
+    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(pg_vfs)
 
 
 @pytest.mark.asyncio
 async def test_straggler_between_pages_fails_loud(pg_vfs):
     """StragglerBetweenPagesFailsLoud on Postgres."""
-    from tests.unit.test_cold_index_reindex import check_straggler_between_pages_fails_loud
-
-    await check_straggler_between_pages_fails_loud(pg_vfs)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs)
 
 
 @pytest.mark.asyncio

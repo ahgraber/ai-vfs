@@ -28,7 +28,6 @@ import pytest
 import pytest_asyncio
 from tests.vfs_world import admin_and_agent
 
-from vfs.config import VFSConfig
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
 from vfs.execution.fs_ops import FsOperations, OperationCounter, fs_operations_for
 from vfs.protocols.execution import ResourceLimits
@@ -55,24 +54,6 @@ async def _setup_vfs(vfs: VFS):
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def vfs_inst(tmp_path):
-    """Lightweight VFS backed by SQLite + local FS blob."""
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    v = VFS(config)
-    await v.initialize()
-    yield v
-    await v.close()
 
 
 @pytest_asyncio.fixture
@@ -117,11 +98,6 @@ def test_fs_operations_exposes_only_counted_shell_verbs():
     assert {item.name for item in dataclasses.fields(FsOperations)} == shell_verbs | {"diagnostics"}
 
 
-# ---------------------------------------------------------------------------
-# FsOperationsFactory/RelativePathResolved
-# ---------------------------------------------------------------------------
-
-
 class TestRelativePathResolved:
     """FsOperationsFactory/RelativePathResolved: relative paths resolved via session.cwd."""
 
@@ -142,11 +118,6 @@ class TestRelativePathResolved:
         result = await fs_ops.cat("utils.py")
         assert result["error"] is None
         assert "def hello(): pass" in result["lines"]
-
-
-# ---------------------------------------------------------------------------
-# FsOperationsRateLimiting/BudgetExceededOnOverflow
-# ---------------------------------------------------------------------------
 
 
 class TestBudgetExceededOnOverflow:
@@ -179,11 +150,6 @@ class TestBudgetExceededOnOverflow:
             await fs_ops.pwd()
 
 
-# ---------------------------------------------------------------------------
-# FsOperationsRateLimiting/CounterFreshPerExecution
-# ---------------------------------------------------------------------------
-
-
 class TestCounterFreshPerExecution:
     """FsOperationsRateLimiting/CounterFreshPerExecution."""
 
@@ -207,11 +173,6 @@ class TestCounterFreshPerExecution:
             await fs_ops_b.pwd()
 
 
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/GrepDispatchesToSearch
-# ---------------------------------------------------------------------------
-
-
 class TestGrepDispatchesToSearch:
     """ShellOperationsLayer/GrepDispatchesToSearch."""
 
@@ -230,11 +191,6 @@ class TestGrepDispatchesToSearch:
         paths = [r["path"] for r in result["items"]]
         assert "/src/match.py" in paths
         assert "/src/nomatch.py" not in paths
-
-
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/GrepPropagatesColdIndex
-# ---------------------------------------------------------------------------
 
 
 class TestGrepPropagatesColdIndex:
@@ -266,11 +222,6 @@ class TestGrepPropagatesColdIndex:
             vfs_obj.search = original_search
 
 
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/FindWithPredicates
-# ---------------------------------------------------------------------------
-
-
 class TestFindWithPredicates:
     """ShellOperationsLayer/FindWithPredicates."""
 
@@ -291,11 +242,6 @@ class TestFindWithPredicates:
         assert "/code/app.py" in paths
         assert "/code/data.txt" not in paths
         assert "/code/big.py" not in paths
-
-
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/GlobPatternMatch
-# ---------------------------------------------------------------------------
 
 
 class TestGlobPatternMatch:
@@ -376,11 +322,6 @@ async def test_ls_long_includes_size(env, monkeypatch):
     assert lookups == [2]
 
 
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/OversizedReadReturnsError
-# ---------------------------------------------------------------------------
-
-
 class TestOversizedReadReturnsError:
     """ShellOperationsLayer/OversizedReadReturnsError."""
 
@@ -430,11 +371,6 @@ class TestOversizedWriteReturnsError:
         assert result["version_number"] == 1
 
 
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/BinaryFileReturnsError
-# ---------------------------------------------------------------------------
-
-
 class TestBinaryFileReturnsError:
     """ShellOperationsLayer/BinaryFileReturnsError."""
 
@@ -453,11 +389,6 @@ class TestBinaryFileReturnsError:
         assert result["error"] is not None
         assert result["error"]["code"] == "binary_content"
         assert result["lines"] == []
-
-
-# ---------------------------------------------------------------------------
-# ShellOperationsLayer/HeadTailSlice
-# ---------------------------------------------------------------------------
 
 
 class TestHeadTailSlice:

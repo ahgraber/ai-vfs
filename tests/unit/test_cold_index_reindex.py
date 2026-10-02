@@ -19,10 +19,9 @@ from __future__ import annotations
 from unittest.mock import AsyncMock
 
 import pytest
-import pytest_asyncio
+from tests import native_candidate_contract
 from tests.vfs_world import admin_and_agent
 
-from vfs.config import VFSConfig
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
 from vfs.models import SearchArtifact, SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
@@ -62,27 +61,6 @@ class _CountingBlobStore:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def vfs_nts(tmp_path):
-    """VFS backed by SQLite with FTS5; skip when FTS5 trigram tokenizer is unavailable."""
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    vfs = VFS(config)
-    await vfs.initialize()
-    if vfs._meta.native_text_search() is None:
-        await vfs.close()
-        pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
-    yield vfs
-    await vfs.close()
 
 
 async def _setup_vfs(vfs: VFS):
@@ -831,28 +809,9 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
         await vfs_nts.search(ns.id, "needle", "/src/", SearchType.REGEX, principal_id=agent.id, recursive=True)
 
 
-async def check_straggler_between_pages_fails_loud(vfs) -> None:
-    """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2."""
-    admin = await vfs.create_principal("straggler-admin")
-    ns = await vfs.create_namespace("straggler-namespace", admin.id)
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    await vfs.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write"})
-    for index in range(3):
-        await vfs.write(ns.id, f"/f{index}.txt", b"needle\n", principal_id=admin.id)
-    first = await vfs.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=1)
-    assert first.next_cursor is not None
-
-    await _clear_search_meta(vfs, ns.id, "/f2.txt")
-
-    with pytest.raises(ReindexRequiredError):
-        await vfs.search(
-            ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=1, cursor=first.next_cursor
-        )
-
-
 @pytest.mark.asyncio
 async def test_straggler_between_pages_fails_loud(vfs_nts):
-    await check_straggler_between_pages_fails_loud(vfs_nts)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts)
 
 
 @pytest.mark.asyncio

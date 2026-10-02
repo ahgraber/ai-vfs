@@ -16,11 +16,9 @@ from __future__ import annotations
 import importlib.util
 
 import pytest
-import pytest_asyncio
 
 from vfs.config import VFSConfig
 from vfs.execution.registry import resolve_execution_provider
-from vfs.vfs import VFS
 
 # Driver guard modules the registry probes via ``importlib.util.find_spec``.
 _MONTY_DRIVER = "pydantic_monty"
@@ -96,24 +94,6 @@ class TestMissingJustBashExtraRaises:
 # ---------------------------------------------------------------------------
 # ExecutionProviderRegistry/VfsImportsWithoutAnyProvider
 # ---------------------------------------------------------------------------
-
-
-@pytest_asyncio.fixture
-async def vfs_inst(tmp_path):
-    """Lightweight in-process VFS backed by SQLite + local FS blob."""
-    db_path = str(tmp_path / "test.db")
-    blob_path = str(tmp_path / "blobs")
-    config = VFSConfig(
-        metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
-        otel_enabled=False,
-        audit_log_enabled=False,
-        blob_cache_enabled=False,
-    )
-    v = VFS(config)
-    await v.initialize()
-    yield v
-    await v.close()
 
 
 class TestVfsImportsWithoutAnyProvider:

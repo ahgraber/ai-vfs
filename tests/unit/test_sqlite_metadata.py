@@ -7,7 +7,6 @@ from datetime import datetime, timedelta
 
 from pyleak import no_task_leaks
 import pytest
-import pytest_asyncio
 from tests import store_collection_contract
 from tests.store_builders import create_file, make_version, utc_now
 
@@ -22,14 +21,6 @@ from vfs.models import (
 from vfs.protocols.metadata import MetadataStore
 from vfs.stores import sql_metadata as sql_metadata_module
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-
-
-@pytest_asyncio.fixture
-async def sqlite_store():
-    store = SQLiteMetadataStore(":memory:")
-    await store.initialize()
-    yield store
-    await store.close()
 
 
 def _version(
@@ -327,43 +318,11 @@ class TestFileAndVersionOps:
 
     @pytest.mark.asyncio
     async def test_list_dir_excludes_deleted(self, sqlite_store):
-        """list_dir must not return files with is_deleted=True."""
-        now = utc_now()
-        await sqlite_store.put_file(
-            FileMeta(
-                namespace_id="ns1",
-                path="/src/live.py",
-                current_version_id="v1",
-                current_version_number=1,
-                created_at=now,
-                updated_at=now,
-            )
-        )
-        await sqlite_store.put_file(
-            FileMeta(
-                namespace_id="ns1",
-                path="/src/gone.py",
-                current_version_id="v2",
-                current_version_number=2,
-                created_at=now,
-                updated_at=now,
-                is_deleted=True,
-            )
-        )
-        results, _ = await sqlite_store.list_dir("ns1", "/src/", limit=10_000)
-        paths = {r.path for r in results}
-        assert paths == {"/src/live.py"}
+        await store_collection_contract.check_list_dir_excludes_deleted(sqlite_store)
 
     @pytest.mark.asyncio
     async def test_get_version_latest(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
-        v1 = _version("ns1", file_meta.id, 1, content_hash="h1")
-        v2 = _version("ns1", file_meta.id, 2, content_hash="h2")
-        await sqlite_store.put_version(v1, expected_version=None)
-        await sqlite_store.put_version(v2, expected_version=1)
-        latest = await sqlite_store.get_version(file_meta.id)
-        assert latest is not None
-        assert latest.version_number == 2
+        await store_collection_contract.check_get_version_latest(sqlite_store)
 
     @pytest.mark.asyncio
     async def test_get_version_by_number(self, sqlite_store):
@@ -555,23 +514,7 @@ class TestAuditSearchNamesGC:
 
     @pytest.mark.asyncio
     async def test_set_name_duplicate_raises_conflict_and_store_stays_usable(self, sqlite_store):
-        """A different entity claiming an existing display name raises ConflictError, the
-        store stays usable after the aborted statement, and same-entity rename still works."""
-        await sqlite_store.set_name("namespace", "id_A", "shared")
-
-        # A different entity of the same type claiming "shared" is rejected cleanly.
-        with pytest.raises(ConflictError):
-            await sqlite_store.set_name("namespace", "id_B", "shared")
-
-        # After the rejected write the store is still usable: the original mapping holds,
-        # and a fresh, non-conflicting write succeeds.
-        assert await sqlite_store.resolve_name("namespace", "shared") == "id_A"
-        await sqlite_store.set_name("namespace", "id_C", "other")
-        assert await sqlite_store.resolve_name("namespace", "other") == "id_C"
-
-        # The legitimate same-entity rename still works.
-        await sqlite_store.set_name("namespace", "id_A", "renamed")
-        assert await sqlite_store.resolve_name("namespace", "renamed") == "id_A"
+        await store_collection_contract.check_set_name_duplicate_raises_conflict_and_store_stays_usable(sqlite_store)
 
     @pytest.mark.asyncio
     async def test_list_reclaimable_versions(self, sqlite_store):
@@ -619,26 +562,9 @@ class TestAuditSearchNamesGC:
 
     @pytest.mark.asyncio
     async def test_list_reclaimable_versions_bounds_a_page_within_one_long_history(self, sqlite_store):
-        """VersionGarbageCollection: a page holds at most ``limit`` versions even when one
-        file's history alone exceeds it, and the pages together hold exactly the excess."""
-        file_meta = await create_file(sqlite_store, "ns1", "/log.txt")
-        for number in range(1, 10):
-            await sqlite_store.put_version(
-                _version("ns1", file_meta.id, number, content_hash=f"log-{number}"),
-                expected_version=None if number == 1 else number - 1,
-            )
-        policy = RetentionPolicy(max_recent_versions=2)
-
-        pages = []
-        cursor = None
-        while True:
-            page, cursor = await sqlite_store.list_reclaimable_versions(policy, "ns1", after=cursor, limit=3)
-            pages.append([version.version_number for version in page])
-            if cursor is None:
-                break
-
-        assert all(len(page) <= 3 for page in pages)
-        assert sorted(number for page in pages for number in page) == [2, 3, 4, 5, 6, 7]
+        await store_collection_contract.check_list_reclaimable_versions_bounds_a_page_within_one_long_history(
+            sqlite_store
+        )
 
     @pytest.mark.asyncio
     async def test_list_reclaimable_versions_pages_by_file_identity(self, sqlite_store):
@@ -750,21 +676,7 @@ class TestConcurrencyAndIsolation:
 
     @pytest.mark.asyncio
     async def test_read_leaves_no_open_transaction(self, sqlite_store):
-        """A read commits inside _operation(), so the connection is not idle-in-transaction
-        afterward."""
-        await sqlite_store.put_file(
-            FileMeta(
-                namespace_id="ns1",
-                path="/a.py",
-                current_version_id="v1",
-                current_version_number=1,
-                created_at=utc_now(),
-                updated_at=utc_now(),
-            )
-        )
-        result = await sqlite_store.get_file("ns1", "/a.py")
-        assert result is not None
-        assert sqlite_store._db.in_transaction() is False
+        await store_collection_contract.check_sql_read_leaves_no_open_transaction(sqlite_store)
 
     @pytest.mark.asyncio
     async def test_transaction_binds_connection_to_task(self, sqlite_store):
@@ -863,33 +775,12 @@ async def test_a_transaction_on_one_store_does_not_capture_another_stores_operat
 
 @pytest.mark.asyncio
 async def test_restore_from_trash_refuses_a_source_moved_concurrently(sqlite_store):
-    """The restore compares against the trash path the caller observed, so a move that ran
-    in between raises ConflictError instead of being overridden."""
-    occupant = await create_file(sqlite_store, "ns1", "/b.md")
-    trashed = await sqlite_store.displace_to_trash(occupant.id)
-    await sqlite_store.rename_file(occupant.id, trashed.path, "/elsewhere/b.md")
-
-    with pytest.raises(ConflictError):
-        await sqlite_store.restore_from_trash(occupant.id, trashed.path, "/restored/b.md")
-
-    current = await sqlite_store.get_file_by_id(occupant.id)
-    assert (current.path, current.former_path) == ("/elsewhere/b.md", "/b.md")
+    await store_collection_contract.check_restore_from_trash_refuses_a_source_moved_concurrently(sqlite_store)
 
 
 @pytest.mark.asyncio
 async def test_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(sqlite_store):
-    """The occupancy check runs before any rename, so a free destination that sorts first
-    is not taken before the occupied one fails."""
-    free = await create_file(sqlite_store, "ns1", "/a/w.md")
-    moving = await create_file(sqlite_store, "ns1", "/a/x.md")
-    occupant = await create_file(sqlite_store, "ns1", "/b/x.md")
-
-    with pytest.raises(DestinationExistsError):
-        await sqlite_store.rename_prefix("ns1", "/a/", "/b/")
-
-    assert (await sqlite_store.get_file_by_id(free.id)).path == "/a/w.md"
-    assert (await sqlite_store.get_file_by_id(moving.id)).path == "/a/x.md"
-    assert (await sqlite_store.get_file_by_id(occupant.id)).path == "/b/x.md"
+    await store_collection_contract.check_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(sqlite_store)
 
 
 @pytest.mark.asyncio
@@ -1017,26 +908,9 @@ class TestBlobRegistryAndCoordination:
         assert await sqlite_store.touch_blob("hash") is False
 
 
-async def _page_through_list_dir(store, ns: str, prefix: str) -> list[str]:
-    """Follow ``list_dir`` one entry per page, so every page after the first uses the keyset."""
-    paths: list[str] = []
-    after = None
-    while True:
-        entries, has_more = await store.list_dir(ns, prefix, after=after, limit=1)
-        paths.extend(entry.path for entry in entries)
-        if not has_more:
-            return paths
-        after = entries[-1].path
-
-
 @pytest.mark.asyncio
 async def test_path_order_is_byte_order(sqlite_store):
-    """ListDirectoryContents/PathOrderIsByteOrder: paths page in byte (code-point) order."""
-    for path in ("/d/a.txt", "/d/B.txt", "/d/_x.txt", "/p/é.txt", "/p/z.txt", "/p/Z.txt"):
-        await create_file(sqlite_store, "ns1", path)
-
-    assert await _page_through_list_dir(sqlite_store, "ns1", "/d/") == ["/d/B.txt", "/d/_x.txt", "/d/a.txt"]
-    assert await _page_through_list_dir(sqlite_store, "ns1", "/p/") == ["/p/Z.txt", "/p/z.txt", "/p/é.txt"]
+    await store_collection_contract.check_path_order_is_byte_order(sqlite_store)
 
 
 # --- Collection-query contract (shared with the other store suites) ---
