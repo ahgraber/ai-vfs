@@ -1,4 +1,4 @@
-"""Tests that the Alembic initial migration matches the shared Core schema."""
+"""Tests that the Alembic head migration matches the shared Core schema."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def db_url(tmp_path):
     return f"sqlite:///{tmp_path}/migrated.db"
 
 
-def test_initial_migration_matches_core_schema(db_url):
+def test_head_migration_matches_core_schema(db_url):
     """After upgrading to head, the live database has no differences from the Core schema.
 
     ``compare_metadata`` inspects tables, columns, types, nullability, constraints, and

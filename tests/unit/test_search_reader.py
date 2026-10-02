@@ -1,6 +1,5 @@
 """Tests for the guarded ContentReader.
 
-Task group: Guarded Content Reader
 Covers: GuardedContentReader/ReadsEnumeratedVersionNotLatest,
         GuardedContentReader/BudgetCeilingEnforced,
         GuardedContentReader/OutOfScopePathRefused.

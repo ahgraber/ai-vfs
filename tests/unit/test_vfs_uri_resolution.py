@@ -17,7 +17,7 @@ _ALL_OPTIONAL = {**_METADATA_OPTIONAL, **_BLOB_OPTIONAL}
 
 
 class TestVFSURIResolution:
-    """Task 13: VFS structure and URI resolution."""
+    """VFS structure and URI resolution."""
 
     def test_sqlite_uri_resolves(self, tmp_path):
         config = VFSConfig(
@@ -72,7 +72,7 @@ class TestVFSURIResolution:
 
 
 class TestOptionalAdapterResolution:
-    """URIBasedStoreResolution / MissingExtraRaises: the new schemes resolve to optional
+    """URIBasedStoreResolution / MissingExtraRaises: the optional schemes resolve to optional
     adapters and raise an actionable, dependency-naming error when the extra is absent."""
 
     @pytest.mark.parametrize(
@@ -98,8 +98,8 @@ class TestOptionalAdapterResolution:
         assert driver in message  # names the missing optional dependency
         assert extra in message  # names the installable extra
 
-    def test_unknown_scheme_still_raises_value_error(self, tmp_path):
-        """A genuinely unknown scheme remains a ValueError, distinct from a missing extra."""
+    def test_unknown_scheme_raises_value_error(self, tmp_path):
+        """A genuinely unknown scheme is a ValueError, distinct from a missing extra."""
         config = VFSConfig(
             metadata_store_uri="redis://localhost",
             blob_store_uri=f"file:///{tmp_path}/blobs/",
@@ -119,7 +119,7 @@ class TestOptionalAdapterResolution:
         assert any(driver in req for req in gated), f"extra {extra!r} does not require {driver!r}"
 
     def test_optional_adapter_missing_module_raises_clear_error(self):
-        """When the driver is present but the adapter module is not yet shipped, the error
+        """When the driver is present but the adapter module is absent, the error
         is an actionable 'not available' message rather than a raw ModuleNotFoundError."""
         # 'json' stands in for an installed driver so the driver check passes.
         spec = ("fake", "json", "vfs.stores.does_not_exist", "Missing")
@@ -331,7 +331,7 @@ class TestVFSCloseDispatches:
     reason="requires the 's3' extra (aiobotocore) to import the adapter",
 )
 def test_s3_key_no_prefix_omits_leading_slash():
-    """L5: ``_key`` with no prefix must produce no leading slash."""
+    """``_key`` with no prefix must produce no leading slash."""
     from vfs.stores.s3_blob import S3BlobStore
 
     store = S3BlobStore("s3://test-bucket")
@@ -346,7 +346,7 @@ def test_s3_key_no_prefix_omits_leading_slash():
     reason="requires the 's3' extra (aiobotocore) to import the adapter",
 )
 class TestS3PutPropagatesNon404HeadError:
-    """M5: a non-404 ``head_object`` error during ``put`` must propagate AND prevent the
+    """A non-404 ``head_object`` error during ``put`` must propagate AND prevent the
     ``put_object`` write — the idempotence short-circuit must not swallow real errors."""
 
     @pytest.mark.asyncio

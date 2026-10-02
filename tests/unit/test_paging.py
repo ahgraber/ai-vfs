@@ -101,13 +101,13 @@ def _b64(raw: bytes) -> str:
         "unknown-version",
         "bool-version",
         "bare-list",
-        "legacy-bare-path",
+        "bare-path",
         "deeply-nested",
         "not-a-string",
     ],
 )
-def test_malformed_and_legacy_cursors_refused(token):
-    """Malformed cursors and cursors minted before the versioned format raise ValueError."""
+def test_malformed_cursors_refused(token):
+    """Malformed and unversioned cursors raise ValueError."""
     with pytest.raises(ValueError, match="cursor"):
         decode_cursor(token, "list", _BIND)
 

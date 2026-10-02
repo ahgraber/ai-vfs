@@ -1,4 +1,4 @@
-"""Integration tests for access control and public API (Task 22 + verify-driven additions)."""
+"""Integration tests for access control and public API."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ class TestAccessControl:
             )
 
     @pytest.mark.asyncio
-    async def test_name_resolution_namespace_ulid(self, vfs_instance):
+    async def test_name_resolution_namespace_returns_id(self, vfs_instance):
         ns = await vfs_instance.create_namespace("my-workspace", "admin")
         resolved = await vfs_instance.resolve_name("namespace", "my-workspace")
         assert resolved == ns.id

@@ -7,7 +7,7 @@ PostgreSQL, and MongoDB.
 The SQLite leg runs as a pure unit test (no Docker required).  The Postgres and Mongo legs
 require the same environment variables and Docker Compose services used by the other
 integration tests in this directory.  The whole module is designed so that missing drivers
-or unreachable services cause individual parametrised cases to be skipped, not the whole file.
+or unreachable services cause the individual per-adapter tests to be skipped, not the whole file.
 
 Run just the SQLite leg:
     uv run pytest tests/integration/test_tier_retention.py -k sqlite -q
@@ -242,7 +242,7 @@ async def mongo_store():
 
 @pytest.mark.asyncio
 async def test_iter_versions_for_gc_order_sqlite(sqlite_store):
-    """iter_versions_for_gc on SQLite returns non-tombstone versions ordered by (created_at, version_number)."""
+    """iter_versions_for_gc on SQLite returns versions ordered by (created_at, version_number)."""
     await _put_file(sqlite_store)
     for i, v in enumerate(sorted(_FIXED_VERSIONS, key=lambda v: v.version_number)):
         await sqlite_store.put_version(v, expected_version=None if i == 0 else i)

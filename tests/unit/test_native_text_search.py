@@ -1,6 +1,6 @@
 """Unit tests for the NativeTextSearch capability on SQLite and Mongo.
 
-All SQLite tests run in-memory with the FTS5 trigram index.  Tests are skipped
+SQLite tests use the FTS5 trigram index, on an in-memory store or a tmp_path file.  Tests are skipped
 (not failed) when the SQLite build does not ship the trigram tokenizer.
 
 Covers:
@@ -129,6 +129,8 @@ async def vfs_nts(tmp_path):
 
 
 class TestNativeTextSearchStorage:
+    """Storage-level behavior: dedup, transaction atomicity, GC."""
+
     @pytest.mark.asyncio
     async def test_straggler_check_is_one_query(self, vfs_instance, monkeypatch):
         principal = await vfs_instance.create_principal("straggler-admin")
@@ -157,8 +159,6 @@ class TestNativeTextSearchStorage:
 
         assert len(results) == 20
         count.assert_awaited_once()
-
-    """Storage-level behavior: dedup, transaction atomicity, GC."""
 
     @pytest.mark.asyncio
     async def test_content_addressed_text_dedup(self, nts_store):
@@ -238,7 +238,7 @@ class TestNativeTextSearchStorage:
         assert result.blobs_reclaimed == 1
 
         # Text artifact must be gone from raw-text store AND both derived representations
-        # (trigram + word) — the requirement deletes the content from all derived indexes.
+        # (trigram + word): content is deleted from every derived index.
         for table in ("search_text_artifacts", "search_fts", "search_fts_words"):
             rows = await nts_store._execute_fetchall(
                 f"SELECT COUNT(*) FROM {table} WHERE content_hash=?",  # noqa: S608 — table is a test-local literal
@@ -252,7 +252,7 @@ class TestNativeTextSearchStorage:
 
         The reference check and the text-artifact deletion are atomic (one metadata transaction
         holding the store lock), so a live-referenced hash is never swept — neither its blob nor
-        its text artifacts.  Cross-store concurrency is exercised by the delegated integration test.
+        its text artifacts.  Cross-store concurrency is exercised by an integration test.
         """
         from vfs.config import VFSConfig
 
@@ -884,7 +884,7 @@ class TestFulltextWordRepresentation:
         )
 
     @pytest.mark.asyncio
-    async def test_regex_still_matches_substrings(self, vfs_nts):
+    async def test_regex_matches_substrings(self, vfs_nts):
         """RegexStillMatchesSubstrings: REGEX 'cat' DOES match 'category' (trigram unchanged)."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/cat.txt", b"this is a category of things", principal_id=agent.id)
@@ -895,12 +895,12 @@ class TestFulltextWordRepresentation:
         )
 
     @pytest.mark.asyncio
-    async def test_provider_version_bumped_on_new_writes(self, vfs_nts):
-        """provider_version evidence: new SQLite artifacts carry the bumped marker; is_usable ignores it.
+    async def test_provider_version_stamped_on_new_writes(self, vfs_nts):
+        """provider_version evidence: new SQLite artifacts carry provider_version "2"; is_usable ignores it.
 
         Covers the SQLite ``index_text`` builder (the stored ``ready`` artifact) and the
         ``vfs.write`` decode-error ``unsupported`` builder.  ``is_usable`` compares
-        ``params_hash`` only, so an artifact with the old ``provider_version`` but a current
+        ``params_hash`` only, so an artifact with a different ``provider_version`` but a current
         ``params_hash`` stays usable.
         """
         from vfs.models import SearchArtifact
@@ -912,15 +912,15 @@ class TestFulltextWordRepresentation:
         ver = await vfs_nts.write(ns.id, "/text.txt", b"hello world", principal_id=agent.id)
         ready = SearchArtifact.from_dict(ver.search_meta[nts.provider_key])
         assert ready.status == "ready"
-        assert ready.provider_version == "2", "index_text must stamp the bumped provider_version"
+        assert ready.provider_version == "2", "index_text must stamp provider_version '2'"
 
         # vfs.write decode-error builder → unsupported artifact carries provider_version "2".
         bin_ver = await vfs_nts.write(ns.id, "/bin.dat", b"\xff\xfe\x00\x01", principal_id=agent.id)
         unsupported = SearchArtifact.from_dict(bin_ver.search_meta[nts.provider_key])
         assert unsupported.status == "unsupported"
-        assert unsupported.provider_version == "2", "the decode-error builder must stamp the bumped version"
+        assert unsupported.provider_version == "2", "the decode-error builder must stamp provider_version '2'"
 
-        # is_usable is unaffected by provider_version: an old-version record is still usable.
+        # is_usable is unaffected by provider_version: a record with a different provider_version is usable.
         old_marker = SearchArtifact(
             status="ready",
             schema_version=1,
@@ -958,7 +958,7 @@ class TestDerivedIndexRebuild:
         file_meta = await store.get_file(ns.id, "/doc.txt")
         ch = (await store.get_version(file_meta.id)).content_hash
 
-        # Simulate content indexed before the word table existed: drop its word rows,
+        # Simulate content whose word-index rows are missing: drop its word rows,
         # leaving the content-addressed raw_text record in place.
         async with store._operation():
             await store._db.exec_driver_sql(
@@ -1047,7 +1047,7 @@ class TestDerivedIndexRebuild:
             pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
         ch = _hash("hello s3 bucket")
         await nts.index_text(str(ULID()), ch, nts.params_hash, "hello s3 bucket")
-        # Simulate content indexed before the word table existed: drop its word rows only.
+        # Simulate content whose word-index rows are missing: drop its word rows only.
         async with store._operation():
             await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",

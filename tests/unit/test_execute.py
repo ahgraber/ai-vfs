@@ -323,7 +323,7 @@ class TestExecuteGrantedAllowsFakeProvider:
 class TestExecuteAudited:
     """An execute invocation is audited once, distinct from inner file-op events.
 
-    Covers observability delta AuditLogStateChanges/ExecuteAudited and
+    Covers AuditLogStateChanges/ExecuteAudited and
     ExecuteFailureAudited (invocation-level audit of the sandbox run).
     """
 
@@ -367,7 +367,7 @@ class TestExecuteAudited:
             return await original(event)
 
         vfs._meta.append_audit_event = _spy
-        # Provider raises a NotFoundError post-dispatch → Tier-2 translation to not_found.
+        # Provider raises a NotFoundError post-dispatch → translated to not_found.
         provider = FakeProvider(raise_exc=NotFoundError("missing"))
         from vfs.execution import registry
 
@@ -392,14 +392,14 @@ class TestUnknownProviderRejected:
     ValueError raised BEFORE session construction (but AFTER the permission check).
     A principal with execute permission on the cwd gets ValueError for an unknown
     provider.  A principal WITHOUT execute permission gets PermissionDeniedError
-    (permission check precedes provider resolution per the spec).
+    (the permission check precedes provider resolution).
     """
 
     @pytest.mark.asyncio
     async def test_unknown_provider_raises_value_error(self, env):
         vfs, ns, admin, agent = env
         # Grant execute so the permission check passes; then the unknown provider
-        # name triggers ValueError (correct Tier 1 ordering).
+        # name triggers ValueError (permission check runs first).
         await vfs.grant(admin.id, agent.id, ns.id, "/", {"execute"})
 
         with pytest.raises(ValueError, match="nonexistent"):
@@ -441,7 +441,7 @@ class TestUnknownProviderRejected:
     async def test_no_execute_perm_raises_permission_denied_before_value_error(self, env):
         """PermissionDeniedError fires before ValueError for unknown provider.
 
-        Per the spec, permission check precedes provider construction.
+        The permission check precedes provider construction.
         An unprivileged caller gets PermissionDeniedError, not ValueError,
         even if the provider name is invalid.
         """
@@ -570,7 +570,7 @@ class TestErrorTranslationTable:
 
         # The error_message must be a short curated string, not a repr of the exception
         msg = result.error_message or ""
-        # Confirmed: none of the exception arguments (e.g. "denied /secret/path") leak through
+        # None of the exception arguments (e.g. "denied /secret/path") leak through
         assert str(exc) not in msg, f"Raw exception message leaked into error_message: {msg!r}"
 
     @pytest.mark.asyncio

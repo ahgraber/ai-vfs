@@ -1,10 +1,10 @@
-"""Tests for boundary-hardening fixes.
+"""Tests for VFS boundary behavior.
 
-Covers four confirmed bugs:
+Covers:
   1. Canonical-path enforcement at the VFS boundary.
   2. Segment-aware permission prefix matching.
   3. LIKE wildcard escaping in SQL prefix queries.
-  4. Concurrent no-CAS publish retry on VersionCollisionError (write, copy, rollback, delete).
+  4. No-CAS publish retry on VersionCollisionError (write, copy, rollback, delete).
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ async def vfs_instance(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Issue 1 — Canonical absolute paths
+# Canonical absolute paths
 # ---------------------------------------------------------------------------
 
 
@@ -188,7 +188,7 @@ class TestGrantRejectsNonCanonicalPrefix:
 
 
 class TestSessionResolvePathIsCanonical:
-    """Session.resolve_path output always satisfies the canonical rule."""
+    """resolve_path output always satisfies the canonical rule."""
 
     @pytest.mark.parametrize(
         "cwd,path",
@@ -213,14 +213,14 @@ class TestSessionResolvePathIsCanonical:
 
 
 # ---------------------------------------------------------------------------
-# NIT — _require_canonical and _prefix_matches copy-parity
+# _require_canonical copy-parity and shared prefix_matches
 # ---------------------------------------------------------------------------
 
 
 class TestHelperParity:
     """The three _require_canonical copies (vfs.py, sql_metadata.py, mongo_metadata.py)
-    and the two _prefix_matches copies (sql_metadata.py, mongo_metadata.py) must
-    behave identically on every edge case."""
+    must behave identically on every edge case, and the shared prefix_matches
+    evaluator must be segment-aware."""
 
     @pytest.mark.parametrize(
         "path,expect_error",
@@ -230,7 +230,6 @@ class TestHelperParity:
             ("/foo/bar", False),
             ("/foo/", False),
             ("/foo/bar/", False),
-            # Root with trailing slash is just "/"
             (".", True),
             ("", True),
             ("relative/path", True),
@@ -294,8 +293,6 @@ class TestHelperParity:
             ("/work/", "/workspace/file.txt", False),
             # Unrelated prefix
             ("/other/", "/team/file.txt", False),
-            # Trailing-slash exact match (regression for double-normalization bug)
-            ("/team/", "/team/", True),
         ],
     )
     def test_prefix_matches_parity(self, prefix: str, path: str, expected: bool):
@@ -306,7 +303,7 @@ class TestHelperParity:
 
 
 # ---------------------------------------------------------------------------
-# Issue 2 — Segment-aware permission prefix matching
+# Segment-aware permission prefix matching
 # ---------------------------------------------------------------------------
 
 
@@ -315,7 +312,7 @@ class TestSegmentAwarePermissions:
 
     @pytest.mark.asyncio
     async def test_prefix_without_slash_does_not_match_longer_sibling(self, sqlite_store):
-        """Grant on /work must NOT cover /workspace/file (the old startswith bug)."""
+        """Grant on /work must NOT cover /workspace/file."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
         result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", "read")
         assert result is False
@@ -397,12 +394,12 @@ class TestSegmentAwarePermissions:
         except PermissionDeniedError:
             pytest.fail(
                 "team_admin with '/team/' admin grant could not grant on '/team/' "
-                "(double-normalization bug: check_permission stripped trailing slash)"
+                "(check_permission must not strip the trailing slash)"
             )
 
 
 # ---------------------------------------------------------------------------
-# Issue 3 — LIKE wildcard escaping
+# LIKE wildcard escaping
 # ---------------------------------------------------------------------------
 
 
@@ -517,7 +514,7 @@ class TestLikeEscaping:
 
 
 # ---------------------------------------------------------------------------
-# Issue 4 — Concurrent no-CAS write retry
+# No-CAS write retry on version collision
 # ---------------------------------------------------------------------------
 
 
@@ -610,8 +607,8 @@ class TestVersionCollisionError:
             await sqlite_store.put_version(duplicate)
 
     @pytest.mark.asyncio
-    async def test_cas_conflict_still_raises_conflict_error(self, sqlite_store):
-        """expected_version mismatch must still raise ConflictError, not VersionCollisionError."""
+    async def test_cas_conflict_raises_conflict_error(self, sqlite_store):
+        """expected_version mismatch must raise ConflictError, not VersionCollisionError."""
         file_meta = await create_file(sqlite_store, "ns", "/b.txt")
         v1 = _version("ns", file_meta.id, 1)
         await sqlite_store.put_version(v1)

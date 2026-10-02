@@ -6,7 +6,7 @@ import pytest
 
 
 class TestVFSConfigDefaults:
-    """Default values match spec."""
+    """Default configuration values."""
 
     def test_metadata_store_uri_default(self):
         from vfs.config import VFSConfig

@@ -1,6 +1,5 @@
 """Tests for SearchArtifact envelope and DefaultSearchProvider protocol migration.
 
-Task group: Envelope & Protocol Foundation
 Covers: SearchArtifactEnvelope/* (usability, round-trip, external record),
         SearchProviderProtocol/* (DefaultProvider migrated, index returns None),
         SearchMetadataExtensible/ManifestReferencesExternalTextRecord.

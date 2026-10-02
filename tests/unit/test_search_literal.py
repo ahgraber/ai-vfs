@@ -4,7 +4,7 @@
 brute-force one.  Pruning candidates on a literal is only sound when every string the
 pattern can match contains that literal; a literal extracted from an optional or
 alternated branch drops real matches, which the index can never recover.  These tests
-pin that invariant for the one extractor SQLite and PostgreSQL now share.
+pin that invariant for the one extractor SQLite and PostgreSQL share.
 """
 
 from __future__ import annotations

@@ -10,7 +10,7 @@ from __future__ import annotations
 from vfs.models import SearchType
 from vfs.vfs import VFS
 
-#: One distinct content at every path, so a content-matching search matches every path.
+#: The same content at every path, so a content-matching search matches every path.
 _CONTENT = b"shared token\n"
 
 

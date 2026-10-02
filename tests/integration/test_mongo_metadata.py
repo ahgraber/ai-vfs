@@ -206,20 +206,20 @@ async def test_cas_conflict_at_write_site(mongo_store):
 async def test_put_version_insert_failure_leaves_pointer_unadvanced(mongo_store):
     """A version-insert failure on the CAS branch must NOT advance the pointer (insert-first
     ordering). Pre-insert a version doc colliding on the unique
-    (namespace_id, file_path, version_number) index so the next real insert raises before
+    (file_id, version_number) index so the next real insert raises before
     any pointer move; the file must remain at version 1.
     """
     # Establish version 1.
     created = await _create_file(mongo_store, "ns1", "/a.py")
     await mongo_store.put_version(_version("ns1", created.id, 1, content_hash="h1"), expected_version=None)
 
-    # Pre-insert a version doc with the SAME (namespace_id, file_path, version_number=2) so the
+    # Pre-insert a version doc with the SAME (file_id, version_number=2) so the
     # next put_version insert collides on the unique index.
     decoy = _version("ns1", created.id, 2, content_hash="decoy")
     await mongo_store._db.versions.insert_one(mongo_store._version_to_doc(decoy))
 
     conflicting = _version("ns1", created.id, 2, content_hash="h2")
-    # boundary-hardening translates DuplicateKeyError → VersionCollisionError
+    # put_version translates DuplicateKeyError → VersionCollisionError
     with pytest.raises(VersionCollisionError):
         await mongo_store.put_version(conflicting, expected_version=1)
 
@@ -496,7 +496,7 @@ async def test_get_version_latest(mongo_store):
     assert latest.content_hash == "h2"
 
 
-# --- scale-hardening: identity moves, trash, blob fences, GC lease, pruned listing ---
+# --- identity moves, trash, blob fences, GC lease, pruned listing ---
 
 
 @pytest.mark.asyncio

@@ -138,7 +138,7 @@ class TestRegistryResolvesMonty:
 
 
 class TestExecuteGrantedAllowsMonty:
-    """With execute permission and cwd=/workspace/, vfs.execute returns success via Monty."""
+    """With execute permission on cwd=/, vfs.execute returns success via Monty."""
 
     @skip_no_monty
     @pytest.mark.asyncio
@@ -172,18 +172,8 @@ class TestMontyInternalTimeoutProducesProviderError:
     @pytest.mark.asyncio
     async def test_inner_timeout(self, env):
         vfs, ns, admin, agent = env
-        # Compute-heavy loop; Monty's inner timeout fires before the outer one.
+        # Drive the provider directly so the inner limit is set independently of any outer one.
         code = "x = 0\nwhile True:\n    x += 1"
-        result = await vfs.execute(
-            code,
-            ns.id,
-            agent.id,
-            "monty",
-            resource_limits=ResourceLimits(timeout_seconds=30.0, max_memory_bytes=None),
-        )
-        # The inner MontyResourceLimits timeout fires first — but here we use
-        # the MontyExecutionProvider directly with an inner limit to be precise.
-        # Drive via the provider directly to set an inner limit independently.
         from vfs.execution.fs_ops import fs_operations_for
         from vfs.execution.fs_port import SessionFsPort
         from vfs.execution.monty_provider import MontyExecutionProvider
@@ -209,7 +199,7 @@ class TestMontyInternalTimeoutProducesProviderError:
     @skip_no_monty
     @pytest.mark.asyncio
     async def test_inner_timeout_no_host_path(self, env):
-        """Additional check: error_message has no host paths for any Monty error."""
+        """error_message has no host paths for any Monty error."""
         from vfs.execution.fs_ops import fs_operations_for
         from vfs.execution.fs_port import SessionFsPort
         from vfs.execution.monty_provider import MontyExecutionProvider
@@ -245,8 +235,8 @@ class TestMontyInternalTimeoutProducesProviderError:
 class TestGrepBridgesAsyncSearch:
     """Monty sandbox code calls grep(...) and results reach session.search.
 
-    This test requires native text search (SQLite FTS5 trigram).  It skips
-    gracefully when the index is not supported.
+    Native text search (SQLite FTS5 trigram) may be unavailable; the test then accepts
+    a search_unavailable error instead of results.
     """
 
     @skip_no_monty
@@ -388,7 +378,7 @@ class TestVfsErrorPropagation:
 class TestWriteFromSandbox:
     """Sandbox write() must return a plain dict (not a pydantic VersionMeta).
 
-    Reviewer reproduced: Monty raises TypeError when the external function
+    Monty raises TypeError when the external function
     returns a pydantic model, even when the sandbox discards the value — and
     the write side-effect has already committed.
     """
@@ -456,8 +446,8 @@ class TestSentinelDoesNotMaskUnrelatedErrors:
     """If the sandbox catches a VFS error and then fails for an unrelated reason,
     the reported error_type must reflect the unrelated failure, NOT the caught VFS error.
 
-    Reviewer reproduced: caught permission_denied + later NameError → reported
-    permission_denied instead of internal_error.
+    A caught permission_denied followed by a NameError must report
+    internal_error, not permission_denied.
     """
 
     @skip_no_monty
@@ -492,17 +482,15 @@ undefined_name  # NameError: this is the actual terminating error
 
         assert result.success is False
         # The terminating error is NameError → internal_error, NOT permission_denied
-        assert result.error_type != "permission_denied", (
-            "Sentinel incorrectly reported the caught VFS error as the terminating failure"
-        )
+        assert result.error_type != "permission_denied", "Caught VFS error was reported as the terminating failure"
         assert result.error_type in ("internal_error", "provider_error"), (
             f"Expected internal_error or provider_error, got {result.error_type!r}"
         )
 
     @skip_no_monty
     @pytest.mark.asyncio
-    async def test_uncaught_vfs_error_still_propagates(self, env):
-        """If the sandbox does NOT catch the VFS error, it must still propagate correctly."""
+    async def test_uncaught_vfs_error_propagates(self, env):
+        """If the sandbox does NOT catch the VFS error, it must propagate correctly."""
         vfs, ns, admin, agent = env
 
         restricted = await vfs.create_principal("restricted-sentinel2")
@@ -561,8 +549,8 @@ class TestSafeErrorMessageStripsModulePaths:
         assert "vfs.errors." not in msg
         assert "PermissionDeniedError" in msg
 
-    def test_host_paths_still_stripped(self):
-        """Host filesystem paths are still stripped after the module-path fix."""
+    def test_host_paths_stripped(self):
+        """Host filesystem paths are stripped from the message."""
         from unittest.mock import MagicMock
 
         from vfs.execution.monty_provider import _safe_error_message

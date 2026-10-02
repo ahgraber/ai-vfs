@@ -100,7 +100,7 @@ def _record_sleeps(monkeypatch) -> list[float]:
 
 @pytest.mark.asyncio
 async def test_write_keeps_waiting_on_a_live_fence_for_the_wait_budget(vfs_instance, monkeypatch):
-    """BlobClaimFence step 1: a writer waits out a GC finishing the hash, not ~0.3 s."""
+    """BlobClaimFence: a writer waits out a GC finishing the hash, not ~0.3 s."""
     namespace, principal = await _bootstrap(vfs_instance)
     original_touch = vfs_instance._meta.touch_blob
     calls = 0

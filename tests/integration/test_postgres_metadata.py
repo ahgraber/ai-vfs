@@ -7,7 +7,7 @@ These tests require a reachable PostgreSQL server. Provide its DSN via the
 
 Start a local server with the Docker Compose fixture::
 
-    docker compose -f tests/integration/docker-compose.yml up -d postgres
+    docker compose -f tests/integration/docker-compose.yaml up -d postgres
 
 The whole module is skipped when ``asyncpg`` is not installed, the DSN is unset, or the
 server is unreachable, so the default test run stays green without a database.
@@ -397,8 +397,8 @@ class TestPostgresNativeTextSearch:
         assert artifact.provider_key == nts.provider_key
         assert artifact.content_hash == ch
         assert artifact.artifact_ref is not None
-        # provider_version evidence (Postgres index_text builder): new writes carry the bump.
-        assert artifact.provider_version == "2", "index_text must stamp the bumped provider_version"
+        # index_text stamps provider_version "2".
+        assert artifact.provider_version == "2", "index_text must stamp provider_version '2'"
 
     @pytest.mark.asyncio
     async def test_short_term_fulltext_is_representable(self, pg_store):
@@ -465,7 +465,7 @@ class TestPostgresNativeTextSearch:
 
     @pytest.mark.asyncio
     async def test_regex_round_trip(self, pg_store):
-        """AcceleratedRegexAvoidsBlobReads (Postgres): regex search returns matching paths, no blob reads."""
+        """AcceleratedRegexAvoidsBlobReads (Postgres): native regex returns the matching paths from the index."""
         nts = pg_store.native_text_search()
         ch_a = _ch("foo bar baz unique")
         ch_b = _ch("hello world test")
@@ -490,8 +490,7 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch_high = _ch("python python python python high frequency")
         ch_low = _ch("python appears once only here low")
-        # Must not contain the query token at all — an earlier draft said
-        # "no python", which of course *contains* "python" and matched.
+        # Must not contain the query token at all.
         ch_none = _ch("java scala kotlin rust go")
 
         await nts.index_text(str(ULID()), ch_high, nts.params_hash, "python python python python high frequency")
@@ -698,8 +697,8 @@ class TestPostgresNativeTextSearch:
     async def test_result_set_equivalent_to_brute_force(self, pg_store):
         """ResultSetEquivalentToBruteForce (Postgres leg): regex NTS and Python brute-force agree.
 
-        Depends only on ``pg_store`` — the exact-REGEX regression is intentionally independent
-        of the SQLite word-index fixture, so it still runs if cross-backend FULLTEXT setup
+        Depends only on ``pg_store``: it is independent
+        of the SQLite word-index fixture, so it runs even if cross-backend FULLTEXT setup
         skips.  Patterns include:
         - ``[0-9]+``: trigram-unfriendly — exercises sequential-scan fallback.
         - ``foo|barbaz``: alternation — GIN trigram index must not prune one branch.
@@ -839,7 +838,7 @@ class TestPostgresNativeTextSearch:
         ["abcd{0,3}", "abcd{,3}", r"\x61bcd", "a{1,3}bcd", "abc|zzz", "[0-9]+ apples", r"[\]x]abc"],
     )
     async def test_regex_result_set_equals_brute_force_after_prune(self, pg_store, pattern):
-        """ResultSetEquivalentToBruteForce with the literal prune, on the known regressions."""
+        """ResultSetEquivalentToBruteForce with the literal prune, on patterns the prune must not mishandle."""
         from vfs.search._regex import compile_line_regex
 
         nts = pg_store.native_text_search()
@@ -867,7 +866,7 @@ class TestPostgresNativeTextSearch:
         assert {result.path for result in response.results} == brute_force
 
 
-# --- scale-hardening: pooling, fail-closed startup, rename CAS, blob fence, indexes, moves ---
+# --- pooling, fail-closed startup, rename CAS, blob fence, indexes, moves ---
 
 
 def _file_meta(path: str) -> FileMeta:
@@ -1115,7 +1114,7 @@ async def test_fence_survives_gc_transaction_abort(pg_store):
 
 @pytest.mark.asyncio
 async def test_claim_cas_rejects_recently_touched_hash(pg_store):
-    """BlobClaimFence step 1: the claim re-checks the grace window atomically."""
+    """BlobClaimFence: the claim re-checks the grace window atomically."""
     from datetime import timedelta
 
     assert await pg_store.touch_blob("hash") is True

@@ -1,10 +1,10 @@
-"""Hermetic smoke test for the demo backend.
+"""Hermetic tests for the demo backend.
 
-Uses pydantic-ai's `TestModel` so nothing here needs a live model server: it
-pins that the chat route streams the Vercel AI v6 wire format (including
-tool-call parts) and that the read-only introspection routes see the seeded VFS.
-The live-model path is verified separately by the gate; this guards the wiring
-and the v6 protocol contract in CI.
+Nothing here needs a live model server: the chat route is driven with pydantic-ai's
+`TestModel` and must stream the Vercel AI v6 wire format (including tool-call parts).
+The remaining tests cover the read-only introspection routes over the seeded VFS,
+uploads and text extraction, the agent tool renderers and tool sets, the history
+compactor, and context-window resolution.
 """
 
 from __future__ import annotations
@@ -430,7 +430,7 @@ def test_enabled_sets_passes_explicit_flags_through(monkeypatch):
 
 
 def test_enabled_sets_rejects_unknown_flag(monkeypatch):
-    monkeypatch.setenv("AIVFS_TOOLS", "code")  # the old bundled name is no longer valid
+    monkeypatch.setenv("AIVFS_TOOLS", "code")  # "code" is not a tool-set name
     with pytest.raises(ValueError, match="AIVFS_TOOLS"):
         _ = Settings().enabled_sets
 

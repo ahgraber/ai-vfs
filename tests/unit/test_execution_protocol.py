@@ -94,7 +94,7 @@ class TestResourceLimitsDefaults:
         assert limits.max_read_bytes == 1024
 
 
-class TestNewErrors:
+class TestExecutionErrors:
     """OperationBudgetExceededError is a VFSError subclass."""
 
     def test_operation_budget_exceeded_is_vfs_error(self):

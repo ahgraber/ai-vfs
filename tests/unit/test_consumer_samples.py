@@ -9,7 +9,7 @@ through a kernel — not by importing its cells):
    violation. Static AST check over the source, so it runs without any optional dep.
 2. **Consumer integration** — the pattern the pydantic-ai sample teaches (drive a
    sandbox execute, then a native write through the governed mount via the public
-   ``vfs`` API) works end-to-end against an in-memory VFS.
+   ``vfs`` API) works end-to-end against a VFS on a tmp_path SQLite file.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ class TestSamplesUsePublicSurfaceOnly:
 
 @pytest_asyncio.fixture
 async def env(tmp_path):
-    """In-memory VFS + an agent principal with full rights on ``/``.
+    """tmp_path-backed VFS + an agent principal with full rights on ``/``.
 
     Returns ``(vfs, namespace_id, principal_id)``.
     """

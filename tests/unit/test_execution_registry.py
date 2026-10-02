@@ -49,13 +49,14 @@ def _find_spec_absent(*absent: str):
 
 
 class TestUnknownProviderRejected:
-    """An unknown provider name raises before any session/FsOperations is built."""
+    """An unknown provider name raises ValueError naming the known providers."""
 
     def test_unknown_provider_raises_value_error(self):
         with pytest.raises(ValueError, match="nonexistent") as exc_info:
             resolve_execution_provider("nonexistent", VFSConfig())
         # The message names the unknown provider and lists the known ones.
         assert "Unknown execution provider" in str(exc_info.value)
+        assert "Known providers: " in str(exc_info.value)
 
 
 # ---------------------------------------------------------------------------

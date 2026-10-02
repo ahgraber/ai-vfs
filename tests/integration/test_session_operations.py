@@ -1,4 +1,4 @@
-"""Integration tests for Session proxy operations against a real VFS."""
+"""Integration tests for Session proxy operations against a real VFS; one test forwards to a mocked VFS."""
 
 from __future__ import annotations
 

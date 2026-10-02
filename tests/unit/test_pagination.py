@@ -321,7 +321,6 @@ async def _write_history(vfs, namespace, principal, count, path=_HISTORY_PATH):
         await vfs.write(namespace.id, path, f"v{number}".encode(), principal_id=principal.id)
 
 
-#: Every paged operation whose limit and cursor binding the shared tests check.
 def _search_operation(search_type: SearchType, query: str):
     """Return a paged-operation callable that runs ``search_type`` over ``/data/``."""
 

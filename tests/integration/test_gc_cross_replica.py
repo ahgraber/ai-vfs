@@ -7,8 +7,8 @@ without multiple processes.
 
 Scenarios: ``PublishDuringSweepNeverLoses``, ``ReviveDuringSweepNeverLoses``,
 ``TextArtifactGcFollowsContentOrphan``, ``LiveReferencedContentNeverSwept`` and
-``SecondSweepRefusedWhileLeaseHeld``, each on PostgreSQL and on MongoDB (the document-family
-claim path).
+``SecondSweepRefusedWhileLeaseHeld``, each on SQLite, PostgreSQL, and MongoDB (the
+document-family claim path).
 """
 
 from __future__ import annotations
@@ -174,7 +174,7 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_live_referenced_content_never_swept(replicas):
-    """LiveReferencedContentNeverSwept: with a zero grace window, referenced content stays."""
+    """LiveReferencedContentNeverSwept: with a negative grace window, referenced content stays."""
     writer, collector = replicas
     namespace_id, principal_id = await _bootstrap(writer)
     await writer.write(namespace_id, "/live.txt", b"referenced content", principal_id=principal_id)

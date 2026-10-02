@@ -1,10 +1,10 @@
 """Unit tests for the linear-time (RE2) content-regex engine.
 
-Guards the ReDoS fix: agent-supplied ``grep`` patterns are compiled with RE2, so
+Agent-supplied ``grep`` patterns are compiled with RE2, so
 catastrophic-backtracking patterns cannot wedge the synchronous verification loop
 (and therefore cannot defeat ``vfs.execute``'s wall-clock timeout). Also pins the
-cross-backend contract that an unsupported/invalid pattern yields "no matches"
-rather than raising.
+cross-backend contract that an unsupported/invalid pattern raises ``RegexCompileError``,
+which the search dispatch turns into "no matches".
 """
 
 from __future__ import annotations

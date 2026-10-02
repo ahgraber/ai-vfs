@@ -24,7 +24,7 @@ from vfs.paging import DEFAULT_PAGE_SIZE
 
 
 class TestOTelTracing:
-    """Task 11: OTel tracing helpers."""
+    """OTel tracing helpers."""
 
     def test_span_created_when_enabled(self):
         with patch("vfs.observability.tracing._tracer") as mock_tracer:
@@ -212,7 +212,7 @@ class TestContextPropagation:
 
 
 class TestAuditLog:
-    """Task 12: Audit log helper."""
+    """Audit log helper."""
 
     @pytest.mark.asyncio
     async def test_audit_write_creates_event(self):
@@ -518,7 +518,7 @@ class TestExecuteObservabilityContract:
 
     @pytest.mark.asyncio
     async def test_execute_creates_no_span_when_otel_disabled(self, otel_vfs_instance):
-        """NoOpWhenDisabled regression for execute: no span, no error."""
+        """NoOpWhenDisabled for execute: no span, no error."""
         from vfs.execution import registry
 
         vfs = otel_vfs_instance
@@ -570,8 +570,8 @@ class TestExecuteObservabilityContract:
             restore()
 
     @pytest.mark.asyncio
-    async def test_tier1_permission_denial_not_audited(self, otel_vfs_instance):
-        """A Tier-1 execute-permission denial raises and audits nothing (no code ran)."""
+    async def test_execute_permission_denial_not_audited(self, otel_vfs_instance):
+        """An execute-permission denial raises and audits nothing (no code ran)."""
         from vfs.errors import PermissionDeniedError
         from vfs.execution import registry
 
@@ -599,8 +599,8 @@ class TestExecuteObservabilityContract:
         assert not [e for e in events if e.operation == "execute"]
 
 
-class TestCopyMoveAuditRegression:
-    """Pins the already-implemented copy/move audit events to the now-explicit contract."""
+class TestCopyMoveAudit:
+    """Copy and move emit audit events."""
 
     @pytest.mark.asyncio
     async def test_copy_audited(self, otel_vfs_instance):

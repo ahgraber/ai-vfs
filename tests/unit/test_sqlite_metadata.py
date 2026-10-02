@@ -39,7 +39,7 @@ def _version(
 
 
 class TestSQLiteMetadataStoreSchema:
-    """Task 6: schema and initialization."""
+    """Schema and initialization."""
 
     @pytest.mark.asyncio
     async def test_initialize_creates_tables(self, sqlite_store):
@@ -58,7 +58,7 @@ class TestSQLiteMetadataStoreSchema:
 
 
 class TestFileAndVersionOps:
-    """Task 7: file and version operations with CAS."""
+    """File and version operations with CAS."""
 
     @pytest.mark.asyncio
     async def test_put_and_get_file(self, sqlite_store):
@@ -393,7 +393,7 @@ class TestFileAndVersionOps:
 
 
 class TestPermissions:
-    """Task 8: permissions."""
+    """Permissions."""
 
     @pytest.mark.asyncio
     async def test_check_permission_no_rules(self, sqlite_store):
@@ -504,7 +504,7 @@ class TestPermissions:
 
 
 class TestAuditSearchNamesGC:
-    """Task 9: audit, search meta, names, GC."""
+    """Audit, search meta, names, GC."""
 
     @pytest.mark.asyncio
     async def test_append_audit_event(self, sqlite_store):
@@ -687,7 +687,7 @@ class TestAuditSearchNamesGC:
 
 
 class TestConcurrencyAndIsolation:
-    """Findings 1 & 2: the single connection is serialized by an asyncio.Lock, transactions
+    """The single connection is serialized by an asyncio.Lock, transactions
     are exclusive per task, and reads commit so the connection is never idle-in-transaction.
     """
 

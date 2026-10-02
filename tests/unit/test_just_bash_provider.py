@@ -227,8 +227,7 @@ class TestBashRespectsPermissions:
 class TestBashNonZeroExitReportsFailure:
     """A script that exits non-zero is reported as a failure with its stderr.
 
-    The result carries the script's ``exit_code`` and ``stderr`` rather than a hardcoded success:
-    a failing command must not look successful.
+    The result carries the script's ``exit_code`` and ``stderr``, never a hardcoded success.
     """
 
     @skip_no_just_bash
@@ -315,6 +314,7 @@ class TestBashMove:
 
         assert result.success is True
         assert "exit=1" in (result.output or "")
+        assert "mv:" in (result.stderr or "")
         assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
 
 

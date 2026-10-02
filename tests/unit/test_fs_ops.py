@@ -245,7 +245,6 @@ class TestGrepPropagatesColdIndex:
         """grep re-raises ReindexRequiredError unchanged when search index is cold."""
         vfs_obj, session, ns, agent = env
 
-        # Write more files than the default max_content_reads=10 to trigger cold-index.
         for i in range(12):
             await vfs_obj.write(ns.id, f"/src/f{i}.py", b"content", principal_id=agent.id)
 
@@ -695,9 +694,8 @@ class TestLsSynthesizesDirectories:
 class TestOversizedStatBeforeRead:
     """max_read_bytes check must short-circuit before session.read is called.
 
-    The 'no host OOM' claim requires that the blob is never fetched for
-    files that exceed the limit.  This test instruments session.read with a
-    counting wrapper and asserts it is never invoked.
+    A file over the limit is never fetched into host memory.  This test instruments
+    session.read with a counting wrapper and asserts it is never invoked.
     """
 
     @pytest.mark.asyncio

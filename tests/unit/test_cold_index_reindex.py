@@ -511,7 +511,7 @@ class TestColdIndexFailsLoud:
 
 
 # ---------------------------------------------------------------------------
-# ColdIndexFailsLoud/UndecodableContentIsUnsupported
+# Unsupported artifacts do not consume straggler budget
 # ---------------------------------------------------------------------------
 
 
@@ -562,6 +562,11 @@ class TestBinaryUnsupportedSkipsBudget:
         await vfs_nts.reindex(ns.id)
         results = (await vfs_nts.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=agent.id)).items
         assert {r.path for r in results} == {"/text.txt"}
+
+
+# ---------------------------------------------------------------------------
+# ColdIndexFailsLoud/UndecodableContentIsUnsupported
+# ---------------------------------------------------------------------------
 
 
 class TestUndecodableContentIsUnsupported:

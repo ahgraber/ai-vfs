@@ -252,7 +252,7 @@ class TestPrincipal:
 
 
 class TestPublicContractSurface:
-    """Fix 4: all names callers must catch/use are importable directly from ``vfs``."""
+    """All names callers must catch/use are importable directly from ``vfs``."""
 
     def test_error_types_importable_from_vfs(self):
         import vfs

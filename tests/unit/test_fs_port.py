@@ -10,6 +10,8 @@ Covers `FsPortContract`:
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 import pytest_asyncio
 
@@ -199,9 +201,8 @@ class TestFsPortContract:
 class TestFsPortResourceGovernance:
     """The native mount enforces ResourceLimits: read/write size caps and the shared budget.
 
-    Guards against the native-mount OOM/budget-bypass: ``open().read()`` /
-    redirection route through this port, not the injected verbs, so it — not only
-    ``FsOperations`` — must enforce the caps.
+    ``open().read()`` and redirection route through this port, not the injected verbs, so
+    the port — not only ``FsOperations`` — must enforce the caps.
     """
 
     @pytest.mark.asyncio
@@ -210,8 +211,9 @@ class TestFsPortResourceGovernance:
         session = Session(vfs_inst, ns.id, agent.id)
         await SessionFsPort(session).write("/big.txt", b"x" * 100)
         limited = SessionFsPort(session, ResourceLimits(max_read_bytes=10))
-        with pytest.raises(ResourceLimitExceededError):
+        with patch.object(session, "read", wraps=session.read) as read_spy, pytest.raises(ResourceLimitExceededError):
             await limited.read("/big.txt")
+        read_spy.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_write_over_max_write_bytes_is_refused(self, env):

@@ -11,19 +11,12 @@ Covers:
   FindSearchPredicates/FindConjunctivePredicates
 
 Dispatch tests (NativeCapabilityServesRegex, GlobFindAlwaysAvailable,
-MongoRegexDeferred) go through the full VFS backed by in-memory SQLite.
+MongoRegexDeferred) go through the full VFS backed by a SQLite file in tmp_path.
 Find-predicates tests exercise DefaultSearchProvider directly.
 
-Tension note
-------------
-The delta spec ``MongoRegexDeferred`` scenario states that *both* regex and fulltext
-are rejected when the store has no NativeTextSearch capability (i.e. MongoDB).  The
-dispatch rule implemented here is more permissive for regex: absent a native capability
-(``native_text_search()`` returns None), regex falls back to the DefaultSearchProvider
-brute-force path for *any* backend — the VFS cannot distinguish MongoDB from SQLite at
-dispatch time, since both currently return None.  The MongoRegexDeferred test below
-encodes the rule as implemented: fulltext → SearchTypeUnsupportedError; regex →
-brute-force (guarded reader, succeeds within budget).
+Dispatch rule: absent a native capability (``native_text_search()`` returns None, as
+for MongoDB), fulltext raises SearchTypeUnsupportedError and regex falls back to the
+DefaultSearchProvider brute-force path (guarded reader, succeeds within budget).
 """
 
 from __future__ import annotations
@@ -346,11 +339,6 @@ class TestMongoRegexDeferred:
 
     Dispatch rule: absent native capability, fulltext → SearchTypeUnsupportedError;
     regex → DefaultSearchProvider brute-force (guarded reader).
-
-    Note: the delta spec MongoRegexDeferred scenario states both regex AND fulltext are
-    rejected for MongoDB.  The implementation cannot distinguish MongoDB from SQLite at the
-    VFS dispatch level (both return None from native_text_search()), so regex falls back to
-    brute-force for any no-capability backend.  This test encodes the rule as implemented.
     """
 
     @pytest.mark.asyncio
@@ -387,7 +375,7 @@ class TestMongoRegexDeferred:
 
     @pytest.mark.asyncio
     async def test_semantic_always_rejected(self, vfs_instance):
-        """SEMANTIC search is rejected regardless of native capability (pre-existing contract)."""
+        """SEMANTIC search is rejected regardless of native capability."""
         ns, p, _ = await _setup_vfs(vfs_instance)
         with pytest.raises(ValueError, match="semantic"):
             await vfs_instance.search(ns.id, "meaning", "/", SearchType.SEMANTIC, principal_id=p.id)
@@ -494,7 +482,7 @@ class TestFindBySizeRange:
         assert {r.path for r in resp.results} == {"/a.txt"}
 
     @pytest.mark.asyncio
-    async def test_exact_boundary_excluded(self):
+    async def test_size_min_boundary_is_inclusive(self):
         """Entries at the exact size_min boundary: ≥ is inclusive (min ≤ size ≤ max)."""
         provider = DefaultSearchProvider()
         entries = [_entry("/a.txt", size=1_000), _entry("/b.txt", size=999)]

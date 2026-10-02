@@ -1,4 +1,4 @@
-"""Integration tests for VFS versioning (Task 18)."""
+"""Integration tests for VFS versioning."""
 
 from __future__ import annotations
 

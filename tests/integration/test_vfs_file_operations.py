@@ -1,4 +1,4 @@
-"""Integration tests for VFS file operations (Tasks 14-17b)."""
+"""Integration tests for VFS file operations."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from tests.vfs_world import admin_and_agent
 async def _setup_ns_principal(vfs):
     """Create a namespace, bootstrap an admin, and grant a worker principal full operations.
 
-    Returns (namespace, agent_principal, admin_principal). Existing callers that ignore
+    Returns (namespace, agent_principal, admin_principal). Callers that ignore
     the admin handle can unpack as `ns, p, _ = ...` or `ns, p, admin = ...`.
     """
     ns, admin, p = await admin_and_agent(
@@ -25,7 +25,7 @@ async def _setup_ns_principal(vfs):
     return ns, p, admin
 
 
-# --- Task 14: stat and list ---
+# --- stat and list ---
 
 
 class TestVFSStat:
@@ -105,7 +105,7 @@ class TestVFSList:
         assert results_a[0].path == "/a.py"
 
 
-# --- Task 15: write ---
+# --- write ---
 
 
 class TestVFSWrite:
@@ -197,7 +197,7 @@ class TestVFSWrite:
         assert "test_provider" in stored.search_meta
 
 
-# --- Task 16: read ---
+# --- read ---
 
 
 class TestVFSRead:
@@ -249,7 +249,7 @@ class TestVFSRead:
         assert len(rows) == 0
 
 
-# --- Task 17: delete ---
+# --- delete ---
 
 
 class TestVFSDelete:
@@ -290,7 +290,7 @@ class TestVFSDelete:
         assert "delete" in ops
 
 
-# --- Task 17b: copy and move ---
+# --- copy and move ---
 
 
 class TestVFSCopy:
@@ -438,7 +438,7 @@ class TestVFSMove:
         assert "move" in ops
 
 
-# --- Verify-driven additions: CAS, dedup, lazy I/O, ULID format, immutability ---
+# --- CAS, dedup, lazy I/O, ULID format, immutability ---
 
 
 class TestVFSCopyCAS:
@@ -465,7 +465,7 @@ class TestVFSCopyCAS:
 
 
 class TestVFSWriteCASSuccess:
-    """OptimisticConcurrency — VFS-level happy path complement to existing conflict test."""
+    """OptimisticConcurrency — VFS-level happy path."""
 
     @pytest.mark.asyncio
     async def test_write_cas_success_at_vfs(self, vfs_instance):

@@ -1,4 +1,4 @@
-"""Tests for GarbageCollector (Task 20)."""
+"""Tests for GarbageCollector."""
 
 from __future__ import annotations
 
@@ -211,7 +211,7 @@ class TestGarbageCollector:
 
     @pytest.mark.asyncio
     async def test_blob_gc_releases_a_hash_that_gained_a_reference_after_the_claim(self, make_stores, monkeypatch):
-        """BlobClaimFence step 2: a reference found after the claim releases the fence, so the
+        """BlobClaimFence: a reference found after the claim releases the fence, so the
         content survives and a writer can touch the hash at once instead of waiting it out."""
         meta, blob = await make_stores()
         content_hash = "referenced-after-claim"

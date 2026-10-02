@@ -1,8 +1,8 @@
 """Integration tests: VersionCollisionError translation on Postgres and Mongo adapters.
 
-These tests verify that concurrent no-CAS writes on real Postgres and Mongo stores
-raise VersionCollisionError (not a raw IntegrityError / DuplicateKeyError), matching
-the behaviour already tested for SQLite in tests/unit/test_boundary_hardening.py.
+These tests verify that inserting a duplicate no-CAS version number on real Postgres and Mongo
+stores raises VersionCollisionError (not a raw IntegrityError / DuplicateKeyError), as it does
+for SQLite in tests/unit/test_boundary_hardening.py.
 
 The SQLite leg is included here for cross-adapter completeness; it requires no Docker.
 The Postgres and Mongo legs skip cleanly when their driver or service is unavailable.

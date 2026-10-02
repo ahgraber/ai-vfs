@@ -88,13 +88,9 @@ class TestCachedBlobStore:
             await store.put(content_hash, data)
             # Second put with same hash but different data MUST NOT corrupt the stored blob.
             await store.put(content_hash, b"different content")
-            # Read through the cache: we get the first content because inner skipped the second put;
-            # the cache, however, was overwritten by the second put. Clear cache and re-read to
-            # observe the inner store's idempotent state.
-            await store.delete(content_hash)
-            await inner.put(content_hash, data)  # restore inner
-            got = await store.get(content_hash)
-            assert got == data
+            # The cache may hold the second put's bytes; the inner store is the source of truth
+            # and kept the first content.
+            assert await inner.get(content_hash) == data
             # Single blob present.
             hashes = [h async for h in inner.list_hashes()]
             assert hashes == [content_hash]
