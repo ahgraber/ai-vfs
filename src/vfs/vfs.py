@@ -462,6 +462,23 @@ class VFS:
                 f"file {version.file_id} is no longer at version {observed}; another version became current"
             ) from exc
 
+    async def _create_file(self, file_meta: FileMeta, *, expected_version: int | None) -> None:
+        """Create the file record for a publish that found its path free.
+
+        Another writer can create the path first.  Without ``expected_version`` that raises
+        ``VersionCollisionError``, so the caller's retry loop re-reads the path and publishes
+        the next version of the file the other writer created; with it,
+        ``DestinationExistsError`` reaches the caller.
+        """
+        try:
+            await self._meta.put_file(file_meta)
+        except DestinationExistsError as exc:
+            if expected_version is not None:
+                raise
+            raise VersionCollisionError(
+                f"{file_meta.namespace_id}:{file_meta.path} was created by another writer"
+            ) from exc
+
     async def _retouch_blob_or_raise(self, content_hash: str) -> None:
         """Retouch a hash in the active transaction or signal a fence conflict."""
         if not await self._meta.retouch_blob_in_txn(content_hash):
@@ -710,7 +727,7 @@ class VFS:
                             search_meta=version_search_meta,
                         )
                         if existing is None:
-                            await self._meta.put_file(file_meta)
+                            await self._create_file(file_meta, expected_version=expected_version)
                         await self._publish(
                             version, observed=file_meta.current_version_number, expected_version=expected_version
                         )
@@ -861,7 +878,7 @@ class VFS:
                             search_meta=search_meta,
                         )
                         if dst_file.current_version_number == 0:
-                            await self._meta.put_file(dst_file)
+                            await self._create_file(dst_file, expected_version=expected_version)
                         await self._publish(
                             new_version, observed=dst_file.current_version_number, expected_version=expected_version
                         )

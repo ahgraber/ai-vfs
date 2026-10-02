@@ -1,7 +1,7 @@
 """Publishing on the observed head on the server metadata backends.
 
 Scenarios: ``StalePublishDoesNotHideNewerVersion`` and ``StaleCopyRollbackDeleteRetry`` on
-PostgreSQL and MongoDB, plus retry exhaustion when the head moves before every attempt; the SQLite leg is in ``tests/unit/test_boundary_hardening.py``.
+PostgreSQL and MongoDB, plus retry exhaustion when the head moves before every attempt and ``ConcurrentCreateBothSucceed``; the SQLite leg is in ``tests/unit/test_boundary_hardening.py``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ import pytest_asyncio
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import migrated_database
 from tests.publish_contract import (
+    CREATE_OPERATIONS,
     PUBLISH_OPERATIONS,
+    check_concurrent_create_lands_as_next_version,
     check_head_moved_before_every_attempt_exhausts,
     check_stale_publish_does_not_hide_newer_version,
 )
@@ -50,3 +52,9 @@ async def test_stale_publish_does_not_hide_newer_version(backend_vfs, operation)
 @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
 async def test_head_moved_before_every_attempt_exhausts(backend_vfs, operation):
     await check_head_moved_before_every_attempt_exhausts(backend_vfs, operation, namespace_name=f"moved-{operation}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+async def test_concurrent_create_lands_as_next_version(backend_vfs, operation):
+    await check_concurrent_create_lands_as_next_version(backend_vfs, operation, namespace_name=f"create-{operation}")

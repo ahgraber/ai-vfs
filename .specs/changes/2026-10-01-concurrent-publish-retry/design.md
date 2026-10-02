@@ -28,6 +28,13 @@ When the caller passed `expected_version`, the check uses the caller's value and
 - **Alternative rejected:** never reuse a reclaimed version number (a per-file high-water mark).
   It stops the duplicate insert but still lets a slow publish move the pointer past a version that became current after the read.
 
+### CreateRaceRetries
+
+When a `write` or `copy` without `expected_version` finds its path free and another writer creates the file first, the store's `DestinationExistsError` from creating the file record becomes `VersionCollisionError`, so the retry loop re-reads the path and publishes the next version of the other writer's file.
+With `expected_version`, `DestinationExistsError` reaches the caller as before.
+
+- **Rationale:** creating a file is the version-0 case of the same race the requirement covers; last-writer-wins callers expect both writes to succeed.
+
 ### RollbackChecksFileIdentity
 
 A rollback retry raises `ConflictError` when the path holds a different file than the first attempt read; a delete retry acts on whatever file holds the path.

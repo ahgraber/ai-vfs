@@ -17,7 +17,9 @@ from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
 from tests.publish_contract import (
+    CREATE_OPERATIONS,
     PUBLISH_OPERATIONS,
+    check_concurrent_create_lands_as_next_version,
     check_head_moved_before_every_attempt_exhausts,
     check_stale_publish_does_not_hide_newer_version,
 )
@@ -540,6 +542,14 @@ class TestVersionCollisionError:
         """PublishCollisionRetriesExhausted when another version is current before every attempt."""
         await check_head_moved_before_every_attempt_exhausts(
             vfs_instance, operation, namespace_name=f"moved-{operation}"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+    async def test_concurrent_create_lands_as_next_version(self, vfs_instance, operation):
+        """ConcurrentCreateBothSucceed on SQLite."""
+        await check_concurrent_create_lands_as_next_version(
+            vfs_instance, operation, namespace_name=f"create-{operation}"
         )
 
     @pytest.mark.asyncio

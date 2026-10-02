@@ -29,7 +29,7 @@ Ladders to `NORTH-STAR.md` defining bet 2, "Trust is a feature": changes are att
 
 In scope:
 
-- **file-operations** — `OptimisticConcurrency`: the bounded collision retry applies to every operation that publishes a version without `expected_version` (`write`, `copy`, `rollback`, `delete`); a rollback whose path now holds a different file raises `ConflictError`; every publish without `expected_version` advances the current version only from the version it read, retrying when another version became current first.
+- **file-operations** — `OptimisticConcurrency`: the bounded collision retry applies to every operation that publishes a version without `expected_version` (`write`, `copy`, `rollback`, `delete`); a rollback whose path now holds a different file raises `ConflictError`; every publish without `expected_version` advances the current version only from the version it read, retrying when another version became current first; and the second of two writers creating the same new path retries onto the file the first created.
 
 Out of scope:
 

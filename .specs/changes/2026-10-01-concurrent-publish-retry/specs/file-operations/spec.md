@@ -4,7 +4,7 @@
 
 ### Requirement: OptimisticConcurrency
 
-> Previously: the collision retry was specified for `write` only; `rollback` and `delete` raised `VersionCollisionError` when a racing writer took the next version number; and a publish without `expected_version` moved the current version unconditionally, so a stale writer reusing a reclaimed version number replaced a newer current version.
+> Previously: the collision retry was specified for `write` only; `rollback` and `delete` raised `VersionCollisionError` when a racing writer took the next version number; and a publish without `expected_version` moved the current version unconditionally, so a stale writer reusing a reclaimed version number replaced a newer current version; and the second of two writers creating the same new path failed with DestinationExistsError.
 
 Serves: recoverable-under-contention, no-silent-overwrite-of-newer-work
 
@@ -17,7 +17,7 @@ When provided, the write SHALL fail with `ConflictError` if the file's current v
 
 When `expected_version` is **not** provided (last-writer-wins), two concurrent writers reading the same current version N and both attempting to write version N+1 SHALL both ultimately succeed, producing versions N+1 and N+2 respectively, because the VFS retries the read-compute-put loop on a version-number collision (`VersionCollisionError`), bounded at 5 attempts.
 The same retry SHALL apply to every operation that publishes a new version without `expected_version`: `write`, `copy`, `rollback`, and `delete`.
-Such an operation SHALL make its version current only while the file's current version is still the one it read; when another version became current first, it SHALL re-read the file and retry within the same budget, so a publish never replaces a newer current version.
+Such an operation SHALL make its version current only while the path's current version is still the one it read, none for a path no file held; when another version became current first, or another writer created the file first, it SHALL re-read and retry within the same budget, so a publish never replaces a newer current version and two writers that create the same path both succeed.
 If the retry budget is exhausted, `VersionCollisionError` is raised.
 A `rollback` restores a version of one file: when a retry finds that the path holds a different file or no file, the rollback SHALL raise `ConflictError` and publish no version.
 A `delete` SHALL act on the file that holds the path at each attempt, and SHALL raise `NotFoundError` when no file holds it.
@@ -69,6 +69,12 @@ A `delete` SHALL act on the file that holds the path at each attempt, and SHALL 
 - **GIVEN** a rollback whose first attempt collides with a racing writer
 - **WHEN** the retry finds that the path now holds a different file, or no file
 - **THEN** the rollback raises ConflictError and publishes no version
+
+#### Scenario: ConcurrentCreateBothSucceed
+
+- **GIVEN** two writers that both find the path /new.txt free
+- **WHEN** both write (or copy onto it) without expected_version
+- **THEN** both succeed: one creates the file as version 1, the other lands as version 2 of the same file
 
 #### Scenario: StalePublishDoesNotHideNewerVersion
 
