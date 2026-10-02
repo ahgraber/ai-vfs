@@ -87,11 +87,8 @@ class _PostgresNativeTextSearch:
 
     async def accepted_params_hashes(self) -> set[str]:
         """Return serving and transition profiles from durable metadata."""
-        profile = await self._store.get_index_profile(self.provider_key)
-        if profile is None:
-            return {self.params_hash}
-        serving, accepted = profile
-        return {serving, *accepted}
+        accepted, _ = await self._profiles()
+        return set(accepted)
 
     async def index_text(
         self,

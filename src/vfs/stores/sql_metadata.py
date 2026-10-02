@@ -29,7 +29,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from ulid import ULID
 
-from vfs._paths import dir_prefix, in_trash, parent_key
+from vfs._paths import dir_prefix, in_trash, parent_key, require_canonical
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import sql_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -82,15 +82,6 @@ _ID_CHUNK = 500
 # names its store: one task may hold transactions on several stores, and a call to one store
 # must never run on another store's connection.
 _connection_binding: ContextVar[_ConnectionBinding | None] = ContextVar("aivfs_sql_connection_binding", default=None)
-
-
-def _require_canonical(path: str) -> None:
-    """Raise ValueError if path is not absolute or not canonical (no '..' / '.' / '//')."""
-    if not path.startswith("/"):
-        raise ValueError(f"path_prefix must be absolute, got {path!r}")
-    check = path[:-1] if (path.endswith("/") and path != "/") else path
-    if check != posixpath.normpath(check):
-        raise ValueError(f"path_prefix must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
 def _fence_released() -> Any:
@@ -826,7 +817,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def set_permission(self, permission: Permission) -> None:
         """Insert or replace the permission entry for the given (principal, namespace, path_prefix) scope."""
-        _require_canonical(permission.path_prefix)
+        require_canonical(permission.path_prefix, name="path_prefix")
         async with self._operation():
             await self._db.execute(
                 self._upsert(

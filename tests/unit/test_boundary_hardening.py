@@ -18,12 +18,13 @@ import pytest
 import pytest_asyncio
 from tests.store_builders import create_file, make_version, utc_now
 
+from vfs._paths import require_canonical
 from vfs.config import VFSConfig
 from vfs.errors import ConflictError, VersionCollisionError
 from vfs.models import FileMeta, Permission, VersionMeta
 from vfs.session import resolve_path
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-from vfs.vfs import VFS, _require_canonical
+from vfs.vfs import VFS
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -78,35 +79,60 @@ class TestRequireCanonical:
 
     def test_relative_path_raises(self):
         with pytest.raises(ValueError, match="absolute"):
-            _require_canonical("relative/path")
+            require_canonical("relative/path")
 
     def test_relative_dot_raises(self):
         with pytest.raises(ValueError, match="absolute"):
-            _require_canonical("./something")
+            require_canonical("./something")
 
     def test_dotdot_segment_raises(self):
         with pytest.raises(ValueError, match="canonical"):
-            _require_canonical("/public/../secret/x")
+            require_canonical("/public/../secret/x")
 
     def test_dot_segment_raises(self):
         with pytest.raises(ValueError, match="canonical"):
-            _require_canonical("/foo/./bar")
+            require_canonical("/foo/./bar")
 
     def test_double_slash_middle_raises(self):
         with pytest.raises(ValueError, match="canonical"):
-            _require_canonical("/foo//bar")
+            require_canonical("/foo//bar")
 
     def test_root_accepted(self):
-        _require_canonical("/")  # no exception
+        require_canonical("/")  # no exception
 
     def test_bare_absolute_path_accepted(self):
-        _require_canonical("/foo/bar/baz")  # no exception
+        require_canonical("/foo/bar/baz")  # no exception
 
     def test_trailing_slash_accepted(self):
-        _require_canonical("/src/")  # no exception
+        require_canonical("/src/")  # no exception
 
     def test_nested_trailing_slash_accepted(self):
-        _require_canonical("/workspace/src/")  # no exception
+        require_canonical("/workspace/src/")  # no exception
+
+    @pytest.mark.parametrize(
+        "path,expect_error",
+        [
+            ("/", False),
+            ("/foo", False),
+            ("/foo/bar", False),
+            ("/foo/", False),
+            ("/foo/bar/", False),
+            (".", True),
+            ("", True),
+            ("relative/path", True),
+            ("/a/.", True),
+            ("/a/../b", True),
+            ("/a//b", True),
+            ("/./foo", True),
+        ],
+    )
+    def test_edge_cases(self, path: str, expect_error: bool):
+        """The facade and every metadata store share this one check, so each case holds at all of them."""
+        if expect_error:
+            with pytest.raises(ValueError):
+                require_canonical(path)
+        else:
+            require_canonical(path)
 
 
 class TestVFSCanonicalEnforcement:
@@ -213,67 +239,12 @@ class TestSessionResolvePathIsCanonical:
 
 
 # ---------------------------------------------------------------------------
-# _require_canonical copy-parity and shared prefix_matches
+# Shared prefix_matches
 # ---------------------------------------------------------------------------
 
 
 class TestHelperParity:
-    """The three _require_canonical copies (vfs.py, sql_metadata.py, mongo_metadata.py)
-    must behave identically on every edge case, and the shared prefix_matches
-    evaluator must be segment-aware."""
-
-    @pytest.mark.parametrize(
-        "path,expect_error",
-        [
-            ("/", False),
-            ("/foo", False),
-            ("/foo/bar", False),
-            ("/foo/", False),
-            ("/foo/bar/", False),
-            (".", True),
-            ("", True),
-            ("relative/path", True),
-            ("/a/.", True),
-            ("/a/../b", True),
-            ("/a//b", True),
-            ("/./foo", True),
-        ],
-    )
-    def test_require_canonical_parity(self, path: str, expect_error: bool):
-        """All available _require_canonical copies raise ValueError on the same inputs.
-
-        The mongo copy requires motor; it is included when motor is installed and
-        omitted with a note when not, so the test always runs for vfs + sql.
-        """
-        import importlib.util
-
-        from vfs.stores.sql_metadata import _require_canonical as rc_sql
-        from vfs.vfs import _require_canonical as rc_vfs
-
-        impls: list[tuple[str, object]] = [("vfs", rc_vfs), ("sql", rc_sql)]
-        if importlib.util.find_spec("motor") is not None:
-            from vfs.stores.mongo_metadata import _require_canonical as rc_mongo
-
-            impls.append(("mongo", rc_mongo))
-
-        results = []
-        for name, fn in impls:
-            try:
-                fn(path)
-                results.append((name, None))
-            except ValueError as e:
-                results.append((name, str(e)))
-
-        errors = [r for _, r in results if r is not None]
-        no_errors = [r for _, r in results if r is None]
-        if expect_error:
-            assert len(no_errors) == 0, (
-                f"path={path!r}: expected all to raise, but these did not: {[n for n, r in results if r is None]}"
-            )
-        else:
-            assert len(errors) == 0, (
-                f"path={path!r}: expected no raise, but these raised: {[(n, r) for n, r in results if r is not None]}"
-            )
+    """The shared prefix_matches evaluator must be segment-aware."""
 
     @pytest.mark.parametrize(
         "prefix,path,expected",
@@ -355,7 +326,7 @@ class TestSegmentAwarePermissions:
     async def test_store_check_permission_safe_for_canonical_paths(self, sqlite_store):
         """The store's check_permission is correct for canonical paths.
 
-        The VFS boundary (_require_canonical) rejects non-canonical paths before any
+        The VFS boundary (require_canonical) rejects non-canonical paths before any
         store call, so the store does NOT apply normpath — doing so would strip trailing
         slashes and break exact-match grants like '/team/'.  A canonical file path
         '/public/secret' must not match a grant on '/other/' — segment boundary is enforced.
@@ -368,7 +339,7 @@ class TestSegmentAwarePermissions:
     @pytest.mark.asyncio
     async def test_set_permission_rejects_non_canonical_prefix(self, sqlite_store):
         """set_permission must reject a non-canonical path_prefix."""
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="path_prefix"):
             await sqlite_store.set_permission(_perm("ns", "p1", "/a/../b", {"read"}))
 
     @pytest.mark.asyncio

@@ -2,6 +2,26 @@
 
 from __future__ import annotations
 
+import posixpath
+
+
+def require_canonical(path: str, name: str = "path") -> None:
+    """Reject paths that are not absolute or not in canonical form.
+
+    A canonical path starts with ``/`` and, after stripping at most one trailing ``/``
+    (the root ``/`` is exempt from stripping), equals ``posixpath.normpath(path)``.
+    This accepts the root ``/``, bare absolute paths like ``/foo``, and directory-style
+    paths like ``/foo/``.  It rejects paths with ``..``, ``.`` segments, or repeated
+    slashes anywhere in the path.
+
+    Raises ValueError, whose message names the argument as ``name``.
+    """
+    if not path.startswith("/"):
+        raise ValueError(f"{name} must be absolute, got {path!r}")
+    check = path[:-1] if (path.endswith("/") and path != "/") else path
+    if check != posixpath.normpath(check):
+        raise ValueError(f"{name} must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
+
 
 def in_trash(path: str) -> bool:
     """Return whether ``path`` is the reserved trash prefix ``/.trash`` or below it."""

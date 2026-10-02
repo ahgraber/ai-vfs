@@ -40,7 +40,7 @@ from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from vfs._paths import dir_prefix, in_trash, parent_key
+from vfs._paths import dir_prefix, in_trash, parent_key, require_canonical
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import mongo_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -64,15 +64,6 @@ from vfs.stores._gc_cursor import (
 
 #: Database name used when the URI path is empty (e.g. ``mongodb://localhost``).
 _DEFAULT_DB_NAME = "aifs"
-
-
-def _require_canonical(path: str) -> None:
-    """Raise ValueError if path is not absolute or not canonical (no '..' / '.' / '//')."""
-    if not path.startswith("/"):
-        raise ValueError(f"path_prefix must be absolute, got {path!r}")
-    check = path[:-1] if (path.endswith("/") and path != "/") else path
-    if check != posixpath.normpath(check):
-        raise ValueError(f"path_prefix must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
 def _server_utc_iso(offset: timedelta = timedelta(0)) -> dict[str, Any]:
@@ -658,7 +649,7 @@ class MongoMetadataStore:
 
     async def set_permission(self, permission: Permission) -> None:
         """Insert or replace the permission entry for the (principal, namespace, path_prefix) scope."""
-        _require_canonical(permission.path_prefix)
+        require_canonical(permission.path_prefix, name="path_prefix")
         await self._db.permissions.update_one(
             {
                 "principal_id": permission.principal_id,

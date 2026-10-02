@@ -20,7 +20,7 @@ import blake3
 import setproctitle
 from ulid import ULID
 
-from vfs._paths import in_trash
+from vfs._paths import in_trash, require_canonical
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -170,24 +170,6 @@ _SEARCH_TYPES: frozenset[SearchType] = frozenset(
     {SearchType.GLOB, SearchType.FIND, SearchType.REGEX, SearchType.FULLTEXT}
 )
 """The search types ``VFS.search`` serves."""
-
-
-def _require_canonical(path: str) -> None:
-    """Reject paths that are not absolute or not in canonical form.
-
-    A canonical path starts with ``/`` and, after stripping at most one trailing ``/``
-    (the root ``/`` is exempt from stripping), equals ``posixpath.normpath(path)``.
-    This accepts the root ``/``, bare absolute paths like ``/foo``, and directory-style
-    paths like ``/foo/``.  It rejects paths with ``..``, ``.`` segments, or repeated
-    slashes anywhere in the path.
-
-    Raises ValueError immediately, before any permission check or storage access.
-    """
-    if not path.startswith("/"):
-        raise ValueError(f"path must be absolute, got {path!r}")
-    check = path[:-1] if (path.endswith("/") and path != "/") else path
-    if check != posixpath.normpath(check):
-        raise ValueError(f"path must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
 def _require_public_destination(path: str) -> None:
@@ -523,7 +505,7 @@ class VFS:
 
     async def stat(self, namespace_id: str, path: str, *, principal_id: str) -> FileMeta:
         """Return file metadata. Raises PermissionDeniedError or NotFoundError."""
-        _require_canonical(path)
+        require_canonical(path)
         with self._op("stat", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "read")
             meta = await self._meta.get_file(namespace_id, path)
@@ -548,7 +530,7 @@ class VFS:
         principal, path, and ``recursive``.  The cursor holds the path of the last file the
         principal was shown, so it names no path the principal cannot read.
         """
-        _require_canonical(path_prefix)
+        require_canonical(path_prefix)
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix, "recursive": recursive}
         after = decode_cursor(cursor, "list", bind)[0] if cursor is not None else None
@@ -582,7 +564,7 @@ class VFS:
         of the same name.  A child directory is listed once, and only when it holds a file
         the principal may read.  Paging and cursor binding follow :meth:`list`.
         """
-        _require_canonical(path_prefix)
+        require_canonical(path_prefix)
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
         after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
@@ -615,7 +597,7 @@ class VFS:
         expected_version: int | None = None,
     ) -> VersionMeta:
         """Write content and create a new immutable version. Raises ConflictError on CAS mismatch."""
-        _require_canonical(path)
+        require_canonical(path)
         _require_public_destination(path)
         with self._op(
             "write", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
@@ -753,7 +735,7 @@ class VFS:
         version_number: int | None = None,
     ) -> bytes:
         """Return blob content for the current version, or a specific version if version_number is given."""
-        _require_canonical(path)
+        require_canonical(path)
         with self._op("read", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
@@ -769,7 +751,7 @@ class VFS:
 
     async def delete(self, namespace_id: str, path: str, *, principal_id: str) -> VersionMeta:
         """Create a tombstone version marking the file deleted; preserves prior versions."""
-        _require_canonical(path)
+        require_canonical(path)
         with self._op("delete", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "delete")
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
@@ -818,8 +800,8 @@ class VFS:
         expected_version: int | None = None,
     ) -> VersionMeta:
         """Copy src to dst within the same namespace, sharing the underlying blob."""
-        _require_canonical(src)
-        _require_canonical(dst)
+        require_canonical(src)
+        require_canonical(dst)
         _require_public_destination(dst)
         with self._op(
             "copy", {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id}
@@ -1008,8 +990,8 @@ class VFS:
         replace: bool = False,
     ) -> VersionMeta:
         """Rename a file or subtree without creating a version."""
-        _require_canonical(src)
-        _require_canonical(dst)
+        require_canonical(src)
+        require_canonical(dst)
         _require_public_destination(dst)
         if src.endswith("/") != dst.endswith("/"):
             raise ValueError(
@@ -1086,7 +1068,7 @@ class VFS:
         holds the number of the last version returned.  A path no file owns has an empty
         history.
         """
-        _require_canonical(path)
+        require_canonical(path)
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
@@ -1109,7 +1091,7 @@ class VFS:
         principal_id: str,
     ) -> VersionMeta:
         """Create a new version restoring target_version's content."""
-        _require_canonical(path)
+        require_canonical(path)
         with self._op("rollback", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "write")
             existing = await self._meta.get_file(namespace_id, path)
@@ -1208,7 +1190,7 @@ class VFS:
           reader, at most ``SearchLimits.max_content_reads`` per page, and ``FULLTEXT``
           raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
-        _require_canonical(scope)
+        require_canonical(scope)
         page_limit = self._page_limit(limit)
         nts = self._native_search_for(search_type, query)
         bind = search_bind(
@@ -1386,7 +1368,7 @@ class VFS:
         adapter-internal detail appears in ``error_message``.
         """
         # --- Tier 1: validate args and check permission (raises, never returns ExecutionResult) ---
-        _require_canonical(cwd)
+        require_canonical(cwd)
 
         # Resolve effective resource limits: config defaults → caller overrides.
         effective_limits: ResourceLimits
@@ -1526,7 +1508,7 @@ class VFS:
         ``unsupported`` artifact.  Without it, the search provider indexes each file; the
         default provider indexes nothing, so the count is then 0.
         """
-        _require_canonical(scope)
+        require_canonical(scope)
         with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
             count = await self._reindex(namespace_id, provider_name, scope)
         return count
@@ -1629,7 +1611,7 @@ class VFS:
         namespace; otherwise `PermissionDeniedError` is raised and no permission
         row is written.
         """
-        _require_canonical(path_prefix)
+        require_canonical(path_prefix)
         if not await self._meta.check_permission(granter_id, namespace_id, path_prefix, "admin"):
             raise PermissionDeniedError(
                 f"principal {granter_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"

@@ -1174,6 +1174,11 @@ async def test_candidates_prefer_serving_profile_and_accept_previous(nts_store):
     await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(nts_store)
 
 
+@pytest.mark.asyncio
+async def test_accepted_params_hashes_follow_the_profile(nts_store):
+    await native_candidate_contract.check_accepted_params_hashes_follow_the_profile(nts_store)
+
+
 @settings(
     max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
 )

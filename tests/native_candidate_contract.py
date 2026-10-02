@@ -185,3 +185,20 @@ async def check_candidates_prefer_serving_profile_and_accept_previous(store: Any
 
     assert regex == [("c-both", "needle serving"), ("c-old", "needle previous")]
     assert sorted(content_hash for content_hash, _ in fulltext) == ["c-both", "c-old"]
+
+
+async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
+    """Accepted profiles are the serving profile plus the previous ones, or the default without a profile."""
+    nts = store.native_text_search()
+    steps = [
+        (None, {nts.params_hash}),
+        (("p2", set()), {"p2"}),
+        (("p2", {"p1"}), {"p1", "p2"}),
+        (("p2", {"p1", "p2"}), {"p1", "p2"}),
+    ]
+    for profile, expected in steps:
+        if profile is not None:
+            await store.set_index_profile(nts.provider_key, *profile)
+        accepted = await nts.accepted_params_hashes()
+        assert isinstance(accepted, set)
+        assert accepted == expected

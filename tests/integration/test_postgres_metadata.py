@@ -1372,6 +1372,11 @@ async def test_candidates_prefer_serving_profile_and_accept_previous(pg_store):
     await native_candidate_contract.check_candidates_prefer_serving_profile_and_accept_previous(pg_store)
 
 
+@pytest.mark.asyncio
+async def test_accepted_params_hashes_follow_the_profile(pg_store):
+    await native_candidate_contract.check_accepted_params_hashes_follow_the_profile(pg_store)
+
+
 @settings(
     max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture]
 )
