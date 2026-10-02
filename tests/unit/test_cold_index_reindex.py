@@ -483,6 +483,35 @@ class TestColdIndexFailsLoud:
             )
 
     @pytest.mark.asyncio
+    async def test_native_regex_invalid_pattern_returns_empty_page(self, vfs_nts):
+        """A pattern RE2 cannot compile matches nothing, without querying the index for candidates."""
+        ns, agent = await _setup_vfs(vfs_nts)
+        await vfs_nts.write(ns.id, "/a.txt", b"needle(", principal_id=agent.id)
+        nts = vfs_nts._meta.native_text_search()
+        nts.regex_candidates = AsyncMock(side_effect=AssertionError("no candidate query expected"))
+
+        page = await vfs_nts.search(ns.id, "needle(", "/", SearchType.REGEX, principal_id=agent.id)
+
+        assert page.items == []
+        assert page.next_cursor is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
+    async def test_candidate_query_value_error_propagates_unwrapped(self, vfs_nts, search_type):
+        """A ValueError from the candidate query is the caller's error, not an index outage."""
+        ns, agent = await _setup_vfs(vfs_nts)
+        await vfs_nts.write(ns.id, "/a.txt", b"test content", principal_id=agent.id)
+        nts = vfs_nts._meta.native_text_search()
+        failure = ValueError("bad query")
+        nts.regex_candidates = AsyncMock(side_effect=failure)
+        nts.fulltext_candidates = AsyncMock(side_effect=failure)
+
+        with pytest.raises(ValueError, match="bad query") as exc_info:
+            await vfs_nts.search(ns.id, "test", "/", search_type, principal_id=agent.id)
+
+        assert exc_info.value is failure
+
+    @pytest.mark.asyncio
     async def test_any_straggler_raises_reindex_required(self, vfs_nts):
         """ColdIndexFailsLoud: a single straggler (not a budget overflow) raises ReindexRequiredError."""
         ns, agent = await _setup_vfs(vfs_nts)

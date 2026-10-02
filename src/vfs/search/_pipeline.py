@@ -1,0 +1,516 @@
+"""The search pipeline behind ``VFS.search``: one page of results from the stores and the provider."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+import math
+import posixpath
+from typing import Any, Awaitable, Callable
+
+from vfs._paths import in_trash, parent_key
+from vfs.errors import IndexUnavailableError, ReadBudgetExceededError, ReindexRequiredError
+from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchResult, SearchType, VersionMeta
+from vfs.paging import DEFAULT_PAGE_SIZE
+from vfs.protocols.blob import BlobStore
+from vfs.protocols.metadata import MetadataStore
+from vfs.protocols.search import FindPredicates, SearchLimits, SearchMetaEntry, SearchProvider, SearchRequest
+from vfs.search._literal import mandatory_literal
+from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search.reader import ContentReader
+
+#: Content candidates a native REGEX page verifies per store query.  Each candidate carries its
+#: whole indexed text, so this bounds the texts held in memory at once.
+_REGEX_CANDIDATE_BATCH: int = 64
+
+
+def _is_line_number(value: Any) -> bool:
+    return type(value) is int and value >= 1
+
+
+#: The check each field of a search cursor key must pass.
+_SEARCH_KEY_FIELDS: dict[str, Callable[[Any], bool]] = {
+    "path": lambda value: isinstance(value, str),
+    "content_hash": lambda value: isinstance(value, str),
+    "line": _is_line_number,
+    "line_or_none": lambda value: value is None or _is_line_number(value),
+    "score": lambda value: type(value) in (int, float) and math.isfinite(value),
+}
+
+
+def search_start(
+    key: list[Any], search_type: SearchType, *, native: bool, scope: str, parent_path: str | None
+) -> tuple[Any, ...]:
+    """Return a decoded search cursor key as the page's start position.
+
+    The key shape follows the search type: ``(path,)`` for GLOB and FIND, ``(content_hash,
+    path, line)`` for native REGEX, ``(path, line or None)`` for brute-force REGEX, and
+    ``(score, content_hash, path)`` for FULLTEXT.  Its path must be one the minting query
+    selects: in ``scope``, directly under ``parent_path`` when set, and outside the trash
+    unless ``scope`` is in it.  A page fetches the cursor's path on its own to resume
+    inside it, so this check keeps a forged key inside the caller's query.
+
+    Raises ``ValueError("invalid cursor")`` for any other key.
+    """
+    if search_type == SearchType.FULLTEXT:
+        shape: tuple[str, ...] = ("score", "content_hash", "path")
+    elif search_type == SearchType.REGEX:
+        shape = ("content_hash", "path", "line") if native else ("path", "line_or_none")
+    else:
+        shape = ("path",)
+    if len(key) != len(shape) or not all(_SEARCH_KEY_FIELDS[name](value) for name, value in zip(shape, key)):
+        raise ValueError("invalid cursor")
+    path = key[shape.index("path")]
+    if (
+        not path.startswith(scope)
+        or (parent_path is not None and (posixpath.dirname(path) or "/") != parent_key(parent_path))
+        or (in_trash(path) and not in_trash(scope))
+    ):
+        raise ValueError("invalid cursor")
+    return tuple(key)
+
+
+@dataclass
+class SearchRun:
+    """State of one search page: its arguments, the cursor position, and the results collected.
+
+    ``collected`` holds ``(key, result)`` pairs in result order; the page stops once it
+    holds ``limit + 1``, the look-ahead that decides whether more results follow.
+    ``stop_key`` is set when a brute-force page ends on a file boundary: its read budget
+    ran out, or its look-ahead result lies in a later file than its last result.  The next
+    page then resumes after that file instead of reading it again.
+    """
+
+    namespace_id: str
+    query: str
+    scope: str
+    search_type: SearchType
+    find_predicates: FindPredicates | None
+    match_mode: FullTextMatchMode
+    parent_path: str | None
+    read_rules: list[Permission]
+    limit: int
+    start: tuple[Any, ...] | None
+    collected: list[tuple[tuple[Any, ...], SearchResult]] = field(default_factory=list)
+    examined: int = 0
+    stop_key: tuple[Any, ...] | None = None
+    provider_key: str | None = None
+    accepted_params_hashes: set[str] = field(default_factory=set)
+
+    @property
+    def full(self) -> bool:
+        """Whether the page holds its results plus the look-ahead result."""
+        return len(self.collected) > self.limit
+
+    def _position(self, key: tuple[Any, ...]) -> tuple[Any, ...]:
+        """Return ``key`` as a value that sorts in result order (FULLTEXT ranks descending)."""
+        if self.search_type == SearchType.FULLTEXT:
+            return (-key[0], *key[1:])
+        return key
+
+    def decided_non_match(self, version: VersionMeta) -> bool:
+        """Whether ``version``'s native index artifact confirms it cannot match a text query.
+
+        An identity-current ``unsupported`` or ``failed`` artifact (binary or un-indexable
+        content) is a decided non-match and is excluded without further work, even when
+        another version holding the same content was indexed ``ready``.
+        """
+        if self.provider_key is None:
+            return False
+        artifact = version.search_meta.get(self.provider_key)
+        if not isinstance(artifact, dict):
+            return False
+        return (
+            artifact.get("status") in ("unsupported", "failed")
+            and artifact.get("content_hash") == version.content_hash
+            and artifact.get("params_hash") in self.accepted_params_hashes
+        )
+
+    def add(self, key: tuple[Any, ...], result: SearchResult) -> None:
+        """Collect ``result`` unless its key is at or before the cursor position."""
+        if self.start is None or self._position(key) > self._position(self.start):
+            self.collected.append((key, result))
+
+    def page(self) -> tuple[list[SearchResult], tuple[Any, ...] | None]:
+        """Return the page's results and the key the next page starts after, ``None`` on the last page."""
+        items = [result for _key, result in self.collected[: self.limit]]
+        next_key = self.stop_key if self.stop_key is not None or not self.full else self.collected[self.limit - 1][0]
+        return items, next_key
+
+
+def _search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
+    """Return the provider-facing entry for one visible file and its current version."""
+    return SearchMetaEntry(
+        version_id=version.id,
+        path=file.path,
+        content_hash=version.content_hash,
+        size=version.size,
+        updated_at=file.updated_at,
+        version_number=version.version_number,
+        is_deleted=file.is_deleted,
+        search_meta=version.search_meta,
+    )
+
+
+def search_bind(
+    *,
+    namespace_id: str,
+    principal_id: str,
+    query: str,
+    scope: str,
+    search_type: SearchType,
+    match_mode: FullTextMatchMode,
+    find_predicates: FindPredicates | None,
+    recursive: bool,
+) -> dict[str, Any]:
+    """Return the search arguments a cursor is bound to, as JSON values."""
+    predicates = (
+        None
+        if find_predicates is None
+        else {
+            name: value.isoformat() if isinstance(value, datetime) else value
+            for name, value in asdict(find_predicates).items()
+        }
+    )
+    return {
+        "namespace": namespace_id,
+        "principal": principal_id,
+        "query": query,
+        "scope": scope,
+        "search_type": search_type.value,
+        "match_mode": match_mode.value,
+        "find_predicates": predicates,
+        "recursive": recursive,
+    }
+
+
+class SearchPipeline:
+    """Fill a :class:`SearchRun` from the metadata store, the blob store, and the search provider.
+
+    Holds only the three store references, so a caller builds one per search.
+    """
+
+    def __init__(self, meta: MetadataStore, blob: BlobStore, provider: SearchProvider) -> None:
+        self._meta = meta
+        self._blob = blob
+        self._search = provider
+
+    async def dispatch(self, nts: Any, run: SearchRun) -> None:
+        """Fill ``run`` through the path its search type and the store's capability select."""
+        if nts is not None:
+            await self._require_fresh_index(nts, run)
+            if run.search_type == SearchType.REGEX:
+                await self._search_native_regex(nts, run)
+            else:
+                await self._search_fulltext(nts, run)
+        elif run.search_type == SearchType.REGEX:
+            await self._search_brute_force_regex(run)
+        else:
+            await self._search_metadata(run)
+
+    async def _search_files(self, run: SearchRun, *, after: str | None, limit: int) -> tuple[list[Any], bool]:
+        """Return a path-ordered batch of the run's visible, live search files after ``after``."""
+        return await self._meta.list_search_files(
+            run.namespace_id,
+            run.scope,
+            parent_path=run.parent_path,
+            read_rules=run.read_rules,
+            after=after,
+            limit=limit,
+        )
+
+    async def _search_file_at(self, run: SearchRun, path: str) -> tuple[FileMeta, VersionMeta] | None:
+        """Return the visible, live search file at exactly ``path``, or ``None``.
+
+        ``path`` is a cursor path, which ``search_start`` has already confined to the
+        run's query.  Scoping the selection to ``path`` itself makes the exact path the
+        first row, since a path sorts before every longer path it prefixes.
+        """
+        rows, _ = await self._meta.list_search_files(
+            run.namespace_id,
+            path,
+            parent_path=posixpath.dirname(path) or "/",
+            read_rules=run.read_rules,
+            limit=1,
+        )
+        return rows[0] if rows and rows[0][0].path == path else None
+
+    def _search_request(self, run: SearchRun, entries: list[SearchMetaEntry], reader: ContentReader) -> SearchRequest:
+        return SearchRequest(
+            query=run.query,
+            scope=run.scope,
+            search_type=run.search_type,
+            search_metas=entries,
+            read_content=reader,
+            limits=SearchLimits(),
+            find_predicates=run.find_predicates,
+            match_mode=run.match_mode,
+        )
+
+    async def _search_metadata(self, run: SearchRun) -> None:
+        """Serve GLOB or FIND from path-ordered batches of visible files; key ``(path,)``."""
+        after = run.start[0] if run.start else None
+        while not run.full:
+            rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, DEFAULT_PAGE_SIZE))
+            run.examined += len(rows)
+            entries = [_search_entry(file, version) for file, version in rows]
+            reader = ContentReader(entries=entries, blob=self._blob, max_reads=0)
+            response = await self._search.search(self._search_request(run, entries, reader))
+            for result in response.results:
+                run.add((result.path,), result)
+            if not has_more:
+                return
+            after = rows[-1][0].path
+
+    async def _search_brute_force_regex(self, run: SearchRun) -> None:
+        """Serve REGEX by reading visible files in path order within one read budget per page.
+
+        Key ``(path, line)``.  A cursor inside a file re-reads that file and skips the lines
+        already returned.  A page that ends on a file boundary records the position
+        ``(path, None)`` of the last file it read completely, so the next page starts after
+        it: on a budget stop after at least one result, the last file read; when the
+        look-ahead result lies in a later file than the page's last result, the file read
+        just before the look-ahead's file.
+        """
+        try:
+            compile_line_regex(run.query)
+        except RegexCompileError:
+            return
+        budget = SearchLimits().max_content_reads
+        after: str | None = None
+        pending: list[tuple[FileMeta, VersionMeta]] = []
+        if run.start is not None:
+            start_path, start_line = run.start
+            after = start_path
+            if start_line is not None:
+                resumed = await self._search_file_at(run, start_path)
+                pending = [resumed] if resumed is not None else []
+        last_read: str | None = None
+        while not run.full:
+            if pending:
+                rows, has_more = pending, True
+                pending = []
+            else:
+                # One row past the remaining budget, so a spent budget ends the page in the loop.
+                rows, has_more = await self._search_files(run, after=after, limit=budget + 1)
+            for file, version in rows:
+                if budget == 0:
+                    if not run.collected:
+                        raise ReadBudgetExceededError(
+                            f"Content read budget ({SearchLimits().max_content_reads}) exhausted before any "
+                            f"match in scope {run.scope!r}; narrow the scope or the pattern."
+                        )
+                    run.stop_key = (last_read, None)
+                    return
+                entry = _search_entry(file, version)
+                reader = ContentReader(entries=[entry], blob=self._blob, max_reads=budget)
+                response = await self._search.search(self._search_request(run, [entry], reader))
+                budget -= reader.reads_done
+                run.examined += 1
+                previous_read, last_read = last_read, file.path
+                for result in response.results:
+                    run.add((result.path, result.line_number), result)
+                if run.full:
+                    if run.collected[run.limit - 1][0][0] != file.path:
+                        # Every file before this one is fully read, so the next page starts here.
+                        run.stop_key = (previous_read, None)
+                    return
+            if not has_more:
+                return
+            after = rows[-1][0].path
+
+    async def _search_native_regex(self, nts: Any, run: SearchRun) -> None:
+        """Serve REGEX from native candidates verified with RE2; key ``(content_hash, path, line)``.
+
+        Candidates start inclusively at the cursor's content hash, so a cursor inside a
+        content group finishes that content before moving on.
+        """
+        try:
+            compiled = compile_line_regex(run.query)
+        except RegexCompileError:
+            return
+        literal = mandatory_literal(run.query)
+        start_at = run.start[0] if run.start else None
+        finished: str | None = None
+        while not run.full:
+            candidates = await self._index_query(
+                run,
+                nts.regex_candidates(
+                    run.namespace_id,
+                    run.scope,
+                    literal,
+                    read_rules=run.read_rules,
+                    parent_path=run.parent_path,
+                    start_at=start_at,
+                    batch=_REGEX_CANDIDATE_BATCH,
+                ),
+            )
+            for content_hash, text in candidates:
+                if content_hash == finished:
+                    continue
+                finished = content_hash
+                run.examined += 1
+                matches = [
+                    (number, line.strip())
+                    for number, line in enumerate(text.splitlines(), start=1)
+                    if compiled.search(line)
+                ]
+                if not matches:
+                    continue
+
+                def line_results(path: str, version: VersionMeta, content_hash=content_hash, matches=matches):
+                    return [
+                        (
+                            (content_hash, path, number),
+                            SearchResult(
+                                path=path,
+                                version_number=version.version_number,
+                                line_number=number,
+                                match_context=context,
+                            ),
+                        )
+                        for number, context in matches
+                    ]
+
+                resume_path = run.start[1] if run.start and run.start[0] == content_hash else None
+                await self._emit_occurrences(run, content_hash, line_results, resume_path=resume_path, reopen=True)
+                if run.full:
+                    return
+            if len(candidates) < _REGEX_CANDIDATE_BATCH:
+                return
+            start_at = candidates[-1][0]
+
+    async def _search_fulltext(self, nts: Any, run: SearchRun) -> None:
+        """Serve FULLTEXT from store-ranked candidates; key ``(score, content_hash, path)``.
+
+        Candidates start inclusively at the cursor's ``(score, content_hash)``, so a cursor
+        inside a content group finishes that content's occurrences before moving on.
+        """
+        start_at = (run.start[0], run.start[1]) if run.start else None
+        finished: tuple[float, str] | None = None
+        while not run.full:
+            candidates = await self._index_query(
+                run,
+                nts.fulltext_candidates(
+                    run.namespace_id,
+                    run.scope,
+                    run.query,
+                    run.match_mode,
+                    read_rules=run.read_rules,
+                    parent_path=run.parent_path,
+                    start_at=start_at,
+                    limit=run.limit + 1,
+                ),
+            )
+            run.examined += len(candidates)
+            for content_hash, score in candidates:
+                if (score, content_hash) == finished:
+                    continue
+                finished = (score, content_hash)
+
+                def ranked_result(path: str, version: VersionMeta, content_hash=content_hash, score=score):
+                    return [
+                        (
+                            (score, content_hash, path),
+                            SearchResult(path=path, version_number=version.version_number, score=score),
+                        )
+                    ]
+
+                on_cursor = run.start is not None and (run.start[0], run.start[1]) == (score, content_hash)
+                await self._emit_occurrences(
+                    run, content_hash, ranked_result, resume_path=run.start[2] if on_cursor else None
+                )
+                if run.full:
+                    return
+            if len(candidates) < run.limit + 1:
+                return
+            start_at = (candidates[-1][1], candidates[-1][0])
+
+    async def _index_query(self, run: SearchRun, query: Awaitable[Any]) -> Any:
+        """Await a native candidate query, reporting an infrastructure failure as an index outage."""
+        try:
+            return await query
+        except (ReindexRequiredError, ValueError):
+            raise
+        except Exception as exc:
+            raise IndexUnavailableError(
+                f"The native search index is unavailable. "
+                f"Run vfs.reindex({run.namespace_id!r}) after resolving the store issue. "
+                f"Cause: {exc}"
+            ) from exc
+
+    async def _emit_occurrences(
+        self,
+        run: SearchRun,
+        content_hash: str,
+        results_for: Callable[[str, VersionMeta], list[tuple[tuple[Any, ...], SearchResult]]],
+        *,
+        resume_path: str | None = None,
+        reopen: bool = False,
+    ) -> None:
+        """Add the results of the visible occurrences of ``content_hash`` in path order.
+
+        ``results_for(path, version)`` returns the ``(key, result)`` pairs of one occurrence.
+        When the cursor points into this content at ``resume_path``, the walk continues
+        after that path, so earlier occurrences are not read again.  With ``reopen`` (an
+        occurrence yields several results, and the cursor may sit inside them),
+        ``resume_path`` is first fetched on its own for its results after the cursor.
+        """
+        after: tuple[str, str] | None = None
+        if resume_path is not None:
+            after = (content_hash, resume_path)
+        if resume_path is not None and reopen:
+            resumed = await self._search_file_at(run, resume_path)
+            if (
+                resumed is not None
+                and resumed[1].content_hash == content_hash
+                and not run.decided_non_match(resumed[1])
+            ):
+                for key, result in results_for(resume_path, resumed[1]):
+                    run.add(key, result)
+        while not run.full:
+            rows, has_more = await self._meta.visible_occurrences(
+                run.namespace_id,
+                run.scope,
+                [content_hash],
+                parent_path=run.parent_path,
+                read_rules=run.read_rules,
+                after=after,
+                limit=run.limit + 1,
+            )
+            for file, version in rows:
+                if run.decided_non_match(version):
+                    continue
+                for key, result in results_for(file.path, version):
+                    run.add(key, result)
+                if run.full:
+                    return
+            if not has_more:
+                return
+            after = (content_hash, rows[-1][0].path)
+
+    async def _require_fresh_index(self, nts: Any, run: SearchRun) -> None:
+        """Fail loud when a file this page covers lacks an identity-current index artifact.
+
+        A fresh native index is authoritative; a stale one is repaired by ``vfs.reindex()``
+        over the search scope, never verified or approximated at query time.  The check is
+        one aggregate query over the visible scope (only its direct files when the search
+        is not recursive) and runs on every page, so a straggler that appears between
+        pages fails the next one.
+        """
+        run.provider_key = nts.provider_key
+        run.accepted_params_hashes = await nts.accepted_params_hashes()
+        straggler_count = await self._meta.count_search_stragglers(
+            run.namespace_id,
+            run.scope,
+            run.read_rules,
+            nts.provider_key,
+            run.accepted_params_hashes,
+            parent_path=run.parent_path,
+        )
+        if straggler_count:
+            raise ReindexRequiredError(
+                f"{straggler_count} file(s) in scope {run.scope!r} lack a fresh index "
+                f"artifact. Run vfs.reindex({run.namespace_id!r}, scope={run.scope!r}) to "
+                f"rebuild the index for that subtree."
+            )
