@@ -304,7 +304,7 @@ index_profiles = sa.Table(
 
 # --- Native full-text search index ---
 #
-# CONFIDENTIALITY (classification change): this table stores decoded file content (raw
+# CONFIDENTIALITY: this table stores decoded file content (raw
 # text), making the metadata database content-bearing at the same sensitivity tier as the
 # blob store.  Protect accordingly: encryption at rest, least-privilege DB roles, restricted
 # backups/replicas/analytics access.  Text artifacts are content-addressed and therefore

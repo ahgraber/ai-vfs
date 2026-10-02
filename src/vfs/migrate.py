@@ -69,9 +69,8 @@ def _upgrade(store_uri: str) -> None:
     if asyncio.run(_unversioned_tables(url)):
         raise _MigrateError(
             "the database holds ai-vfs tables but no Alembic version record, so its revision is unknown. "
-            "A database created by a pre-release build usually matches revision 0002_search_text_artifacts. "
-            "Verify that its schema, including the PostgreSQL pg_trgm extension and trigram index, matches that "
-            "revision and repair any difference; then, from a source checkout, run "
+            "If the schema matches revision 0002_search_text_artifacts, verify it, including the PostgreSQL "
+            "pg_trgm extension and trigram index, and repair any difference; then, from a source checkout, run "
             "`alembic stamp 0002_search_text_artifacts` against it and rerun ai-vfs-migrate"
         )
     config = Config()

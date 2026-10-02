@@ -13,7 +13,7 @@ so files and versions round-trip identically across adapters:
   they lose sub-millisecond precision and tz fidelity, which would break exact equality with
   the Pydantic models and diverge from the SQL adapters.
 * ``search_meta`` (versions) and ``detail`` (audit events) are stored as native subdocuments
-  (plain dicts) — the explicit cross-adapter requirement for Mongo.
+  (plain dicts).
 * ``Permission.operations`` (a set) is stored as a sorted list and read back as a ``set``.
 
 Connection model: Motor's ``AsyncIOMotorClient`` is concurrency-safe and owns its own
@@ -21,7 +21,7 @@ connection pool, so the store has no transaction ContextVar — concurrent corou
 operations directly against the client. The client is created lazily in :meth:`initialize`
 (not in ``__init__``), so constructing the store opens no connection.
 
-Transactions: :meth:`transaction` is a documented best-effort no-op on standalone MongoDB
+Transactions: :meth:`transaction` is a documented best-effort no-op on every MongoDB deployment
 (see :meth:`transaction`). Multi-document callers must order writes so partial failure is
 non-destructive; this store does not thread a session through operations or use
 replica-set transactions.

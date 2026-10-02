@@ -66,7 +66,7 @@ def create_app(
         except (ValueError, AttributeError):
             pass
         # sdk_version=6 matches assistant-ui's current runtime; manage_system_prompt
-        # 'server' strips any client-forwarded system prompt (handled, not broken).
+        # 'server' strips any client-forwarded system prompt.
         return await VercelAIAdapter.dispatch_request(
             request,
             agent=agent,

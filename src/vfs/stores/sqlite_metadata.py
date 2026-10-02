@@ -347,7 +347,7 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         FTS5 tokenizer (available wherever FTS5 is), has no minimum token length, and
         case-folds — so sub-trigram terms such as ``s3`` are first-class word tokens.
         After the tables exist, :meth:`_backfill_word_index` rebuilds the word table from
-        ``raw_text`` for content indexed before the word representation existed.
+        ``raw_text`` for any content whose word-index row is missing.
         """
         try:
             async with self._operation():
@@ -400,7 +400,7 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         Keying on the full identity — not ``content_hash`` alone — is required so an old or
         partial row under a different key cannot mask a missing current row.
 
-        Runs under the ``_setup_fts5`` lock on the live connection; commits so an interrupted
+        Runs inside the ``_setup_fts5`` operation on the live connection; commits so an interrupted
         init self-heals on the next initialization.
         """
         async with self._operation():

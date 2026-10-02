@@ -14,7 +14,8 @@ Architecture
   ``FsOperations`` callables) instead of brute-force file enumeration — parity
   with the Monty search verbs, including the operation budget and the
   cold-index/``ReindexRequiredError`` propagation.  ``ls`` is overridden the same
-  way to list child directories in name order.
+  way to list child directories in name order.  ``mv`` is overridden to rename through
+  the governed FS-port, with ``-f`` enabling replacement.
 - These four builtins make one page request each: past ``max_result_items`` they
   write a truncation notice to stderr and set the run's ``output_truncated``, and they
   refuse any option outside their table with exit status 2.

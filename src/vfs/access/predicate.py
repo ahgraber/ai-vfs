@@ -40,8 +40,8 @@ def _sql_prefix(path_column: Any, prefix: str) -> Any:
     """Compile ``prefix_matches(prefix, path)`` to SQL for ``path_column``.
 
     Mirrors the evaluator's two arms exactly: the path equals the prefix, or the path is
-    under the prefix at a segment boundary.  The ``LIKE`` pattern is escaped so a ``_`` or
-    ``%`` in a granted prefix matches literally instead of acting as a wildcard.
+    under the prefix at a segment boundary.  ``path_startswith`` matches the prefix literally, so a ``_``,
+    ``%``, ``*`` or ``?`` in a granted prefix is not a wildcard.
     """
     return sa.or_(
         path_column == prefix,

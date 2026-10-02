@@ -21,7 +21,7 @@ VFS error it raises in a closure variable.  After ``run_async`` raises
 ``MontyRuntimeError``, the stored VFS error (if any) is re-raised directly,
 allowing ``vfs.execute``'s translation table to own it as designed.
 
-ResourceLimits field mapping (verified against pydantic-monty 0.0.18)
+ResourceLimits field mapping
 -----------------------------------------------------------------------
 +-----------------------+-------------------+
 | VFS ResourceLimits    | Monty field name  |
@@ -37,7 +37,8 @@ Unmapped (unenforced at the provider level):
   the SessionFsPort mount's read (open()/pathlib go through the mount)
 - max_write_bytes → enforced by the FsOperations write wrapper and by the
   SessionFsPort mount's write
-- max_result_items→ enforced by FsOperations grep/find/ls wrappers
+- max_result_items→ enforced by FsOperations grep/find/ls/glob wrappers and by the
+  SessionFsPort mount's directory listing
 """
 
 from __future__ import annotations
@@ -91,7 +92,7 @@ class MontyExecutionProvider:
         """Execute ``code`` in the Monty sandbox with both surfaces wired.
 
         The async ``fs_ops`` callables are passed as ``external_functions`` (the
-        injected verbs, kept additively), and ``fs_port`` is mounted as the
+        injected verbs), and ``fs_port`` is mounted as the
         sandbox's native filesystem via :class:`~vfs.execution.monty_os.MontyVfsOS`.
 
         VFS errors raised inside either surface are preserved through Monty's

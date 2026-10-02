@@ -255,8 +255,8 @@ class MetadataStore(Protocol):
         """Return the :class:`~vfs.protocols.search.NativeTextSearch` capability, or ``None``.
 
         Stores that implement native text indexing (SQLite FTS5, PostgreSQL ``tsvector`` +
-        ``pg_trgm``) return the capability object; stores without it (MongoDB, and SQL
-        stores before the capability is activated) return ``None``.
+        ``pg_trgm``) return the capability object; stores without it return ``None``
+        (MongoDB, and SQLite when FTS5 trigram support is unavailable).
 
         Returning ``None`` means regex search falls back to the ``DefaultSearchProvider``
         brute-force path (which uses the guarded reader budget and fails loud on

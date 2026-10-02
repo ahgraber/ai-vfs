@@ -62,7 +62,7 @@ export const Thread: FC = () => (
       <ThreadPrimitive.Empty>
         <div className="thread-empty">
           <p>Try: "List everything under /specs, then summarize the session spec."</p>
-          <p>Or: "Use run_python to read /NORTH-STAR.md and count its lines."</p>
+          <p>Or: "Use run_code to read /NORTH-STAR.md and count its lines."</p>
         </div>
       </ThreadPrimitive.Empty>
       <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />

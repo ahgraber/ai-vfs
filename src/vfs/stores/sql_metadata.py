@@ -191,8 +191,8 @@ class BaseSqlMetadataStore(abc.ABC):
         if binding is not None and binding[0] is current and binding[1] is self:
             return binding[2]
         if self._last_connection is not None and self._last_connection.closed:
-            # Compatibility for callers that only inspect transaction state outside an
-            # operation. Executing against this closed connection still fails normally.
+            # Callers that only inspect transaction state outside an operation get the
+            # closed connection. Executing against it still fails normally.
             return self._last_connection
         raise RuntimeError("no SQL connection is bound to the current operation")
 
@@ -637,7 +637,7 @@ class BaseSqlMetadataStore(abc.ABC):
             }
             if expected_version is None:
                 # New file or unconditional upsert: insert the version, then upsert the pointer.
-                # A UNIQUE constraint violation on (namespace_id, file_path, version_number) means
+                # A UNIQUE constraint violation on (file_id, version_number) means
                 # a concurrent no-CAS writer took the same version number; translate to
                 # VersionCollisionError so the VFS retry loop can recover.
                 try:

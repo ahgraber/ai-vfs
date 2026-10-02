@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     # "files" | "codemode" | "bash" | "python" | "all" (comma-ok); "all" == "codemode,bash".
     tool_sets: str = Field(default="all", alias="AIVFS_TOOLS")
 
-    # History compaction. The local model's context window is not discoverable, so it is
-    # configured; `compact_fraction` of it is the budget past which older messages are
+    # History compaction. The context window is probed from the endpoint (model_info.py); this
+    # setting is the fallback. `compact_fraction` of it is the budget past which older messages are
     # summarized (see history.py).
     context_window_tokens: int = Field(default=32_768, gt=0, alias="AIVFS_CONTEXT_TOKENS")
     compact_fraction: float = Field(default=0.6, alias="AIVFS_COMPACT_FRACTION")

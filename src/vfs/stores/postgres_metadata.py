@@ -39,10 +39,9 @@ _PG_PROVIDER_KEY: str = "vfs.postgres_fts"
 REQUIRED_SCHEMA_REVISION: str = "0006_byte_order_path_indexes"
 
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
-#: Deliberately frozen across the FULLTEXT ``'english'``→``'simple'`` switch: ``params_hash``
-#: keys the tokenizer-independent ``raw_text`` and is shared with the trigram REGEX
-#: representation, so the seed string is left as-is to avoid re-keying stored records (the
-#: tsvector is computed inline, so the config change needs no stored-state migration).
+#: The seed string is a fixed identifier, not a description of the FULLTEXT config:
+#: ``params_hash`` keys the tokenizer-independent ``raw_text`` and is shared with the
+#: trigram REGEX representation. The tsvector is computed inline, so it is not keyed.
 _PG_PARAMS_HASH: str = hashlib.sha256(b"postgres:tsvector+trgm:english:v1").hexdigest()[:16]
 
 

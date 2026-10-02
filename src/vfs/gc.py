@@ -142,7 +142,7 @@ class GarbageCollector:
         setproctitle.setproctitle("ai-vfs: gc")
 
         # One lease for every sweep, whatever its namespace scope: each sweep also runs the
-        # global blob phase, and the contract allows one sweep at a time across all replicas.
+        # global blob phase, and only one sweep may run at a time across all replicas.
         owner = str(ULID())
         lease_ttl = timedelta(seconds=self._config.gc_claim_ttl_seconds)
         if not await self._meta.acquire_gc_lease(_GC_LEASE_NAME, owner, lease_ttl):

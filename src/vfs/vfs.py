@@ -119,7 +119,7 @@ def _load_optional_adapter(scheme: str, spec: tuple[str, str, str, str]) -> type
     """Import and return an optional adapter class, or raise a clear, actionable error.
 
     Both the driver and the adapter module are probed before import so neither a missing
-    optional dependency nor a not-yet-shipped adapter surfaces as an opaque
+    optional dependency nor an absent adapter module surfaces as an opaque
     ``ModuleNotFoundError``.
     """
     extra, driver, adapter_module, class_name = spec
@@ -238,7 +238,7 @@ _T = TypeVar("_T")
 
 
 #: The error message of a run that failed because a directory listing exceeded the ceiling.
-_LISTING_REFUSED = "Directory listing exceeded max_result_items; use ls() with a cursor"
+_LISTING_REFUSED = "Directory listing exceeded max_result_items; list a subdirectory or narrow the path"
 
 
 def _apply_run_diagnostics(
@@ -503,7 +503,7 @@ class VFS:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
 
         A trash entry is governed by the path it held before displacement, so a grant on
-        ``/.trash/`` alone never exposes a displaced file (``InvisiblePruning``). Deciding
+        ``/.trash/`` alone never exposes a displaced file. Deciding
         that needs the entry itself, so a trash path the principal may not use and one that
         does not exist both raise the same ``NotFoundError``; a different error would reveal
         which entries exist.
@@ -757,7 +757,7 @@ class VFS:
                 raise TypeError(
                     f"SearchProvider.index() must return SearchArtifact | None; "
                     f"{type(self._search).__name__!r} returned {type(_artifact).__name__!r}. "
-                    "Update the provider to use SearchArtifact (phase2-search protocol change)."
+                    "Update the provider to return SearchArtifact or None."
                 )
             base_search_meta: dict = {}
             if _artifact is not None:
@@ -1088,7 +1088,7 @@ class VFS:
                 moved = await self._meta.rename_prefix(namespace_id, src, dst)
             else:
                 source_file = await self._meta.get_file(namespace_id, src)
-                # A trash entry is movable out even when tombstoned (TrashPrefix); it keeps
+                # A trash entry is movable out even when tombstoned; it keeps
                 # its deleted state, and a later write to its new path revives it.
                 if source_file is None or (source_file.is_deleted and not src.startswith("/.trash/")):
                     raise NotFoundError(f"Source not found: {namespace_id}:{src}")
@@ -1903,7 +1903,7 @@ class VFS:
 
         # Permission check on cwd (raises PermissionDeniedError — Tier 1).
         # Must precede provider construction so that no provider is instantiated
-        # when the principal lacks execute permission (per ExecuteRequiresPermission spec).
+        # when the principal lacks execute permission.
         await self._check_perm(principal_id, namespace_id, cwd, "execute")
 
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
@@ -1981,7 +1981,7 @@ class VFS:
                 result = ExecutionResult(
                     success=False,
                     error_type="search_unavailable",
-                    error_message="Search read budget exhausted; reindex",
+                    error_message="Search read budget exhausted; narrow the scope or the pattern",
                 )
             except ReindexRequiredError:
                 result = ExecutionResult(
@@ -2198,7 +2198,7 @@ class VFS:
         )
         # set_name() is the uniqueness gate: a duplicate display_name raises ConflictError
         # and writes nothing, so claiming the name BEFORE persisting the namespace prevents
-        # an orphan entity even on a best-effort no-op transaction() (standalone Mongo). On a
+        # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
         # transactional store the whole block still rolls back atomically.
         async with self._meta.transaction():
             await self._meta.set_name("namespace", ns.id, display_name)
@@ -2215,7 +2215,7 @@ class VFS:
         )
         # set_name() is the uniqueness gate: a duplicate display_name raises ConflictError
         # and writes nothing, so claiming the name BEFORE persisting the principal prevents
-        # an orphan entity even on a best-effort no-op transaction() (standalone Mongo). On a
+        # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
         # transactional store the whole block still rolls back atomically.
         async with self._meta.transaction():
             await self._meta.set_name("principal", p.id, display_name)

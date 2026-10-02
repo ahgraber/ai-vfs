@@ -150,7 +150,7 @@ def _render_hits(results, *, more: bool = False, pattern: str | None = None) -> 
 
 # --- code set ---
 async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:
-    """Run a Python snippet in the Monty sandbox. Deprecated — prefer `run_code`, which runs the same sandbox but also exposes the other tools as callable functions; kept working for now.
+    """Run a Python snippet in the Monty sandbox. Deprecated — prefer `run_code`, which runs the same sandbox but also exposes the other tools as callable functions.
 
     Monty is a *subset* of Python — not a full interpreter. Importable stdlib modules: `sys`, `typing`, `asyncio`, `math`, `json`, `re`, `datetime`, `os`, `pathlib` — and nothing else; no third-party packages, no `class` definitions, no `import *`. File I/O via `open`/`pathlib`/`os` reads and writes the same files the other tools see (no network). The value of the *last expression* is returned; you do not need to `print` it. Each run is time- and resource-limited (~15s, capped operations and read size).
     """

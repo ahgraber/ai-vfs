@@ -1,4 +1,4 @@
-"""Guarded ContentReader for search straggler verification."""
+"""Guarded ContentReader for search providers that read file content."""
 
 from __future__ import annotations
 
@@ -20,8 +20,10 @@ class ContentReader:
     - Refuses paths not present in the enumerated ``entries``; raises
       :class:`~vfs.errors.PermissionDeniedError`.
 
-    The reader is used **only** for bounded straggler verification — fresh
-    native-FTS matches never touch it.
+    The reader serves brute-force REGEX, which reads each file in turn, and GLOB/FIND
+    requests, whose zero-read budget makes any read raise.  Native-FTS matches never
+    touch it.  Files that lack a fresh index raise
+    :class:`~vfs.errors.ReindexRequiredError` before the reader is built.
     """
 
     def __init__(

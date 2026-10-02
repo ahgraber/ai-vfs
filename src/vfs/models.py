@@ -13,7 +13,7 @@ from ulid import ULID
 
 
 class SearchType(Enum):
-    """Supported search strategies."""
+    """Search strategies. ``SEMANTIC`` is declared, but ``VFS.search`` rejects it."""
 
     GLOB = "glob"
     FIND = "find"

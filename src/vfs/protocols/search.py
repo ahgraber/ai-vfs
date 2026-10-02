@@ -35,7 +35,7 @@ class SearchMetaEntry:
     Carries the information the search provider and the guarded reader need:
     ``content_hash`` for blob retrieval by immutable hash; ``size`` and
     ``updated_at`` for predicate evaluation; ``search_meta`` for artifact
-    usability checks (keyed by provider key, values are :class:`SearchArtifact`).
+    usability checks (keyed by provider key, values are ``SearchArtifact.to_dict()`` dicts).
     """
 
     version_id: str
@@ -232,7 +232,8 @@ class SearchProvider(Protocol):
 
         ``request.search_metas`` is one path-ordered batch of visible files; return results
         for those files only.
-        ``request.read_content`` provides content for straggler verification.
+        ``request.read_content`` provides content for providers that verify matches against
+        file content (brute-force REGEX).
         Metadata-only providers (glob, find) never call ``read_content``.
         """
         ...

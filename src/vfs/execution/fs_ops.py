@@ -5,8 +5,8 @@ provider and the VFS.  Every callable in the dataclass is wrapped by a shared
 ``OperationCounter`` that raises ``OperationBudgetExceededError`` once the
 ``max_operations`` budget is exhausted.
 
-Design decisions
-----------------
+Behavior
+--------
 - ``ls``, ``grep``, ``find``, and ``glob`` are thin views over one page of the
   session operation (``list_children`` or ``search``).  Each returns a page dict
   ``{"items", "next_cursor", "truncated_by"}``; the page holds at most

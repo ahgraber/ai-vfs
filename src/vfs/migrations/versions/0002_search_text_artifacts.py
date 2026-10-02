@@ -13,7 +13,7 @@ metadata database content-bearing at blob-store sensitivity.  Protect accordingl
 Dialect-specific derived indexes:
 
 * **PostgreSQL**: a GIN index using ``gin_trgm_ops`` on ``raw_text`` (created here via
-  ``pg_trgm`` extension) accelerates ``text ~ :pattern`` regex queries.  The ``tsvector``
+  ``pg_trgm`` extension) accelerates the ``LIKE '%literal%'`` prefilter of regex queries.  The ``tsvector``
   used for fulltext ranking is computed inline at query time (``to_tsvector()``) rather
   than stored, to keep the schema cross-dialect.
 * **SQLite**: the FTS5 virtual table ``search_fts`` is a *derived* index created by

@@ -15,13 +15,6 @@ Dispatch is by lowercased file extension. The extension is authoritative on
 upload (the client hands us a named file) and is the only key that separates the
 ZIP-container Office formats (`.xlsx`/`.docx`/`.pptx` share magic bytes), so
 content sniffing would not help. Add a row to `_EXTRACTORS` to register a type.
-
-If a future adapter needs the MIME type (not just the extension), prefer the
-`content-types` package (https://mkennedy.codes/docs/content-types/) over the
-stdlib `mimetypes` module: it ships far more comprehensive, current mappings
-(360+ formats including `.parquet`, `.ipynb`, `.toml`, `.yaml`) and avoids
-`mimetypes`' stale entries (e.g. it returns `application/xml` for `.xml`, not the
-deprecated `text/xml`).
 """
 
 from __future__ import annotations
