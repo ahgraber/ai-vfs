@@ -668,7 +668,12 @@ class BaseSqlMetadataStore(abc.ABC):
                     # Raise inside _operation(): the wrapper rolls back the (empty) CAS write,
                     # so no orphan version row is left behind.
                     raise ConflictError(f"CAS conflict: expected version {expected_version} for file {file_id}")
-                await self._db.execute(insert(versions).values(**version_values))
+                try:
+                    await self._db.execute(insert(versions).values(**version_values))
+                except sa.exc.IntegrityError as exc:
+                    raise VersionCollisionError(
+                        f"version_number collision: file {file_id} version {version.version_number}"
+                    ) from exc
 
     async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
         """Return the specified version, or the latest, for a stable file identity."""

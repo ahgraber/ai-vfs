@@ -5,6 +5,8 @@
 The store translates a duplicate `(file_id, version_number)` into `VersionCollisionError` so the VFS layer can retry (`storage/spec.md`, `NoCASVersionCollision`).
 `write` and `copy` re-read the file and recompute the version number on each attempt.
 `rollback` computed the version number once before its loop, and `delete` had no loop.
+Both stores already support compare-and-swap on the current version number (`put_version(..., expected_version=N)`): SQL updates the pointer only where it still equals N, before inserting the version; MongoDB inserts the version, updates the pointer only where it equals N, and deletes the inserted version when nothing matched.
+Without `expected_version`, both stores move the pointer unconditionally, and the `(file_id, version_number)` uniqueness check stops a stale writer only while the number it reuses still exists; GC retention can reclaim it.
 
 ## Decisions
 
@@ -15,6 +17,16 @@ Every operation that publishes a version without `expected_version` retries a ve
 - **Rationale:** a racing writer is the normal case for agents that share files; the caller of an unguarded publish has asked for last-writer-wins, and failing on a collision leaks a store-internal retry signal to the caller.
 - **Alternative rejected:** raise `VersionCollisionError` and let the caller retry.
   Every caller would need the same loop, and the demo `undo` tool would surface it as an unhandled tool error.
+
+### PublishOnObservedHead
+
+Every publish passes the current version number its attempt read (0 for a file the attempt creates) as `expected_version` to the store.
+When the caller passed no `expected_version`, a `ConflictError` from that check means another version became current first: the VFS re-reads and retries, counting the attempt against the same budget, and raises `VersionCollisionError` when the budget is spent.
+When the caller passed `expected_version`, the check uses the caller's value and a mismatch raises `ConflictError`, as before.
+
+- **Rationale:** the stores already implement the conditional pointer update; using it for every publish closes the stale-head lost update with no store or schema change, and the version a publish read becomes its predecessor by construction, which the operation-journal change records.
+- **Alternative rejected:** never reuse a reclaimed version number (a per-file high-water mark).
+  It stops the duplicate insert but still lets a slow publish move the pointer past a version that became current after the read.
 
 ### RollbackChecksFileIdentity
 

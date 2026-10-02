@@ -442,6 +442,26 @@ class VFS:
         await self._blob.put(content_hash, content)
         record_blob_size(len(content), otel_enabled=self._config.otel_enabled)
 
+    async def _publish(self, version: VersionMeta, *, observed: int, expected_version: int | None = None) -> None:
+        """Publish ``version`` and make it current only while the file is still at a known version.
+
+        With ``expected_version`` the caller's value is the condition, and a mismatch raises
+        ``ConflictError``.  Without it the condition is ``observed``, the current version
+        number this attempt read (0 for a file it creates): a mismatch means another version
+        became current first, or the file is gone, and it raises ``VersionCollisionError`` so
+        the caller's retry loop re-reads the path.  A stale publish therefore never replaces a newer current
+        version, even when GC has reclaimed the version number it reuses.
+        """
+        if expected_version is not None:
+            await self._meta.put_version(version, expected_version=expected_version)
+            return
+        try:
+            await self._meta.put_version(version, expected_version=observed)
+        except ConflictError as exc:
+            raise VersionCollisionError(
+                f"file {version.file_id} is no longer at version {observed}; another version became current"
+            ) from exc
+
     async def _retouch_blob_or_raise(self, content_hash: str) -> None:
         """Retouch a hash in the active transaction or signal a fence conflict."""
         if not await self._meta.retouch_blob_in_txn(content_hash):
@@ -648,10 +668,10 @@ class VFS:
                     _unsupported = _decode_error_artifact(nts.provider_key, nts_params_hash, content_hash)
                     nts_unsupported_meta = {nts.provider_key: _unsupported.to_dict()}
 
-            # Retry on VersionCollisionError (concurrent no-CAS write took the same
-            # version_number). Re-read current state each attempt so the next try uses N+2
-            # when N+1 was taken by a racing writer. CAS writes (expected_version set) are
-            # not retried — the caller owns the conflict semantics.
+            # Retry on VersionCollisionError (a concurrent writer took the same version_number,
+            # or made another version current first). Re-read current state each attempt so the
+            # next try uses N+2 when N+1 was taken by a racing writer. CAS writes
+            # (expected_version set) are not retried — the caller owns the conflict semantics.
             version: VersionMeta | None = None
             for attempt in range(_MAX_WRITE_RETRIES):
                 if attempt > 0:
@@ -691,7 +711,9 @@ class VFS:
                         )
                         if existing is None:
                             await self._meta.put_file(file_meta)
-                        await self._meta.put_version(version, expected_version=expected_version)
+                        await self._publish(
+                            version, observed=file_meta.current_version_number, expected_version=expected_version
+                        )
                     break
                 except _BlobFenceConflictError as exc:
                     if attempt == _MAX_WRITE_RETRIES - 1:
@@ -773,7 +795,7 @@ class VFS:
                     is_tombstone=True,
                 )
                 try:
-                    await self._meta.put_version(tombstone)
+                    await self._publish(tombstone, observed=existing.current_version_number)
                     break
                 except VersionCollisionError:
                     if attempt == _MAX_WRITE_RETRIES - 1:
@@ -840,7 +862,9 @@ class VFS:
                         )
                         if dst_file.current_version_number == 0:
                             await self._meta.put_file(dst_file)
-                        await self._meta.put_version(new_version, expected_version=expected_version)
+                        await self._publish(
+                            new_version, observed=dst_file.current_version_number, expected_version=expected_version
+                        )
                     break
                 except _BlobFenceConflictError as exc:
                     if attempt == _MAX_WRITE_RETRIES - 1:
@@ -1127,7 +1151,7 @@ class VFS:
                             parent_version_id=target.id,
                             search_meta=search_meta,
                         )
-                        await self._meta.put_version(new_version)
+                        await self._publish(new_version, observed=existing.current_version_number)
                     break
                 except _BlobFenceConflictError as exc:
                     if attempt == _MAX_WRITE_RETRIES - 1:

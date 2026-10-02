@@ -16,6 +16,11 @@ import posixpath
 from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
+from tests.publish_contract import (
+    PUBLISH_OPERATIONS,
+    check_head_moved_before_every_attempt_exhausts,
+    check_stale_publish_does_not_hide_newer_version,
+)
 from tests.store_builders import create_file, make_version, utc_now
 
 from vfs._paths import require_canonical
@@ -520,6 +525,36 @@ async def racing_vfs(tmp_path):
 
 class TestVersionCollisionError:
     """NoCASVersionCollision — stores expose VersionCollisionError, VFS retries."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
+    async def test_stale_publish_does_not_hide_newer_version(self, vfs_instance, operation):
+        """StalePublishDoesNotHideNewerVersion / StaleCopyRollbackDeleteRetry on SQLite."""
+        await check_stale_publish_does_not_hide_newer_version(
+            vfs_instance, operation, namespace_name=f"stale-{operation}"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
+    async def test_head_moved_before_every_attempt_exhausts(self, vfs_instance, operation):
+        """PublishCollisionRetriesExhausted when another version is current before every attempt."""
+        await check_head_moved_before_every_attempt_exhausts(
+            vfs_instance, operation, namespace_name=f"moved-{operation}"
+        )
+
+    @pytest.mark.asyncio
+    async def test_compare_and_swap_publish_of_an_existing_number_raises_version_collision(self, sqlite_store):
+        """A head-checked put_version whose version number already exists raises
+        VersionCollisionError, not IntegrityError, and leaves the file unchanged."""
+        file_meta = await create_file(sqlite_store, "ns", "/a.txt")
+        await sqlite_store.put_version(_version("ns", file_meta.id, 1))
+        await sqlite_store.put_version(_version("ns", file_meta.id, 2), expected_version=1)
+
+        with pytest.raises(VersionCollisionError):
+            await sqlite_store.put_version(_version("ns", file_meta.id, 2), expected_version=2)
+
+        current = await sqlite_store.get_file_by_id(file_meta.id)
+        assert current.current_version_number == 2
 
     @pytest.mark.asyncio
     async def test_store_raises_version_collision_on_duplicate_version_number(self, sqlite_store):

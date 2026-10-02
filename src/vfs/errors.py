@@ -14,7 +14,11 @@ class DestinationExistsError(VFSError):
 
 
 class VersionCollisionError(VFSError):
-    """Concurrent no-CAS writes collided on the same version number; the caller should retry."""
+    """A publish without expected_version lost a race and should be retried.
+
+    Another writer took the same version number, or another version became current after
+    this publish read the file.
+    """
 
 
 class PermissionDeniedError(VFSError):

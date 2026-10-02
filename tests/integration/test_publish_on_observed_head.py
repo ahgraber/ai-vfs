@@ -1,0 +1,52 @@
+"""Publishing on the observed head on the server metadata backends.
+
+Scenarios: ``StalePublishDoesNotHideNewerVersion`` and ``StaleCopyRollbackDeleteRetry`` on
+PostgreSQL and MongoDB, plus retry exhaustion when the head moves before every attempt; the SQLite leg is in ``tests/unit/test_boundary_hardening.py``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+
+import pytest
+import pytest_asyncio
+from tests.integration._mongo import mongo_database
+from tests.integration._postgres import migrated_database
+from tests.publish_contract import (
+    PUBLISH_OPERATIONS,
+    check_head_moved_before_every_attempt_exhausts,
+    check_stale_publish_does_not_hide_newer_version,
+)
+
+from vfs.config import VFSConfig
+from vfs.vfs import VFS
+
+
+@pytest_asyncio.fixture(params=["postgres", "mongo"])
+async def backend_vfs(request, tmp_path) -> AsyncIterator[VFS]:
+    provision = migrated_database if request.param == "postgres" else mongo_database
+    async with provision("observed_head") as uri:
+        vfs = VFS(
+            VFSConfig(
+                metadata_store_uri=uri,
+                blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+                otel_enabled=False,
+            )
+        )
+        await vfs.initialize()
+        try:
+            yield vfs
+        finally:
+            await vfs.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
+async def test_stale_publish_does_not_hide_newer_version(backend_vfs, operation):
+    await check_stale_publish_does_not_hide_newer_version(backend_vfs, operation, namespace_name=f"stale-{operation}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
+async def test_head_moved_before_every_attempt_exhausts(backend_vfs, operation):
+    await check_head_moved_before_every_attempt_exhausts(backend_vfs, operation, namespace_name=f"moved-{operation}")
