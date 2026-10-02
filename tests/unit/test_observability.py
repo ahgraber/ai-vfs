@@ -874,6 +874,110 @@ class TestOperationCoverage:
         assert all(execute_span in ancestors(s) for s in listing_spans)
 
 
+# Each traced operation, the call that drives it, and a store method it awaits inside its span.
+_OPERATION_CASES = {
+    "stat": (lambda vfs, ns, who: vfs.stat(ns, "/a.py", principal_id=who), "get_file"),
+    "list": (lambda vfs, ns, who: vfs.list(ns, "/", principal_id=who, recursive=True), "list_dir"),
+    "list_children": (lambda vfs, ns, who: vfs.list_children(ns, "/", principal_id=who), "list_children"),
+    "write": (lambda vfs, ns, who: vfs.write(ns, "/new.py", b"new", principal_id=who), "get_file"),
+    "read": (lambda vfs, ns, who: vfs.read(ns, "/a.py", principal_id=who), "get_file"),
+    "delete": (lambda vfs, ns, who: vfs.delete(ns, "/a.py", principal_id=who), "get_file"),
+    "copy": (lambda vfs, ns, who: vfs.copy(ns, "/a.py", "/c.py", principal_id=who), "get_file"),
+    "move": (lambda vfs, ns, who: vfs.move(ns, "/a.py", "/m.py", principal_id=who), "get_file"),
+    "versions": (lambda vfs, ns, who: vfs.versions(ns, "/a.py", principal_id=who), "get_file"),
+    "rollback": (lambda vfs, ns, who: vfs.rollback(ns, "/a.py", 1, principal_id=who), "get_file"),
+    "search": (
+        lambda vfs, ns, who: vfs.search(ns, "*.py", "/", _search_type("GLOB"), principal_id=who),
+        "list_search_files",
+    ),
+    "execute": (lambda vfs, ns, who: vfs.execute("noop", ns, who, "fake", cwd="/"), "append_audit_event"),
+    "gc": (lambda vfs, ns, who: vfs.run_gc(ns), "acquire_gc_lease"),
+    "reindex": (lambda vfs, ns, who: vfs.reindex(ns), "get_reindex_cursor"),
+}
+
+
+def _search_type(name):
+    from vfs.models import SearchType
+
+    return SearchType[name]
+
+
+class TestOperationMetric:
+    """OperationCountMetric: each traced operation records its metric once on success, never on failure."""
+
+    async def _world(self, vfs):
+        ns, agent = await _bootstrap(vfs, "opmetric", {"read", "write", "delete", "execute"})
+        await vfs.write(ns.id, "/a.py", b"v1", principal_id=agent.id)
+        await vfs.write(ns.id, "/a.py", b"v2", principal_id=agent.id)
+        return ns, agent
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", list(_OPERATION_CASES))
+    async def test_success_records_metric_once(self, otel_vfs_instance, operation):
+        from vfs.execution import registry
+
+        vfs = otel_vfs_instance
+        ns, agent = await self._world(vfs)
+        call, _ = _OPERATION_CASES[operation]
+        with (
+            patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
+            patch.object(op_counter, "add") as counted,
+            patch.object(op_histogram, "record") as timed,
+        ):
+            await call(vfs, ns.id, agent.id)
+        assert [c.args for c in counted.call_args_list] == [(1, {"vfs.operation": operation, "vfs.namespace": ns.id})]
+        assert [c.args[1] for c in timed.call_args_list] == [{"vfs.operation": operation, "vfs.namespace": ns.id}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", list(_OPERATION_CASES))
+    async def test_failure_records_no_metric(self, otel_vfs_instance, operation, monkeypatch):
+        from vfs.execution import registry
+
+        vfs = otel_vfs_instance
+        ns, agent = await self._world(vfs)
+        call, store_method = _OPERATION_CASES[operation]
+
+        async def fail(*args, **kwargs):
+            raise RuntimeError("store down")
+
+        monkeypatch.setattr(vfs._meta, store_method, fail)
+        with (
+            patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
+            patch.object(op_counter, "add") as counted,
+            patch.object(op_histogram, "record") as timed,
+            pytest.raises(RuntimeError, match="store down"),
+        ):
+            await call(vfs, ns.id, agent.id)
+        counted.assert_not_called()
+        timed.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_all_namespace_gc_metric_has_no_namespace(self, otel_vfs_instance):
+        vfs = otel_vfs_instance
+        with patch.object(op_counter, "add") as counted:
+            await vfs.run_gc()
+        assert [c.args for c in counted.call_args_list] == [(1, {"vfs.operation": "gc"})]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["search", "versions"])
+    async def test_metric_recorded_before_the_cursor_is_encoded(self, otel_vfs_instance, operation, monkeypatch):
+        """``search`` and ``versions`` record the operation before they encode the next cursor."""
+        vfs = otel_vfs_instance
+        ns, agent = await self._world(vfs)
+        await vfs.write(ns.id, "/b.py", b"b", principal_id=agent.id)
+
+        def fail_encode(*args, **kwargs):
+            raise RuntimeError("encode failed")
+
+        monkeypatch.setattr("vfs.vfs.encode_cursor", fail_encode)
+        with patch.object(op_counter, "add") as counted, pytest.raises(RuntimeError, match="encode failed"):
+            if operation == "search":
+                await vfs.search(ns.id, "*.py", "/", _search_type("GLOB"), principal_id=agent.id, limit=1)
+            else:
+                await vfs.versions(ns.id, "/a.py", principal_id=agent.id, limit=1)
+        assert _counted_operations(counted) == [operation]
+
+
 class TestWriteSpan:
     """WriteSpanAttributes and ChildSpans."""
 

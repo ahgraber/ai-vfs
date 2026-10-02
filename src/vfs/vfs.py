@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import importlib
@@ -13,7 +14,7 @@ import math
 import posixpath
 import tempfile
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, TypeVar
 import uuid
 
 import blake3
@@ -517,6 +518,22 @@ class VFS:
             "missing_blobs": sorted(registered - stored),
         }
 
+    # --- Telemetry helper ---
+
+    @contextmanager
+    def _op(self, operation: str, attrs: dict[str, Any], *, child_spans: bool = True) -> Iterator[Any]:
+        """Open the timed ``vfs.<operation>`` span and record the operation metric on normal exit.
+
+        Yields the span (``None`` when OTel is disabled).  An exception leaves the span
+        without recording the metric.  The metric carries the span's ``vfs.namespace``
+        attribute when it has one, and no other attribute.
+        """
+        t0 = time.monotonic()
+        with vfs_span(operation, attrs, otel_enabled=self._config.otel_enabled, child_spans=child_spans) as span:
+            yield span
+            metric_attrs = {"vfs.namespace": attrs["vfs.namespace"]} if "vfs.namespace" in attrs else {}
+            record_op(operation, (time.monotonic() - t0) * 1000, metric_attrs, otel_enabled=self._config.otel_enabled)
+
     # --- Permission helper ---
 
     async def _check_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
@@ -644,22 +661,11 @@ class VFS:
     async def stat(self, namespace_id: str, path: str, *, principal_id: str) -> FileMeta:
         """Return file metadata. Raises PermissionDeniedError or NotFoundError."""
         _require_canonical(path)
-        t0 = time.monotonic()
-        with vfs_span(
-            "stat",
-            {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("stat", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "read")
             meta = await self._meta.get_file(namespace_id, path)
             if meta is None:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            record_op(
-                "stat",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
             return meta
 
     async def list(
@@ -683,11 +689,8 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix, "recursive": recursive}
         after = decode_cursor(cursor, "list", bind)[0] if cursor is not None else None
-        t0 = time.monotonic()
-        with vfs_span(
-            "list",
-            {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
+        with self._op(
+            "list", {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id}
         ):
             rules = await self._meta.get_permissions(principal_id, namespace_id)
             result, has_more = await self._meta.list_dir(
@@ -699,12 +702,6 @@ class VFS:
                 read_rules=rules,
             )
             next_cursor = encode_cursor("list", bind, [result[-1].path]) if has_more else None
-            record_op(
-                "list",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
             return Page(items=result, next_cursor=next_cursor)
 
     async def list_children(
@@ -726,21 +723,12 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
         after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
-        t0 = time.monotonic()
-        with vfs_span(
-            "list_children",
-            {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
+        with self._op(
+            "list_children", {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id}
         ):
             rules = await self._meta.get_permissions(principal_id, namespace_id)
             children, has_more = await self._meta.list_children(
                 namespace_id, path_prefix, after=after, limit=page_limit, read_rules=rules
-            )
-            record_op(
-                "list_children",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
             )
         next_cursor = encode_cursor("list_children", bind, list(_child_key(children[-1]))) if has_more else None
         return Page(items=children, next_cursor=next_cursor)
@@ -766,12 +754,8 @@ class VFS:
         """Write content and create a new immutable version. Raises ConflictError on CAS mismatch."""
         _require_canonical(path)
         _require_public_destination(path)
-        t0 = time.monotonic()
-
-        with vfs_span(
-            "write",
-            {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
+        with self._op(
+            "write", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
         ) as span:
             await self._check_perm(principal_id, namespace_id, path, "write")
             content_hash = blake3.blake3(content).hexdigest()
@@ -893,14 +877,6 @@ class VFS:
                     }
                 )
 
-            duration_ms = (time.monotonic() - t0) * 1000
-            record_op(
-                "write",
-                duration_ms,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
-
         return version
 
     # --- read ---
@@ -915,12 +891,7 @@ class VFS:
     ) -> bytes:
         """Return blob content for the current version, or a specific version if version_number is given."""
         _require_canonical(path)
-        t0 = time.monotonic()
-        with vfs_span(
-            "read",
-            {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("read", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
@@ -929,12 +900,6 @@ class VFS:
             if ver is None or ver.is_tombstone:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
             data = await self._blob.get(ver.content_hash)
-            record_op(
-                "read",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
             return data
 
     # --- delete ---
@@ -942,12 +907,7 @@ class VFS:
     async def delete(self, namespace_id: str, path: str, *, principal_id: str) -> VersionMeta:
         """Create a tombstone version marking the file deleted; preserves prior versions."""
         _require_canonical(path)
-        t0 = time.monotonic()
-        with vfs_span(
-            "delete",
-            {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("delete", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "delete")
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
             # retry after a version-number collision re-reads the path.
@@ -981,12 +941,6 @@ class VFS:
                 version_id=tombstone.id,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
-            record_op(
-                "delete",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
             return tombstone
 
     # --- copy ---
@@ -1004,11 +958,8 @@ class VFS:
         _require_canonical(src)
         _require_canonical(dst)
         _require_public_destination(dst)
-        t0 = time.monotonic()
-        with vfs_span(
-            "copy",
-            {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
+        with self._op(
+            "copy", {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id}
         ):
             await self._check_perm(principal_id, namespace_id, src, "read")
             await self._check_perm(principal_id, namespace_id, dst, "write")
@@ -1063,12 +1014,6 @@ class VFS:
                 dst_path=dst,
                 version_id=new_version.id,
                 audit_log_enabled=self._config.audit_log_enabled,
-            )
-            record_op(
-                "copy",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
             )
             return new_version
 
@@ -1216,11 +1161,8 @@ class VFS:
         # cannot see, so entries leave the trash one file at a time.
         if src.endswith("/") and src.startswith("/.trash/"):
             raise ValueError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
-        t0 = time.monotonic()
-        with vfs_span(
-            "move",
-            {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
+        with self._op(
+            "move", {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id}
         ):
             if src.endswith("/"):
                 await self._check_subtree_move_perm(principal_id, namespace_id, src, dst)
@@ -1262,12 +1204,6 @@ class VFS:
                 replace=replace,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
-            record_op(
-                "move",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
             return current_version
 
     # --- versions / rollback ---
@@ -1291,26 +1227,15 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
-        t0 = time.monotonic()
-        with vfs_span(
-            "versions",
-            {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("versions", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
                 result, has_more = [], False
             else:
                 result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
-            record_op(
-                "versions",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
-            next_cursor = encode_cursor("versions", bind, [result[-1].version_number]) if has_more else None
-            return Page(items=result, next_cursor=next_cursor)
+        next_cursor = encode_cursor("versions", bind, [result[-1].version_number]) if has_more else None
+        return Page(items=result, next_cursor=next_cursor)
 
     async def rollback(
         self,
@@ -1322,12 +1247,7 @@ class VFS:
     ) -> VersionMeta:
         """Create a new version restoring target_version's content."""
         _require_canonical(path)
-        t0 = time.monotonic()
-        with vfs_span(
-            "rollback",
-            {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("rollback", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
             await self._check_perm(principal_id, namespace_id, path, "write")
             existing = await self._meta.get_file(namespace_id, path)
             target = None if existing is None else await self._meta.get_version(existing.id, target_version)
@@ -1381,12 +1301,6 @@ class VFS:
                 version_id=new_version.id,
                 target_version_id=target.id,
                 audit_log_enabled=self._config.audit_log_enabled,
-            )
-            record_op(
-                "rollback",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
             )
             return new_version
 
@@ -1477,12 +1391,7 @@ class VFS:
             if cursor is not None
             else None
         )
-        t0 = time.monotonic()
-        with vfs_span(
-            "search",
-            {"vfs.namespace": namespace_id, "vfs.path": scope, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("search", {"vfs.namespace": namespace_id, "vfs.path": scope, "vfs.principal_id": principal_id}):
             run = _SearchRun(
                 namespace_id=namespace_id,
                 query=query,
@@ -1510,16 +1419,10 @@ class VFS:
                 {"vfs.namespace": namespace_id, "vfs.search_type": search_type.value},
                 otel_enabled=self._config.otel_enabled,
             )
-            record_op(
-                "search",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
-            items = [result for _key, result in run.collected[:page_limit]]
-            next_key = run.stop_key if run.stop_key is not None or not run.full else run.collected[page_limit - 1][0]
-            next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
-            return Page(items=items, next_cursor=next_cursor)
+        items = [result for _key, result in run.collected[:page_limit]]
+        next_key = run.stop_key if run.stop_key is not None or not run.full else run.collected[page_limit - 1][0]
+        next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
+        return Page(items=items, next_cursor=next_cursor)
 
     async def _search_files(self, run: _SearchRun, *, after: str | None, limit: int) -> tuple[list[Any], bool]:
         """Return a path-ordered batch of the run's visible, live search files after ``after``."""
@@ -1967,12 +1870,7 @@ class VFS:
         # exceptions to a structured result, then audit + record the invocation once
         # (success or failure).  The span parents the inner file-operation spans, so
         # the invocation and its inner operations form one trace.
-        t0 = time.monotonic()
-        with vfs_span(
-            "execute",
-            {"vfs.namespace": namespace_id, "vfs.path": cwd, "vfs.principal_id": principal_id},
-            otel_enabled=self._config.otel_enabled,
-        ):
+        with self._op("execute", {"vfs.namespace": namespace_id, "vfs.path": cwd, "vfs.principal_id": principal_id}):
             try:
                 result = await asyncio.wait_for(
                     provider.execute(code, fs_ops, fs_port, effective_limits),
@@ -2053,12 +1951,6 @@ class VFS:
                 error_type=result.error_type,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
-            record_op(
-                "execute",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
             return result
 
     # --- GC / reindex ---
@@ -2067,10 +1959,8 @@ class VFS:
         """Run garbage collection and return a GCResult."""
         gc = GarbageCollector(self._meta, self._blob, self._config)
         attrs = {"vfs.namespace": namespace_id} if namespace_id is not None else {}
-        t0 = time.monotonic()
-        with vfs_span("gc", attrs, otel_enabled=self._config.otel_enabled, child_spans=False):
+        with self._op("gc", attrs, child_spans=False):
             result = await gc.run(namespace_id)
-            record_op("gc", (time.monotonic() - t0) * 1000, attrs, otel_enabled=self._config.otel_enabled)
         return result
 
     async def reindex(self, namespace_id: str, provider_name: str = "default", scope: str = "/") -> int:
@@ -2082,20 +1972,8 @@ class VFS:
         default provider indexes nothing, so the count is then 0.
         """
         _require_canonical(scope)
-        t0 = time.monotonic()
-        with vfs_span(
-            "reindex",
-            {"vfs.namespace": namespace_id, "vfs.path": scope},
-            otel_enabled=self._config.otel_enabled,
-            child_spans=False,
-        ):
+        with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
             count = await self._reindex(namespace_id, provider_name, scope)
-            record_op(
-                "reindex",
-                (time.monotonic() - t0) * 1000,
-                {"vfs.namespace": namespace_id},
-                otel_enabled=self._config.otel_enabled,
-            )
         return count
 
     async def _reindex(self, namespace_id: str, provider_name: str, scope: str) -> int:
