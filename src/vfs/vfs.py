@@ -587,6 +587,24 @@ class VFS:
 
     # --- write ---
 
+    async def _provider_search_meta(self, path: str, content: bytes, file_meta: FileMeta) -> dict:
+        """Return the search provider's artifact for ``content`` as ``search_meta``, or ``{}``.
+
+        ``SearchProvider.index()`` is an external boundary: a return other than
+        ``SearchArtifact`` or ``None`` raises ``TypeError`` here, not an ``AttributeError``
+        deeper in the write.
+        """
+        artifact = await self._search.index(path, content, file_meta)
+        if artifact is None:
+            return {}
+        if not isinstance(artifact, SearchArtifact):
+            raise TypeError(
+                f"SearchProvider.index() must return SearchArtifact | None; "
+                f"{type(self._search).__name__!r} returned {type(artifact).__name__!r}. "
+                "Update the provider to return SearchArtifact or None."
+            )
+        return {artifact.provider_key: artifact.to_dict()}
+
     async def write(
         self,
         namespace_id: str,
@@ -606,23 +624,9 @@ class VFS:
             content_hash = blake3.blake3(content).hexdigest()
             await self._register_and_put_blob(content_hash, content)
 
-            # Non-native providers may return a SearchArtifact from index(); the default
-            # provider returns None.
             existing = await self._meta.get_file(namespace_id, path)
             file_meta = existing or _new_file_meta(namespace_id, path)
-            _artifact = await self._search.index(path, content, file_meta)
-            # External boundary: SearchProvider.index() must return SearchArtifact | None.
-            # Any other return (e.g. a raw dict) is out of contract; fail here with a clear
-            # TypeError rather than an AttributeError deep in the call chain.
-            if _artifact is not None and not isinstance(_artifact, SearchArtifact):
-                raise TypeError(
-                    f"SearchProvider.index() must return SearchArtifact | None; "
-                    f"{type(self._search).__name__!r} returned {type(_artifact).__name__!r}. "
-                    "Update the provider to return SearchArtifact or None."
-                )
-            base_search_meta: dict = {}
-            if _artifact is not None:
-                base_search_meta = {_artifact.provider_key: _artifact.to_dict()}
+            base_search_meta = await self._provider_search_meta(path, content, file_meta)
 
             # Native text search: decode content once (content is immutable across retries).
             nts = self._meta.native_text_search()
@@ -649,12 +653,8 @@ class VFS:
             # when N+1 was taken by a racing writer. CAS writes (expected_version set) are
             # not retried — the caller owns the conflict semantics.
             version: VersionMeta | None = None
-            restart_blob = False
             for attempt in range(_MAX_WRITE_RETRIES):
                 if attempt > 0:
-                    if restart_blob:
-                        await self._register_and_put_blob(content_hash, content)
-                        restart_blob = False
                     existing = await self._meta.get_file(namespace_id, path)
                     file_meta = existing or _new_file_meta(namespace_id, path)
                 version_number = 1 if existing is None else existing.current_version_number + 1
@@ -698,7 +698,8 @@ class VFS:
                         raise ConflictError(
                             f"content hash remained fenced during publication: {content_hash}"
                         ) from exc
-                    restart_blob = True
+                    # GC may have reclaimed the bytes while the hash was fenced.
+                    await self._register_and_put_blob(content_hash, content)
                 except VersionCollisionError:
                     if expected_version is not None or attempt == _MAX_WRITE_RETRIES - 1:
                         raise
