@@ -1,0 +1,15 @@
+# great-docs configuration: https://posit-dev.github.io/great-docs/user-guide/configuration.html
+# Options not set here keep their defaults. Build with `uv run --group docs great-docs build`.
+
+# The import package; the repo root also holds a `demo` package, which auto-detection picks.
+module: vfs
+
+# Docstrings use reST literals and :class:/:meth: roles.
+parser: sphinx
+
+dynamic: true
+
+# Brand palette (aimlbling-about): xanthous gold, deep in light mode for contrast on light backgrounds.
+accent_color:
+  light: "#8a6500"
+  dark: "#f4b300"

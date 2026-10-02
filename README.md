@@ -171,27 +171,22 @@ When a native text index changes its extraction or tokenization parameters, migr
 
 ## Documentation
 
-For user-facing docs and API reference, this project uses MkDocs + Material + mkdocstrings.
-
-Install docs dependencies:
-
-```bash
-uv sync --group docs
-```
+For user-facing docs and API reference, this project uses [great-docs](https://posit-dev.github.io/great-docs/), configured in `great-docs.yml`.
+The `docs` dependency group installs great-docs and the [Quarto](https://quarto.org) CLI (`quarto-cli`, with its own pandoc), so no system install is needed; `uv run --group docs` installs the group on first use.
 
 Run a local docs server:
 
 ```bash
-uv run --group docs mkdocs serve
+uv run --group docs great-docs preview
 ```
 
 Build static docs:
 
 ```bash
-uv run --group docs mkdocs build
+uv run --group docs great-docs build
 ```
 
-Build output is written to `site/`.
+Build output is written to `great-docs/_site/`.
 
 For self-hosted Docat packaging and upload handoff, see `docs/docat-handoff.md`.
 

@@ -68,6 +68,8 @@ venv/
 build/
 dist/
 site/
+great-docs/
+docs-dist/
 **/cache/
 
 # -------------------------------------------------------

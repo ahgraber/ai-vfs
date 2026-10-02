@@ -32,7 +32,7 @@ repos:
         exclude: |
           (?x)^(
             ^.*(copier-answers\.ya?ml)$ |
-            ^mkdocs\.yml$
+            ^great-docs\.yml$
           )$
       - id: forbid-rej
         name: Forbid .rej file extensions from `copier update`

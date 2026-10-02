@@ -5,16 +5,17 @@ This project publishes documentation to self-hosted Docat as a single zip artifa
 ## Deliverable
 
 - Artifact path: `docs-dist/ai-vfs-docs.zip`
-- Source: generated from MkDocs build output in `site/`
-- Constraint: zip root MUST contain `index.html` (not a top-level `site/` folder)
+- Source: generated from great-docs build output in `great-docs/_site/`
+- Constraint: zip root MUST contain `index.html` (not a top-level `_site/` folder)
+- Docat serves each version under a subpath; check that pages and assets load from it, and set `site_url` in `great-docs.yml` if root-relative asset paths break
 
 ## Build and package workflow
 
 ```bash
-uv run --group docs mkdocs build
+uv run --group docs great-docs build
 mkdir -p docs-dist
 rm -f docs-dist/ai-vfs-docs.zip
-(cd site && zip -qr ../docs-dist/ai-vfs-docs.zip .)
+(cd great-docs/_site && zip -qr ../../docs-dist/ai-vfs-docs.zip .)
 ```
 
 ## Upload handoff to Docat

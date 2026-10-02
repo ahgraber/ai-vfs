@@ -64,9 +64,8 @@ dev = [
     "uvicorn>=0.49.0",
 ]
 docs = [
-    "mkdocs>=1.6.1,<2",
-    "mkdocs-material>=9.6.0",
-    "mkdocstrings[python]>=0.29.0",
+    "great-docs>=0.17.0",
+    "quarto-cli>=1.10.18",
 ]
 lint = [
     "complexipy>=3.0.0",
