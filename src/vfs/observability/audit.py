@@ -226,6 +226,26 @@ async def audit_permission_change(
     await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
 
 
+async def audit_namespace_creation(
+    meta_store,
+    *,
+    namespace_id: str,
+    principal_id: str,
+    display_name: str,
+    audit_log_enabled: bool,
+) -> None:
+    """Record the creation of a namespace, in that namespace, to the audit log."""
+    event = AuditEvent(
+        event_id=str(ULID()),
+        timestamp=_now(),
+        namespace_id=namespace_id,
+        principal_id=principal_id,
+        operation="create_namespace",
+        detail={"display_name": display_name},
+    )
+    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+
+
 async def audit_gc_run(
     meta_store,
     *,

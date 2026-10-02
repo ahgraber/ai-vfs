@@ -59,19 +59,30 @@ from vfs.observability.audit import (
     audit_delete,
     audit_execute,
     audit_move,
+    audit_namespace_creation,
     audit_permission_change,
     audit_rollback,
     audit_write,
 )
 from vfs.observability.tracing import (
+    instrument_calls,
     record_blob_size,
     record_op,
     record_search_candidates,
     vfs_span,
 )
 from vfs.paging import DEFAULT_PAGE_SIZE, Page, decode_cursor, encode_cursor
+from vfs.protocols.blob import BlobStore
 from vfs.protocols.execution import ExecutionProvider, ExecutionResult, ResourceLimits
-from vfs.protocols.search import FindPredicates, NativeTextSearch, SearchLimits, SearchMetaEntry, SearchRequest
+from vfs.protocols.metadata import MetadataStore
+from vfs.protocols.search import (
+    FindPredicates,
+    NativeTextSearch,
+    SearchLimits,
+    SearchMetaEntry,
+    SearchProvider,
+    SearchRequest,
+)
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.search.default import DefaultSearchProvider
@@ -429,6 +440,12 @@ class VFS:
         self._meta = self._resolve_metadata_store()
         self._blob = self._resolve_blob_store()
         self._search = DefaultSearchProvider()
+        # Store and provider calls made inside an operation get child spans; the native
+        # text search capability exists only after initialize(), which instruments it.
+        if self._config.otel_enabled:
+            instrument_calls(self._meta, "metadata", MetadataStore)
+            instrument_calls(self._blob, "blob", BlobStore)
+            instrument_calls(self._search, "search", SearchProvider)
 
     def _resolve_metadata_store(self):
         uri = self._config.metadata_store_uri
@@ -470,6 +487,9 @@ class VFS:
     async def initialize(self, *, set_proc_title: bool = False) -> None:
         """Initialize storage backends and optionally set the process title."""
         await self._meta.initialize()
+        nts = self._meta.native_text_search()
+        if self._config.otel_enabled and nts is not None:
+            instrument_calls(nts, "search", NativeTextSearch)
         if set_proc_title:
             setproctitle.setproctitle("ai-vfs: service")
 
@@ -706,10 +726,22 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
         after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
-        rules = await self._meta.get_permissions(principal_id, namespace_id)
-        children, has_more = await self._meta.list_children(
-            namespace_id, path_prefix, after=after, limit=page_limit, read_rules=rules
-        )
+        t0 = time.monotonic()
+        with vfs_span(
+            "list_children",
+            {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id},
+            otel_enabled=self._config.otel_enabled,
+        ):
+            rules = await self._meta.get_permissions(principal_id, namespace_id)
+            children, has_more = await self._meta.list_children(
+                namespace_id, path_prefix, after=after, limit=page_limit, read_rules=rules
+            )
+            record_op(
+                "list_children",
+                (time.monotonic() - t0) * 1000,
+                {"vfs.namespace": namespace_id},
+                otel_enabled=self._config.otel_enabled,
+            )
         next_cursor = encode_cursor("list_children", bind, list(_child_key(children[-1]))) if has_more else None
         return Page(items=children, next_cursor=next_cursor)
 
@@ -734,14 +766,14 @@ class VFS:
         """Write content and create a new immutable version. Raises ConflictError on CAS mismatch."""
         _require_canonical(path)
         _require_public_destination(path)
-        await self._check_perm(principal_id, namespace_id, path, "write")
         t0 = time.monotonic()
 
         with vfs_span(
             "write",
             {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id},
             otel_enabled=self._config.otel_enabled,
-        ):
+        ) as span:
+            await self._check_perm(principal_id, namespace_id, path, "write")
             content_hash = blake3.blake3(content).hexdigest()
             await self._register_and_put_blob(content_hash, content)
 
@@ -852,6 +884,14 @@ class VFS:
                 size=version.size,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
+            if span is not None:
+                span.set_attributes(
+                    {
+                        "vfs.version_number": version.version_number,
+                        "vfs.content_hash": version.content_hash,
+                        "vfs.blob_size_bytes": version.size,
+                    }
+                )
 
             duration_ms = (time.monotonic() - t0) * 1000
             record_op(
@@ -1260,8 +1300,9 @@ class VFS:
             await self._check_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
-                return Page(items=[], next_cursor=None)
-            result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
+                result, has_more = [], False
+            else:
+                result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
             record_op(
                 "versions",
                 (time.monotonic() - t0) * 1000,
@@ -2025,7 +2066,12 @@ class VFS:
     async def run_gc(self, namespace_id: str | None = None):
         """Run garbage collection and return a GCResult."""
         gc = GarbageCollector(self._meta, self._blob, self._config)
-        return await gc.run(namespace_id)
+        attrs = {"vfs.namespace": namespace_id} if namespace_id is not None else {}
+        t0 = time.monotonic()
+        with vfs_span("gc", attrs, otel_enabled=self._config.otel_enabled, child_spans=False):
+            result = await gc.run(namespace_id)
+            record_op("gc", (time.monotonic() - t0) * 1000, attrs, otel_enabled=self._config.otel_enabled)
+        return result
 
     async def reindex(self, namespace_id: str, provider_name: str = "default", scope: str = "/") -> int:
         """Backfill search metadata for files in scope; returns the count of versions updated.
@@ -2036,6 +2082,23 @@ class VFS:
         default provider indexes nothing, so the count is then 0.
         """
         _require_canonical(scope)
+        t0 = time.monotonic()
+        with vfs_span(
+            "reindex",
+            {"vfs.namespace": namespace_id, "vfs.path": scope},
+            otel_enabled=self._config.otel_enabled,
+            child_spans=False,
+        ):
+            count = await self._reindex(namespace_id, provider_name, scope)
+            record_op(
+                "reindex",
+                (time.monotonic() - t0) * 1000,
+                {"vfs.namespace": namespace_id},
+                otel_enabled=self._config.otel_enabled,
+            )
+        return count
+
+    async def _reindex(self, namespace_id: str, provider_name: str, scope: str) -> int:
         nts = self._meta.native_text_search()
         serving_params_hash = await self._serving_params_hash(nts) if nts is not None else None
         # Reindex converges on the serving profile: an artifact under an accepted previous
@@ -2203,6 +2266,13 @@ class VFS:
         async with self._meta.transaction():
             await self._meta.set_name("namespace", ns.id, display_name)
             await self._meta.put_namespace(ns)
+            await audit_namespace_creation(
+                self._meta,
+                namespace_id=ns.id,
+                principal_id=created_by,
+                display_name=display_name,
+                audit_log_enabled=self._config.audit_log_enabled,
+            )
         return ns
 
     async def create_principal(self, display_name: str, principal_type: str = "agent") -> Principal:
