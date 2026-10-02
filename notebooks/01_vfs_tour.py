@@ -11,7 +11,7 @@
 # kernel.
 #
 # **Monty cells:** the execution sandbox (Section 7) requires `pydantic-monty`,
-# included in the default `uv sync`.  A clear skip message is printed when absent.
+# in the `monty` extra (`uv sync --extra monty`).  A clear skip message is printed when absent.
 
 # %%
 from __future__ import annotations
@@ -207,7 +207,7 @@ print(f"versions  : {[(h.version_number, h.content_hash[:12] + '…') for h in h
 # `rollback()` is non-destructive: it creates a *new* version whose content hash
 # matches the chosen historical version.  No rows are removed.  The blob is
 # already in the store by content-address so rollback is a metadata-only
-# operation with zero blob I/O.
+# operation that writes no blob bytes.
 
 # %%
 rolled = await vfs.rollback(
@@ -321,7 +321,7 @@ except NotFoundError:
 # Every `write` accepts an optional `expected_version`.  When supplied the store
 # validates that the file is currently at that version before committing.  A
 # racing writer that already advanced the version triggers `ConflictError`.
-# Without `expected_version`, writes use internal retry on ULID collisions but
+# Without `expected_version`, writes use internal retry on version-number collisions but
 # never block or fail on a logical conflict.
 
 # %%
@@ -631,9 +631,10 @@ print(f"stat /src/session_new.py: version={new_file.current_version_number}")
 # ## 7. Execution (Monty sandbox)
 #
 # `vfs.execute` dispatches code to a sandboxed provider.  The only currently
-# shipped provider is `"monty"` (`pydantic-monty` — a minimal Python interpreter
-# written in Rust).  Shell operations (`ls`, `cat`, `grep`, `edit`, …) are
-# injected as async external functions so the sandbox can read and write the VFS
+# shipped providers are `"monty"` (`pydantic-monty` — a minimal Python interpreter
+# written in Rust) and `"just-bash"`.  The Monty sandbox gets the shell operations
+# (`cd`, `pwd`, `cat`, `head`, `tail`, `ls`, `grep`, `find`, `glob`, `write`)
+# injected as async external functions so it can read and write the VFS
 # without direct storage access.
 #
 # **Error contract — two tiers:**
@@ -654,7 +655,7 @@ if HAS_MONTY:
     print("Monty sandbox ready — /ws/greet.py seeded")
 else:
     print("pydantic-monty not installed — skipping execution cells")
-    print("  Install with: uv sync  (monty is in the default dev group)")
+    print("  Install with: uv sync --extra monty")
 
 # %% [markdown]
 # ### simple expression
@@ -786,7 +787,7 @@ if HAS_MONTY:
 # ### budget exceeded — Tier 2
 #
 # `ResourceLimits(max_operations=2)` allows only two shell-op calls.  Three
-# `ls()` calls exhaust the budget.  The sandbox catches the internal
+# `ls()` calls exhaust the budget.  `vfs.execute` catches the internal
 # `OperationBudgetExceededError` and translates it into a structured
 # `ExecutionResult(success=False, error_type="budget_exceeded")` — no traceback
 # propagates to the caller.
@@ -807,10 +808,10 @@ if HAS_MONTY:
 # ## 8. Garbage Collection & Retention
 #
 # The GC prunes old versions according to `retention_max_recent` (set to 3 in
-# `demo_setup`).  The policy keeps the current version plus up to
-# `retention_max_recent` additional recent versions; older rows are reclaimed.
-# Blob objects are only removed when no remaining version anywhere in the
-# namespace references their content hash.
+# `demo_setup`).  The policy keeps the newest `max(retention_max_recent, 1)`
+# versions plus version 1; older rows are reclaimed.
+# Blob objects are only removed when no remaining version in any namespace
+# references their content hash.
 
 # %%
 # Write 6 versions so GC has something to prune.

@@ -1,11 +1,12 @@
 # %% [markdown]
-# # ai-vfs — LangGraph mount + write gut-check (DISPOSABLE SKETCH)
+# # ai-vfs — LangGraph mount + write gut-check (SMOKE TEST)
 #
-# **This file is a disposable falsification sketch, not a shipped integration.**
-# Its only job is to answer one question: *does the same public `vfs` surface
-# the pydantic-ai sample uses also plug into a LangGraph node without reaching
-# for library internals?* If this ever needs `vfs.*` submodule imports to work,
-# that is a coupling smell to fix in the library — not here.
+# **This file is a smoke test of the public surface from a LangGraph node, not a
+# shipped integration.**
+# It checks one thing: *does the same public `vfs` surface the pydantic-ai sample
+# uses also plug into a LangGraph node without reaching for library internals?*
+# If this ever needs `vfs.*` submodule imports to work, the library's public
+# surface is missing something.
 #
 # It imports only the public `vfs` package surface. It is **not** part of the
 # test suite and `langgraph` is not a project dependency; run it ad hoc only if

@@ -139,12 +139,19 @@ else:
 # `PostgresMetadataStore`, `s3://` → `S3BlobStore`.  Both are lazy-loaded so
 # the driver import happens only when the URI prefix is recognized.
 #
-# **PostgreSQL FTS:** the adapter activates `pg_trgm` (trigram REGEX) and
-# `tsvector` BM25 (FULLTEXT) automatically during `initialize()`.  If the role
-# lacks `SUPERUSER`, run once manually:
-# ```sql
-# CREATE EXTENSION IF NOT EXISTS pg_trgm;
-# ```
+# **PostgreSQL schema:** the adapter never creates or changes its schema, and
+# `initialize()` refuses a database that is not at the required revision.  The
+# `ai-vfs-migrate` command (run in the next cell) applies the Alembic migrations,
+# including `CREATE EXTENSION pg_trgm` (trigram REGEX) and the `tsvector` index
+# (FULLTEXT); the role that runs it needs privileges to create the extension.
+
+# %%
+import subprocess
+import sys
+
+# `ai-vfs-migrate` reads AIFS_METADATA_STORE_URI, set above.  Running it through
+# the kernel's interpreter finds it even when the venv's bin/ is not on PATH.
+subprocess.run([sys.executable, "-c", "from vfs.migrate import main; main()"], check=True)
 
 # %%
 from vfs import VFS, VFSConfig
@@ -216,13 +223,13 @@ history = await vfs.versions(
     path="/remote/hello.txt",
     principal_id=admin_id,
 )
-print(f"versions  : {[(v.version_number, v.content_hash[:12] + '…') for v in history]}  (newest first)")
+print(f"versions  : {[(v.version_number, v.content_hash[:12] + '…') for v in history.items]}  (newest first)")
 
 # %% [markdown]
 # ## Search — Postgres FTS
 #
 # PostgreSQL uses `pg_trgm` for REGEX (trigram similarity index) and `tsvector`
-# for FULLTEXT (BM25 ranking via `ts_rank`).  Both are zero-blob-reads when the
+# for FULLTEXT (ranking via `ts_rank`, which is not BM25).  Both are zero-blob-reads when the
 # index is current.  Content is indexed inside each `write()` call atomically —
 # no manual reindex needed on a fresh namespace.
 
@@ -280,8 +287,8 @@ regex_results = await vfs.search(
     search_type=SearchType.REGEX,
     principal_id=admin_id,
 )
-print(f"REGEX 'def \\w+()':  {len(regex_results)} hit(s)")
-for r in sorted(regex_results, key=lambda x: (x.path, x.line_number or 0)):
+print(f"REGEX 'def \\w+()':  {len(regex_results.items)} hit(s)")
+for r in sorted(regex_results.items, key=lambda x: (x.path, x.line_number or 0)):
     print(f"  {r.path}:{r.line_number}  {r.match_context!r}")
 
 # %% [markdown]
@@ -289,7 +296,7 @@ for r in sorted(regex_results, key=lambda x: (x.path, x.line_number or 0)):
 #
 # A multi-term FULLTEXT query can combine its terms two ways:
 #
-# - **`ALL`** (strict-AND, the **default** — backward-compatible): a document must
+# - **`ALL`** (strict-AND, the **default**): a document must
 #   contain **every** query term.  The result is the strict intersection.
 # - **`ANY`** (ranked-OR union): a document matches if it contains **at least one**
 #   query term.  The result is the union, `ts_rank`-ranked so documents matching more (or
@@ -323,8 +330,8 @@ ft_any = await vfs.search(
 
 def _show_ft(label: str, results) -> None:
     """Print a labeled, relevance-ranked block for one match mode."""
-    print(f"{label}:  {len(results)} hit(s)")
-    for r in results:
+    print(f"{label}:  {len(results.items)} hit(s)")
+    for r in results.items:
         print(f"    {r.path}  score={r.score:.4f}")
 
 

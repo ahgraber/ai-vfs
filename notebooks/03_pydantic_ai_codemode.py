@@ -21,8 +21,8 @@
 # owns the event loop, so top-level `await` works in a cell (do not call
 # `asyncio.run()`).  Edit any input and re-run a cell to explore — git holds the original.
 # Cells are safe to re-run unless marked `# not idempotent` (those bump a version each run;
-# Restart→Run-All resets). The sandbox cells need `pydantic-monty` and the agent cells need
-# `pydantic-ai`, both in the default `uv sync` dev group.
+# Restart→Run-All resets). The sandbox cells need `pydantic-monty` (`uv sync --extra monty`)
+# and the agent cells need `pydantic-ai` (in the default `uv sync` dev group).
 
 # %%
 from __future__ import annotations
@@ -37,7 +37,7 @@ HAS_MONTY: bool = importlib.util.find_spec("pydantic_monty") is not None
 HAS_PYDANTIC_AI: bool = importlib.util.find_spec("pydantic_ai") is not None
 
 # %% [markdown]
-# ## 1. Setup — an in-memory governed VFS and an agent identity
+# ## 1. Setup — a temp-dir governed VFS and an agent identity
 #
 # `demo_setup` is boilerplate you rarely step through: it builds a VFS on SQLite +
 # local-FS blobs (zero infrastructure), then provisions an `agent` principal with
@@ -92,7 +92,7 @@ if HAS_MONTY:
     )
     print(result)  # the whole ExecutionResult — success, output, error_type, error_message
 else:
-    print("pydantic-monty not installed — run `uv sync` to enable the sandbox cells")
+    print("pydantic-monty not installed — run `uv sync --extra monty` to enable the sandbox cells")
 
 # %% [markdown]
 # ### The sandbox reads the *governed* VFS, not the host

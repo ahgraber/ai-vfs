@@ -10,13 +10,13 @@ Hands-on demos for the ai-vfs library.
 | `02_remote_backends.py`      | Postgres + MinIO tour                                | Demo stack required      |
 | `03_pydantic_ai_codemode.py` | Sandbox execute + native write as a pydantic-ai tool | None (SQLite + local FS) |
 
-`langgraph_smoke.py` is a disposable falsification sketch (does the public surface
-plug into a LangGraph node?), not a shipped integration; it needs `langgraph`
+`langgraph_smoke.py` is a smoke test of the public surface from a LangGraph node,
+not a shipped integration; it needs `langgraph`
 installed to run and is excluded from the suite.
 
 ## Run model — interactive-first
 
-Both notebooks are written for **top-level `await`**: the kernel owns the event loop and executes each cell directly.
+All three notebooks are written for **top-level `await`**: the kernel owns the event loop and executes each cell directly.
 Do **not** call `asyncio.run()` inside a running kernel — it will raise `RuntimeError`.
 
 ### VS Code Interactive
@@ -47,7 +47,7 @@ uv run jupytext --to ipynb --execute \
     notebooks/01_vfs_tour.py
 ```
 
-`pydantic-monty` is included in the default `uv sync` so the Monty sandbox cells run automatically.
+`pydantic-monty` is in the `monty` extra; run `uv sync --extra monty` so the Monty sandbox cells run.
 No `.ipynb` is committed — the `#%%` `.py` file is the canonical artifact.
 
 ## Demo stack (notebook 02)
@@ -85,9 +85,8 @@ podman compose -f notebooks/docker-compose.yaml exec minio \
 podman compose -f notebooks/docker-compose.yaml exec minio \
     mc mb -p demo/aivfs-demo
 
-# Enable pg_trgm for FTS (one-time; requires superuser)
-podman compose -f notebooks/docker-compose.yaml exec postgres \
-    psql -U aivfs -c "CREATE EXTENSION IF NOT EXISTS pg_trgm;"
+# Migrate the Postgres schema (notebook 02 runs this itself; migration 0002 creates pg_trgm)
+AIFS_METADATA_STORE_URI='postgresql://aivfs:aivfs@localhost:55432/aivfs' ai-vfs-migrate
 
 # Start optional MongoDB
 podman compose -f notebooks/docker-compose.yaml --profile mongo up -d mongo
