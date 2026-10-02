@@ -18,19 +18,19 @@ The VFS enforces permissions, manages versioning, and emits OpenTelemetry traces
 - **Per-file versioning** with undo/rollback and Time Machine-style retention
 - **Content-addressed deduplication** — identical files share one blob
 - **Path-based access control** with invisible pruning (default-deny)
-- **Pluggable search** — built-in glob/grep, optional bloom filter acceleration and semantic search
-- **Sandboxed execution** — [Monty](https://github.com/pydantic/monty) initially, with VFS operations injected as callbacks; [Bashkit](https://github.com/everruns/bashkit) remains a future shell provider, and [just-bash](https://github.com/vercel-labs/just-bash) is a tertiary JS/TS follow-on
+- **Pluggable search** — built-in GLOB, FIND, REGEX, and FULLTEXT, with native full-text and trigram indexes on SQLite and PostgreSQL
+- **Sandboxed execution** — [Monty](https://github.com/pydantic/monty) and [just-bash](https://github.com/vercel-labs/just-bash) providers, with VFS operations injected as callbacks
 - **Coordinated concurrency** — version CAS, ordered row locks for relational moves, and durable GC leases and fences
 - **Self-hostable** — sensible local defaults (SQLite + local filesystem), scales to S3 + Postgres
 
 ### Storage adapters
 
-| Layer     | Adapters                                                                               |
-| --------- | -------------------------------------------------------------------------------------- |
-| Metadata  | SQLite, PostgreSQL, MongoDB/CosmosDB                                                   |
-| Blobs     | Local filesystem, S3/MinIO, Azure Blob                                                 |
-| Search    | Glob/grep (built-in), bloom filter, semantic (plugins)                                 |
-| Execution | Monty (initial); Bashkit (future); just-bash, Eryx, PyMiniRacer, E2B (tertiary/future) |
+| Layer     | Adapters                                                              |
+| --------- | --------------------------------------------------------------------- |
+| Metadata  | SQLite, PostgreSQL, MongoDB                                           |
+| Blobs     | Local filesystem, S3-compatible                                       |
+| Search    | GLOB, FIND, REGEX, FULLTEXT (native indexes on SQLite and PostgreSQL) |
+| Execution | Monty, just-bash                                                      |
 
 The PostgreSQL adapter does not create or change its schema.
 Alembic migrations own it, and the store refuses to start until the database is at the revision the installed package requires.
@@ -44,7 +44,7 @@ ai-vfs-migrate
 ```
 
 The command takes no URL argument, so the password stays out of the process list and shell history.
-A database that has ai-vfs tables but no Alembic version record, such as one created by a pre-release build, is refused unchanged; the error lists the manual steps to verify and stamp it.
+A database that has ai-vfs tables but no Alembic version record is refused unchanged; the error lists the manual steps to verify and stamp it.
 The MongoDB backend has no schema migrations.
 
 On PostgreSQL, migration `0006` builds byte-order path indexes on the `files` table with a plain `CREATE INDEX`, which blocks writes to `files` until the build finishes.
@@ -70,7 +70,7 @@ The work of a `list`, `versions`, GLOB, or FIND page follows the page size, not 
 
 Cursors are opaque.
 Each cursor is bound to the principal, the operation, and the arguments of the call that minted it.
-A cursor passed to a different call, or minted by an earlier release, raises `ValueError`; start again without a cursor.
+A cursor passed to a different call, or whose cursor version is not the current one, raises `ValueError`; start again without a cursor.
 
 `list(path_prefix)` returns the files directly under the prefix; pass `recursive=True` for the whole subtree.
 `list_children` returns the direct files and the child directories (paths ending in `/`).
