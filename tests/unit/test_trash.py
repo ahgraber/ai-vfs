@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,6 +10,7 @@ from tests.vfs_world import self_admin
 
 from vfs.errors import NotFoundError
 from vfs.models import SearchType
+from vfs.session import Session
 
 
 async def _admin_with_admin_read_write_delete(vfs):
@@ -364,3 +366,37 @@ async def test_former_path_reader_can_stat_and_read_trash_entry(vfs_instance):
 
     assert meta.former_path == "/secret/plan.md"
     assert content == b"secret"
+
+
+@pytest.mark.asyncio
+async def test_former_path_reader_can_cd_into_trash(vfs_instance):
+    """A principal who may read a trash entry can make its trash directory, and the trash root, the cwd."""
+    namespace, reader, _trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    entry_dir = posixpath.dirname(trash_path) + "/"
+    session = Session(vfs_instance, namespace.id, reader.id)
+
+    await session.cd(entry_dir)
+    assert session.pwd() == entry_dir
+    await session.cd("/.trash/")
+    assert session.pwd() == "/.trash/"
+
+
+@pytest.mark.asyncio
+async def test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missing_one(vfs_instance):
+    """InvisiblePruning: cd into a trash directory whose entries the principal may not read fails
+    exactly as cd into one that does not exist, and the cwd is unchanged."""
+    namespace, _reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    hidden_dir = posixpath.dirname(trash_path) + "/"
+    missing_dir = "/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/"
+    session = Session(vfs_instance, namespace.id, trash_user.id)
+
+    async def attempt(path):
+        with pytest.raises(Exception) as raised:
+            await session.cd(path)
+        return type(raised.value), str(raised.value).replace(path, "<path>")
+
+    hidden, missing = await attempt(hidden_dir), await attempt(missing_dir)
+
+    assert hidden == missing
+    assert hidden[0] is NotFoundError
+    assert session.pwd() == "/"

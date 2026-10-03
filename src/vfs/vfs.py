@@ -384,6 +384,14 @@ class VFS:
         does not exist both raise the same ``NotFoundError``; a different error would reveal
         which entries exist.
         """
+        if path.startswith("/.trash/") and path.endswith("/") and operation == "read":
+            # A trash directory holds no record of its own; it is readable when it holds an
+            # entry the principal may read.
+            rules = await self._meta.get_permissions(principal_id, namespace_id)
+            visible, _ = await self._meta.list_dir(namespace_id, path, recursive=True, limit=1, read_rules=rules)
+            if not visible:
+                raise NotFoundError(f"Not found: {namespace_id}:{path}")
+            return
         if path.startswith("/.trash/"):
             entry = await self._meta.get_file(namespace_id, path)
             if entry is None or not await self._meta.check_permission(
