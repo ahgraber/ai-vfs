@@ -447,24 +447,26 @@ class VFS:
         await self._blob.put(content_hash, content)
         record_blob_size(len(content), otel_enabled=self._config.otel_enabled)
 
-    async def _publish(self, version: VersionMeta, *, observed: int, expected_version: int | None = None) -> None:
+    async def _publish(self, version: VersionMeta, *, observed: FileMeta, expected_version: int | None = None) -> None:
         """Publish ``version`` and make it current only while the file is still at a known version.
 
-        With ``expected_version`` the caller's value is the condition, and a mismatch raises
-        ``ConflictError``.  Without it the condition is ``observed``, the current version
-        number this attempt read (0 for a file it creates): a mismatch means another version
-        became current first, or the file is gone, and it raises ``VersionCollisionError`` so
-        the caller's retry loop re-reads the path.  A stale publish therefore never replaces a newer current
-        version, even when GC has reclaimed the version number it reuses.
+        ``observed`` is the file record this attempt read (a new record at version 0 for a
+        file it creates).  With ``expected_version`` the caller's value is the condition, and
+        a mismatch raises ``ConflictError``.  Without it the condition is the observed current
+        version number: a mismatch means another version became current first, or the file is
+        gone, and it raises ``VersionCollisionError`` so the caller's retry loop re-reads the
+        path.  A stale publish therefore never replaces a newer current version, even when GC
+        has reclaimed the version number it reuses.
         """
         if expected_version is not None:
             await self._meta.put_version(version, expected_version=expected_version)
             return
+        observed_number = observed.current_version_number
         try:
-            await self._meta.put_version(version, expected_version=observed)
+            await self._meta.put_version(version, expected_version=observed_number)
         except ConflictError as exc:
             raise VersionCollisionError(
-                f"file {version.file_id} is no longer at version {observed}; another version became current"
+                f"file {version.file_id} is no longer at version {observed_number}; another version became current"
             ) from exc
 
     async def _create_file(self, file_meta: FileMeta, *, expected_version: int | None) -> None:
@@ -757,9 +759,7 @@ class VFS:
                     )
                     if existing is None:
                         await self._create_file(file_meta, expected_version=expected_version)
-                    await self._publish(
-                        version, observed=file_meta.current_version_number, expected_version=expected_version
-                    )
+                    await self._publish(version, observed=file_meta, expected_version=expected_version)
                 return version
 
             # GC may have reclaimed the bytes while the hash was fenced, so a fence retry stores them again.
@@ -844,7 +844,7 @@ class VFS:
                     is_tombstone=True,
                 )
                 try:
-                    await self._publish(tombstone, observed=existing.current_version_number)
+                    await self._publish(tombstone, observed=existing)
                     break
                 except VersionCollisionError:
                     if attempt == _MAX_WRITE_RETRIES - 1:
@@ -916,9 +916,7 @@ class VFS:
                     )
                     if dst_file.current_version_number == 0:
                         await self._create_file(dst_file, expected_version=expected_version)
-                    await self._publish(
-                        new_version, observed=dst_file.current_version_number, expected_version=expected_version
-                    )
+                    await self._publish(new_version, observed=dst_file, expected_version=expected_version)
                 return new_version
 
             new_version = await self._publish_with_retries(
@@ -1208,7 +1206,7 @@ class VFS:
                         parent_version_id=target.id,
                         search_meta=search_meta,
                     )
-                    await self._publish(new_version, observed=existing.current_version_number)
+                    await self._publish(new_version, observed=existing)
                 return new_version
 
             new_version = await self._publish_with_retries(
