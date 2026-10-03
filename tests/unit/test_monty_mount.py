@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-from pathlib import PurePosixPath
 
 import pytest
 import pytest_asyncio

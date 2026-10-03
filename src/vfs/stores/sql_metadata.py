@@ -18,7 +18,7 @@ import abc
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 import posixpath
 from types import SimpleNamespace
@@ -27,7 +27,6 @@ from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 import sqlalchemy as sa
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
-from ulid import ULID
 
 from vfs._paths import dir_prefix, in_trash, parent_key, require_canonical
 from vfs.access.evaluate import allowed

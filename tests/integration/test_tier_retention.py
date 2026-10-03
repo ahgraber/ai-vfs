@@ -22,7 +22,6 @@ Run all legs (requires Docker):
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import AsyncIterator
 
 import pytest
 import pytest_asyncio

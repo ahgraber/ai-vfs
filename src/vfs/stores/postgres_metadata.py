@@ -9,22 +9,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import functools
 import hashlib
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from vfs.models import FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
-from vfs.protocols.search import SearchResponse
-from vfs.search._literal import mandatory_literal
-from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.models import FullTextMatchMode, Permission, SearchArtifact
 from vfs.stores.schema import like_escape, search_text_artifacts
 from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
-
-if TYPE_CHECKING:
-    from vfs.protocols.search import SearchRequest
 
 # ---------------------------------------------------------------------------
 # PostgreSQL NativeTextSearch constants

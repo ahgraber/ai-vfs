@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import Any, Callable
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -13,15 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from ulid import ULID
 
-from vfs.models import FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
-from vfs.protocols.search import SearchResponse
-from vfs.search._literal import MIN_LITERAL_LENGTH, mandatory_literal
-from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.models import FullTextMatchMode, Permission, SearchArtifact
+from vfs.search._literal import MIN_LITERAL_LENGTH
 from vfs.stores.schema import search_text_artifacts
 from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
-
-if TYPE_CHECKING:
-    from vfs.protocols.search import SearchRequest
 
 _log = logging.getLogger(__name__)
 

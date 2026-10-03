@@ -77,7 +77,6 @@ ignore = [
   "E114",  # redundant w formatter
   "E117",  # redundant w formatter
   "E501",  # line too long
-  "F401",  # unused import
   "F403",  # import *
   "F405",  # defined from import *
   # "F541",  # f-string missing placeholders

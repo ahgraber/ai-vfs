@@ -23,7 +23,7 @@ import pytest
 import pytest_asyncio
 
 from vfs.config import VFSConfig
-from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
+from vfs.protocols.execution import ExecutionCapabilities, ResourceLimits
 
 HAS_MONTY = importlib.util.find_spec("pydantic_monty") is not None
 
