@@ -6,8 +6,8 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from tests.otel_capture import children_of, install_sdk_exporter, spans_named
-from tests.vfs_world import admin_and_agent
+from tests.otel_capture import captured_metrics, captured_spans, children_of, histogram_points, spans_named
+from tests.vfs_world import admin_and_agent, self_admin
 
 from vfs.models import AuditEvent
 from vfs.observability.audit import audit, audit_execute, audit_write
@@ -79,11 +79,7 @@ class TestOTelTracing:
     async def test_search_emits_candidate_count_metric(self, otel_vfs_instance):
         """End-to-end: VFS.search records the candidate histogram."""
         vfs = otel_vfs_instance
-        ns = await vfs.create_namespace("ws-metric", "admin")
-        admin = await vfs.create_principal("admin-metric")
-        await vfs.bootstrap_admin(admin.id, ns.id)
-        principal = await vfs.create_principal("agent-metric")
-        await vfs.grant(admin.id, principal.id, ns.id, "/", {"read", "write"})
+        ns, principal = await _agent_with(vfs, "metric", {"read", "write"})
         await vfs.write(ns.id, "/a.py", b"x", principal_id=principal.id)
         await vfs.write(ns.id, "/b.py", b"x", principal_id=principal.id)
 
@@ -99,32 +95,90 @@ class TestOTelTracing:
 
     @pytest.mark.asyncio
     async def test_search_candidates_measure_page_work(self, otel_vfs_instance):
-        """SearchCandidatesMeasurePageWork: one page records at most one batch, whatever the scope size."""
+        """SearchCandidatesMeasurePageWork: one GLOB page records at most one batch, whatever the scope size."""
         from tests.bulk_seed import seed_files
 
         from vfs.models import SearchType
 
         vfs = otel_vfs_instance
-        admin = await vfs.create_principal("admin-page-work")
-        ns = await vfs.create_namespace("ws-page-work", admin.id)
-        await vfs.bootstrap_admin(admin.id, ns.id)
-        await vfs.grant(admin.id, admin.id, ns.id, "/", {"read"})
+        ns, admin = await self_admin(vfs, {"read"}, admin_name="admin-page-work", namespace_name="ws-page-work")
 
-        async def page_count() -> int:
-            with patch.object(search_candidate_histogram, "record") as mock_record:
-                page = await vfs.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=admin.id, limit=10)
-            assert len(page.items) == 10
-            mock_record.assert_called_once()
-            return mock_record.call_args[0][0]
+        def search():
+            return vfs.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=admin.id, limit=10)
 
         await seed_files(vfs._meta, ns.id, {f"/a-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
-        small_scope = await page_count()
+        small_page, [small_scope] = await _page_and_candidate_points(search)
         await seed_files(vfs._meta, ns.id, {f"/b-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
-        large_scope = await page_count()
+        large_page, [large_scope] = await _page_and_candidate_points(search)
 
-        # More than the 11 results plus look-ahead the page collected; at most one batch read.
-        assert 11 < small_scope <= DEFAULT_PAGE_SIZE
-        assert large_scope == small_scope
+        assert len(small_page.items) == len(large_page.items) == 10
+        assert small_scope.count == large_scope.count == 1
+        assert small_scope.sum <= DEFAULT_PAGE_SIZE
+        assert large_scope.sum == small_scope.sum
+
+    @pytest.mark.asyncio
+    async def test_brute_force_regex_candidates_count_files_examined(self, otel_vfs_instance, monkeypatch):
+        """SearchCandidatesMetric: a brute-force REGEX page records the files it examined, not the scope."""
+        from tests.bulk_seed import seed_files
+
+        from vfs.models import SearchType
+
+        vfs = otel_vfs_instance
+        monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
+        ns, admin = await self_admin(
+            vfs, {"read", "write"}, admin_name="admin-brute-work", namespace_name="ws-brute-work"
+        )
+        written = await vfs.write(ns.id, "/a-0000.txt", b"needle\n", principal_id=admin.id)
+
+        def search():
+            return vfs.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+
+        await seed_files(
+            vfs._meta, ns.id, {f"/a-{i:04}.txt": written.content_hash for i in range(1, 50)}, indexed=False
+        )
+        small_page, [small_scope] = await _page_and_candidate_points(search)
+        await seed_files(vfs._meta, ns.id, {f"/b-{i:04}.txt": written.content_hash for i in range(500)}, indexed=False)
+        large_page, [large_scope] = await _page_and_candidate_points(search)
+
+        assert len(small_page.items) == len(large_page.items) == 2
+        assert small_scope.count == large_scope.count == 1
+        assert small_scope.sum <= DEFAULT_PAGE_SIZE
+        assert large_scope.sum == small_scope.sum
+
+    @pytest.mark.asyncio
+    async def test_fulltext_candidates_count_contents_fetched(self, otel_vfs_instance):
+        """SearchCandidatesMetric: a FULLTEXT page records the candidate contents it fetched, not the scope."""
+        from tests.bulk_seed import seed_files
+        from ulid import ULID
+
+        from vfs.models import SearchType
+
+        vfs = otel_vfs_instance
+        nts = vfs._meta.native_text_search()
+        if nts is None:
+            pytest.skip("SQLite native text search unavailable")
+        ns, admin = await self_admin(
+            vfs, {"read"}, admin_name="admin-fulltext-work", namespace_name="ws-fulltext-work"
+        )
+
+        async def seed(prefix: str, count: int) -> None:
+            contents = {f"/{prefix}-{i:03}.txt": f"{prefix}-hash-{i:03}" for i in range(count)}
+            for i, content_hash in enumerate(contents.values()):
+                await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {prefix} {i}")
+            await seed_files(vfs._meta, ns.id, contents, indexed=True)
+
+        def search():
+            return vfs.search(ns.id, "xyzzy", "/", SearchType.FULLTEXT, principal_id=admin.id, limit=2)
+
+        await seed("a", 50)
+        small_page, [small_scope] = await _page_and_candidate_points(search)
+        await seed("b", 500)
+        large_page, [large_scope] = await _page_and_candidate_points(search)
+
+        assert len(small_page.items) == len(large_page.items) == 2
+        assert small_scope.count == large_scope.count == 1
+        assert small_scope.sum <= DEFAULT_PAGE_SIZE
+        assert large_scope.sum == small_scope.sum
 
     @pytest.mark.asyncio
     async def test_native_regex_candidates_count_verified_not_fetched(self, otel_vfs_instance):
@@ -138,21 +192,27 @@ class TestOTelTracing:
         nts = vfs._meta.native_text_search()
         if nts is None:
             pytest.skip("SQLite native text search unavailable")
-        admin = await vfs.create_principal("admin-regex-work")
-        ns = await vfs.create_namespace("ws-regex-work", admin.id)
-        await vfs.bootstrap_admin(admin.id, ns.id)
-        await vfs.grant(admin.id, admin.id, ns.id, "/", {"read"})
+        ns, admin = await self_admin(vfs, {"read"}, admin_name="admin-regex-work", namespace_name="ws-regex-work")
         contents = {f"/m-{i:03}.txt": f"hash-{i:03}" for i in range(100)}
         for i, content_hash in enumerate(contents.values()):
             await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {i}")
         await seed_files(vfs._meta, ns.id, contents, indexed=True)
 
-        with patch.object(search_candidate_histogram, "record") as mock_record:
-            page = await vfs.search(ns.id, "xyzzy", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+        page, [point] = await _page_and_candidate_points(
+            lambda: vfs.search(ns.id, "xyzzy", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+        )
 
         assert len(page.items) == 2
         # One matching line per content: the 2 results plus the look-ahead take 3 contents.
-        assert mock_record.call_args[0][0] == 3
+        assert point.count == 1
+        assert point.sum == 3
+
+
+async def _page_and_candidate_points(search):
+    """Await ``search()`` with metrics captured; return its page and the candidate-count histogram points."""
+    with captured_metrics() as reader:
+        page = await search()
+    return page, histogram_points(reader, "vfs.search.candidates")
 
 
 class TestContextPropagation:
@@ -167,42 +227,26 @@ class TestContextPropagation:
     @pytest.mark.asyncio
     async def test_vfs_span_links_to_parent_span(self, otel_vfs_instance):
         from opentelemetry import trace as otel_trace
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
-            InMemorySpanExporter,
-        )
 
-        exporter = InMemorySpanExporter()
-        provider = TracerProvider()
-        provider.add_span_processor(SimpleSpanProcessor(exporter))
-        prior_provider = otel_trace._TRACER_PROVIDER  # type: ignore[attr-defined]
-        otel_trace._TRACER_PROVIDER = provider  # type: ignore[attr-defined]
-        try:
-            vfs = otel_vfs_instance
-            ns = await vfs.create_namespace("ws-trace", "admin")
-            admin = await vfs.create_principal("admin-trace")
-            await vfs.bootstrap_admin(admin.id, ns.id)
-            principal = await vfs.create_principal("agent-trace")
-            await vfs.grant(admin.id, principal.id, ns.id, "/", {"read", "write"})
+        vfs = otel_vfs_instance
+        ns, principal = await _agent_with(vfs, "trace", {"read", "write"})
 
-            tracer = provider.get_tracer("test")
-            with tracer.start_as_current_span("parent-span") as parent:
-                parent_ctx = parent.get_span_context()
-                assert parent_ctx.trace_id != 0, "parent span should have a real SDK trace_id"
-                await vfs.write(ns.id, "/a.py", b"data", principal_id=principal.id)
+        with (
+            captured_spans() as exporter,
+            otel_trace.get_tracer("test").start_as_current_span("parent-span") as parent,
+        ):
+            parent_ctx = parent.get_span_context()
+            assert parent_ctx.trace_id != 0, "parent span should have a real SDK trace_id"
+            await vfs.write(ns.id, "/a.py", b"data", principal_id=principal.id)
 
-            finished = exporter.get_finished_spans()
-            write_spans = [s for s in finished if s.name == "vfs.write"]
-            assert write_spans, f"no vfs.write span captured; saw: {[s.name for s in finished]}"
-            for s in write_spans:
-                assert s.context.trace_id == parent_ctx.trace_id, (
-                    f"vfs.write trace_id={s.context.trace_id:x} != parent {parent_ctx.trace_id:x}"
-                )
-                assert s.parent is not None, "vfs.write should have a parent context"
-                assert s.parent.span_id == parent_ctx.span_id, "vfs.write parent span_id should match the outer span"
-        finally:
-            otel_trace._TRACER_PROVIDER = prior_provider  # type: ignore[attr-defined]
+        write_spans = spans_named(exporter, "vfs.write")
+        assert write_spans, f"no vfs.write span captured; saw: {[s.name for s in exporter.get_finished_spans()]}"
+        for s in write_spans:
+            assert s.context.trace_id == parent_ctx.trace_id, (
+                f"vfs.write trace_id={s.context.trace_id:x} != parent {parent_ctx.trace_id:x}"
+            )
+            assert s.parent is not None, "vfs.write should have a parent context"
+            assert s.parent.span_id == parent_ctx.span_id, "vfs.write parent span_id should match the outer span"
 
     def test_no_error_when_otel_not_configured(self):
         # Should not raise even without an SDK
@@ -330,11 +374,7 @@ class TestSpanAttributes:
         from collections import defaultdict
 
         vfs = otel_vfs_instance
-        ns = await vfs.create_namespace("ws-span", "admin")
-        admin = await vfs.create_principal("admin-span")
-        await vfs.bootstrap_admin(admin.id, ns.id)
-        principal = await vfs.create_principal("agent-span")
-        await vfs.grant(admin.id, principal.id, ns.id, "/", {"read", "write", "delete", "execute"})
+        ns, principal = await _agent_with(vfs, "span", {"read", "write", "delete", "execute"})
         # Pre-populate state required by read/list/stat/delete/copy/move/versions/rollback/search.
         await vfs.write(ns.id, "/a.py", b"v1", principal_id=principal.id)
         await vfs.write(ns.id, "/a.py", b"v2", principal_id=principal.id)
@@ -437,7 +477,8 @@ def _spy_audit(vfs):
     return events
 
 
-async def _bootstrap(vfs, ns_name, perms):
+async def _agent_with(vfs, ns_name, perms):
+    """Create namespace ``ns_name`` whose agent holds ``perms`` on ``/``; return ``(ns, agent)``."""
     ns, _, agent = await admin_and_agent(
         vfs, perms, namespace_name=ns_name, admin_name=f"admin-{ns_name}", agent_name=f"agent-{ns_name}"
     )
@@ -447,7 +488,7 @@ async def _bootstrap(vfs, ns_name, perms):
 @pytest.mark.asyncio
 async def test_write_audit_event_records_content_hash_and_size(vfs_instance):
     """WriteAudited: the event carries path, version_id, and content_hash and size in detail."""
-    ns, agent = await _bootstrap(vfs_instance, "writeaudit", {"read", "write"})
+    ns, agent = await _agent_with(vfs_instance, "writeaudit", {"read", "write"})
     events = _spy_audit(vfs_instance)
 
     version = await vfs_instance.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
@@ -465,10 +506,9 @@ class TestExecuteObservabilityContract:
         """ExecuteSpanParentsInnerOperations: the inner vfs.write span is a descendant."""
         from vfs.execution import registry
 
-        exporter, restore = install_sdk_exporter()
-        try:
+        with captured_spans() as exporter:
             vfs = otel_vfs_instance
-            ns, agent = await _bootstrap(vfs, "exectrace", {"read", "write", "execute"})
+            ns, agent = await _agent_with(vfs, "exectrace", {"read", "write", "execute"})
             with patch.object(
                 registry, "resolve_execution_provider", return_value=_FakeExecProvider(inner_write="/inner.txt")
             ):
@@ -483,8 +523,6 @@ class TestExecuteObservabilityContract:
             assert any(w.parent is not None and w.parent.span_id == exec_span.context.span_id for w in write_spans), (
                 "inner vfs.write should be a child of the vfs.execute span"
             )
-        finally:
-            restore()
 
     @pytest.mark.asyncio
     async def test_execute_creates_no_span_when_otel_disabled(self, otel_vfs_instance):
@@ -493,7 +531,7 @@ class TestExecuteObservabilityContract:
 
         vfs = otel_vfs_instance
         vfs._config.otel_enabled = False
-        ns, agent = await _bootstrap(vfs, "execnoop", {"read", "write", "execute"})
+        ns, agent = await _agent_with(vfs, "execnoop", {"read", "write", "execute"})
 
         captured: list[str] = []
 
@@ -520,10 +558,9 @@ class TestExecuteObservabilityContract:
         """ExecuteInnerWritesIndependentlyAudited: write + execute events, one shared trace_id."""
         from vfs.execution import registry
 
-        exporter, restore = install_sdk_exporter()
-        try:
+        with captured_spans():
             vfs = otel_vfs_instance
-            ns, agent = await _bootstrap(vfs, "execaudit", {"read", "write", "execute"})
+            ns, agent = await _agent_with(vfs, "execaudit", {"read", "write", "execute"})
             events = _spy_audit(vfs)
             with patch.object(
                 registry, "resolve_execution_provider", return_value=_FakeExecProvider(inner_write="/inner.txt")
@@ -536,8 +573,6 @@ class TestExecuteObservabilityContract:
             assert write_events, "the inner write must be audited independently"
             assert exec_events[0].trace_id is not None
             assert write_events[0].trace_id == exec_events[0].trace_id
-        finally:
-            restore()
 
     @pytest.mark.asyncio
     async def test_execute_permission_denial_not_audited(self, otel_vfs_instance):
@@ -546,7 +581,7 @@ class TestExecuteObservabilityContract:
         from vfs.execution import registry
 
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "execdeny", {"read", "write"})  # no execute
+        ns, agent = await _agent_with(vfs, "execdeny", {"read", "write"})  # no execute
         events = _spy_audit(vfs)
         with (
             patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
@@ -562,7 +597,7 @@ class TestExecuteObservabilityContract:
 
         vfs = otel_vfs_instance
         vfs._config.audit_log_enabled = False
-        ns, agent = await _bootstrap(vfs, "execauditoff", {"read", "write", "execute"})
+        ns, agent = await _agent_with(vfs, "execauditoff", {"read", "write", "execute"})
         events = _spy_audit(vfs)
         with patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()):
             await vfs.execute("noop", ns.id, agent.id, "fake", cwd="/")
@@ -575,7 +610,7 @@ class TestCopyMoveAudit:
     @pytest.mark.asyncio
     async def test_copy_audited(self, otel_vfs_instance):
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "copyaud", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "copyaud", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
         events = _spy_audit(vfs)
         new_ver = await vfs.copy(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
@@ -588,7 +623,7 @@ class TestCopyMoveAudit:
     @pytest.mark.asyncio
     async def test_single_file_move_audited(self, otel_vfs_instance):
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaud", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaud", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
         source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
         events = _spy_audit(vfs)
@@ -606,7 +641,7 @@ class TestCopyMoveAudit:
     @pytest.mark.asyncio
     async def test_replace_move_audits_displaced_occupant(self, otel_vfs_instance):
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaudreplace", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaudreplace", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
         await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
         source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
@@ -632,7 +667,7 @@ class TestCopyMoveAudit:
     @pytest.mark.asyncio
     async def test_subtree_move_single_event_lists_all_files(self, otel_vfs_instance):
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaudtree", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaudtree", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
         await vfs.write(ns.id, "/src/nested/b.txt", b"b", principal_id=agent.id)
         source_a = await vfs.stat(ns.id, "/src/a.txt", principal_id=agent.id)
@@ -663,7 +698,7 @@ class TestCopyMoveAudit:
         and both appear in the same event with their former and trash paths.
         """
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaudtreereplace", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaudtreereplace", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
         await vfs.write(ns.id, "/src/b.txt", b"b", principal_id=agent.id)
         await vfs.write(ns.id, "/dst/a.txt", b"live occupant", principal_id=agent.id)
@@ -697,7 +732,7 @@ class TestCopyMoveAudit:
     async def test_restore_from_trash_audited_as_a_move(self, otel_vfs_instance):
         """AuditLogStateChanges: restoring a trash entry is one move event from its trash path."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaudrestore", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaudrestore", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
         await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
         occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
@@ -724,7 +759,7 @@ class TestCopyMoveAudit:
         displacement persists when the source rename then fails.
         """
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaudpartial", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaudpartial", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
         await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
         occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
@@ -761,7 +796,7 @@ class TestCopyMoveAudit:
     @pytest.mark.asyncio
     async def test_failed_transactional_move_writes_no_audit_event(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "moveaudrollback", {"read", "write", "delete"})
+        ns, agent = await _agent_with(vfs, "moveaudrollback", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
         await vfs.write(ns.id, "/src/b.txt", b"b", principal_id=agent.id)
         original_rename = vfs._meta.rename_file
@@ -792,14 +827,10 @@ class TestOperationCoverage:
     async def test_list_children_span_and_metric(self, otel_vfs_instance):
         """ListChildrenSpan: list_children opens a span and counts as an operation."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "lschildren", {"read", "write"})
+        ns, agent = await _agent_with(vfs, "lschildren", {"read", "write"})
         await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
-        exporter, restore = install_sdk_exporter()
-        try:
-            with patch.object(op_counter, "add") as counted:
-                await vfs.list_children(ns.id, "/docs/", principal_id=agent.id)
-        finally:
-            restore()
+        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+            await vfs.list_children(ns.id, "/docs/", principal_id=agent.id)
         [span] = spans_named(exporter, "vfs.list_children")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
         assert _counted_operations(counted) == ["list_children"]
@@ -808,7 +839,7 @@ class TestOperationCoverage:
     async def test_versions_of_missing_path_records_metric(self, otel_vfs_instance):
         """OperationCountMetric: a history lookup of a path no file owns is counted."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "versmissing", {"read"})
+        ns, agent = await _agent_with(vfs, "versmissing", {"read"})
         with patch.object(op_counter, "add") as counted:
             page = await vfs.versions(ns.id, "/nothing.txt", principal_id=agent.id)
         assert page.items == []
@@ -819,13 +850,9 @@ class TestOperationCoverage:
     async def test_gc_run_span(self, otel_vfs_instance, limited):
         """GcRunSpan: a GC run opens vfs.gc, carrying the namespace only when limited to one."""
         vfs = otel_vfs_instance
-        ns, _ = await _bootstrap(vfs, "gcspan", {"read"})
-        exporter, restore = install_sdk_exporter()
-        try:
-            with patch.object(op_counter, "add") as counted:
-                await vfs.run_gc(ns.id if limited else None)
-        finally:
-            restore()
+        ns, _ = await _agent_with(vfs, "gcspan", {"read"})
+        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+            await vfs.run_gc(ns.id if limited else None)
         [span] = spans_named(exporter, "vfs.gc")
         assert dict(span.attributes) == ({"vfs.namespace": ns.id} if limited else {})
         assert children_of(exporter, span) == []
@@ -835,14 +862,10 @@ class TestOperationCoverage:
     async def test_reindex_span(self, otel_vfs_instance):
         """ReindexSpan: reindex opens vfs.reindex carrying the namespace and the scope."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "reindexspan", {"read", "write"})
+        ns, agent = await _agent_with(vfs, "reindexspan", {"read", "write"})
         await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
-        exporter, restore = install_sdk_exporter()
-        try:
-            with patch.object(op_counter, "add") as counted:
-                await vfs.reindex(ns.id, scope="/docs/")
-        finally:
-            restore()
+        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+            await vfs.reindex(ns.id, scope="/docs/")
         [span] = spans_named(exporter, "vfs.reindex")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/"}
         assert children_of(exporter, span) == []
@@ -853,13 +876,10 @@ class TestOperationCoverage:
         """ExecuteListingSpan: a bash `ls` inside execute traces as vfs.list_children under vfs.execute."""
         pytest.importorskip("just_bash")
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "execls", {"read", "write", "execute"})
+        ns, agent = await _agent_with(vfs, "execls", {"read", "write", "execute"})
         await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
-        exporter, restore = install_sdk_exporter()
-        try:
+        with captured_spans() as exporter:
             result = await vfs.execute("ls /docs/", ns.id, agent.id, "just-bash")
-        finally:
-            restore()
         assert result.success, result
         [execute_span] = spans_named(exporter, "vfs.execute")
         listing_spans = spans_named(exporter, "vfs.list_children")
@@ -906,7 +926,7 @@ class TestOperationMetric:
     """OperationCountMetric: each traced operation records its metric once on success, never on failure."""
 
     async def _world(self, vfs):
-        ns, agent = await _bootstrap(vfs, "opmetric", {"read", "write", "delete", "execute"})
+        ns, agent = await _agent_with(vfs, "opmetric", {"read", "write", "delete", "execute"})
         await vfs.write(ns.id, "/a.py", b"v1", principal_id=agent.id)
         await vfs.write(ns.id, "/a.py", b"v2", principal_id=agent.id)
         return ns, agent
@@ -985,12 +1005,9 @@ class TestWriteSpan:
     async def test_write_span_attributes(self, otel_vfs_instance):
         """WriteSpanAttributes: the span carries the published version's number, hash, and size."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "writeattrs", {"read", "write"})
-        exporter, restore = install_sdk_exporter()
-        try:
+        ns, agent = await _agent_with(vfs, "writeattrs", {"read", "write"})
+        with captured_spans() as exporter:
             version = await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
-        finally:
-            restore()
         [span] = spans_named(exporter, "vfs.write")
         assert dict(span.attributes) == {
             "vfs.namespace": ns.id,
@@ -1005,27 +1022,20 @@ class TestWriteSpan:
     async def test_write_child_spans(self, otel_vfs_instance):
         """ChildSpans: metadata, blob, and search indexing calls are children of vfs.write."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "writechildren", {"read", "write"})
-        exporter, restore = install_sdk_exporter()
-        try:
+        ns, agent = await _agent_with(vfs, "writechildren", {"read", "write"})
+        with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
-        finally:
-            restore()
         [write_span] = spans_named(exporter, "vfs.write")
         children = {s.name for s in children_of(exporter, write_span)}
-        assert {"metadata.get_file", "blob.put"} <= children
-        assert any(name.startswith("search.") for name in children), children
+        assert {"metadata.get_file", "blob.put", "search.index", "search.index_text"} <= children, children
 
     @pytest.mark.asyncio
     async def test_write_is_one_trace_with_one_root(self, otel_vfs_instance):
         """ChildSpans: every store call a write makes, the permission check included, is inside vfs.write."""
         vfs = otel_vfs_instance
-        ns, agent = await _bootstrap(vfs, "oneroot", {"read", "write"})
-        exporter, restore = install_sdk_exporter()
-        try:
+        ns, agent = await _agent_with(vfs, "oneroot", {"read", "write"})
+        with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
-        finally:
-            restore()
         spans = exporter.get_finished_spans()
         assert [s.name for s in spans if s.parent is None] == ["vfs.write"]
         assert "metadata.check_permission" in {s.name for s in spans}
@@ -1034,12 +1044,9 @@ class TestWriteSpan:
     async def test_calls_outside_an_operation_start_no_trace(self, otel_vfs_instance):
         """Store calls made by untraced administrative calls create no span of their own."""
         vfs = otel_vfs_instance
-        exporter, restore = install_sdk_exporter()
-        try:
+        with captured_spans() as exporter:
             await vfs.create_namespace("quiet", "creator")
             await vfs.create_principal("quiet-principal")
-        finally:
-            restore()
         assert exporter.get_finished_spans() == ()
 
     @pytest.mark.asyncio
@@ -1061,12 +1068,9 @@ class TestWriteSpan:
         await vfs.initialize()
         try:
             assert isinstance(vfs._blob, CachedBlobStore)
-            ns, agent = await _bootstrap(vfs, "cachedspan", {"read", "write"})
-            exporter, restore = install_sdk_exporter()
-            try:
+            ns, agent = await _agent_with(vfs, "cachedspan", {"read", "write"})
+            with captured_spans() as exporter:
                 await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
-            finally:
-                restore()
             assert len(spans_named(exporter, "blob.put")) == 1
             assert await vfs.read(ns.id, "/a.txt", principal_id=agent.id) == b"hello"
         finally:
@@ -1077,12 +1081,9 @@ class TestWriteSpan:
         """ChildSpans write-site: the native index_text call creates a search.index_text child span."""
         vfs = otel_vfs_instance
         assert vfs._meta.native_text_search() is not None
-        ns, agent = await _bootstrap(vfs, "nativechild", {"read", "write"})
-        exporter, restore = install_sdk_exporter()
-        try:
+        ns, agent = await _agent_with(vfs, "nativechild", {"read", "write"})
+        with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello words", principal_id=agent.id)
-        finally:
-            restore()
         [write_span] = spans_named(exporter, "vfs.write")
         assert "search.index_text" in {s.name for s in children_of(exporter, write_span)}
 
@@ -1095,7 +1096,7 @@ class TestWriteSpan:
         vfs = otel_vfs_instance
         assert isinstance(vfs._meta, SQLiteMetadataStore)
         assert isinstance(vfs._blob, LocalFSBlobStore)
-        ns, agent = await _bootstrap(vfs, "keeptypes", {"read", "write"})
+        ns, agent = await _agent_with(vfs, "keeptypes", {"read", "write"})
         failing_get_file = AsyncMock(side_effect=RuntimeError("class patch reached"))
         with (
             patch.object(SQLiteMetadataStore, "get_file", failing_get_file),
@@ -1109,12 +1110,9 @@ class TestWriteSpan:
         vfs = vfs_instance
         assert not vfs._config.otel_enabled
         assert "get_file" not in vars(vfs._meta)
-        ns, agent = await _bootstrap(vfs, "nochild", {"read", "write"})
-        exporter, restore = install_sdk_exporter()
-        try:
+        ns, agent = await _agent_with(vfs, "nochild", {"read", "write"})
+        with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
-        finally:
-            restore()
         assert exporter.get_finished_spans() == ()
 
 

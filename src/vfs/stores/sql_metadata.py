@@ -125,6 +125,32 @@ def _permission_path() -> Any:
     )
 
 
+class BaseSqlNativeTextSearch:
+    """Index-profile reads shared by the SQLite and PostgreSQL native search capabilities."""
+
+    provider_key: str
+    params_hash: str
+
+    def __init__(self, store: BaseSqlMetadataStore) -> None:
+        self._store = store
+
+    async def accepted_params_hashes(self) -> set[str]:
+        """Return serving and transition profiles from durable metadata."""
+        _, accepted = await self._profiles()
+        return set(accepted)
+
+    async def _profiles(self) -> tuple[str, list[str]]:
+        """Return ``(serving, accepted)``; accepted is sorted and includes serving.
+
+        Without a stored profile, the capability's own ``params_hash`` is both.
+        """
+        profile = await self._store.get_index_profile(self.provider_key)
+        if profile is None:
+            return self.params_hash, [self.params_hash]
+        serving, accepted = profile
+        return serving, sorted({serving, *accepted})
+
+
 class BaseSqlMetadataStore(abc.ABC):
     """Dialect-agnostic MetadataStore backed by SQLAlchemy Core.
 
@@ -240,7 +266,7 @@ class BaseSqlMetadataStore(abc.ABC):
     # --- File operations ---
 
     async def put_file(self, file_meta: FileMeta) -> None:
-        """Insert or replace a file record.
+        """Insert or update a file record; ``DestinationExistsError`` when another file owns the path.
 
         The update on a path conflict applies only when the path's owner is this same file,
         in the one statement, so a concurrent creator that read the path as free is refused
@@ -604,7 +630,8 @@ class BaseSqlMetadataStore(abc.ABC):
         """Persist a new version and advance the file's current-version pointer.
 
         With ``expected_version`` set, a file whose current version number differs (or that
-        does not exist) raises ``ConflictError`` and leaves no orphan version row.
+        does not exist) raises ``ConflictError`` and leaves no orphan version row.  A version
+        number the file already has raises ``VersionCollisionError``.
         """
         async with self._operation():
             now = version.created_at.isoformat()
@@ -627,16 +654,9 @@ class BaseSqlMetadataStore(abc.ABC):
                 "parent_version_id": version.parent_version_id,
             }
             if expected_version is None:
-                # New file or unconditional upsert: insert the version, then upsert the pointer.
-                # A UNIQUE constraint violation on (file_id, version_number) means
-                # a concurrent no-CAS writer took the same version number; translate to
-                # VersionCollisionError so the VFS retry loop can recover.
-                try:
-                    await self._db.execute(insert(versions).values(**version_values))
-                except sa.exc.IntegrityError as exc:
-                    raise VersionCollisionError(
-                        f"version_number collision: file {file_id} version {version.version_number}"
-                    ) from exc
+                # No condition on the pointer; the VFS always publishes with one, so only
+                # direct store callers reach this branch.
+                await self._insert_version_row(version_values)
                 await self._db.execute(
                     update(files)
                     .where(files.c.id == file_id)
@@ -668,12 +688,16 @@ class BaseSqlMetadataStore(abc.ABC):
                     # Raise inside _operation(): the wrapper rolls back the (empty) CAS write,
                     # so no orphan version row is left behind.
                     raise ConflictError(f"CAS conflict: expected version {expected_version} for file {file_id}")
-                try:
-                    await self._db.execute(insert(versions).values(**version_values))
-                except sa.exc.IntegrityError as exc:
-                    raise VersionCollisionError(
-                        f"version_number collision: file {file_id} version {version.version_number}"
-                    ) from exc
+                await self._insert_version_row(version_values)
+
+    async def _insert_version_row(self, values: dict) -> None:
+        """Insert a version row; a UNIQUE violation on ``(file_id, version_number)`` raises ``VersionCollisionError``."""
+        try:
+            await self._db.execute(insert(versions).values(**values))
+        except sa.exc.IntegrityError as exc:
+            raise VersionCollisionError(
+                f"version_number collision: file {values['file_id']} version {values['version_number']}"
+            ) from exc
 
     async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
         """Return the specified version, or the latest, for a stable file identity."""

@@ -31,37 +31,37 @@ from vfs.session import Session
 
 
 @pytest_asyncio.fixture
-async def env(vfs_inst):
+async def env(vfs_no_audit):
     """Namespace + full-access principal; returns (vfs, ns, admin, agent, port)."""
-    ns = await vfs_inst.create_namespace("testns", "admin")
-    admin = await vfs_inst.create_principal("admin-user")
-    await vfs_inst.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs_inst.create_principal("agent-user")
-    await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete"})
-    port = SessionFsPort(Session(vfs_inst, ns.id, agent.id))
-    return vfs_inst, ns, admin, agent, port
+    ns = await vfs_no_audit.create_namespace("testns", "admin")
+    admin = await vfs_no_audit.create_principal("admin-user")
+    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    agent = await vfs_no_audit.create_principal("agent-user")
+    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete"})
+    port = SessionFsPort(Session(vfs_no_audit, ns.id, agent.id))
+    return vfs_no_audit, ns, admin, agent, port
 
 
 @pytest.fixture
-def audit_events(vfs_inst, monkeypatch):
-    """Enable auditing on ``vfs_inst`` and return the list every appended audit event lands in."""
-    monkeypatch.setattr(vfs_inst._config, "audit_log_enabled", True)
+def audit_events(vfs_no_audit, monkeypatch):
+    """Enable auditing on ``vfs_no_audit`` and return the list every appended audit event lands in."""
+    monkeypatch.setattr(vfs_no_audit._config, "audit_log_enabled", True)
     events: list = []
-    original_append = vfs_inst._meta.append_audit_event
+    original_append = vfs_no_audit._meta.append_audit_event
 
     async def capture(event):
         events.append(event)
         await original_append(event)
 
-    monkeypatch.setattr(vfs_inst._meta, "append_audit_event", capture)
+    monkeypatch.setattr(vfs_no_audit._meta, "append_audit_event", capture)
     return events
 
 
 class TestFsPortContract:
     @pytest.mark.asyncio
     async def test_fs_port_move_keeps_history_and_charges_budget(self, env, audit_events):
-        vfs_inst, ns, _, agent, _ = env
-        session = Session(vfs_inst, ns.id, agent.id)
+        vfs_no_audit, ns, _, agent, _ = env
+        session = Session(vfs_no_audit, ns.id, agent.id)
         unmetered = SessionFsPort(session)
         await unmetered.write("/src.txt", b"v1")
         await unmetered.write("/src.txt", b"v2")
@@ -81,8 +81,8 @@ class TestFsPortContract:
 
     @pytest.mark.asyncio
     async def test_fs_port_delete_tombstones_audits_and_charges_budget(self, env, audit_events):
-        vfs_inst, ns, _, agent, _ = env
-        session = Session(vfs_inst, ns.id, agent.id)
+        vfs_no_audit, ns, _, agent, _ = env
+        session = Session(vfs_no_audit, ns.id, agent.id)
         await SessionFsPort(session).write("/doomed.txt", b"bytes")
         port = SessionFsPort(session, ResourceLimits(max_operations=1), OperationCounter(1))
 
@@ -97,10 +97,10 @@ class TestFsPortContract:
 
     @pytest.mark.asyncio
     async def test_fs_port_delete_requires_delete_permission(self, env):
-        vfs_inst, ns, admin, _, _ = env
-        writer = await vfs_inst.create_principal("no-delete")
-        await vfs_inst.grant(admin.id, writer.id, ns.id, "/", {"read", "write"})
-        port = SessionFsPort(Session(vfs_inst, ns.id, writer.id))
+        vfs_no_audit, ns, admin, _, _ = env
+        writer = await vfs_no_audit.create_principal("no-delete")
+        await vfs_no_audit.grant(admin.id, writer.id, ns.id, "/", {"read", "write"})
+        port = SessionFsPort(Session(vfs_no_audit, ns.id, writer.id))
         await port.write("/kept.txt", b"bytes")
 
         with pytest.raises(PermissionDeniedError):
@@ -133,17 +133,17 @@ class TestFsPortContract:
         assert await port.exists("/missing.txt") is False
 
     @pytest.mark.asyncio
-    async def test_rejects_unauthorized_path(self, vfs_inst):
-        ns = await vfs_inst.create_namespace("ns2", "admin")
-        admin = await vfs_inst.create_principal("admin2")
-        await vfs_inst.bootstrap_admin(admin.id, ns.id)
-        author = await vfs_inst.create_principal("author")
-        await vfs_inst.grant(admin.id, author.id, ns.id, "/", {"read", "write"})
-        await SessionFsPort(Session(vfs_inst, ns.id, author.id)).write("/secret.txt", b"x")
+    async def test_rejects_unauthorized_path(self, vfs_no_audit):
+        ns = await vfs_no_audit.create_namespace("ns2", "admin")
+        admin = await vfs_no_audit.create_principal("admin2")
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        author = await vfs_no_audit.create_principal("author")
+        await vfs_no_audit.grant(admin.id, author.id, ns.id, "/", {"read", "write"})
+        await SessionFsPort(Session(vfs_no_audit, ns.id, author.id)).write("/secret.txt", b"x")
         # A principal granted only under /pub cannot read /secret.txt.
-        outsider = await vfs_inst.create_principal("outsider")
-        await vfs_inst.grant(admin.id, outsider.id, ns.id, "/pub/", {"read"})
-        port = SessionFsPort(Session(vfs_inst, ns.id, outsider.id))
+        outsider = await vfs_no_audit.create_principal("outsider")
+        await vfs_no_audit.grant(admin.id, outsider.id, ns.id, "/pub/", {"read"})
+        port = SessionFsPort(Session(vfs_no_audit, ns.id, outsider.id))
         with pytest.raises(PermissionDeniedError):
             await port.read("/secret.txt")
 
@@ -190,8 +190,8 @@ class TestFsPortResourceGovernance:
 
     @pytest.mark.asyncio
     async def test_read_over_max_read_bytes_is_refused_without_fetching(self, env):
-        vfs_inst, ns, _, agent, _ = env
-        session = Session(vfs_inst, ns.id, agent.id)
+        vfs_no_audit, ns, _, agent, _ = env
+        session = Session(vfs_no_audit, ns.id, agent.id)
         await SessionFsPort(session).write("/big.txt", b"x" * 100)
         limited = SessionFsPort(session, ResourceLimits(max_read_bytes=10))
         with patch.object(session, "read", wraps=session.read) as read_spy, pytest.raises(ResourceLimitExceededError):
@@ -200,15 +200,15 @@ class TestFsPortResourceGovernance:
 
     @pytest.mark.asyncio
     async def test_write_over_max_write_bytes_is_refused(self, env):
-        vfs_inst, ns, _, agent, _ = env
-        port = SessionFsPort(Session(vfs_inst, ns.id, agent.id), ResourceLimits(max_write_bytes=8))
+        vfs_no_audit, ns, _, agent, _ = env
+        port = SessionFsPort(Session(vfs_no_audit, ns.id, agent.id), ResourceLimits(max_write_bytes=8))
         with pytest.raises(ResourceLimitExceededError):
             await port.write("/big.txt", b"x" * 9)
 
     @pytest.mark.asyncio
     async def test_native_mount_and_verbs_share_one_operation_budget(self, env):
-        vfs_inst, ns, _, agent, _ = env
-        session = Session(vfs_inst, ns.id, agent.id)
+        vfs_no_audit, ns, _, agent, _ = env
+        session = Session(vfs_no_audit, ns.id, agent.id)
         # A budget of 2 shared between the injected verbs and the port: the port
         # spends one on write, fs_ops spends the second on cat, the third is refused.
         limits = ResourceLimits(max_operations=2)
@@ -239,10 +239,12 @@ async def test_list_includes_child_directories(env):
     assert await port.list("/p/c/") == ["/p/c/d/"]
 
 
-@pytest.mark.asyncio
-async def test_list_over_ceiling_refused(env):
-    """FsPortListOverCeilingRefused: more children than max_result_items is refused, never listed in part."""
-    vfs_inst, ns, _, agent, unlimited = env
+async def _port_with_three_item_ceiling(env):
+    """Return ``(port, diagnostics, counter)`` for a port capped at 3 result items.
+
+    ``/fits`` has 3 children; ``/big`` has 4.
+    """
+    vfs_no_audit, ns, _, agent, unlimited = env
     for path in [
         "/big/1.txt",
         "/big/2.txt",
@@ -255,11 +257,37 @@ async def test_list_over_ceiling_refused(env):
         await unlimited.write(path, b"x")
     diagnostics = RunDiagnostics()
     counter = OperationCounter(100)
-    port = SessionFsPort(Session(vfs_inst, ns.id, agent.id), ResourceLimits(max_result_items=3), counter, diagnostics)
+    port = SessionFsPort(
+        Session(vfs_no_audit, ns.id, agent.id), ResourceLimits(max_result_items=3), counter, diagnostics
+    )
+    return port, diagnostics, counter
+
+
+@pytest.mark.asyncio
+async def test_list_within_ceiling_listed(env):
+    """FsPortListOverCeilingRefused: a listing with no more children than max_result_items is listed whole."""
+    port, diagnostics, _ = await _port_with_three_item_ceiling(env)
 
     assert await port.list("/fits") == ["/fits/1.txt", "/fits/2.txt", "/fits/d/"]
     assert diagnostics.listing_refused is False
+
+
+@pytest.mark.asyncio
+async def test_list_over_ceiling_refused(env):
+    """FsPortListOverCeilingRefused: more children than max_result_items is refused, never listed in part."""
+    port, diagnostics, _ = await _port_with_three_item_ceiling(env)
+
     with pytest.raises(ResourceLimitExceededError, match="max_result_items"):
         await port.list("/big")
     assert diagnostics.listing_refused is True
+
+
+@pytest.mark.asyncio
+async def test_listed_and_refused_lists_each_count_one_operation(env):
+    port, _, counter = await _port_with_three_item_ceiling(env)
+
+    await port.list("/fits")
+    with pytest.raises(ResourceLimitExceededError):
+        await port.list("/big")
+
     assert counter.count == 2

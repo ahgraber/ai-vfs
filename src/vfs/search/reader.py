@@ -11,19 +11,18 @@ from vfs.protocols.search import SearchMetaEntry
 class ContentReader:
     r"""Content reader bound to a permission-pruned set of enumerated file versions.
 
-    The VFS constructs one per search request.  Its contract:
+    A search provider receives one bound to the files it may read.  Its contract:
 
     - Resolves ``path`` to the **enumerated version's** ``content_hash`` (never
       latest-by-path), so concurrent writes do not affect in-flight verification.
-    - Enforces ``max_content_reads`` as a hard ceiling; the ``(N+1)``\th call
+    - Enforces its read budget ``max_reads`` as a hard ceiling; the ``(N+1)``\th call
       raises :class:`~vfs.errors.ReadBudgetExceededError`.
     - Refuses paths not present in the enumerated ``entries``; raises
       :class:`~vfs.errors.PermissionDeniedError`.
 
     The reader serves brute-force REGEX, which reads each file in turn, and GLOB/FIND
     requests, whose zero-read budget makes any read raise.  Native-FTS matches never
-    touch it.  Files that lack a fresh index raise
-    :class:`~vfs.errors.ReindexRequiredError` before the reader is built.
+    touch it.
     """
 
     def __init__(

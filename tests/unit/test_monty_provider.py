@@ -36,18 +36,18 @@ skip_no_monty = pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not ins
 
 
 @pytest_asyncio.fixture
-async def env(vfs_inst):
+async def env(vfs_no_audit):
     """Bootstrap namespace + admin + agent principals.
 
     Returns (vfs, ns, admin_principal, agent_principal).
     The agent has read/write/execute on '/'.
     """
-    ns = await vfs_inst.create_namespace("monty-ns", "admin")
-    admin = await vfs_inst.create_principal("admin")
-    await vfs_inst.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs_inst.create_principal("agent")
-    await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
-    return vfs_inst, ns, admin, agent
+    ns = await vfs_no_audit.create_namespace("monty-ns", "admin")
+    admin = await vfs_no_audit.create_principal("admin")
+    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    agent = await vfs_no_audit.create_principal("agent")
+    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    return vfs_no_audit, ns, admin, agent
 
 
 # ---------------------------------------------------------------------------
@@ -223,13 +223,11 @@ class TestGrepBridgesAsyncSearch:
     @skip_no_monty
     @pytest.mark.asyncio
     async def test_grep_returns_results(self, env):
+        """The sandbox's grep reaches VFS search and returns one page dict of matching lines."""
         vfs, ns, admin, agent = env
-
-        # Write a file with searchable content (agent has write permission)
         await vfs.write(ns.id, "/workspace/hello.py", b"def hello(): return 'hello world'", principal_id=agent.id)
-
-        # Sandbox code calls grep to search for "hello" in /workspace/
         code = "result = await grep('hello', '/workspace/')\nresult"
+
         result = await vfs.execute(
             code,
             ns.id,
@@ -238,16 +236,10 @@ class TestGrepBridgesAsyncSearch:
             resource_limits=ResourceLimits(timeout_seconds=10.0),
         )
 
-        # Either succeeds with results, OR fails with search_unavailable (no FTS on this SQLite)
-        # Both outcomes are valid; we just verify the bridge was called (no crash).
-        assert isinstance(result, ExecutionResult)
-        if result.success:
-            # Result is the page dict from _op_grep
-            assert isinstance(result.output, dict)
-            assert set(result.output) == {"items", "next_cursor", "truncated_by"}
-        else:
-            # search_unavailable is acceptable on SQLite without FTS
-            assert result.error_type in ("search_unavailable", "provider_error", "not_found")
+        assert result.success is True, result
+        assert set(result.output) == {"items", "next_cursor", "truncated_by"}
+        assert [item["path"] for item in result.output["items"]] == ["/workspace/hello.py"]
+        assert result.output["next_cursor"] is None
 
 
 # ---------------------------------------------------------------------------

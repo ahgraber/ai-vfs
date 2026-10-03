@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Set
+from collections.abc import Mapping, Set
 
 from vfs.models import Namespace, Principal
 from vfs.vfs import VFS
@@ -20,6 +20,28 @@ async def self_admin(
     await vfs.bootstrap_admin(principal.id, namespace.id)
     await vfs.grant(principal.id, principal.id, namespace.id, "/", set(operations))
     return namespace, principal
+
+
+async def admin_and_reader(
+    vfs: VFS,
+    grants: Mapping[str, Set[str]],
+    *,
+    namespace_name: str,
+    admin_name: str = "admin",
+    reader_name: str = "reader",
+) -> tuple[Namespace, Principal, Principal]:
+    """Create a ``self_admin`` namespace whose admin may admin, read, and write ``/``, and a reader.
+
+    The reader holds ``grants``: the operations granted on each path prefix, applied in order.
+    Returns ``(namespace, admin, reader)``.
+    """
+    namespace, admin = await self_admin(
+        vfs, {"admin", "read", "write"}, admin_name=admin_name, namespace_name=namespace_name
+    )
+    reader = await vfs.create_principal(reader_name)
+    for prefix, operations in grants.items():
+        await vfs.grant(admin.id, reader.id, namespace.id, prefix, set(operations))
+    return namespace, admin, reader
 
 
 async def admin_and_agent(

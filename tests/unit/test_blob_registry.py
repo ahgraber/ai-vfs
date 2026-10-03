@@ -202,3 +202,45 @@ async def test_copy_and_rollback_raise_conflict_when_hash_stays_fenced(vfs_insta
             await vfs_instance.copy(namespace.id, "/a.txt", "/b.txt", principal_id=principal.id)
         else:
             await vfs_instance.rollback(namespace.id, "/a.txt", 1, principal_id=principal.id)
+
+
+@pytest.mark.asyncio
+async def test_write_gives_up_when_the_fence_never_clears(vfs_instance, monkeypatch):
+    """A hash fenced on every attempt fails the write with ConflictError after the retry budget."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    put = AsyncMock(wraps=vfs_instance._blob.put)
+    monkeypatch.setattr(vfs_instance._blob, "put", put)
+    monkeypatch.setattr(vfs_instance._meta, "retouch_blob_in_txn", AsyncMock(return_value=False))
+
+    with pytest.raises(ConflictError, match="remained fenced") as excinfo:
+        await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
+
+    assert isinstance(excinfo.value.__cause__, vfs_module._BlobFenceConflictError)
+    assert put.await_count == vfs_module._MAX_WRITE_RETRIES
+    with pytest.raises(NotFoundError):
+        await vfs_instance.stat(namespace.id, "/file.txt", principal_id=principal.id)
+
+
+@pytest.mark.asyncio
+async def test_failed_re_upload_after_a_fence_fails_the_write(vfs_instance, monkeypatch):
+    """When the re-upload after a fence conflict fails, the blob store's error ends the write and no version exists."""
+    namespace, principal = await _bootstrap(vfs_instance)
+    original_put = vfs_instance._blob.put
+    puts = 0
+
+    async def fail_second_put(content_hash, data):
+        nonlocal puts
+        puts += 1
+        if puts == 2:
+            raise OSError("blob store unavailable")
+        await original_put(content_hash, data)
+
+    monkeypatch.setattr(vfs_instance._blob, "put", fail_second_put)
+    monkeypatch.setattr(vfs_instance._meta, "retouch_blob_in_txn", AsyncMock(return_value=False))
+
+    with pytest.raises(OSError, match="blob store unavailable"):
+        await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
+
+    assert puts == 2
+    with pytest.raises(NotFoundError):
+        await vfs_instance.stat(namespace.id, "/file.txt", principal_id=principal.id)

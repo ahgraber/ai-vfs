@@ -56,7 +56,7 @@ async def otel_vfs_instance(tmp_path):
 
 
 @pytest_asyncio.fixture
-async def vfs_inst(tmp_path):
+async def vfs_no_audit(tmp_path):
     """SQLite + local-FS VFS with audit logging off, for tests that do not read audit rows."""
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path / 'test.db'}",
@@ -72,11 +72,30 @@ async def vfs_inst(tmp_path):
 
 
 @pytest_asyncio.fixture
-async def vfs_nts(vfs_inst):
-    """``vfs_inst`` with SQLite FTS5 native text search; skips when the trigram tokenizer is missing."""
-    if vfs_inst._meta.native_text_search() is None:
+async def small_page_vfs(request, tmp_path):
+    """SQLite VFS whose default page holds two items, so iterators and listings span pages.
+
+    An indirect parameter replaces the page settings: a dict of ``VFSConfig`` fields such as
+    ``{"page_size": 1, "page_max": 2}``.
+    """
+    config = VFSConfig(
+        metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+        otel_enabled=False,
+        **getattr(request, "param", {"page_size": 2}),
+    )
+    vfs = VFS(config)
+    await vfs.initialize()
+    yield vfs
+    await vfs.close()
+
+
+@pytest_asyncio.fixture
+async def vfs_nts(vfs_no_audit):
+    """``vfs_no_audit`` with SQLite FTS5 native text search; skips when the trigram tokenizer is missing."""
+    if vfs_no_audit._meta.native_text_search() is None:
         pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
-    return vfs_inst
+    return vfs_no_audit
 
 
 @pytest_asyncio.fixture

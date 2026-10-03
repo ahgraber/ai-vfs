@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-import pytest_asyncio
 from tests import paging_properties
+from tests.vfs_world import admin_and_reader
 
 from vfs.errors import PermissionDeniedError
 from vfs.models import FullTextMatchMode, SearchType
@@ -61,7 +61,7 @@ class _MockVFS:
         self.allow = allow
         self.check_calls: list[tuple[str, str, str, str]] = []
 
-    async def _check_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
+    async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
         self.check_calls.append((principal_id, namespace_id, path, operation))
         if not self.allow:
             raise PermissionDeniedError(f"denied: {path}")
@@ -167,34 +167,9 @@ class TestSessionCd:
 # --- Collections and iterate-all against a real VFS ---
 
 
-@pytest_asyncio.fixture
-async def small_page_vfs(request, tmp_path):
-    """A SQLite VFS whose default page holds two items (or the indirect parameter), so every iterator spans pages."""
-    from vfs.config import VFSConfig
-    from vfs.vfs import VFS
-
-    vfs = VFS(
-        VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
-            otel_enabled=False,
-            page_size=getattr(request, "param", 2),
-        )
-    )
-    await vfs.initialize()
-    yield vfs
-    await vfs.close()
-
-
 async def _reader_session(vfs, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
     """Return a session for a reader holding ``grants``, its namespace, and an admin that can write."""
-    admin = await vfs.create_principal("admin")
-    namespace = await vfs.create_namespace("iterate-all", admin.id)
-    await vfs.bootstrap_admin(admin.id, namespace.id)
-    await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
-    reader = await vfs.create_principal("reader")
-    for prefix, operations in grants.items():
-        await vfs.grant(admin.id, reader.id, namespace.id, prefix, operations)
+    namespace, admin, reader = await admin_and_reader(vfs, grants, namespace_name="iterate-all")
     return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
 
 
@@ -265,7 +240,7 @@ async def test_iter_list_excludes_unreadable(small_page_vfs):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("small_page_vfs", [100], indirect=True)
+@pytest.mark.parametrize("small_page_vfs", [{"page_size": 100}], indirect=True)
 async def test_iter_stops_early(small_page_vfs, monkeypatch):
     """IterStopsEarly: consuming 5 of 1,000 files at a page size of 100 requests exactly one page."""
     from tests.bulk_seed import seed_files
@@ -290,6 +265,45 @@ async def test_iter_stops_early(small_page_vfs, monkeypatch):
             break
 
     assert taken == [f"/data/{i:04}.txt" for i in range(5)]
+    assert page_requests == [None]
+
+
+#: The iterators other than ``iter_list``: the VFS operation each pages through, and how to start it.
+_OTHER_ITERATORS = {
+    "iter_children": ("list_children", lambda session: session.iter_children("/data/")),
+    "iter_search": ("search", lambda session: session.iter_search("*.txt", "/data/", SearchType.GLOB)),
+    "iter_versions": ("versions", lambda session: session.iter_versions("/data/history.txt")),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("small_page_vfs", [{"page_size": 10}], indirect=True)
+@pytest.mark.parametrize("iterator", list(_OTHER_ITERATORS))
+async def test_other_iterators_stop_early(small_page_vfs, monkeypatch, iterator):
+    """IterStopsEarly: consuming 5 of 30 items at a page size of 10 requests exactly one page."""
+    from tests.bulk_seed import seed_files
+
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    await seed_files(small_page_vfs._meta, namespace_id, {f"/data/{i:02}.txt": "h0" for i in range(30)}, indexed=False)
+    for number in range(30):
+        await small_page_vfs.write(namespace_id, "/data/history.txt", f"v{number}".encode(), principal_id=admin_id)
+    operation, start = _OTHER_ITERATORS[iterator]
+    page_requests = []
+    original = getattr(small_page_vfs, operation)
+
+    async def spy(*args, **kwargs):
+        page_requests.append(kwargs.get("cursor"))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(small_page_vfs, operation, spy)
+
+    taken = []
+    async for item in start(session):
+        taken.append(item)
+        if len(taken) == 5:
+            break
+
+    assert len(taken) == 5
     assert page_requests == [None]
 
 

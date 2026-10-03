@@ -18,6 +18,7 @@ import posixpath
 from typing import Any
 
 from hypothesis import strategies as st
+from tests.vfs_world import admin_and_reader
 from ulid import ULID
 
 from vfs.access.evaluate import allowed
@@ -113,14 +114,13 @@ def _items(pages: list[Any]) -> list[Any]:
 
 async def _namespace_with_reader(vfs: VFS, rules: dict[str, frozenset[str]]) -> tuple[Any, Any, Any]:
     """Create a namespace, its admin, and a reader holding ``rules``."""
-    admin = await vfs.create_principal(f"paging-admin-{ULID()}")
-    namespace = await vfs.create_namespace(f"paging-{ULID()}", admin.id)
-    await vfs.bootstrap_admin(admin.id, namespace.id)
-    await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
-    reader = await vfs.create_principal(f"paging-reader-{ULID()}")
-    for prefix, operations in rules.items():
-        await vfs.grant(admin.id, reader.id, namespace.id, prefix, set(operations))
-    return namespace, admin, reader
+    return await admin_and_reader(
+        vfs,
+        rules,
+        namespace_name=f"paging-{ULID()}",
+        admin_name=f"paging-admin-{ULID()}",
+        reader_name=f"paging-reader-{ULID()}",
+    )
 
 
 def _visible(case: ListingCase, reader_id: str, namespace_id: str) -> list[str]:

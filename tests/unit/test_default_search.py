@@ -9,6 +9,8 @@ from hypothesis import given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests import paging_properties
+from tests.store_probes import count_blob_reads
+from tests.vfs_world import self_admin
 
 from vfs.errors import ReadBudgetExceededError
 from vfs.models import FileMeta, SearchResult, SearchType
@@ -254,13 +256,28 @@ async def test_directory_qualified_glob(provider, pattern, expected):
 
 
 @pytest.mark.asyncio
-async def test_glob_with_many_double_stars_stays_polynomial(provider):
-    """A pattern of many `**` segments against a deep path is decided without exponential backtracking."""
-    import time
+async def test_glob_with_many_double_stars_stays_polynomial(provider, monkeypatch):
+    """A pattern of many `**` segments against a deep path is decided without exponential backtracking.
+
+    Each (path segment, pattern segment) pair is compared at most once, so the segment
+    comparisons stay within the product of the two lengths; a search that passes that
+    bound fails at once instead of running on.
+    """
+    import fnmatch
 
     deep = "/" + "/".join(f"d{index}" for index in range(30)) + "/a.py"
     entries = _entries_only([deep])
-    started = time.monotonic()
+    comparisons, bound = 0, 0
+    original_fnmatchcase = fnmatch.fnmatchcase
+
+    def count_comparison(name, pattern):
+        nonlocal comparisons
+        comparisons += 1
+        if comparisons > bound:
+            raise AssertionError(f"more than {bound} segment comparisons")
+        return original_fnmatchcase(name, pattern)
+
+    monkeypatch.setattr(fnmatch, "fnmatchcase", count_comparison)
     results = {}
     for name, pattern in {"no-match": "**/" * 12 + "nomatch", "match": "**/d3/**/a.py"}.items():
         request = SearchRequest(
@@ -270,10 +287,10 @@ async def test_glob_with_many_double_stars_stays_polynomial(provider):
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
+        comparisons, bound = 0, len(deep.strip("/").split("/")) * len(pattern.split("/"))
         results[name] = [result.path for result in (await provider.search(request)).results]
 
     assert results == {"no-match": [], "match": [deep]}
-    assert time.monotonic() - started < 2
 
 
 # ---------------------------------------------------------------------------
@@ -630,19 +647,10 @@ async def brute_force_vfs(tmp_path, monkeypatch):
     )
     await vfs.initialize()
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
-    reads: list[str] = []
-    original_get = vfs._blob.get
-
-    async def record_get(content_hash):
-        reads.append(content_hash)
-        return await original_get(content_hash)
-
-    monkeypatch.setattr(vfs._blob, "get", record_get)
-    vfs.blob_reads = reads
-    admin = await vfs.create_principal("brute-admin")
-    ns = await vfs.create_namespace("brute-namespace", admin.id)
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    await vfs.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write"})
+    vfs.blob_reads = count_blob_reads(vfs, monkeypatch)
+    ns, admin = await self_admin(
+        vfs, {"admin", "read", "write"}, admin_name="brute-admin", namespace_name="brute-namespace"
+    )
     yield vfs, ns.id, admin.id
     await vfs.close()
 
@@ -787,10 +795,11 @@ async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_
 
 
 @pytest.mark.asyncio
-async def test_brute_force_invalid_pattern_reads_no_files(brute_force_vfs, monkeypatch):
-    """A pattern RE2 cannot compile matches nothing, without selecting any file."""
+async def test_brute_force_invalid_pattern_selects_and_reads_no_files(brute_force_vfs, monkeypatch):
+    """A pattern RE2 cannot compile matches nothing, without selecting or reading any file."""
     vfs, ns_id, principal_id = brute_force_vfs
     await _write_numbered(vfs, ns_id, principal_id, [b"needle"] * 3)
+    vfs.blob_reads.clear()
     selections = []
     original = vfs._meta.list_search_files
 
@@ -805,6 +814,7 @@ async def test_brute_force_invalid_pattern_reads_no_files(brute_force_vfs, monke
     assert page.items == []
     assert page.next_cursor is None
     assert selections == []
+    assert vfs.blob_reads == []
 
 
 @pytest.mark.asyncio

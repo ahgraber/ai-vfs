@@ -16,10 +16,12 @@ import posixpath
 from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
+from tests import store_collection_contract
 from tests.publish_contract import (
     CREATE_OPERATIONS,
     PUBLISH_OPERATIONS,
     check_concurrent_create_lands_as_next_version,
+    check_create_race_with_expected_version_raises_destination_exists,
     check_head_moved_before_every_attempt_exhausts,
     check_stale_publish_does_not_hide_newer_version,
 )
@@ -53,12 +55,6 @@ def _version(ns: str, file_id: str, num: int, *, content_hash: str = "h1") -> Ve
     return make_version(ns, file_id, num, content_hash, size=10, created_by="writer")
 
 
-@pytest.fixture
-def vfs_instance(vfs_inst):
-    """Audit-off VFS: this module overrides the shared audit-on ``vfs_instance``."""
-    return vfs_inst
-
-
 # ---------------------------------------------------------------------------
 # Canonical absolute paths
 # ---------------------------------------------------------------------------
@@ -89,40 +85,24 @@ class TestRequireCanonical:
             require_canonical("/foo//bar")
 
     def test_root_accepted(self):
-        require_canonical("/")  # no exception
+        require_canonical("/")
 
     def test_bare_absolute_path_accepted(self):
-        require_canonical("/foo/bar/baz")  # no exception
+        require_canonical("/foo/bar/baz")
 
     def test_trailing_slash_accepted(self):
-        require_canonical("/src/")  # no exception
+        require_canonical("/src/")
 
     def test_nested_trailing_slash_accepted(self):
-        require_canonical("/workspace/src/")  # no exception
+        require_canonical("/workspace/src/")
 
-    @pytest.mark.parametrize(
-        "path,expect_error",
-        [
-            ("/", False),
-            ("/foo", False),
-            ("/foo/bar", False),
-            ("/foo/", False),
-            ("/foo/bar/", False),
-            (".", True),
-            ("", True),
-            ("relative/path", True),
-            ("/a/.", True),
-            ("/a/../b", True),
-            ("/a//b", True),
-            ("/./foo", True),
-        ],
-    )
-    def test_edge_cases(self, path: str, expect_error: bool):
-        """The facade and every metadata store share this one check, so each case holds at all of them."""
-        if expect_error:
-            with pytest.raises(ValueError):
-                require_canonical(path)
-        else:
+    @pytest.mark.parametrize("path", ["/", "/foo", "/foo/bar", "/foo/", "/foo/bar/"])
+    def test_canonical_path_accepted(self, path: str):
+        require_canonical(path)
+
+    @pytest.mark.parametrize("path", [".", "", "relative/path", "/a/.", "/a/../b", "/a//b", "/./foo"])
+    def test_non_canonical_path_raises(self, path: str):
+        with pytest.raises(ValueError):
             require_canonical(path)
 
 
@@ -130,47 +110,47 @@ class TestVFSCanonicalEnforcement:
     """VFS operations reject non-canonical paths before any permission or storage access."""
 
     @pytest.mark.asyncio
-    async def test_stat_rejects_dotdot(self, vfs_instance):
+    async def test_stat_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.stat("ns", "/public/../secret", principal_id="p")
+            await vfs_no_audit.stat("ns", "/public/../secret", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_write_rejects_dotdot(self, vfs_instance):
+    async def test_write_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.write("ns", "/a/../b", b"data", principal_id="p")
+            await vfs_no_audit.write("ns", "/a/../b", b"data", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_read_rejects_double_slash(self, vfs_instance):
+    async def test_read_rejects_double_slash(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.read("ns", "/foo//bar", principal_id="p")
+            await vfs_no_audit.read("ns", "/foo//bar", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_list_rejects_dotdot(self, vfs_instance):
+    async def test_list_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.list("ns", "/src/../etc/", principal_id="p")
+            await vfs_no_audit.list("ns", "/src/../etc/", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_delete_rejects_dotdot(self, vfs_instance):
+    async def test_delete_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.delete("ns", "/a/../b", principal_id="p")
+            await vfs_no_audit.delete("ns", "/a/../b", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_copy_rejects_dotdot_src(self, vfs_instance):
+    async def test_copy_rejects_dotdot_src(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.copy("ns", "/a/../b", "/c", principal_id="p")
+            await vfs_no_audit.copy("ns", "/a/../b", "/c", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_copy_rejects_dotdot_dst(self, vfs_instance):
+    async def test_copy_rejects_dotdot_dst(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.copy("ns", "/a", "/b/../c", principal_id="p")
+            await vfs_no_audit.copy("ns", "/a", "/b/../c", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_move_rejects_dotdot_src(self, vfs_instance):
+    async def test_move_rejects_dotdot_src(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_instance.move("ns", "/a/../b", "/c", principal_id="p")
+            await vfs_no_audit.move("ns", "/a/../b", "/c", principal_id="p")
 
     @pytest.mark.asyncio
-    async def test_list_trailing_slash_accepted(self, vfs_instance):
+    async def test_list_trailing_slash_accepted(self, vfs_no_audit):
         """A directory-style path like /src/ must not be rejected."""
         # No permission is set up, but the ValueError must not be the reason for the stop.
         # We expect PermissionDeniedError or an empty list, not ValueError.
@@ -178,7 +158,7 @@ class TestVFSCanonicalEnforcement:
 
         with contextlib.suppress(PermissionDeniedError, Exception):
             try:
-                await vfs_instance.list("ns", "/src/", principal_id="p")
+                await vfs_no_audit.list("ns", "/src/", principal_id="p")
             except ValueError:
                 pytest.fail("ValueError raised for /src/ — trailing slash should be accepted")
 
@@ -187,21 +167,21 @@ class TestGrantRejectsNonCanonicalPrefix:
     """grant() must validate path_prefix is canonical."""
 
     @pytest.mark.asyncio
-    async def test_grant_rejects_dotdot_prefix(self, vfs_instance):
-        admin = await vfs_instance.create_principal("admin")
-        ns = await vfs_instance.create_namespace("ns", admin.id)
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
+    async def test_grant_rejects_dotdot_prefix(self, vfs_no_audit):
+        admin = await vfs_no_audit.create_principal("admin")
+        ns = await vfs_no_audit.create_namespace("ns", admin.id)
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
         with pytest.raises(ValueError):
-            await vfs_instance.grant(admin.id, "other", ns.id, "/a/../b", {"read"})
+            await vfs_no_audit.grant(admin.id, "other", ns.id, "/a/../b", {"read"})
 
     @pytest.mark.asyncio
-    async def test_grant_accepts_canonical_prefix(self, vfs_instance):
-        admin = await vfs_instance.create_principal("admin2")
-        ns = await vfs_instance.create_namespace("ns2", admin.id)
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
-        other = await vfs_instance.create_principal("other2")
+    async def test_grant_accepts_canonical_prefix(self, vfs_no_audit):
+        admin = await vfs_no_audit.create_principal("admin2")
+        ns = await vfs_no_audit.create_namespace("ns2", admin.id)
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        other = await vfs_no_audit.create_principal("other2")
         # Should not raise.
-        await vfs_instance.grant(admin.id, other.id, ns.id, "/workspace/", {"read"})
+        await vfs_no_audit.grant(admin.id, other.id, ns.id, "/workspace/", {"read"})
 
 
 class TestSessionResolvePathIsCanonical:
@@ -329,12 +309,10 @@ class TestSegmentAwarePermissions:
 
     @pytest.mark.asyncio
     async def test_set_permission_rejects_non_canonical_prefix(self, sqlite_store):
-        """set_permission must reject a non-canonical path_prefix."""
-        with pytest.raises(ValueError, match="path_prefix"):
-            await sqlite_store.set_permission(_perm("ns", "p1", "/a/../b", {"read"}))
+        await store_collection_contract.check_set_permission_rejects_a_non_canonical_prefix(sqlite_store)
 
     @pytest.mark.asyncio
-    async def test_trailing_slash_admin_grant_self_check_passes(self, vfs_instance):
+    async def test_trailing_slash_admin_grant_self_check_passes(self, vfs_no_audit):
         """A non-root admin whose only grant is '/team/' passes
         check_permission(..., '/team/', 'admin'), so VFS.grant() on that prefix succeeds.
 
@@ -343,16 +321,16 @@ class TestSegmentAwarePermissions:
         """
         from vfs.errors import PermissionDeniedError
 
-        admin = await vfs_instance.create_principal("root_admin")
-        team_admin = await vfs_instance.create_principal("team_admin")
-        user = await vfs_instance.create_principal("team_user")
-        ns = await vfs_instance.create_namespace("team-ns", admin.id)
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
+        admin = await vfs_no_audit.create_principal("root_admin")
+        team_admin = await vfs_no_audit.create_principal("team_admin")
+        user = await vfs_no_audit.create_principal("team_user")
+        ns = await vfs_no_audit.create_namespace("team-ns", admin.id)
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
         # Grant team_admin admin rights on '/team/' only (not root).
-        await vfs_instance.grant(admin.id, team_admin.id, ns.id, "/team/", {"admin", "write", "read"})
+        await vfs_no_audit.grant(admin.id, team_admin.id, ns.id, "/team/", {"admin", "write", "read"})
         # team_admin must be able to grant on '/team/' without PermissionDeniedError.
         try:
-            await vfs_instance.grant(team_admin.id, user.id, ns.id, "/team/", {"read"})
+            await vfs_no_audit.grant(team_admin.id, user.id, ns.id, "/team/", {"read"})
         except PermissionDeniedError:
             pytest.fail(
                 "team_admin with '/team/' admin grant could not grant on '/team/' "
@@ -530,26 +508,33 @@ class TestVersionCollisionError:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
-    async def test_stale_publish_does_not_hide_newer_version(self, vfs_instance, operation):
+    async def test_stale_publish_does_not_hide_newer_version(self, vfs_no_audit, operation):
         """StalePublishDoesNotHideNewerVersion / StaleCopyRollbackDeleteRetry on SQLite."""
         await check_stale_publish_does_not_hide_newer_version(
-            vfs_instance, operation, namespace_name=f"stale-{operation}"
+            vfs_no_audit, operation, namespace_name=f"stale-{operation}"
         )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
-    async def test_head_moved_before_every_attempt_exhausts(self, vfs_instance, operation):
+    async def test_head_moved_before_every_attempt_exhausts(self, vfs_no_audit, operation):
         """PublishCollisionRetriesExhausted when another version is current before every attempt."""
         await check_head_moved_before_every_attempt_exhausts(
-            vfs_instance, operation, namespace_name=f"moved-{operation}"
+            vfs_no_audit, operation, namespace_name=f"moved-{operation}"
         )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
-    async def test_concurrent_create_lands_as_next_version(self, vfs_instance, operation):
+    async def test_concurrent_create_lands_as_next_version(self, vfs_no_audit, operation):
         """ConcurrentCreateBothSucceed on SQLite."""
         await check_concurrent_create_lands_as_next_version(
-            vfs_instance, operation, namespace_name=f"create-{operation}"
+            vfs_no_audit, operation, namespace_name=f"create-{operation}"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+    async def test_create_race_with_expected_version_raises_destination_exists(self, vfs_no_audit, operation):
+        await check_create_race_with_expected_version_raises_destination_exists(
+            vfs_no_audit, operation, namespace_name=f"create-cas-{operation}"
         )
 
     @pytest.mark.asyncio
@@ -744,35 +729,35 @@ class TestVersionCollisionError:
                 await calls[operation]()
 
     @pytest.mark.asyncio
-    async def test_vfs_write_cas_conflict_not_retried(self, vfs_instance):
+    async def test_vfs_write_cas_conflict_not_retried(self, vfs_no_audit):
         """ConflictError from expected_version CAS must propagate immediately."""
-        admin = await vfs_instance.create_principal("admin3")
-        ns = await vfs_instance.create_namespace("ns-cas", admin.id)
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
-        await vfs_instance.grant(admin.id, admin.id, ns.id, "/", {"write"})
+        admin = await vfs_no_audit.create_principal("admin3")
+        ns = await vfs_no_audit.create_namespace("ns-cas", admin.id)
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        await vfs_no_audit.grant(admin.id, admin.id, ns.id, "/", {"write"})
 
-        await vfs_instance.write(ns.id, "/c.txt", b"v1", principal_id=admin.id)
-        await vfs_instance.write(ns.id, "/c.txt", b"v2", principal_id=admin.id)
+        await vfs_no_audit.write(ns.id, "/c.txt", b"v1", principal_id=admin.id)
+        await vfs_no_audit.write(ns.id, "/c.txt", b"v2", principal_id=admin.id)
 
         with pytest.raises(ConflictError):
-            await vfs_instance.write(ns.id, "/c.txt", b"stale", principal_id=admin.id, expected_version=1)
+            await vfs_no_audit.write(ns.id, "/c.txt", b"stale", principal_id=admin.id, expected_version=1)
 
     @pytest.mark.asyncio
-    async def test_concurrent_no_cas_writes_both_succeed(self, vfs_instance):
+    async def test_concurrent_no_cas_writes_both_succeed(self, vfs_no_audit):
         """Two concurrent no-CAS writes on the same file both succeed with
         distinct version numbers (last-writer-wins semantics with retry)."""
-        admin = await vfs_instance.create_principal("admin4")
-        ns = await vfs_instance.create_namespace("ns-concurrent", admin.id)
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
-        await vfs_instance.grant(admin.id, admin.id, ns.id, "/", {"write"})
+        admin = await vfs_no_audit.create_principal("admin4")
+        ns = await vfs_no_audit.create_namespace("ns-concurrent", admin.id)
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        await vfs_no_audit.grant(admin.id, admin.id, ns.id, "/", {"write"})
 
         # Seed the file.
-        await vfs_instance.write(ns.id, "/d.txt", b"seed", principal_id=admin.id)
+        await vfs_no_audit.write(ns.id, "/d.txt", b"seed", principal_id=admin.id)
 
         async with no_task_leaks(action="raise"):
             results = await asyncio.gather(
-                vfs_instance.write(ns.id, "/d.txt", b"writer_a", principal_id=admin.id),
-                vfs_instance.write(ns.id, "/d.txt", b"writer_b", principal_id=admin.id),
+                vfs_no_audit.write(ns.id, "/d.txt", b"writer_a", principal_id=admin.id),
+                vfs_no_audit.write(ns.id, "/d.txt", b"writer_b", principal_id=admin.id),
             )
 
         version_numbers = {r.version_number for r in results}

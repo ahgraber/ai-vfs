@@ -62,7 +62,7 @@ class Session:
         # The directory form aligns with grants, which store directory-style path prefixes.
         if not resolved.endswith("/"):
             resolved += "/"
-        await self._vfs._check_perm(self._principal_id, self._namespace_id, resolved, "read")
+        await self._vfs._require_perm(self._principal_id, self._namespace_id, resolved, "read")
         self._cwd = resolved
 
     # --- VFS proxies — each resolves path args through cwd before delegating ---

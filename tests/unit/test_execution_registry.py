@@ -104,16 +104,16 @@ class TestVfsImportsWithoutAnyProvider:
     """
 
     @pytest.mark.asyncio
-    async def test_non_execute_op_succeeds_without_providers(self, vfs_inst, monkeypatch):
+    async def test_non_execute_op_succeeds_without_providers(self, vfs_no_audit, monkeypatch):
         # Make both execution drivers appear absent for the duration of the op.
         monkeypatch.setattr(importlib.util, "find_spec", _find_spec_absent(_MONTY_DRIVER, _JUST_BASH_DRIVER))
 
-        ns = await vfs_inst.create_namespace("reg-ns", "admin")
-        admin = await vfs_inst.create_principal("admin")
-        await vfs_inst.bootstrap_admin(admin.id, ns.id)
-        agent = await vfs_inst.create_principal("agent")
-        await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write"})
+        ns = await vfs_no_audit.create_namespace("reg-ns", "admin")
+        admin = await vfs_no_audit.create_principal("admin")
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        agent = await vfs_no_audit.create_principal("agent")
+        await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write"})
 
-        await vfs_inst.write(ns.id, "/doc.txt", b"hello", principal_id=agent.id)
-        content = await vfs_inst.read(ns.id, "/doc.txt", principal_id=agent.id)
+        await vfs_no_audit.write(ns.id, "/doc.txt", b"hello", principal_id=agent.id)
+        content = await vfs_no_audit.read(ns.id, "/doc.txt", principal_id=agent.id)
         assert content == b"hello"

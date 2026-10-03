@@ -10,13 +10,15 @@ Covers:
   ShellOperationsLayer/GlobPatternMatch
   ShellOperationsLayer/LsStructuredOutput
   ShellOperationsLayer/LsLongIncludesSize
-  ShellOperationsLayer/LsSynthesizesDirectories
   ShellOperationsLayer/OversizedReadReturnsError
-  ShellOperationsLayer/OversizedStatBeforeRead
   ShellOperationsLayer/BinaryFileReturnsError
   ShellOperationsLayer/HeadTailSlice
-  ShellOperationsLayer/WriteReturnsMarshalableDict
-  ShellOperationsLayer/GrepRecursiveParam
+  ShellOperationsLayer/VerbPageClampedByCeiling
+  ShellOperationsLayer/VerbCursorContinues
+  ShellOperationsLayer/NonRecursiveGrepPages
+  ShellOperationsLayer/LsPagesChildren
+  ShellOperationsLayer/GrepFileOperand
+  ShellOperationsLayer/GlobInPath
 """
 
 from __future__ import annotations
@@ -57,11 +59,11 @@ async def _setup_vfs(vfs: VFS):
 
 
 @pytest_asyncio.fixture
-async def env(vfs_inst):
+async def env(vfs_no_audit):
     """Set up namespace + principal; return (vfs, session, ns, agent)."""
-    ns, agent = await _setup_vfs(vfs_inst)
-    session = Session(vfs_inst, ns.id, agent.id)
-    return vfs_inst, session, ns, agent
+    ns, agent = await _setup_vfs(vfs_no_audit)
+    session = Session(vfs_no_audit, ns.id, agent.id)
+    return vfs_no_audit, session, ns, agent
 
 
 # ---------------------------------------------------------------------------
@@ -92,8 +94,8 @@ class TestOperationCounter:
             c.check_and_increment()
 
 
-def test_fs_operations_exposes_only_counted_shell_verbs():
-    """FsOperationsFactory/OnlyShellVerbs: every callable field is a budget-counted shell verb."""
+def test_fs_operations_fields_are_shell_verbs_and_diagnostics_only():
+    """FsOperations has one field per shell verb, plus the run diagnostics, and nothing else."""
     shell_verbs = {"cd", "pwd", "cat", "head", "tail", "ls", "grep", "find", "glob", "write"}
     assert {item.name for item in dataclasses.fields(FsOperations)} == shell_verbs | {"diagnostics"}
 
@@ -191,6 +193,35 @@ class TestGrepDispatchesToSearch:
         paths = [r["path"] for r in result["items"]]
         assert "/src/match.py" in paths
         assert "/src/nomatch.py" not in paths
+
+
+class TestVerbLimitBounds:
+    """ShellOperationsLayer pages per CollectionPaging, so ls, grep (directory or file), find, and glob refuse a limit outside 1..page_max."""
+
+    @staticmethod
+    async def _call(fs_ops: FsOperations, verb: str, limit: int):
+        if verb == "ls":
+            return await fs_ops.ls("/src/", limit=limit)
+        if verb == "grep_directory":
+            return await fs_ops.grep("hello", "/src/", limit=limit)
+        if verb == "grep_file":
+            return await fs_ops.grep("hello", "/src/a.py", limit=limit)
+        if verb == "find":
+            return await fs_ops.find("/src/", name="*.py", limit=limit)
+        return await fs_ops.glob("*.py", path="/src/", limit=limit)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verb", ["ls", "grep_directory", "grep_file", "find", "glob"])
+    @pytest.mark.parametrize(
+        ("limit", "max_result_items"), [(0, None), (-1, None), (10_001, None), (0, 100), (-1, 100)]
+    )
+    async def test_limit_outside_bounds_raises(self, env, verb, limit, max_result_items):
+        vfs_obj, session, ns, agent = env
+        await vfs_obj.write(ns.id, "/src/a.py", b"hello\nhello\n", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=max_result_items))
+
+        with pytest.raises(ValueError, match="limit must be between 1 and"):
+            await self._call(fs_ops, verb, limit)
 
 
 class TestGrepPropagatesColdIndex:
@@ -480,7 +511,7 @@ class TestWriteReturnsMarshalableDict:
 
 
 class TestLsSynthesizesDirectories:
-    """ShellOperationsLayer/LsSynthesizesDirectories: non-recursive ls must
+    """ShellOperationsLayer: non-recursive ls must
     emit synthesized is_dir=True entries for implicit subdirectories.
     """
 
@@ -763,8 +794,13 @@ def _verb_calls(fs_ops):
 
 
 async def _write_verb_corpus(vfs_obj, session, ns, agent, count=120):
-    for index in range(count):
-        await vfs_obj.write(ns.id, f"/p/f{index:03}.txt", b"needle\n", principal_id=agent.id)
+    """Create ``/p/f000.txt`` onward holding ``needle``: the first written, the rest seeded with its content."""
+    from tests.bulk_seed import seed_files
+
+    first = await vfs_obj.write(ns.id, "/p/f000.txt", b"needle\n", principal_id=agent.id)
+    await seed_files(
+        vfs_obj._meta, ns.id, {f"/p/f{index:03}.txt": first.content_hash for index in range(1, count)}, indexed=True
+    )
     await session.cd("/p/")
 
 
@@ -835,6 +871,8 @@ async def test_non_recursive_grep_pages(env):
 
     vfs_obj, session, ns, _agent = env
     nts = vfs_obj._meta.native_text_search()
+    if nts is None:
+        pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
     await nts.index_text(str(ULID()), "needle-hash", nts.params_hash, "a needle\n")
     direct = {f"/src/f{index:02}.txt": "needle-hash" for index in range(30)}
     deeper = {f"/src/d{index // 30}/f{index:03}.txt": "needle-hash" for index in range(300)}
@@ -850,11 +888,11 @@ async def test_non_recursive_grep_pages(env):
 @pytest.mark.asyncio
 async def test_ls_pages_children(env):
     """LsPagesChildren: 250 children at a ceiling of 100 come back as 100, 100, 50, in name order, once each."""
-    vfs_obj, session, ns, agent = env
-    for index in range(150):
-        await vfs_obj.write(ns.id, f"/p/f{index:03}.txt", b"x", principal_id=agent.id)
-    for index in range(100):
-        await vfs_obj.write(ns.id, f"/p/d{index:03}/x.txt", b"x", principal_id=agent.id)
+    from tests.bulk_seed import seed_files
+
+    vfs_obj, session, ns, _agent = env
+    paths = [f"/p/f{index:03}.txt" for index in range(150)] + [f"/p/d{index:03}/x.txt" for index in range(100)]
+    await seed_files(vfs_obj._meta, ns.id, dict.fromkeys(paths, "h"), indexed=False)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=100))
 
     pages = await _pages(fs_ops.ls, "/p/")
@@ -865,14 +903,18 @@ async def test_ls_pages_children(env):
     )
 
 
+async def _write_grep_file_operand(vfs_obj, ns, agent):
+    """Write ``/p/a.txt`` with matches on lines 1, 3, and 4, and a sibling ``/p/a.txt.bak`` that also matches."""
+    await vfs_obj.write(ns.id, "/p/a.txt", b"needle 1\nplain\nneedle 2\nneedle 3\n", principal_id=agent.id)
+    await vfs_obj.write(ns.id, "/p/a.txt.bak", b"needle bak\n", principal_id=agent.id)
+
+
 @pytest.mark.asyncio
 async def test_grep_file_operand(env):
     """GrepFileOperand: a file path matches only that file's lines, in line order, paged by line."""
     vfs_obj, session, ns, agent = env
-    await vfs_obj.write(ns.id, "/p/a.txt", b"needle 1\nplain\nneedle 2\nneedle 3\n", principal_id=agent.id)
-    await vfs_obj.write(ns.id, "/p/a.txt.bak", b"needle bak\n", principal_id=agent.id)
-    counter = OperationCounter(1000)
-    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2), counter)
+    await _write_grep_file_operand(vfs_obj, ns, agent)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2))
 
     pages = await _pages(fs_ops.grep, "needle", "/p/a.txt")
 
@@ -881,9 +923,31 @@ async def test_grep_file_operand(env):
         [("/p/a.txt", 4)],
     ]
     assert pages[0]["items"][1]["match_context"] == "needle 2"
+
+
+@pytest.mark.asyncio
+async def test_grep_file_operand_charges_one_operation_per_page(env):
+    """GrepFileOperand: each page of a file grep is one operation."""
+    vfs_obj, session, ns, agent = env
+    await _write_grep_file_operand(vfs_obj, ns, agent)
+    counter = OperationCounter(1000)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2), counter)
+
+    await _pages(fs_ops.grep, "needle", "/p/a.txt")
+
     assert counter.count == 2
+
+
+@pytest.mark.asyncio
+async def test_grep_file_operand_resolves_a_relative_path(env):
+    """GrepFileOperand: a relative file operand resolves against the session's working directory."""
+    vfs_obj, session, ns, agent = env
+    await _write_grep_file_operand(vfs_obj, ns, agent)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2))
     await session.cd("/p/")
+
     relative = await fs_ops.grep("needle", "a.txt")
+
     assert [item["line_number"] for item in relative["items"]] == [1, 3]
 
 

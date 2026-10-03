@@ -18,7 +18,7 @@ from vfs.protocols.search import SearchResponse
 from vfs.search._literal import MIN_LITERAL_LENGTH, mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.stores.schema import search_text_artifacts
-from vfs.stores.sql_metadata import BaseSqlMetadataStore
+from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
 
 if TYPE_CHECKING:
     from vfs.protocols.search import SearchRequest
@@ -62,7 +62,7 @@ def _serving_first(source: Any, serving: str) -> sa.ColumnElement:
     )
 
 
-class _SQLiteNativeTextSearch:
+class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
     """NativeTextSearch capability backed by two SQLite FTS5 indexes.
 
     REGEX prunes candidates via the ``trigram`` table (``search_fts``); FULLTEXT matches
@@ -80,13 +80,7 @@ class _SQLiteNativeTextSearch:
     provider_key: str = _FTS5_PROVIDER_KEY
     params_hash: str = _FTS5_PARAMS_HASH
 
-    def __init__(self, store: "SQLiteMetadataStore") -> None:
-        self._store = store
-
-    async def accepted_params_hashes(self) -> set[str]:
-        """Return serving and transition profiles from durable metadata."""
-        accepted, _ = await self._profiles()
-        return set(accepted)
+    _store: "SQLiteMetadataStore"
 
     # --- NativeTextSearch protocol ---
 
@@ -138,14 +132,6 @@ class _SQLiteNativeTextSearch:
             artifact_ref=artifact_ref,
         )
 
-    async def _profiles(self) -> tuple[list[str], str]:
-        """Return the accepted params hashes (sorted) and the serving one."""
-        profile = await self._store.get_index_profile(self.provider_key)
-        if profile is None:
-            return [self.params_hash], self.params_hash
-        serving, accepted = profile
-        return sorted({serving, *accepted}), serving
-
     async def regex_candidates(
         self,
         namespace_id: str,
@@ -162,7 +148,7 @@ class _SQLiteNativeTextSearch:
         A literal the trigram phrase query cannot express (shorter than three characters,
         or holding ``"``) admits every content, read from ``search_text_artifacts``.
         """
-        accepted, serving = await self._profiles()
+        serving, accepted = await self._profiles()
         if literal is not None and len(literal) >= MIN_LITERAL_LENGTH and '"' not in literal:
             source = _SEARCH_FTS
             predicates: list[Any] = [source.c.raw_text.op("MATCH")(f'"{literal}"')]
@@ -218,7 +204,7 @@ class _SQLiteNativeTextSearch:
         # documents matching more and rarer terms higher.
         phrases = ['"' + token.replace('"', '""') + '"' for token in tokens]
         fts_query = (" OR " if mode == FullTextMatchMode.ANY else " ").join(phrases)
-        accepted, serving = await self._profiles()
+        serving, accepted = await self._profiles()
         source = _SEARCH_FTS_WORDS
         ranked = (
             sa.select(source.c.content_hash, (-source.c.rank).label("score"), _serving_first(source, serving))

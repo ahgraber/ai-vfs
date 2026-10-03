@@ -399,6 +399,7 @@ async def _grep_file(
     read after the same ``max_read_bytes`` check as ``cat``.  The cursor holds the last
     line number returned and is bound to the pattern and path.
     """
+    size = session._vfs._page_limit(page_limit)
     path = file_meta.path
     bind = {
         "namespace": session._namespace_id,
@@ -425,7 +426,6 @@ async def _grep_file(
         for number, line in enumerate(text.splitlines(), start=1)
         if number > after and compiled.search(line)
     ]
-    size = page_limit if page_limit is not None else session._vfs._config.page_size
     shown = matches[:size]
     next_cursor = encode_cursor("grep", bind, [shown[-1][0]]) if len(matches) > size else None
     results = [

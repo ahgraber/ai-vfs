@@ -91,18 +91,18 @@ class FakeProvider:
 
 
 @pytest_asyncio.fixture
-async def env(vfs_inst):
+async def env(vfs_no_audit):
     """Bootstrap namespace + admin + agent principals.
 
     Returns (vfs, ns, admin_principal, agent_principal).
     The admin has full rights; the agent has read/write/delete (no execute) on '/'.
     """
-    ns = await vfs_inst.create_namespace("exec-ns", "admin")
-    admin = await vfs_inst.create_principal("admin")
-    await vfs_inst.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs_inst.create_principal("agent")
-    await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete"})
-    return vfs_inst, ns, admin, agent
+    ns = await vfs_no_audit.create_namespace("exec-ns", "admin")
+    admin = await vfs_no_audit.create_principal("admin")
+    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    agent = await vfs_no_audit.create_principal("agent")
+    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete"})
+    return vfs_no_audit, ns, admin, agent
 
 
 # ---------------------------------------------------------------------------

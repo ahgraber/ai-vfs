@@ -11,7 +11,7 @@ from vfs.errors import NotFoundError
 from vfs.models import SearchType
 
 
-async def _bootstrap(vfs):
+async def _admin_with_admin_read_write_delete(vfs):
     return await self_admin(
         vfs, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-namespace"
     )
@@ -27,10 +27,10 @@ async def _displace(vfs, namespace_id: str, principal_id: str):
 
 @pytest.mark.asyncio
 async def test_direct_write_and_move_into_trash_rejected(vfs_instance, monkeypatch):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
     check_permission = AsyncMock(side_effect=AssertionError("permission check must not run"))
-    monkeypatch.setattr(vfs_instance, "_check_perm", check_permission)
+    monkeypatch.setattr(vfs_instance, "_require_perm", check_permission)
 
     with pytest.raises(ValueError, match="reserved"):
         await vfs_instance.write(
@@ -61,7 +61,7 @@ async def test_direct_write_and_move_into_trash_rejected(vfs_instance, monkeypat
 
 @pytest.mark.asyncio
 async def test_subtree_move_that_would_land_a_member_in_trash_rejected(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/x/.trash/f.md", b"nested", principal_id=principal.id)
     await vfs_instance.write(namespace.id, "/x/keep.md", b"keep", principal_id=principal.id)
 
@@ -75,7 +75,7 @@ async def test_subtree_move_that_would_land_a_member_in_trash_rejected(vfs_insta
 
 @pytest.mark.asyncio
 async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     _occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
     await vfs_instance.write(namespace.id, "/c.md", b"live", principal_id=principal.id)
 
@@ -98,7 +98,7 @@ async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
 
 @pytest.mark.asyncio
 async def test_trash_listed_when_scoped_with_former_path(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
 
     listed = (await vfs_instance.list(namespace.id, "/.trash/", principal_id=principal.id, recursive=True)).items
@@ -108,7 +108,7 @@ async def test_trash_listed_when_scoped_with_former_path(vfs_instance):
 
 @pytest.mark.asyncio
 async def test_trash_entry_readable_and_versions_queryable(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
     for index in range(1, 4):
         await vfs_instance.write(
@@ -128,7 +128,7 @@ async def test_trash_entry_readable_and_versions_queryable(vfs_instance):
 
 @pytest.mark.asyncio
 async def test_restore_from_trash_clears_former_path(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
 
     await vfs_instance.move(
@@ -150,11 +150,11 @@ async def test_restore_from_trash_clears_former_path(vfs_instance):
 async def test_directory_form_move_out_of_trash_rejected(vfs_instance, monkeypatch, source):
     """TrashPrefix: entries are restored one file at a time. A directory-form source would
     be authorized against its trash path, not each entry's former path."""
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
     src = trash_path.rsplit("/", 1)[0] + "/" if source == "entry-directory" else "/.trash/"
     check_permission = AsyncMock(side_effect=AssertionError("permission check must not run"))
-    monkeypatch.setattr(vfs_instance, "_check_perm", check_permission)
+    monkeypatch.setattr(vfs_instance, "_require_perm", check_permission)
 
     with pytest.raises(ValueError, match="one file at a time"):
         await vfs_instance.move(namespace.id, src, "/restored/", principal_id=principal.id)
@@ -167,7 +167,7 @@ async def test_directory_form_move_out_of_trash_rejected(vfs_instance, monkeypat
 @pytest.mark.asyncio
 async def test_tombstoned_trash_entry_moves_out_and_revives_with_history(vfs_instance):
     """TrashPrefix: every trash entry is movable out, including a displaced tombstone."""
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
     await vfs_instance.write(namespace.id, "/b.md", b"old-1", principal_id=principal.id)
     await vfs_instance.write(namespace.id, "/b.md", b"old-2", principal_id=principal.id)
@@ -190,7 +190,7 @@ async def test_tombstoned_trash_entry_moves_out_and_revives_with_history(vfs_ins
 
 @pytest.mark.asyncio
 async def test_trash_visibility_follows_former_path(vfs_instance):
-    namespace, admin = await _bootstrap(vfs_instance)
+    namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
     await vfs_instance.write(namespace.id, "/secret/b.md", b"secret", principal_id=admin.id)
     await vfs_instance.move(
@@ -240,7 +240,7 @@ async def test_trash_visibility_follows_former_path(vfs_instance):
 
 
 async def _displace_secret_with_readers(vfs):
-    namespace, admin = await _bootstrap(vfs)
+    namespace, admin = await _admin_with_admin_read_write_delete(vfs)
     await vfs.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
     await vfs.write(namespace.id, "/secret/plan.md", b"secret", principal_id=admin.id)
     occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)

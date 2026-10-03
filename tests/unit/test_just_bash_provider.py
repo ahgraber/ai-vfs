@@ -36,18 +36,18 @@ skip_no_just_bash = pytest.mark.skipif(not HAS_JUST_BASH, reason="just-bash not 
 
 
 @pytest_asyncio.fixture
-async def env(vfs_inst):
+async def env(vfs_no_audit):
     """Bootstrap namespace + admin + agent principals.
 
     Returns (vfs, ns, admin_principal, agent_principal); the agent has
     read/write/delete/execute on '/'.
     """
-    ns = await vfs_inst.create_namespace("jb-ns", "admin")
-    admin = await vfs_inst.create_principal("admin")
-    await vfs_inst.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs_inst.create_principal("agent")
-    await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
-    return vfs_inst, ns, admin, agent
+    ns = await vfs_no_audit.create_namespace("jb-ns", "admin")
+    admin = await vfs_no_audit.create_principal("admin")
+    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    agent = await vfs_no_audit.create_principal("agent")
+    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    return vfs_no_audit, ns, admin, agent
 
 
 # ---------------------------------------------------------------------------
@@ -502,11 +502,29 @@ async def test_grep_filters_piped_input(env):
     await _write(env, ["/p/a.txt"], b"alpha\nneedle one\nneedle two\n")
 
     matched = await _run(env, "cat /p/a.txt | grep needle")
-    unmatched = await _run(env, "cat /p/a.txt | grep zzz; echo exit=$?")
-    capped = await _run(env, "cat /p/a.txt | grep needle", max_result_items=1)
 
     assert (matched.success, matched.output) == (True, "needle one\nneedle two\n")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_of_piped_input_without_a_match_exits_1(env):
+    """GrepFiltersPipedInput: grep over piped input that holds no match exits 1."""
+    await _write(env, ["/p/a.txt"], b"alpha\nneedle one\nneedle two\n")
+
+    unmatched = await _run(env, "cat /p/a.txt | grep zzz; echo exit=$?")
+
     assert unmatched.output == "exit=1\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_of_piped_input_capped_by_max_result_items(env):
+    """GrepFiltersPipedInput: grep over piped input stops at max_result_items and says so on stderr."""
+    await _write(env, ["/p/a.txt"], b"alpha\nneedle one\nneedle two\n")
+
+    capped = await _run(env, "cat /p/a.txt | grep needle", max_result_items=1)
+
     assert (capped.output, capped.output_truncated) == ("needle one\n", True)
     assert capped.stderr == "grep: output truncated after 1 results; narrow the pattern or path\n"
 
@@ -514,15 +532,33 @@ async def test_grep_filters_piped_input(env):
 @skip_no_just_bash
 @pytest.mark.asyncio
 async def test_grep_without_path_reads_input(env):
-    """GrepWithoutPathReadsInput: with no path, grep reads its input (GNU); -r/-R search the current directory."""
+    """GrepWithoutPathReadsInput: with no path and no input, grep reads its empty input (GNU) and exits 1."""
     await _write(env, ["/w/a.txt"])
 
     bare = await _run(env, "cd /w && grep needle; echo exit=$?")
-    empty_pipe = await _run(env, "cd /w && printf '' | grep needle; echo exit=$?")
-    recursive = await _run(env, "cd /w && grep -r needle && grep -R needle")
 
     assert bare.output == "exit=1\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_grep_without_path_reads_an_empty_pipe(env):
+    """GrepWithoutPathReadsInput: with no path, grep reads an empty pipe, not the current directory."""
+    await _write(env, ["/w/a.txt"])
+
+    empty_pipe = await _run(env, "cd /w && printf '' | grep needle; echo exit=$?")
+
     assert empty_pipe.output == "exit=1\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_recursive_grep_without_path_searches_the_current_directory(env):
+    """GrepWithoutPathReadsInput: -r and -R with no path search the current directory."""
+    await _write(env, ["/w/a.txt"])
+
+    recursive = await _run(env, "cd /w && grep -r needle && grep -R needle")
+
     assert recursive.output == "/w/a.txt:1:needle\n/w/a.txt:1:needle\n"
 
 

@@ -28,14 +28,14 @@ skip_no_monty = pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not ins
 
 
 @pytest_asyncio.fixture
-async def env(vfs_inst):
+async def env(vfs_no_audit):
     """Returns (vfs, ns, admin, agent); agent has full rights on '/'."""
-    ns = await vfs_inst.create_namespace("mount-ns", "admin")
-    admin = await vfs_inst.create_principal("admin")
-    await vfs_inst.bootstrap_admin(admin.id, ns.id)
-    agent = await vfs_inst.create_principal("agent")
-    await vfs_inst.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
-    return vfs_inst, ns, admin, agent
+    ns = await vfs_no_audit.create_namespace("mount-ns", "admin")
+    admin = await vfs_no_audit.create_principal("admin")
+    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    agent = await vfs_no_audit.create_principal("agent")
+    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    return vfs_no_audit, ns, admin, agent
 
 
 class TestNativeFilesystemMount:
@@ -131,20 +131,20 @@ class TestNativeFilesystemMount:
 
     @skip_no_monty
     @pytest.mark.asyncio
-    async def test_mount_denial_translates_to_permission_denied(self, vfs_inst):
+    async def test_mount_denial_translates_to_permission_denied(self, vfs_no_audit):
         """An unauthorized native read surfaces error_type='permission_denied'."""
-        ns = await vfs_inst.create_namespace("ns2", "admin")
-        admin = await vfs_inst.create_principal("admin2")
-        await vfs_inst.bootstrap_admin(admin.id, ns.id)
+        ns = await vfs_no_audit.create_namespace("ns2", "admin")
+        admin = await vfs_no_audit.create_principal("admin2")
+        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
         # Author a secret outside the agent's grant.
-        author = await vfs_inst.create_principal("author")
-        await vfs_inst.grant(admin.id, author.id, ns.id, "/", {"read", "write"})
-        await vfs_inst.write(ns.id, "/secret/data.txt", b"top secret", principal_id=author.id)
+        author = await vfs_no_audit.create_principal("author")
+        await vfs_no_audit.grant(admin.id, author.id, ns.id, "/", {"read", "write"})
+        await vfs_no_audit.write(ns.id, "/secret/data.txt", b"top secret", principal_id=author.id)
         # Agent may execute + read only under /ws/.
-        agent = await vfs_inst.create_principal("agent")
-        await vfs_inst.grant(admin.id, agent.id, ns.id, "/ws/", {"read", "execute"})
+        agent = await vfs_no_audit.create_principal("agent")
+        await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/ws/", {"read", "execute"})
         code = "from pathlib import Path\nPath('/secret/data.txt').read_text()"
-        result = await vfs_inst.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+        result = await vfs_no_audit.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
         assert result.success is False
         assert result.error_type == "permission_denied"
         assert "/Users" not in (result.error_message or "")
@@ -190,6 +190,14 @@ class TestNativeFilesystemMount:
         assert ticks > 0, "event loop heartbeat did not tick during native FS calls"
 
 
+async def _execute_without_leaks(vfs, code, ns, agent, **kwargs):
+    """Run ``code`` through ``vfs.execute`` with Monty, failing on a leaked asyncio task or thread."""
+    from pyleak import no_task_leaks, no_thread_leaks
+
+    async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
+        return await vfs.execute(code, ns.id, agent.id, "monty", **kwargs)
+
+
 @skip_no_monty
 @pytest.mark.asyncio
 async def test_native_iterdir_shows_subdirectories(env):
@@ -199,7 +207,7 @@ async def test_native_iterdir_shows_subdirectories(env):
         await vfs.write(ns.id, path, b"x", principal_id=agent.id)
     code = "from pathlib import Path\n[child.name for child in Path('/p').iterdir()]"
 
-    result = await vfs.execute(code, ns.id, agent.id, "monty")
+    result = await _execute_without_leaks(vfs, code, ns, agent)
 
     assert (result.success, result.output) == (True, ["a", "b.txt"])
 
@@ -213,7 +221,7 @@ async def test_native_iterdir_over_ceiling_fails(env):
         await vfs.write(ns.id, f"/big/{index}.txt", b"x", principal_id=agent.id)
     code = "from pathlib import Path\nlist(Path('/big').iterdir())"
 
-    result = await vfs.execute(code, ns.id, agent.id, "monty", resource_limits=ResourceLimits(max_result_items=3))
+    result = await _execute_without_leaks(vfs, code, ns, agent, resource_limits=ResourceLimits(max_result_items=3))
 
     assert (result.success, result.error_type) == (False, "budget_exceeded")
     assert "max_result_items" in result.error_message
@@ -237,6 +245,6 @@ async def test_native_iterdir_refusal_caught_by_code_is_handled(env):
         ]
     )
 
-    result = await vfs.execute(code, ns.id, agent.id, "monty", resource_limits=ResourceLimits(max_result_items=3))
+    result = await _execute_without_leaks(vfs, code, ns, agent, resource_limits=ResourceLimits(max_result_items=3))
 
     assert (result.success, result.output) == (True, "refused")

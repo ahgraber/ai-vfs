@@ -11,6 +11,7 @@ compiler test compares against the evaluator, whichever store runs the compiled 
 from __future__ import annotations
 
 from tests.store_builders import utc_now
+from tests.vfs_world import admin_and_reader
 
 from vfs.models import Permission, SearchType
 from vfs.vfs import VFS
@@ -75,16 +76,19 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     ``/secret/open``), over 1000 paths spread across those prefixes and their string-prefix
     siblings ``/secretive/``, ``/pub/deeper/``, and ``/secret/openly/``.
     """
-    admin = await vfs.create_principal("visibility-admin")
-    namespace = await vfs.create_namespace("visibility-namespace", admin.id)
-    await vfs.bootstrap_admin(admin.id, namespace.id)
-    await vfs.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
-    reader = await vfs.create_principal("visibility-reader")
-    await vfs.grant(admin.id, reader.id, namespace.id, "/", {"read"})
-    await vfs.grant(admin.id, reader.id, namespace.id, "/secret/", set())
-    await vfs.grant(admin.id, reader.id, namespace.id, "/secret/shared/", {"read"})
-    await vfs.grant(admin.id, reader.id, namespace.id, "/pub/deep", set())
-    await vfs.grant(admin.id, reader.id, namespace.id, "/secret/open", {"read"})
+    namespace, admin, reader = await admin_and_reader(
+        vfs,
+        {
+            "/": {"read"},
+            "/secret/": set(),
+            "/secret/shared/": {"read"},
+            "/pub/deep": set(),
+            "/secret/open": {"read"},
+        },
+        namespace_name="visibility-namespace",
+        admin_name="visibility-admin",
+        reader_name="visibility-reader",
+    )
 
     prefixes = (
         "/pub/",

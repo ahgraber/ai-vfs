@@ -177,13 +177,10 @@ async def test_put_version_insert_failure_leaves_pointer_unadvanced(mongo_store)
     created = await create_file(mongo_store, "ns1", "/a.py")
     await mongo_store.put_version(_version("ns1", created.id, 1, content_hash="h1"), expected_version=None)
 
-    # Pre-insert a version doc with the SAME (file_id, version_number=2) so the
-    # next put_version insert collides on the unique index.
     decoy = _version("ns1", created.id, 2, content_hash="decoy")
     await mongo_store._db.versions.insert_one(mongo_store._version_to_doc(decoy))
 
     conflicting = _version("ns1", created.id, 2, content_hash="h2")
-    # put_version translates DuplicateKeyError → VersionCollisionError
     with pytest.raises(VersionCollisionError):
         await mongo_store.put_version(conflicting, expected_version=1)
 
@@ -228,6 +225,11 @@ async def test_audit_event_unique_event_id_enforced(mongo_store):
 @pytest.mark.asyncio
 async def test_set_name_duplicate_raises_conflict_and_store_stays_usable(mongo_store):
     await store_collection_contract.check_set_name_duplicate_raises_conflict_and_store_stays_usable(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_set_permission_rejects_a_non_canonical_prefix(mongo_store):
+    await store_collection_contract.check_set_permission_rejects_a_non_canonical_prefix(mongo_store)
 
 
 def _file(ns: str, path: str, *, is_deleted: bool = False) -> FileMeta:
@@ -716,8 +718,18 @@ async def test_list_versions_paged(mongo_store):
 
 
 @pytest.mark.asyncio
+async def test_list_versions_resumes_after_position(mongo_store):
+    await store_collection_contract.check_list_versions_resumes_after_position(mongo_store)
+
+
+@pytest.mark.asyncio
 async def test_page_bound_counts_visible_entries(mongo_store):
     await store_collection_contract.check_page_bound_counts_visible_entries(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_children_page_bound_counts_visible_entries(mongo_store):
+    await store_collection_contract.check_children_page_bound_counts_visible_entries(mongo_store)
 
 
 @pytest.mark.asyncio
@@ -741,8 +753,13 @@ async def test_visible_occurrences_paged(mongo_store):
 
 
 @pytest.mark.asyncio
-async def test_list_children_paged_and_ordered(mongo_store):
-    await store_collection_contract.check_list_children_paged_and_ordered(mongo_store)
+async def test_list_children_paged(mongo_store):
+    await store_collection_contract.check_list_children_paged(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_list_children_order(mongo_store):
+    await store_collection_contract.check_list_children_order(mongo_store)
 
 
 @pytest.mark.asyncio

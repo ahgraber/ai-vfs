@@ -927,8 +927,18 @@ async def test_list_versions_paged(sqlite_store):
 
 
 @pytest.mark.asyncio
+async def test_list_versions_resumes_after_position(sqlite_store):
+    await store_collection_contract.check_list_versions_resumes_after_position(sqlite_store)
+
+
+@pytest.mark.asyncio
 async def test_page_bound_counts_visible_entries(sqlite_store):
     await store_collection_contract.check_page_bound_counts_visible_entries(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_children_page_bound_counts_visible_entries(sqlite_store):
+    await store_collection_contract.check_children_page_bound_counts_visible_entries(sqlite_store)
 
 
 @pytest.mark.asyncio
@@ -952,8 +962,13 @@ async def test_visible_occurrences_paged(sqlite_store):
 
 
 @pytest.mark.asyncio
-async def test_list_children_paged_and_ordered(sqlite_store):
-    await store_collection_contract.check_list_children_paged_and_ordered(sqlite_store)
+async def test_list_children_paged(sqlite_store):
+    await store_collection_contract.check_list_children_paged(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_list_children_order(sqlite_store):
+    await store_collection_contract.check_list_children_order(sqlite_store)
 
 
 @pytest.mark.asyncio

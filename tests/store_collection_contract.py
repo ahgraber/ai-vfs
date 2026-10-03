@@ -80,8 +80,8 @@ async def check_list_dir_paged(store: Any) -> None:
     assert [item.path for page in pages for item in page] == paths
 
 
-async def check_list_versions_paged(store: Any) -> None:
-    """ListVersionsPaged: 120 versions, bound 50 -> 120-71, 70-21, 20-1."""
+async def _file_with_120_versions(store: Any) -> FileMeta:
+    """Create ``/v.txt`` with versions 1 to 120."""
     file_meta = await put_file(store, "/v.txt")
     for number in range(2, 121):
         await store.put_version(
@@ -96,6 +96,12 @@ async def check_list_versions_paged(store: Any) -> None:
                 created_by="p1",
             )
         )
+    return file_meta
+
+
+async def check_list_versions_paged(store: Any) -> None:
+    """ListVersionsPaged: 120 versions, bound 50 -> 120-71, 70-21, 20-1."""
+    file_meta = await _file_with_120_versions(store)
 
     pages = await _pages(lambda **kw: store.list_versions(file_meta.id, **kw), lambda item: item.version_number, 50)
 
@@ -105,7 +111,13 @@ async def check_list_versions_paged(store: Any) -> None:
         list(range(20, 0, -1)),
     ]
 
+
+async def check_list_versions_resumes_after_position(store: Any) -> None:
+    """ListVersionsPaged: a page after version 5 holds the older versions 4 to 1 and is the last."""
+    file_meta = await _file_with_120_versions(store)
+
     older_page, has_more = await store.list_versions(file_meta.id, after=5, limit=50)
+
     assert [item.version_number for item in older_page] == [4, 3, 2, 1]
     assert has_more is False
 
@@ -117,14 +129,41 @@ async def check_page_bound_counts_visible_entries(store: Any) -> None:
         await put_file(store, f"/data/h/{i:03}.txt")
     rules = read_rules(denied=("/data/h/",))
 
-    for fetch, key in (
-        (lambda **kw: store.list_dir(NS, "/data/", recursive=True, read_rules=rules, **kw), lambda item: item.path),
-        (lambda **kw: store.list_search_files(NS, "/data/", read_rules=rules, **kw), lambda item: item[0].path),
+    for query, fetch, key in (
+        (
+            "list_dir",
+            lambda **kw: store.list_dir(NS, "/data/", recursive=True, read_rules=rules, **kw),
+            lambda item: item.path,
+        ),
+        (
+            "list_search_files",
+            lambda **kw: store.list_search_files(NS, "/data/", read_rules=rules, **kw),
+            lambda item: item[0].path,
+        ),
     ):
         pages = await _pages(fetch, key, 100)
         paths = [(item[0] if isinstance(item, tuple) else item).path for page in pages for item in page]
-        assert [len(page) for page in pages] == [100, 50]
-        assert not any(path.startswith("/data/h/") for path in paths)
+        assert [len(page) for page in pages] == [100, 50], query
+        assert not any(path.startswith("/data/h/") for path in paths), query
+
+
+async def check_children_page_bound_counts_visible_entries(store: Any) -> None:
+    """PageBoundCountsVisibleEntries for ``list_children``: hidden child prefixes do not shorten a page.
+
+    15 visible files sort around 15 child prefixes that hold only hidden files, so the first
+    page (bound 10) must skip every hidden prefix and still fill to 10 visible entries.
+    """
+    visible = [f"/c/a{i:02}.txt" for i in range(8)] + [f"/c/z{i:02}.txt" for i in range(7)]
+    for path in visible:
+        await put_file(store, path)
+    for i in range(15):
+        await put_file(store, f"/c/h{i:02}/x.txt")
+    rules = read_rules(denied=tuple(f"/c/h{i:02}/" for i in range(15)))
+
+    pages = await _pages(lambda **kw: store.list_children(NS, "/c/", read_rules=rules, **kw), _child_key, 10)
+
+    assert [len(page) for page in pages] == [10, 5]
+    assert [item.path for page in pages for item in page] == visible
 
 
 async def check_search_selection_paged(store: Any) -> None:
@@ -238,10 +277,8 @@ async def check_search_files_byte_order(store: Any) -> None:
     assert [meta.path for page in pages for meta, _ in page] == ["/d/B.txt", "/d/_x.txt", "/d/a.txt", "/d/é.txt"]
 
 
-async def check_list_children_paged_and_ordered(store: Any) -> None:
-    """ChildrenPaged, plus the child order checks of :func:`check_list_children_order`."""
-    await check_list_children_order(store)
-
+async def check_list_children_paged(store: Any) -> None:
+    """ChildrenPaged: 150 files and 100 child prefixes, bound 100 -> 100, 100, 50, prefixes first."""
     for i in range(150):
         await put_file(store, f"/q/f{i:03}.txt")
     for i in range(100):
@@ -426,6 +463,22 @@ async def check_restore_from_trash_refuses_a_source_moved_concurrently(store: An
 
     current = await store.get_file_by_id(occupant.id)
     assert (current.path, current.former_path) == ("/elsewhere/b.md", "/b.md")
+
+
+async def check_set_permission_rejects_a_non_canonical_prefix(store: Any) -> None:
+    """Each store checks the prefix itself, so a caller that bypasses the VFS cannot store
+    a grant whose prefix no canonical path matches."""
+    for prefix in ("/a/../b", "relative", "/a//b", "/a/."):
+        permission = Permission(
+            id=str(ULID()),
+            principal_id="p1",
+            namespace_id=NS,
+            path_prefix=prefix,
+            operations={"read"},
+            created_at=utc_now(),
+        )
+        with pytest.raises(ValueError, match="path_prefix"):
+            await store.set_permission(permission)
 
 
 # --- SQL families only ---

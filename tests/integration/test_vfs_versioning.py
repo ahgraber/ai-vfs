@@ -7,18 +7,15 @@ from tests.store_probes import audit_operations
 from tests.vfs_world import admin_and_agent
 
 
-async def _setup(vfs):
-    """Bootstrap an admin + agent. Returns (namespace, agent_principal, admin_principal)."""
-    ns, admin, p = await admin_and_agent(
-        vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
-    )
-    return ns, p, admin
+async def _agent_with_read_write_delete(vfs):
+    """Return ``(namespace, admin, agent)``; the agent may read, write, and delete ``/``."""
+    return await admin_and_agent(vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin")
 
 
 class TestVFSVersions:
     @pytest.mark.asyncio
     async def test_versions_returns_history(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         for i in range(3):
             await vfs_instance.write(ns.id, "/a.py", f"v{i + 1}".encode(), principal_id=p.id)
         versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id)).items
@@ -27,7 +24,7 @@ class TestVFSVersions:
 
     @pytest.mark.asyncio
     async def test_versions_limit(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         for i in range(5):
             await vfs_instance.write(ns.id, "/a.py", f"v{i + 1}".encode(), principal_id=p.id)
         versions = (await vfs_instance.versions(ns.id, "/a.py", principal_id=p.id, limit=2)).items
@@ -37,7 +34,7 @@ class TestVFSVersions:
 class TestVFSRollback:
     @pytest.mark.asyncio
     async def test_rollback_creates_new_version(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"v1 content", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2 content", principal_id=p.id)
         v3 = await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
@@ -45,7 +42,7 @@ class TestVFSRollback:
 
     @pytest.mark.asyncio
     async def test_rollback_is_new_version_not_mutation(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2", principal_id=p.id)
         await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
@@ -55,7 +52,7 @@ class TestVFSRollback:
 
     @pytest.mark.asyncio
     async def test_rollback_read_returns_v1_content(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"original", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"modified", principal_id=p.id)
         await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
@@ -64,7 +61,7 @@ class TestVFSRollback:
 
     @pytest.mark.asyncio
     async def test_rollback_creates_audit_event(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2", principal_id=p.id)
         await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
@@ -73,7 +70,7 @@ class TestVFSRollback:
 
     @pytest.mark.asyncio
     async def test_rollback_permission_denied(self, vfs_instance):
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         delete_only = await vfs_instance.create_principal("deleter")
         await vfs_instance.grant(admin.id, delete_only.id, ns.id, "/", {"delete"})
@@ -85,7 +82,7 @@ class TestVFSRollback:
     @pytest.mark.asyncio
     async def test_rollback_sets_parent_version_id(self, vfs_instance):
         """RollbackCreatesNewVersion: the new version's parent_version_id points at the target."""
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         v1 = await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2", principal_id=p.id)
         v3 = await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
@@ -96,7 +93,7 @@ class TestVFSVersionsPermissions:
     @pytest.mark.asyncio
     async def test_versions_permission_denied(self, vfs_instance):
         """DefaultDeny: principal with no permissions cannot list versions."""
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         no_perm = await vfs_instance.create_principal("no-perm")
         from vfs.errors import PermissionDeniedError
@@ -111,7 +108,7 @@ class TestVFSReindex:
         """SearchMetaReindex: reindex() repairs cold native-text artifacts."""
         from vfs.models import SearchArtifact
 
-        ns, p, admin = await _setup(vfs_instance)
+        ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"alpha", principal_id=p.id)
         await vfs_instance.write(ns.id, "/b.py", b"beta", principal_id=p.id)
 

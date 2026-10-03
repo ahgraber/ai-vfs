@@ -171,7 +171,7 @@ class TestSessionCdScopedGrant:
         assert session.pwd() == "/workspace/src/"
 
         # cd("..") must produce a cwd that the /workspace/ grant covers; otherwise
-        # _check_perm raises PermissionDeniedError.
+        # _require_perm raises PermissionDeniedError.
         await session.cd("..")
         assert session.pwd() == "/workspace/"
 

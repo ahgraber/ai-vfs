@@ -8,7 +8,7 @@ batch and drops it.
 
 ``check_regex_page_work_bounded_by_candidates`` and ``check_straggler_between_pages_fails_loud``
 instead take an initialized ``VFS`` over such a store and drive the scenario through
-``VFS.search``.
+``VFS.search``; the first also takes ``monkeypatch`` to install its counting spies.
 """
 
 from __future__ import annotations
@@ -19,12 +19,14 @@ from typing import Any
 from hypothesis import strategies as st
 import pytest
 from tests.bulk_seed import seed_files
+from tests.paging_properties import page_all
 from tests.store_collection_contract import NS, put_file, read_rules
+from tests.store_probes import count_blob_reads
 from tests.vfs_world import self_admin
 from ulid import ULID
 
 from vfs.errors import ReindexRequiredError
-from vfs.models import FullTextMatchMode, SearchType, VersionMeta
+from vfs.models import FullTextMatchMode, Permission, SearchType, VersionMeta
 from vfs.vfs import VFS
 
 
@@ -65,11 +67,16 @@ def _distinct(batches: list[list[Any]]) -> list[Any]:
     return [candidate for index, batch in enumerate(batches) for candidate in (batch[1:] if index else batch)]
 
 
-async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
-    """RegexCandidatesBatchedInStableOrder: 1,000 admitted contents, batch bound 100."""
+async def _index_regex_corpus(store: Any) -> None:
+    """Index 1,000 contents under ``/r/`` that hold ``needle`` and one that does not."""
     for i in _shuffled(1000):
         await _index(store, f"/r/{i:04}.txt", f"c{i:04}", f"line one\nneedle {i}\n")
     await _index(store, "/r/other.txt", "d0000", "haystack only\n")
+
+
+async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
+    """RegexCandidatesBatchedInStableOrder: 1,000 admitted contents, batch bound 100."""
+    await _index_regex_corpus(store)
     rules = read_rules()
     nts = store.native_text_search()
 
@@ -85,8 +92,51 @@ async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
     assert [content_hash for content_hash, _ in candidates] == [f"c{i:04}" for i in range(1000)]
     assert all(text == f"line one\nneedle {int(content_hash[1:])}\n" for content_hash, text in candidates)
 
+
+async def check_regex_candidates_without_literal_admit_every_content(store: Any) -> None:
+    """A REGEX candidate query without a mandatory literal admits every visible content in scope."""
+    await _index_regex_corpus(store)
+    nts = store.native_text_search()
+
+    rules = read_rules()
+
     everything = await nts.regex_candidates(NS, "/r/", None, read_rules=rules, batch=2000)
+    batches = await _walk(
+        lambda start_at, bound: nts.regex_candidates(
+            NS, "/r/", None, read_rules=rules, start_at=start_at, batch=bound
+        ),
+        lambda candidate: candidate[0],
+        100,
+    )
+
     assert len(everything) == 1001
+    assert _distinct(batches) == everything
+    assert [content_hash for content_hash, _ in everything] == sorted(content_hash for content_hash, _ in everything)
+
+
+async def check_literal_free_regex_pages_across_candidate_batches(vfs: VFS) -> None:
+    """A REGEX pattern with no mandatory literal pages over more candidate contents than one batch.
+
+    150 contents hold one matching line each, and a page of 100 needs more candidates than
+    the pipeline reads in one batch, so the page walks the "every visible content" candidate
+    query across batches.
+    """
+    ns, admin = await self_admin(
+        vfs, {"admin", "read", "write"}, admin_name="literal-free-admin", namespace_name="literal-free-namespace"
+    )
+    nts = vfs._meta.native_text_search()
+    contents = {f"/n/{i:03}.txt": f"literal-free-{i:03}" for i in range(150)}
+    for i, content_hash in enumerate(contents.values()):
+        await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"line {i}")
+    await seed_files(vfs._meta, ns.id, contents, indexed=True)
+
+    pages, _ = await page_all(
+        lambda **kw: vfs.search(ns.id, "[0-9]+", "/n/", SearchType.REGEX, principal_id=admin.id, **kw), 100
+    )
+
+    paths = [result.path for page in pages for result in page.items]
+    assert sorted(paths) == sorted(contents)
+    assert len(paths) == len(set(paths)) == 150
 
 
 async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
@@ -144,8 +194,13 @@ async def check_fulltext_walk_matches_one_shot(
     assert _distinct(batches) == one_shot
 
 
-async def check_candidates_limited_to_visible_scope(store: Any) -> None:
-    """CandidatesLimitedToVisibleScope: other namespaces, hidden prefixes, and old versions add no candidates."""
+async def _index_scope_corpus(store: Any) -> list[Permission]:
+    """Index ``needle`` contents under ``/v/`` and return read rules that hide ``/v/hidden/``.
+
+    Visible: ``c-seen`` and ``c-shared`` directly under ``/v/``, ``c-nested`` below it. Not
+    visible: ``c-hidden`` under the hidden prefix, ``c-other-ns`` in another namespace, and
+    ``c-old``, a version that ``c-new`` replaced.
+    """
     await _index(store, "/v/seen.txt", "c-seen", "needle seen")
     await _index(store, "/v/deep/nested.txt", "c-nested", "needle nested")
     await _index(store, "/v/hidden/secret.txt", "c-hidden", "needle hidden")
@@ -168,15 +223,28 @@ async def check_candidates_limited_to_visible_scope(store: Any) -> None:
             created_by="p1",
         )
     )
-    rules = read_rules(denied=("/v/hidden/",))
+    return read_rules(denied=("/v/hidden/",))
+
+
+async def check_candidates_limited_to_visible_scope(store: Any) -> None:
+    """CandidatesLimitedToVisibleScope: other namespaces, hidden prefixes, and old versions add no candidates."""
+    rules = await _index_scope_corpus(store)
     nts = store.native_text_search()
 
     regex = await nts.regex_candidates(NS, "/v/", "needle", read_rules=rules, batch=100)
     fulltext = await nts.fulltext_candidates(NS, "/v/", "needle", FullTextMatchMode.ALL, read_rules=rules, limit=100)
-    direct = await nts.regex_candidates(NS, "/v/", "needle", read_rules=rules, parent_path="/v/", batch=100)
 
     assert sorted(content_hash for content_hash, _ in regex) == ["c-nested", "c-seen", "c-shared"]
     assert sorted(content_hash for content_hash, _ in fulltext) == ["c-nested", "c-seen", "c-shared"]
+
+
+async def check_candidates_limited_to_parent_path(store: Any) -> None:
+    """A candidate query with ``parent_path`` admits only the visible contents of that directory's own files."""
+    rules = await _index_scope_corpus(store)
+    nts = store.native_text_search()
+
+    direct = await nts.regex_candidates(NS, "/v/", "needle", read_rules=rules, parent_path="/v/", batch=100)
+
     assert sorted(content_hash for content_hash, _ in direct) == ["c-seen", "c-shared"]
 
 
@@ -209,11 +277,11 @@ async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
         if profile is not None:
             await store.set_index_profile(nts.provider_key, *profile)
         accepted = await nts.accepted_params_hashes()
-        assert isinstance(accepted, set)
-        assert accepted == expected
+        assert isinstance(accepted, set), f"after profile {profile}"
+        assert accepted == expected, f"after profile {profile}"
 
 
-async def check_regex_page_work_bounded_by_candidates(vfs: VFS) -> None:
+async def check_regex_page_work_bounded_by_candidates(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> None:
     """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates over ``vfs``'s native store.
 
     10,000 fresh-indexed files; a literal admits 5 contents.  The first page (limit=2) reads
@@ -242,42 +310,32 @@ async def check_regex_page_work_bounded_by_candidates(vfs: VFS) -> None:
         occurrences_read.append(len(rows))
         return rows, has_more
 
-    nts.regex_candidates = count_candidates
-    vfs._meta.native_text_search = lambda: nts
-    vfs._meta.visible_occurrences = count_occurrences
-    blob_reads = 0
-    original_get = vfs._blob.get
-
-    async def count_get(content_hash):
-        nonlocal blob_reads
-        blob_reads += 1
-        return await original_get(content_hash)
-
-    vfs._blob.get = count_get
+    monkeypatch.setattr(nts, "regex_candidates", count_candidates)
+    monkeypatch.setattr(vfs._meta, "native_text_search", lambda: nts)
+    monkeypatch.setattr(vfs._meta, "visible_occurrences", count_occurrences)
+    blob_reads = count_blob_reads(vfs, monkeypatch)
 
     page = await vfs.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
 
     assert len(page.items) == 2
     assert page.next_cursor is not None
-    assert blob_reads == 0
+    assert len(blob_reads) == 0
     assert sum(candidates_read) <= 5
     assert sum(occurrences_read) <= 5
 
 
-async def check_straggler_between_pages_fails_loud(vfs: VFS) -> None:
-    """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2."""
+async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: SearchType) -> None:
+    """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2 of a native search."""
     ns, admin = await self_admin(
         vfs, {"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
     )
     for index in range(3):
         await vfs.write(ns.id, f"/f{index}.txt", b"needle\n", principal_id=admin.id)
-    first = await vfs.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=1)
+    first = await vfs.search(ns.id, "needle", "/", search_type, principal_id=admin.id, limit=1)
     assert first.next_cursor is not None
 
     straggler = await vfs._meta.get_file(ns.id, "/f2.txt")
     await vfs._meta.update_search_meta(straggler.current_version_id, {})
 
     with pytest.raises(ReindexRequiredError):
-        await vfs.search(
-            ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=1, cursor=first.next_cursor
-        )
+        await vfs.search(ns.id, "needle", "/", search_type, principal_id=admin.id, limit=1, cursor=first.next_cursor)

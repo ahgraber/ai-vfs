@@ -4,15 +4,20 @@ A writer that read an old current version must not make a newer current version
 disappear when GC has reclaimed the version number it will reuse
 (``StalePublishDoesNotHideNewerVersion``, ``StaleCopyRollbackDeleteRetry``), and a
 head that moves before every attempt exhausts the retry budget (``PublishCollisionRetriesExhausted``).
-Two writers that both find a path free and create it both succeed (``ConcurrentCreateBothSucceed``).
+Two writers that both find a path free and create it both succeed (``ConcurrentCreateBothSucceed``),
+unless the second passed ``expected_version``, which then raises ``DestinationExistsError``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
+from typing import Any
+
 import pytest
 from tests.vfs_world import self_admin
 
-from vfs.errors import VersionCollisionError
+from vfs.errors import DestinationExistsError, VersionCollisionError
 from vfs.vfs import VFS
 
 #: The publishing operations the stale-head check covers.
@@ -20,6 +25,51 @@ PUBLISH_OPERATIONS = ("write", "copy", "rollback", "delete")
 
 #: The publishing operations that can create a file at a free path.
 CREATE_OPERATIONS = ("write", "copy")
+
+
+@contextlib.contextmanager
+def _get_file_serves(vfs: VFS, path: str, value: Any, *, first_only: bool) -> Iterator[list[str]]:
+    """Make ``get_file`` return ``value`` for ``path`` (its first read only, with ``first_only``).
+
+    Yields a list that gains an entry each time ``value`` is served.
+    """
+    real_get_file = vfs._meta.get_file
+    served: list[str] = []
+
+    async def get_file(namespace_id, read_path):
+        if read_path == path and not (first_only and served):
+            served.append(read_path)
+            return value
+        return await real_get_file(namespace_id, read_path)
+
+    vfs._meta.get_file = get_file
+    try:
+        yield served
+    finally:
+        vfs._meta.get_file = real_get_file
+
+
+async def _publish(
+    vfs: VFS,
+    operation: str,
+    ns: str,
+    principal_id: str,
+    path: str,
+    *,
+    content: bytes,
+    expected_version: int | None = None,
+) -> None:
+    """Run ``operation`` onto ``path``; copy reads ``/src.txt`` and rollback restores version 1."""
+    if operation == "write":
+        await vfs.write(ns, path, content, principal_id=principal_id, expected_version=expected_version)
+    elif operation == "copy":
+        await vfs.copy(ns, "/src.txt", path, principal_id=principal_id, expected_version=expected_version)
+    elif operation == "rollback":
+        await vfs.rollback(ns, path, 1, principal_id=principal_id)
+    elif operation == "delete":
+        await vfs.delete(ns, path, principal_id=principal_id)
+    else:
+        raise ValueError(f"unknown publish operation: {operation}")
 
 
 async def check_stale_publish_does_not_hide_newer_version(vfs: VFS, operation: str, *, namespace_name: str) -> None:
@@ -38,30 +88,10 @@ async def check_stale_publish_does_not_hide_newer_version(vfs: VFS, operation: s
     if operation == "copy":
         await vfs.write(ns, "/src.txt", b"copied", principal_id=principal.id)
 
-    real_get_file = vfs._meta.get_file
-    served_stale = False
+    with _get_file_serves(vfs, "/f.txt", stale, first_only=True) as served:
+        await _publish(vfs, operation, ns, principal.id, "/f.txt", content=b"stale")
 
-    async def stale_first_read(namespace_id, path):
-        nonlocal served_stale
-        if path == "/f.txt" and not served_stale:
-            served_stale = True
-            return stale
-        return await real_get_file(namespace_id, path)
-
-    vfs._meta.get_file = stale_first_read
-    try:
-        if operation == "write":
-            await vfs.write(ns, "/f.txt", b"stale", principal_id=principal.id)
-        elif operation == "copy":
-            await vfs.copy(ns, "/src.txt", "/f.txt", principal_id=principal.id)
-        elif operation == "rollback":
-            await vfs.rollback(ns, "/f.txt", 1, principal_id=principal.id)
-        else:
-            await vfs.delete(ns, "/f.txt", principal_id=principal.id)
-    finally:
-        vfs._meta.get_file = real_get_file
-
-    assert served_stale
+    assert served
     current = await vfs._meta.get_file_by_id(stale.id)
     assert current.current_version_number == 5
     history, _ = await vfs._meta.list_versions(stale.id, limit=10)
@@ -87,24 +117,8 @@ async def check_head_moved_before_every_attempt_exhausts(vfs: VFS, operation: st
     if operation == "copy":
         await vfs.write(ns, "/src.txt", b"copied", principal_id=principal.id)
 
-    real_get_file = vfs._meta.get_file
-
-    async def always_stale(namespace_id, path):
-        return stale if path == "/f.txt" else await real_get_file(namespace_id, path)
-
-    vfs._meta.get_file = always_stale
-    try:
-        with pytest.raises(VersionCollisionError):
-            if operation == "write":
-                await vfs.write(ns, "/f.txt", b"stale", principal_id=principal.id)
-            elif operation == "copy":
-                await vfs.copy(ns, "/src.txt", "/f.txt", principal_id=principal.id)
-            elif operation == "rollback":
-                await vfs.rollback(ns, "/f.txt", 1, principal_id=principal.id)
-            else:
-                await vfs.delete(ns, "/f.txt", principal_id=principal.id)
-    finally:
-        vfs._meta.get_file = real_get_file
+    with _get_file_serves(vfs, "/f.txt", stale, first_only=False), pytest.raises(VersionCollisionError):
+        await _publish(vfs, operation, ns, principal.id, "/f.txt", content=b"stale")
 
     current = await vfs._meta.get_file_by_id(stale.id)
     assert current.current_version_number == 3
@@ -122,28 +136,32 @@ async def check_concurrent_create_lands_as_next_version(vfs: VFS, operation: str
         await vfs.write(ns, "/src.txt", b"copied", principal_id=principal.id)
     first = await vfs.write(ns, "/new.txt", b"first", principal_id=principal.id)
 
-    real_get_file = vfs._meta.get_file
-    served_absent = False
+    with _get_file_serves(vfs, "/new.txt", None, first_only=True) as served:
+        await _publish(vfs, operation, ns, principal.id, "/new.txt", content=b"second")
 
-    async def absent_first_read(namespace_id, path):
-        nonlocal served_absent
-        if path == "/new.txt" and not served_absent:
-            served_absent = True
-            return None
-        return await real_get_file(namespace_id, path)
-
-    vfs._meta.get_file = absent_first_read
-    try:
-        if operation == "write":
-            await vfs.write(ns, "/new.txt", b"second", principal_id=principal.id)
-        else:
-            await vfs.copy(ns, "/src.txt", "/new.txt", principal_id=principal.id)
-    finally:
-        vfs._meta.get_file = real_get_file
-
-    assert served_absent
+    assert served
     current = await vfs._meta.get_file(ns, "/new.txt")
     assert current.id == first.file_id
     assert current.current_version_number == 2
     history, _ = await vfs._meta.list_versions(first.file_id, limit=10)
     assert [version.version_number for version in history] == [2, 1]
+
+
+async def check_create_race_with_expected_version_raises_destination_exists(
+    vfs: VFS, operation: str, *, namespace_name: str
+) -> None:
+    """A create with ``expected_version=0`` that loses the race raises DestinationExistsError and changes nothing."""
+    namespace, principal = await self_admin(
+        vfs, {"read", "write"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
+    )
+    ns = namespace.id
+    if operation == "copy":
+        await vfs.write(ns, "/src.txt", b"copied", principal_id=principal.id)
+    first = await vfs.write(ns, "/new.txt", b"first", principal_id=principal.id)
+
+    with _get_file_serves(vfs, "/new.txt", None, first_only=False), pytest.raises(DestinationExistsError):
+        await _publish(vfs, operation, ns, principal.id, "/new.txt", content=b"second", expected_version=0)
+
+    current = await vfs._meta.get_file(ns, "/new.txt")
+    assert current.id == first.file_id
+    assert current.current_version_number == 1

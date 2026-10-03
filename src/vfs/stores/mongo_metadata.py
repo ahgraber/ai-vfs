@@ -190,7 +190,7 @@ class MongoMetadataStore:
     # --- File operations ---
 
     async def put_file(self, file_meta: FileMeta) -> None:
-        """Insert or replace a file record, keyed by (namespace_id, path).
+        """Insert or update a file record; ``DestinationExistsError`` when another file owns the path.
 
         On update only the mutable pointer/state fields are overwritten, so re-putting an
         existing path keeps its original ``created_at``.
@@ -500,9 +500,10 @@ class MongoMetadataStore:
 
         With ``expected_version`` set, the pointer advances only while the file's current
         version number equals it; otherwise :class:`~vfs.errors.ConflictError` is raised and
-        no orphan version is left behind.
+        no orphan version is left behind.  A version number the file already has raises
+        :class:`~vfs.errors.VersionCollisionError`.
 
-        Standalone MongoDB has no multi-document transaction, so a concurrent latest-version
+        This store runs no multi-document transaction, so a concurrent latest-version
         read may briefly observe the new version before the pointer reaches it (or, on
         conflict, before it is removed).
         """

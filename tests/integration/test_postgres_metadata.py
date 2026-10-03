@@ -248,6 +248,11 @@ async def test_set_name_duplicate_raises_conflict_and_store_stays_usable(pg_stor
     await store_collection_contract.check_set_name_duplicate_raises_conflict_and_store_stays_usable(pg_store)
 
 
+@pytest.mark.asyncio
+async def test_set_permission_rejects_a_non_canonical_prefix(pg_store):
+    await store_collection_contract.check_set_permission_rejects_a_non_canonical_prefix(pg_store)
+
+
 # ---------------------------------------------------------------------------
 # NativeTextSearch (pg_trgm + tsvector) tests
 # ---------------------------------------------------------------------------
@@ -316,7 +321,6 @@ class TestPostgresNativeTextSearch:
         assert artifact.provider_key == nts.provider_key
         assert artifact.content_hash == ch
         assert artifact.artifact_ref is not None
-        # index_text stamps provider_version "2".
         assert artifact.provider_version == "2", "index_text must stamp provider_version '2'"
 
     @pytest.mark.asyncio
@@ -1213,8 +1217,18 @@ async def test_list_versions_paged(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_list_versions_resumes_after_position(pg_store):
+    await store_collection_contract.check_list_versions_resumes_after_position(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_page_bound_counts_visible_entries(pg_store):
     await store_collection_contract.check_page_bound_counts_visible_entries(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_children_page_bound_counts_visible_entries(pg_store):
+    await store_collection_contract.check_children_page_bound_counts_visible_entries(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1238,8 +1252,13 @@ async def test_visible_occurrences_paged(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_list_children_paged_and_ordered(pg_store):
-    await store_collection_contract.check_list_children_paged_and_ordered(pg_store)
+async def test_list_children_paged(pg_store):
+    await store_collection_contract.check_list_children_paged(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_list_children_order(pg_store):
+    await store_collection_contract.check_list_children_order(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1261,6 +1280,11 @@ async def test_regex_candidates_batched_in_stable_order(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_regex_candidates_without_literal_admit_every_content(pg_store):
+    await native_candidate_contract.check_regex_candidates_without_literal_admit_every_content(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_fulltext_candidates_paged_in_rank_order(pg_store):
     await native_candidate_contract.check_fulltext_candidates_paged_in_rank_order(pg_store)
 
@@ -1268,6 +1292,11 @@ async def test_fulltext_candidates_paged_in_rank_order(pg_store):
 @pytest.mark.asyncio
 async def test_candidates_limited_to_visible_scope(pg_store):
     await native_candidate_contract.check_candidates_limited_to_visible_scope(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_candidates_limited_to_parent_path(pg_store):
+    await native_candidate_contract.check_candidates_limited_to_parent_path(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1313,15 +1342,21 @@ async def pg_vfs(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_regex_page_work_bounded_by_candidates(pg_vfs):
+async def test_regex_page_work_bounded_by_candidates(pg_vfs, monkeypatch):
     """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates on Postgres."""
-    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(pg_vfs)
+    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(pg_vfs, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_straggler_between_pages_fails_loud(pg_vfs):
+async def test_literal_free_regex_pages_across_candidate_batches(pg_vfs):
+    await native_candidate_contract.check_literal_free_regex_pages_across_candidate_batches(pg_vfs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
+async def test_straggler_between_pages_fails_loud(pg_vfs, search_type):
     """StragglerBetweenPagesFailsLoud on Postgres."""
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs, search_type)
 
 
 @pytest.mark.asyncio

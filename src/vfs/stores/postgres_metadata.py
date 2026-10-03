@@ -21,7 +21,7 @@ from vfs.protocols.search import SearchResponse
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.stores.schema import like_escape, search_text_artifacts
-from vfs.stores.sql_metadata import BaseSqlMetadataStore
+from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
 
 if TYPE_CHECKING:
     from vfs.protocols.search import SearchRequest
@@ -65,7 +65,7 @@ def _fulltext_tsquery(query: str, mode: FullTextMatchMode) -> sa.ColumnElement |
     return sa.func.plainto_tsquery(simple, query)
 
 
-class _PostgresNativeTextSearch:
+class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
     """NativeTextSearch capability backed by PostgreSQL ``pg_trgm`` (regex) and ``to_tsvector`` / ``ts_rank`` (fulltext).
 
     CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content; see
@@ -82,13 +82,7 @@ class _PostgresNativeTextSearch:
     provider_key: str = _PG_PROVIDER_KEY
     params_hash: str = _PG_PARAMS_HASH
 
-    def __init__(self, store: "PostgresMetadataStore") -> None:
-        self._store = store
-
-    async def accepted_params_hashes(self) -> set[str]:
-        """Return serving and transition profiles from durable metadata."""
-        accepted, _ = await self._profiles()
-        return set(accepted)
+    _store: "PostgresMetadataStore"
 
     async def index_text(
         self,
@@ -127,14 +121,6 @@ class _PostgresNativeTextSearch:
             artifact_ref=artifact_ref,
         )
 
-    async def _profiles(self) -> tuple[list[str], str]:
-        """Return the accepted params hashes (sorted) and the serving one."""
-        profile = await self._store.get_index_profile(self.provider_key)
-        if profile is None:
-            return [self.params_hash], self.params_hash
-        serving, accepted = profile
-        return sorted({serving, *accepted}), serving
-
     def _candidate_predicates(
         self,
         namespace_id: str,
@@ -167,7 +153,7 @@ class _PostgresNativeTextSearch:
 
         The prune never drops a content whose match sits on a later line.
         """
-        accepted, serving = await self._profiles()
+        serving, accepted = await self._profiles()
         sta = search_text_artifacts
         predicates = self._candidate_predicates(namespace_id, scope, parent_path, read_rules, accepted)
         if literal is not None:
@@ -210,7 +196,7 @@ class _PostgresNativeTextSearch:
         tsquery = _fulltext_tsquery(query, mode)
         if tsquery is None:
             return []
-        accepted, serving = await self._profiles()
+        serving, accepted = await self._profiles()
         sta = search_text_artifacts
         tsvector = sa.func.to_tsvector(sa.literal_column("'simple'"), sta.c.raw_text)
         ranked = (

@@ -38,7 +38,7 @@ _SEARCH_KEY_FIELDS: dict[str, Callable[[Any], bool]] = {
 }
 
 
-def search_start(
+def validated_search_start(
     key: list[Any], search_type: SearchType, *, native: bool, scope: str, parent_path: str | None
 ) -> tuple[Any, ...]:
     """Return a decoded search cursor key as the page's start position.
@@ -63,7 +63,7 @@ def search_start(
     path = key[shape.index("path")]
     if (
         not path.startswith(scope)
-        or (parent_path is not None and (posixpath.dirname(path) or "/") != parent_key(parent_path))
+        or (parent_path is not None and posixpath.dirname(path) != parent_key(parent_path))
         or (in_trash(path) and not in_trash(scope))
     ):
         raise ValueError("invalid cursor")
@@ -198,6 +198,8 @@ class SearchPipeline:
     async def dispatch(self, nts: Any, run: SearchRun) -> None:
         """Fill ``run`` through the path its search type and the store's capability select."""
         if nts is not None:
+            run.provider_key = nts.provider_key
+            run.accepted_params_hashes = await nts.accepted_params_hashes()
             await self._require_fresh_index(nts, run)
             if run.search_type == SearchType.REGEX:
                 await self._search_native_regex(nts, run)
@@ -222,14 +224,14 @@ class SearchPipeline:
     async def _search_file_at(self, run: SearchRun, path: str) -> tuple[FileMeta, VersionMeta] | None:
         """Return the visible, live search file at exactly ``path``, or ``None``.
 
-        ``path`` is a cursor path, which ``search_start`` has already confined to the
+        ``path`` is a cursor path, which ``validated_search_start`` has already confined to the
         run's query.  Scoping the selection to ``path`` itself makes the exact path the
         first row, since a path sorts before every longer path it prefixes.
         """
         rows, _ = await self._meta.list_search_files(
             run.namespace_id,
             path,
-            parent_path=posixpath.dirname(path) or "/",
+            parent_path=posixpath.dirname(path),
             read_rules=run.read_rules,
             limit=1,
         )
@@ -276,7 +278,8 @@ class SearchPipeline:
             compile_line_regex(run.query)
         except RegexCompileError:
             return
-        budget = SearchLimits().max_content_reads
+        max_reads = SearchLimits().max_content_reads
+        budget = max_reads
         after: str | None = None
         pending: list[tuple[FileMeta, VersionMeta]] = []
         if run.start is not None:
@@ -297,7 +300,7 @@ class SearchPipeline:
                 if budget == 0:
                     if not run.collected:
                         raise ReadBudgetExceededError(
-                            f"Content read budget ({SearchLimits().max_content_reads}) exhausted before any "
+                            f"Content read budget ({max_reads}) exhausted before any "
                             f"match in scope {run.scope!r}; narrow the scope or the pattern."
                         )
                     run.stop_key = (last_read, None)
@@ -373,7 +376,9 @@ class SearchPipeline:
                     ]
 
                 resume_path = run.start[1] if run.start and run.start[0] == content_hash else None
-                await self._emit_occurrences(run, content_hash, line_results, resume_path=resume_path, reopen=True)
+                if resume_path is not None:
+                    await self._reopen_occurrence(run, content_hash, line_results, resume_path)
+                await self._emit_occurrences(run, content_hash, line_results, resume_path=resume_path)
                 if run.full:
                     return
             if len(candidates) < _REGEX_CANDIDATE_BATCH:
@@ -446,28 +451,14 @@ class SearchPipeline:
         results_for: Callable[[str, VersionMeta], list[tuple[tuple[Any, ...], SearchResult]]],
         *,
         resume_path: str | None = None,
-        reopen: bool = False,
     ) -> None:
         """Add the results of the visible occurrences of ``content_hash`` in path order.
 
         ``results_for(path, version)`` returns the ``(key, result)`` pairs of one occurrence.
         When the cursor points into this content at ``resume_path``, the walk continues
-        after that path, so earlier occurrences are not read again.  With ``reopen`` (an
-        occurrence yields several results, and the cursor may sit inside them),
-        ``resume_path`` is first fetched on its own for its results after the cursor.
+        after that path, so earlier occurrences are not read again.
         """
-        after: tuple[str, str] | None = None
-        if resume_path is not None:
-            after = (content_hash, resume_path)
-        if resume_path is not None and reopen:
-            resumed = await self._search_file_at(run, resume_path)
-            if (
-                resumed is not None
-                and resumed[1].content_hash == content_hash
-                and not run.decided_non_match(resumed[1])
-            ):
-                for key, result in results_for(resume_path, resumed[1]):
-                    run.add(key, result)
+        after = (content_hash, resume_path) if resume_path is not None else None
         while not run.full:
             rows, has_more = await self._meta.visible_occurrences(
                 run.namespace_id,
@@ -489,6 +480,19 @@ class SearchPipeline:
                 return
             after = (content_hash, rows[-1][0].path)
 
+    async def _reopen_occurrence(
+        self,
+        run: SearchRun,
+        content_hash: str,
+        results_for: Callable[[str, VersionMeta], list[tuple[tuple[Any, ...], SearchResult]]],
+        path: str,
+    ) -> None:
+        """Add the results after the cursor in the occurrence at ``path``, which yields several results."""
+        resumed = await self._search_file_at(run, path)
+        if resumed is not None and resumed[1].content_hash == content_hash and not run.decided_non_match(resumed[1]):
+            for key, result in results_for(path, resumed[1]):
+                run.add(key, result)
+
     async def _require_fresh_index(self, nts: Any, run: SearchRun) -> None:
         """Fail loud when a file this page covers lacks an identity-current index artifact.
 
@@ -498,8 +502,6 @@ class SearchPipeline:
         is not recursive) and runs on every page, so a straggler that appears between
         pages fails the next one.
         """
-        run.provider_key = nts.provider_key
-        run.accepted_params_hashes = await nts.accepted_params_hashes()
         straggler_count = await self._meta.count_search_stragglers(
             run.namespace_id,
             run.scope,

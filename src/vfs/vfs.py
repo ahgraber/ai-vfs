@@ -80,7 +80,7 @@ from vfs.protocols.search import (
     NativeTextSearch,
     SearchProvider,
 )
-from vfs.search._pipeline import SearchPipeline, SearchRun, search_bind, search_start
+from vfs.search._pipeline import SearchPipeline, SearchRun, search_bind, validated_search_start
 from vfs.search.default import DefaultSearchProvider
 from vfs.session import Session
 from vfs.stores.cached_blob import CachedBlobStore
@@ -107,6 +107,11 @@ _METADATA_OPTIONAL = {
 _BLOB_OPTIONAL = {
     "s3://": ("s3", "aiobotocore", "vfs.stores.s3_blob", "S3BlobStore"),
 }
+
+
+def _op_attrs(namespace_id: str, path: str, principal_id: str) -> dict[str, str]:
+    """Return the span attributes of an operation on ``path`` in a namespace."""
+    return {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
 
 
 class _BlobFenceConflictError(Exception):
@@ -381,7 +386,7 @@ class VFS:
 
     # --- Permission helper ---
 
-    async def _check_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
+    async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
 
         A trash entry is governed by the path it held before displacement, so a grant on
@@ -479,12 +484,39 @@ class VFS:
                 f"{file_meta.namespace_id}:{file_meta.path} was created by another writer"
             ) from exc
 
+    async def _publish_with_retries(
+        self,
+        attempt: Callable[[int], Awaitable[VersionMeta]],
+        *,
+        content_hash: str,
+        refresh: Callable[[], Awaitable[None]],
+        expected_version: int | None,
+    ) -> VersionMeta:
+        """Run ``attempt(n)`` until it publishes, retrying the races a publish can lose.
+
+        A content hash fenced by GC runs ``refresh`` and retries; when no attempt is left it
+        raises ``ConflictError``.  A ``VersionCollisionError`` retries unless the caller passed
+        ``expected_version`` or no attempt is left.  Each attempt re-reads what it publishes
+        onto, so a retry uses the version that became current.
+        """
+        for n in range(_MAX_WRITE_RETRIES):
+            try:
+                return await attempt(n)
+            except _BlobFenceConflictError as exc:
+                if n == _MAX_WRITE_RETRIES - 1:
+                    raise ConflictError(f"content hash remained fenced during publication: {content_hash}") from exc
+                await refresh()
+            except VersionCollisionError:
+                if expected_version is not None or n == _MAX_WRITE_RETRIES - 1:
+                    raise
+        raise AssertionError("the last attempt returns or raises")
+
     async def _retouch_blob_or_raise(self, content_hash: str) -> None:
         """Retouch a hash in the active transaction or signal a fence conflict."""
         if not await self._meta.retouch_blob_in_txn(content_hash):
             raise _BlobFenceConflictError
 
-    async def _touch_existing_blob(self, content_hash: str) -> None:
+    async def _touch_and_verify_existing_blob(self, content_hash: str) -> None:
         """Refresh an already referenced blob before publishing another reference.
 
         GC may have reclaimed the hash after the caller read the version that references it;
@@ -543,8 +575,8 @@ class VFS:
     async def stat(self, namespace_id: str, path: str, *, principal_id: str) -> FileMeta:
         """Return file metadata. Raises PermissionDeniedError or NotFoundError."""
         require_canonical(path)
-        with self._op("stat", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
-            await self._check_perm(principal_id, namespace_id, path, "read")
+        with self._op("stat", _op_attrs(namespace_id, path, principal_id)):
+            await self._require_perm(principal_id, namespace_id, path, "read")
             meta = await self._meta.get_file(namespace_id, path)
             if meta is None:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
@@ -571,9 +603,7 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix, "recursive": recursive}
         after = decode_cursor(cursor, "list", bind)[0] if cursor is not None else None
-        with self._op(
-            "list", {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id}
-        ):
+        with self._op("list", _op_attrs(namespace_id, path_prefix, principal_id)):
             rules = await self._meta.get_permissions(principal_id, namespace_id)
             result, has_more = await self._meta.list_dir(
                 namespace_id,
@@ -605,9 +635,7 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
         after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
-        with self._op(
-            "list_children", {"vfs.namespace": namespace_id, "vfs.path": path_prefix, "vfs.principal_id": principal_id}
-        ):
+        with self._op("list_children", _op_attrs(namespace_id, path_prefix, principal_id)):
             rules = await self._meta.get_permissions(principal_id, namespace_id)
             children, has_more = await self._meta.list_children(
                 namespace_id, path_prefix, after=after, limit=page_limit, read_rules=rules
@@ -651,13 +679,21 @@ class VFS:
         principal_id: str,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Write content and create a new immutable version. Raises ConflictError on CAS mismatch."""
+        """Write content and create a new immutable version.
+
+        With ``expected_version``, the write applies only while the path's current version
+        number equals it (``0`` for a path that must not exist yet): a mismatch raises
+        ``ConflictError``, another writer taking the version number raises
+        ``VersionCollisionError``, and another writer creating the path first raises
+        ``DestinationExistsError``; none is retried.
+        Without ``expected_version``, a race with another writer is retried; ``VersionCollisionError``
+        reaches the caller only when the retry budget runs out.  ``ConflictError`` also reports
+        content that stayed fenced by GC for the whole budget.
+        """
         require_canonical(path)
         _require_public_destination(path)
-        with self._op(
-            "write", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
-        ) as span:
-            await self._check_perm(principal_id, namespace_id, path, "write")
+        with self._op("write", _op_attrs(namespace_id, path, principal_id)) as span:
+            await self._require_perm(principal_id, namespace_id, path, "write")
             content_hash = blake3.blake3(content).hexdigest()
             await self._register_and_put_blob(content_hash, content)
 
@@ -669,7 +705,7 @@ class VFS:
             nts = self._meta.native_text_search()
             nts_params_hash: str | None = None
             nts_text: str | None = None
-            nts_unsupported_meta: dict | None = None
+            nts_unsupported_meta: dict = {}
             if nts is not None:
                 nts_params_hash = await self._serving_params_hash(nts)
                 try:
@@ -689,59 +725,50 @@ class VFS:
             # or made another version current first). Re-read current state each attempt so the
             # next try uses N+2 when N+1 was taken by a racing writer. CAS writes
             # (expected_version set) are not retried — the caller owns the conflict semantics.
-            version: VersionMeta | None = None
-            for attempt in range(_MAX_WRITE_RETRIES):
-                if attempt > 0:
+            async def attempt(n: int) -> VersionMeta:
+                nonlocal existing, file_meta
+                if n > 0:
                     existing = await self._meta.get_file(namespace_id, path)
                     file_meta = existing or _new_file_meta(namespace_id, path)
                 version_number = 1 if existing is None else existing.current_version_number + 1
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
+                # The text index, the file create, and the publish share one transaction,
+                # so a rollback leaves no orphan text artifact, file row, or version row.
+                async with self._meta.transaction():
+                    await self._retouch_blob_or_raise(content_hash)
+                    version_search_meta = base_search_meta
+                    if nts is not None:
+                        if nts_text is not None:
+                            nts_artifact = await nts.index_text(version_id, content_hash, nts_params_hash, nts_text)
+                            version_search_meta = {**base_search_meta, nts.provider_key: nts_artifact.to_dict()}
+                        else:
+                            version_search_meta = {**base_search_meta, **nts_unsupported_meta}
+                    version = VersionMeta(
+                        id=version_id,
+                        file_id=file_meta.id,
+                        namespace_id=namespace_id,
+                        version_number=version_number,
+                        content_hash=content_hash,
+                        size=len(content),
+                        created_at=now,
+                        created_by=principal_id,
+                        search_meta=version_search_meta,
+                    )
+                    if existing is None:
+                        await self._create_file(file_meta, expected_version=expected_version)
+                    await self._publish(
+                        version, observed=file_meta.current_version_number, expected_version=expected_version
+                    )
+                return version
 
-                try:
-                    # index_text and put_version share one transaction so a rollback
-                    # of either leaves no orphan text artifact or version row.
-                    async with self._meta.transaction():
-                        await self._retouch_blob_or_raise(content_hash)
-                        version_search_meta = base_search_meta
-                        if nts is not None:
-                            if nts_text is not None:
-                                nts_artifact = await nts.index_text(
-                                    version_id, content_hash, nts_params_hash, nts_text
-                                )
-                                version_search_meta = {
-                                    **base_search_meta,
-                                    nts.provider_key: nts_artifact.to_dict(),
-                                }
-                            else:
-                                version_search_meta = {**base_search_meta, **(nts_unsupported_meta or {})}
-                        version = VersionMeta(
-                            id=version_id,
-                            file_id=file_meta.id,
-                            namespace_id=namespace_id,
-                            version_number=version_number,
-                            content_hash=content_hash,
-                            size=len(content),
-                            created_at=now,
-                            created_by=principal_id,
-                            search_meta=version_search_meta,
-                        )
-                        if existing is None:
-                            await self._create_file(file_meta, expected_version=expected_version)
-                        await self._publish(
-                            version, observed=file_meta.current_version_number, expected_version=expected_version
-                        )
-                    break
-                except _BlobFenceConflictError as exc:
-                    if attempt == _MAX_WRITE_RETRIES - 1:
-                        raise ConflictError(
-                            f"content hash remained fenced during publication: {content_hash}"
-                        ) from exc
-                    # GC may have reclaimed the bytes while the hash was fenced.
-                    await self._register_and_put_blob(content_hash, content)
-                except VersionCollisionError:
-                    if expected_version is not None or attempt == _MAX_WRITE_RETRIES - 1:
-                        raise
+            # GC may have reclaimed the bytes while the hash was fenced, so a fence retry stores them again.
+            version = await self._publish_with_retries(
+                attempt,
+                content_hash=content_hash,
+                refresh=lambda: self._register_and_put_blob(content_hash, content),
+                expected_version=expected_version,
+            )
 
             await audit_write(
                 self._meta,
@@ -776,8 +803,8 @@ class VFS:
     ) -> bytes:
         """Return blob content for the current version, or a specific version if version_number is given."""
         require_canonical(path)
-        with self._op("read", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
-            await self._check_perm(principal_id, namespace_id, path, "read")
+        with self._op("read", _op_attrs(namespace_id, path, principal_id)):
+            await self._require_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
@@ -790,10 +817,15 @@ class VFS:
     # --- delete ---
 
     async def delete(self, namespace_id: str, path: str, *, principal_id: str) -> VersionMeta:
-        """Create a tombstone version marking the file deleted; preserves prior versions."""
+        """Create a tombstone version marking the file deleted; preserves prior versions.
+
+        Raises ``NotFoundError`` when the path holds no file.  A race with another writer
+        is retried; ``VersionCollisionError`` reaches the caller only when the retry budget
+        runs out.
+        """
         require_canonical(path)
-        with self._op("delete", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
-            await self._check_perm(principal_id, namespace_id, path, "delete")
+        with self._op("delete", _op_attrs(namespace_id, path, principal_id)):
+            await self._require_perm(principal_id, namespace_id, path, "delete")
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
             # retry after a version-number collision re-reads the path.
             for attempt in range(_MAX_WRITE_RETRIES):
@@ -839,59 +871,62 @@ class VFS:
         principal_id: str,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Copy src to dst within the same namespace, sharing the underlying blob."""
+        """Copy src to dst within the same namespace, sharing the underlying blob.
+
+        Raises ``NotFoundError`` when ``src`` holds no live file.  ``expected_version`` applies
+        to ``dst`` as in :meth:`write`: a mismatch raises ``ConflictError``, another writer
+        taking the version number raises ``VersionCollisionError``, and another writer
+        creating ``dst`` first raises ``DestinationExistsError``; none is retried.
+        Without ``expected_version``, a race with another writer is retried; ``VersionCollisionError``
+        reaches the caller only when the retry budget runs out.  ``ConflictError`` also reports
+        content that stayed fenced by GC for the whole budget.
+        """
         require_canonical(src)
         require_canonical(dst)
         _require_public_destination(dst)
-        with self._op(
-            "copy", {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id}
-        ):
-            await self._check_perm(principal_id, namespace_id, src, "read")
-            await self._check_perm(principal_id, namespace_id, dst, "write")
+        with self._op("copy", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
+            await self._require_perm(principal_id, namespace_id, src, "read")
+            await self._require_perm(principal_id, namespace_id, dst, "write")
 
             src_file = await self._meta.get_file(namespace_id, src)
             src_version = None if src_file is None else await self._meta.get_version(src_file.id)
             if src_version is None or src_version.is_tombstone:
                 raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-            await self._touch_existing_blob(src_version.content_hash)
+            await self._touch_and_verify_existing_blob(src_version.content_hash)
 
-            new_version: VersionMeta | None = None
-            for attempt in range(_MAX_WRITE_RETRIES):
+            async def attempt(n: int) -> VersionMeta:
                 dst_file = await self._meta.get_file(namespace_id, dst)
                 dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
                 dst_file = dst_file or _new_file_meta(namespace_id, dst)
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
-                try:
-                    async with self._meta.transaction():
-                        await self._retouch_blob_or_raise(src_version.content_hash)
-                        search_meta = await self._propagate_search_meta(src_version, version_id)
-                        new_version = VersionMeta(
-                            id=version_id,
-                            file_id=dst_file.id,
-                            namespace_id=namespace_id,
-                            version_number=dst_version_number,
-                            content_hash=src_version.content_hash,
-                            size=src_version.size,
-                            created_at=now,
-                            created_by=principal_id,
-                            search_meta=search_meta,
-                        )
-                        if dst_file.current_version_number == 0:
-                            await self._create_file(dst_file, expected_version=expected_version)
-                        await self._publish(
-                            new_version, observed=dst_file.current_version_number, expected_version=expected_version
-                        )
-                    break
-                except _BlobFenceConflictError as exc:
-                    if attempt == _MAX_WRITE_RETRIES - 1:
-                        raise ConflictError(
-                            f"content hash remained fenced during publication: {src_version.content_hash}"
-                        ) from exc
-                    await self._touch_existing_blob(src_version.content_hash)
-                except VersionCollisionError:
-                    if expected_version is not None or attempt == _MAX_WRITE_RETRIES - 1:
-                        raise
+                async with self._meta.transaction():
+                    await self._retouch_blob_or_raise(src_version.content_hash)
+                    search_meta = await self._propagate_search_meta(src_version, version_id)
+                    new_version = VersionMeta(
+                        id=version_id,
+                        file_id=dst_file.id,
+                        namespace_id=namespace_id,
+                        version_number=dst_version_number,
+                        content_hash=src_version.content_hash,
+                        size=src_version.size,
+                        created_at=now,
+                        created_by=principal_id,
+                        search_meta=search_meta,
+                    )
+                    if dst_file.current_version_number == 0:
+                        await self._create_file(dst_file, expected_version=expected_version)
+                    await self._publish(
+                        new_version, observed=dst_file.current_version_number, expected_version=expected_version
+                    )
+                return new_version
+
+            new_version = await self._publish_with_retries(
+                attempt,
+                content_hash=src_version.content_hash,
+                refresh=lambda: self._touch_and_verify_existing_blob(src_version.content_hash),
+                expected_version=expected_version,
+            )
 
             await audit_copy(
                 self._meta,
@@ -1048,15 +1083,13 @@ class VFS:
         # cannot see, so entries leave the trash one file at a time.
         if src.endswith("/") and src.startswith("/.trash/"):
             raise ValueError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
-        with self._op(
-            "move", {"vfs.namespace": namespace_id, "vfs.path": f"{src}->{dst}", "vfs.principal_id": principal_id}
-        ):
+        with self._op("move", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
             if src.endswith("/"):
                 await self._check_subtree_move_perm(principal_id, namespace_id, src, dst)
             else:
-                await self._check_perm(principal_id, namespace_id, src, "read")
-                await self._check_perm(principal_id, namespace_id, src, "delete")
-                await self._check_perm(principal_id, namespace_id, dst, "write")
+                await self._require_perm(principal_id, namespace_id, src, "read")
+                await self._require_perm(principal_id, namespace_id, src, "delete")
+                await self._require_perm(principal_id, namespace_id, dst, "write")
 
             for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
                 plan = _MovePlan()
@@ -1114,8 +1147,8 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
-        with self._op("versions", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
-            await self._check_perm(principal_id, namespace_id, path, "read")
+        with self._op("versions", _op_attrs(namespace_id, path, principal_id)):
+            await self._require_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
                 result, has_more = [], False
@@ -1132,53 +1165,58 @@ class VFS:
         *,
         principal_id: str,
     ) -> VersionMeta:
-        """Create a new version restoring target_version's content."""
+        """Create a new version restoring target_version's content.
+
+        Raises ``NotFoundError`` when the path or the version does not exist, and
+        ``ConflictError`` when the path comes to hold a different file during the retries.
+        A race with another writer is retried; ``VersionCollisionError`` reaches the caller
+        only when the retry budget runs out.  ``ConflictError`` also reports content that
+        stayed fenced by GC for the whole budget.
+        """
         require_canonical(path)
-        with self._op("rollback", {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}):
-            await self._check_perm(principal_id, namespace_id, path, "write")
+        with self._op("rollback", _op_attrs(namespace_id, path, principal_id)):
+            await self._require_perm(principal_id, namespace_id, path, "write")
             existing = await self._meta.get_file(namespace_id, path)
             target = None if existing is None else await self._meta.get_version(existing.id, target_version)
             if target is None:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
-            await self._touch_existing_blob(target.content_hash)
+            await self._touch_and_verify_existing_blob(target.content_hash)
 
             # Each retry re-reads the file, so a version number taken by a racing writer is
             # skipped. The target version belongs to this file, so a path that now holds a
             # different file is a conflict, not a file to restore into.
-            for attempt in range(_MAX_WRITE_RETRIES):
-                if attempt > 0:
+            async def attempt(n: int) -> VersionMeta:
+                nonlocal existing
+                if n > 0:
                     current = await self._meta.get_file(namespace_id, path)
                     if current is None or current.id != existing.id:
                         raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
                     existing = current
                 version_id = str(ULID())
-                try:
-                    async with self._meta.transaction():
-                        await self._retouch_blob_or_raise(target.content_hash)
-                        search_meta = await self._propagate_search_meta(target, version_id)
-                        new_version = VersionMeta(
-                            id=version_id,
-                            file_id=existing.id,
-                            namespace_id=namespace_id,
-                            version_number=existing.current_version_number + 1,
-                            content_hash=target.content_hash,
-                            size=target.size,
-                            created_at=datetime.now(timezone.utc),
-                            created_by=principal_id,
-                            parent_version_id=target.id,
-                            search_meta=search_meta,
-                        )
-                        await self._publish(new_version, observed=existing.current_version_number)
-                    break
-                except _BlobFenceConflictError as exc:
-                    if attempt == _MAX_WRITE_RETRIES - 1:
-                        raise ConflictError(
-                            f"content hash remained fenced during publication: {target.content_hash}"
-                        ) from exc
-                    await self._touch_existing_blob(target.content_hash)
-                except VersionCollisionError:
-                    if attempt == _MAX_WRITE_RETRIES - 1:
-                        raise
+                async with self._meta.transaction():
+                    await self._retouch_blob_or_raise(target.content_hash)
+                    search_meta = await self._propagate_search_meta(target, version_id)
+                    new_version = VersionMeta(
+                        id=version_id,
+                        file_id=existing.id,
+                        namespace_id=namespace_id,
+                        version_number=existing.current_version_number + 1,
+                        content_hash=target.content_hash,
+                        size=target.size,
+                        created_at=datetime.now(timezone.utc),
+                        created_by=principal_id,
+                        parent_version_id=target.id,
+                        search_meta=search_meta,
+                    )
+                    await self._publish(new_version, observed=existing.current_version_number)
+                return new_version
+
+            new_version = await self._publish_with_retries(
+                attempt,
+                content_hash=target.content_hash,
+                refresh=lambda: self._touch_and_verify_existing_blob(target.content_hash),
+                expected_version=None,
+            )
 
             await audit_rollback(
                 self._meta,
@@ -1249,7 +1287,7 @@ class VFS:
             bind["params_hash"] = await self._serving_params_hash(nts)
         parent_path = None if recursive else scope
         start = (
-            search_start(
+            validated_search_start(
                 decode_cursor(cursor, "search", bind),
                 search_type,
                 native=nts is not None,
@@ -1259,7 +1297,7 @@ class VFS:
             if cursor is not None
             else None
         )
-        with self._op("search", {"vfs.namespace": namespace_id, "vfs.path": scope, "vfs.principal_id": principal_id}):
+        with self._op("search", _op_attrs(namespace_id, scope, principal_id)):
             run = SearchRun(
                 namespace_id=namespace_id,
                 query=query,
@@ -1427,7 +1465,7 @@ class VFS:
         # Permission check on cwd (raises PermissionDeniedError — Tier 1).
         # Must precede provider construction so that no provider is instantiated
         # when the principal lacks execute permission.
-        await self._check_perm(principal_id, namespace_id, cwd, "execute")
+        await self._require_perm(principal_id, namespace_id, cwd, "execute")
 
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
         provider = registry.resolve_execution_provider(provider_name, self._config)
@@ -1449,7 +1487,7 @@ class VFS:
         # exceptions to a structured result, then audit + record the invocation once
         # (success or failure).  The span parents the inner file-operation spans, so
         # the invocation and its inner operations form one trace.
-        with self._op("execute", {"vfs.namespace": namespace_id, "vfs.path": cwd, "vfs.principal_id": principal_id}):
+        with self._op("execute", _op_attrs(namespace_id, cwd, principal_id)):
             try:
                 result = await asyncio.wait_for(
                     provider.execute(code, fs_ops, fs_port, effective_limits),
@@ -1709,7 +1747,11 @@ class VFS:
         await audit(self._meta, event, audit_log_enabled=self._config.audit_log_enabled)
 
     async def create_namespace(self, display_name: str, created_by: str) -> Namespace:
-        """Create and register a namespace, returning the Namespace record."""
+        """Create and register a namespace, returning the Namespace record.
+
+        Raises ``ConflictError`` when ``display_name`` is taken.  With auditing enabled,
+        records a ``create_namespace`` audit event in the new namespace.
+        """
         ns = Namespace(
             id=str(ULID()),
             display_name=display_name,

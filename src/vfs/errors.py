@@ -6,18 +6,29 @@ class VFSError(Exception):
 
 
 class ConflictError(VFSError):
-    """CAS version mismatch."""
+    """A precondition of the operation no longer held, and the operation changed nothing.
+
+    Raised for an ``expected_version`` mismatch, a duplicate display name, a file that moved
+    or changed under the operation, and content that stayed fenced by GC for the whole retry
+    budget.  Distinct from :class:`VersionCollisionError`, which the VFS retries.
+    """
 
 
 class DestinationExistsError(VFSError):
-    """A move destination is owned by another file."""
+    """A path is already owned by another file.
+
+    Raised for a move destination, and for a ``write`` or ``copy`` with ``expected_version``
+    when another writer created the path first.
+    """
 
 
 class VersionCollisionError(VFSError):
     """A publish without expected_version lost a race and should be retried.
 
-    Another writer took the same version number, or another version became current after
-    this publish read the file.
+    Another writer took the same version number, another version became current after
+    this publish read the file, or another writer created the path first.  ``write``,
+    ``copy``, ``rollback``, and ``delete`` retry it; it reaches the caller only when the
+    retry budget runs out.
     """
 
 

@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tests import native_candidate_contract
+from tests.store_probes import count_blob_reads
 from tests.vfs_world import admin_and_agent
 
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
@@ -31,31 +32,6 @@ from vfs.vfs import VFS
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-class _CountingBlobStore:
-    """Blob-store wrapper that counts ``get`` calls."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-        self.get_count: int = 0
-
-    async def put(self, content_hash: str, content: bytes) -> None:
-        await self._inner.put(content_hash, content)
-
-    async def get(self, content_hash: str) -> bytes:
-        self.get_count += 1
-        return await self._inner.get(content_hash)
-
-    async def exists(self, content_hash: str) -> bool:
-        return await self._inner.exists(content_hash)
-
-    async def list_hashes(self):  # noqa: ANN201
-        async for h in self._inner.list_hashes():
-            yield h
-
-    async def delete(self, content_hash: str) -> None:
-        await self._inner.delete(content_hash)
 
 
 # ---------------------------------------------------------------------------
@@ -116,8 +92,7 @@ async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatc
         )
     await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
     await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
-    counting = _CountingBlobStore(vfs_nts._blob)
-    vfs_nts._blob = counting
+    blob_reads = count_blob_reads(vfs_nts, monkeypatch)
     original_list = vfs_nts._meta.list_files_for_reindex
     calls = 0
 
@@ -131,11 +106,11 @@ async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatc
     monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", interrupt_second_batch)
     with pytest.raises(RuntimeError, match="interrupted"):
         await vfs_nts.reindex(ns.id, scope="/files/")
-    assert counting.get_count == DEFAULT_PAGE_SIZE
+    assert len(blob_reads) == DEFAULT_PAGE_SIZE
 
     monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", original_list)
     assert await vfs_nts.reindex(ns.id, scope="/files/") == 1
-    assert counting.get_count == DEFAULT_PAGE_SIZE + 1
+    assert len(blob_reads) == DEFAULT_PAGE_SIZE + 1
 
 
 @pytest.mark.asyncio
@@ -232,32 +207,30 @@ async def test_reindex_under_a_new_serving_profile_ignores_the_old_profiles_curs
 
 
 @pytest.mark.asyncio
-async def test_rollback_to_stale_profile_version_derives_fresh_artifact(vfs_nts):
+async def test_rollback_to_stale_profile_version_derives_fresh_artifact(vfs_nts, monkeypatch):
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts.write(ns.id, "/file.txt", b"old content", principal_id=agent.id)
     await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
     await vfs_nts.write(ns.id, "/file.txt", b"new content", principal_id=agent.id)
     await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
-    counting = _CountingBlobStore(vfs_nts._blob)
-    vfs_nts._blob = counting
+    blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
     rolled_back = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
 
     artifact = SearchArtifact.from_dict(rolled_back.search_meta[nts.provider_key])
     assert artifact.params_hash == "profile-v2"
-    assert counting.get_count == 1
+    assert len(blob_reads) == 1
 
 
 @pytest.mark.asyncio
-async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts):
+async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts, monkeypatch):
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts.write(ns.id, "/source.txt", b"old content", principal_id=agent.id)
     await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
     await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
-    counting = _CountingBlobStore(vfs_nts._blob)
-    vfs_nts._blob = counting
+    blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
     copied = await vfs_nts.copy(
         ns.id,
@@ -268,7 +241,7 @@ async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts):
 
     artifact = SearchArtifact.from_dict(copied.search_meta[nts.provider_key])
     assert artifact.params_hash == "profile-v2"
-    assert counting.get_count == 1
+    assert len(blob_reads) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -278,34 +251,32 @@ async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts):
 
 class TestFreshIndexCompleteNoBlobReads:
     @pytest.mark.asyncio
-    async def test_fresh_index_zero_blob_reads(self, vfs_nts):
+    async def test_fresh_index_zero_blob_reads(self, vfs_nts, monkeypatch):
         """FreshIndexCompleteNoBlobReads: all fresh artifacts → results complete, zero blob reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"unique phrase alpha", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/b.txt", b"unique phrase beta", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/c.txt", b"something else entirely", principal_id=agent.id)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "unique phrase", "/", SearchType.REGEX, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "fresh index must serve regex with zero blob reads"
+        assert len(blob_reads) == 0, "fresh index must serve regex with zero blob reads"
         assert {r.path for r in results} == {"/a.txt", "/b.txt"}
 
     @pytest.mark.asyncio
-    async def test_fresh_index_fulltext_zero_blob_reads(self, vfs_nts):
+    async def test_fresh_index_fulltext_zero_blob_reads(self, vfs_nts, monkeypatch):
         """FreshIndexCompleteNoBlobReads: fulltext search over fresh index uses zero blob reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"galaxy clusters", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/b.txt", b"stellar winds", principal_id=agent.id)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "galaxy", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "fresh index must serve fulltext with zero blob reads"
+        assert len(blob_reads) == 0, "fresh index must serve fulltext with zero blob reads"
         assert {r.path for r in results} == {"/a.txt"}
 
 
@@ -318,34 +289,32 @@ class TestAnyStragglerFailsLoud:
     """AnyStragglerFailsLoud: any in-scope straggler fails the search loud — no verify, no reads."""
 
     @pytest.mark.asyncio
-    async def test_single_straggler_fails_loud_regex(self, vfs_nts):
+    async def test_single_straggler_fails_loud_regex(self, vfs_nts, monkeypatch):
         """A single missing-artifact straggler raises ReindexRequiredError with zero blob reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/indexed.txt", b"indexed phrase here", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/straggler.txt", b"straggler phrase here", principal_id=agent.id)
         await _clear_search_meta(vfs_nts, ns.id, "/straggler.txt")
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(ns.id, "phrase", "/", SearchType.REGEX, principal_id=agent.id)
-        assert counting.get_count == 0, "fail-loud must not read blobs"
+        assert len(blob_reads) == 0, "fail-loud must not read blobs"
 
     @pytest.mark.asyncio
-    async def test_single_straggler_fails_loud_fulltext(self, vfs_nts):
+    async def test_single_straggler_fails_loud_fulltext(self, vfs_nts, monkeypatch):
         """A FULLTEXT search with any straggler fails loud — no inline approximation."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/indexed.txt", b"galaxy clusters", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/straggler.txt", b"galaxy winds", principal_id=agent.id)
         await _clear_search_meta(vfs_nts, ns.id, "/straggler.txt")
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(ns.id, "galaxy", "/", SearchType.FULLTEXT, principal_id=agent.id)
-        assert counting.get_count == 0, "fail-loud must not read blobs"
+        assert len(blob_reads) == 0, "fail-loud must not read blobs"
 
     @pytest.mark.asyncio
     async def test_stale_content_hash_is_straggler(self, vfs_nts):
@@ -375,7 +344,7 @@ class TestDecidedNonMatchExcluded:
     """DecidedNonMatchExcluded: identity-current unsupported/failed artifacts are excluded, not stragglers."""
 
     @pytest.mark.asyncio
-    async def test_identity_current_failed_excluded_not_failloud(self, vfs_nts):
+    async def test_identity_current_failed_excluded_not_failloud(self, vfs_nts, monkeypatch):
         """An identity-current `failed` artifact is a decided non-match — excluded, no fail-loud, no reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/match.txt", b"target word inside", principal_id=agent.id)
@@ -397,12 +366,11 @@ class TestDecidedNonMatchExcluded:
         )
         await vfs_nts._meta.update_search_artifact(ver.id, nts.provider_key, failed_artifact)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "target", "/", SearchType.REGEX, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "decided non-match must not read blobs and must not fail loud"
+        assert len(blob_reads) == 0, "decided non-match must not read blobs and must not fail loud"
         assert {r.path for r in results} == {"/match.txt"}, "failed-artifact file is excluded, not a straggler"
 
 
@@ -413,47 +381,47 @@ class TestDecidedNonMatchExcluded:
 
 class TestColdIndexFailsLoud:
     @pytest.mark.asyncio
-    async def test_index_store_error_raises_index_unavailable(self, vfs_nts):
+    async def test_index_store_error_raises_index_unavailable(self, vfs_nts, monkeypatch):
         """ColdIndexFailsLoud: index store error during search raises IndexUnavailableError."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test content", principal_id=agent.id)
 
         # Make the REGEX candidate query raise an infrastructure error.
         nts = vfs_nts._meta.native_text_search()
-        nts.regex_candidates = AsyncMock(side_effect=RuntimeError("DB connection lost"))
+        monkeypatch.setattr(nts, "regex_candidates", AsyncMock(side_effect=RuntimeError("DB connection lost")))
 
         with pytest.raises(IndexUnavailableError, match="reindex"):
             await vfs_nts.search(ns.id, "test", "/", SearchType.REGEX, principal_id=agent.id)
 
     @pytest.mark.asyncio
-    async def test_fulltext_index_store_error_raises_index_unavailable(self, vfs_nts):
+    async def test_fulltext_index_store_error_raises_index_unavailable(self, vfs_nts, monkeypatch):
         """ColdIndexFailsLoud: a FULLTEXT candidate query failure raises IndexUnavailableError."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test content", principal_id=agent.id)
         nts = vfs_nts._meta.native_text_search()
-        nts.fulltext_candidates = AsyncMock(side_effect=RuntimeError("DB connection lost"))
+        monkeypatch.setattr(nts, "fulltext_candidates", AsyncMock(side_effect=RuntimeError("DB connection lost")))
 
         with pytest.raises(IndexUnavailableError, match="reindex"):
             await vfs_nts.search(ns.id, "test", "/", SearchType.FULLTEXT, principal_id=agent.id)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
-    async def test_metadata_store_error_is_not_an_index_outage(self, vfs_nts, search_type):
+    async def test_metadata_store_error_is_not_an_index_outage(self, vfs_nts, search_type, monkeypatch):
         """A metadata failure while expanding candidates to paths propagates unchanged."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test content", principal_id=agent.id)
-        vfs_nts._meta.visible_occurrences = AsyncMock(side_effect=RuntimeError("metadata down"))
+        monkeypatch.setattr(vfs_nts._meta, "visible_occurrences", AsyncMock(side_effect=RuntimeError("metadata down")))
 
         with pytest.raises(RuntimeError, match="metadata down"):
             await vfs_nts.search(ns.id, "test", "/", search_type, principal_id=agent.id)
 
     @pytest.mark.asyncio
-    async def test_metadata_store_error_while_resuming_a_file_is_not_an_index_outage(self, vfs_nts):
+    async def test_metadata_store_error_while_resuming_a_file_is_not_an_index_outage(self, vfs_nts, monkeypatch):
         """A metadata failure fetching the cursor's file to resume inside it propagates unchanged."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test one\ntest two\n", principal_id=agent.id)
         first = await vfs_nts.search(ns.id, "test", "/", SearchType.REGEX, principal_id=agent.id, limit=1)
-        vfs_nts._meta.list_search_files = AsyncMock(side_effect=RuntimeError("metadata down"))
+        monkeypatch.setattr(vfs_nts._meta, "list_search_files", AsyncMock(side_effect=RuntimeError("metadata down")))
 
         with pytest.raises(RuntimeError, match="metadata down"):
             await vfs_nts.search(
@@ -461,12 +429,14 @@ class TestColdIndexFailsLoud:
             )
 
     @pytest.mark.asyncio
-    async def test_native_regex_invalid_pattern_returns_empty_page(self, vfs_nts):
+    async def test_native_regex_invalid_pattern_returns_empty_page(self, vfs_nts, monkeypatch):
         """A pattern RE2 cannot compile matches nothing, without querying the index for candidates."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"needle(", principal_id=agent.id)
         nts = vfs_nts._meta.native_text_search()
-        nts.regex_candidates = AsyncMock(side_effect=AssertionError("no candidate query expected"))
+        monkeypatch.setattr(
+            nts, "regex_candidates", AsyncMock(side_effect=AssertionError("no candidate query expected"))
+        )
 
         page = await vfs_nts.search(ns.id, "needle(", "/", SearchType.REGEX, principal_id=agent.id)
 
@@ -475,14 +445,14 @@ class TestColdIndexFailsLoud:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
-    async def test_candidate_query_value_error_propagates_unwrapped(self, vfs_nts, search_type):
+    async def test_candidate_query_value_error_propagates_unwrapped(self, vfs_nts, search_type, monkeypatch):
         """A ValueError from the candidate query is the caller's error, not an index outage."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test content", principal_id=agent.id)
         nts = vfs_nts._meta.native_text_search()
         failure = ValueError("bad query")
-        nts.regex_candidates = AsyncMock(side_effect=failure)
-        nts.fulltext_candidates = AsyncMock(side_effect=failure)
+        monkeypatch.setattr(nts, "regex_candidates", AsyncMock(side_effect=failure))
+        monkeypatch.setattr(nts, "fulltext_candidates", AsyncMock(side_effect=failure))
 
         with pytest.raises(ValueError, match="bad query") as exc_info:
             await vfs_nts.search(ns.id, "test", "/", search_type, principal_id=agent.id)
@@ -642,7 +612,7 @@ class TestBatchReindex:
             assert artifact.storage == "external"
 
     @pytest.mark.asyncio
-    async def test_reindex_is_searchable_after(self, vfs_nts):
+    async def test_reindex_is_searchable_after(self, vfs_nts, monkeypatch):
         """BatchReindex: after reindex, search returns matches with zero blob reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/doc.txt", b"reindexed content here", principal_id=agent.id)
@@ -650,12 +620,11 @@ class TestBatchReindex:
 
         await vfs_nts.reindex(ns.id)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "reindexed", "/", SearchType.REGEX, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "after reindex, search must use zero blob reads"
+        assert len(blob_reads) == 0, "after reindex, search must use zero blob reads"
         assert {r.path for r in results} == {"/doc.txt"}
 
     @pytest.mark.asyncio
@@ -702,7 +671,7 @@ class TestSearchPerformsNoLazyBackfill:
     """SearchPerformsNoLazyBackfill: a fail-loud search writes nothing; reindex is the sole remedy."""
 
     @pytest.mark.asyncio
-    async def test_failloud_writes_nothing_and_reindex_is_the_remedy(self, vfs_nts):
+    async def test_failloud_writes_nothing_and_reindex_is_the_remedy(self, vfs_nts, monkeypatch):
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/doc.txt", b"recoverable content", principal_id=agent.id)
         await _clear_search_meta(vfs_nts, ns.id, "/doc.txt")
@@ -721,10 +690,9 @@ class TestSearchPerformsNoLazyBackfill:
 
         # reindex is the remedy — afterward the search succeeds with zero blob reads.
         await vfs_nts.reindex(ns.id)
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
         results = (await vfs_nts.search(ns.id, "recoverable", "/", SearchType.REGEX, principal_id=agent.id)).items
-        assert counting.get_count == 0
+        assert len(blob_reads) == 0
         assert {r.path for r in results} == {"/doc.txt"}
 
 
@@ -752,7 +720,7 @@ class TestRollbackCopiesSearchMeta:
         assert nts.provider_key in v3.search_meta
 
     @pytest.mark.asyncio
-    async def test_rollback_artifact_resolves_without_reindex(self, vfs_nts):
+    async def test_rollback_artifact_resolves_without_reindex(self, vfs_nts, monkeypatch):
         """RollbackCopiesSearchMeta: rolled-back version's artifact resolves; search uses zero reads."""
         ns, agent = await _setup_vfs(vfs_nts)
 
@@ -760,14 +728,13 @@ class TestRollbackCopiesSearchMeta:
         await vfs_nts.write(ns.id, "/file.txt", b"interim content", principal_id=agent.id)
         await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (
             await vfs_nts.search(ns.id, "searchable rollback", "/", SearchType.REGEX, principal_id=agent.id)
         ).items
 
-        assert counting.get_count == 0, "rollback reuses content-addressed artifact; no blob read needed"
+        assert len(blob_reads) == 0, "rollback reuses content-addressed artifact; no blob read needed"
         assert {r.path for r in results} == {"/file.txt"}
 
     @pytest.mark.asyncio
@@ -810,8 +777,9 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
 
 
 @pytest.mark.asyncio
-async def test_straggler_between_pages_fails_loud(vfs_nts):
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts)
+@pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
+async def test_straggler_between_pages_fails_loud(vfs_nts, search_type):
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type)
 
 
 @pytest.mark.asyncio

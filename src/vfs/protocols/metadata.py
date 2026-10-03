@@ -33,7 +33,11 @@ class MetadataStore(Protocol):
     # --- File operations ---
 
     async def put_file(self, file_meta: FileMeta) -> None:
-        """Insert or replace a file record."""
+        """Insert or update the record of file ``file_meta.id``.
+
+        Raises ``DestinationExistsError`` when another file owns
+        ``(file_meta.namespace_id, file_meta.path)``.
+        """
         ...
 
     async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
@@ -148,11 +152,17 @@ class MetadataStore(Protocol):
     # --- Version operations ---
 
     async def put_version(self, version: VersionMeta, *, expected_version: int | None = None) -> None:
-        """Store a new version; raise on optimistic-concurrency conflict when expected_version is set."""
+        """Store a new version and make it the file's current version.
+
+        With ``expected_version`` set, the current version advances only while the file's
+        current version number equals it; otherwise ``ConflictError`` is raised.  A version
+        number the file already has raises ``VersionCollisionError``, and a file that does not
+        exist raises ``ConflictError``.  Either failure stores nothing.
+        """
         ...
 
     async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
-        """Return a version for a stable file identity, or its latest version by default."""
+        """Return a version for a stable file identity, or its current (newest) version by default."""
         ...
 
     async def list_versions(
@@ -239,7 +249,7 @@ class MetadataStore(Protocol):
     # --- Search metadata ---
 
     async def update_search_meta(self, version_id: str, search_meta: dict) -> None:
-        """Attach provider-returned search metadata to a version record."""
+        """Replace the whole ``search_meta`` manifest of a version record."""
         ...
 
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
@@ -259,16 +269,19 @@ class MetadataStore(Protocol):
         (MongoDB, and SQLite when FTS5 trigram support is unavailable).
 
         Returning ``None`` means regex search falls back to the ``DefaultSearchProvider``
-        brute-force path (which uses the guarded reader budget and fails loud on
-        over-budget scope) and fulltext search is rejected with
-        :class:`~vfs.errors.SearchTypeUnsupportedError`.
+        brute-force path, which reads content within a budget and raises
+        ``ReadBudgetExceededError`` only when the budget runs out before any match, and
+        fulltext search is rejected with :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
         ...
 
     # --- Name resolution ---
 
     async def set_name(self, entity_type: str, entity_id: str, display_name: str) -> None:
-        """Register or update a display name for an entity."""
+        """Register or update a display name for an entity.
+
+        Raises ``ConflictError`` when another entity of the same type holds the name.
+        """
         ...
 
     async def resolve_name(self, entity_type: str, display_name: str) -> str | None:

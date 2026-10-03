@@ -70,7 +70,7 @@ async def replicas(metadata_uri, tmp_path) -> AsyncIterator[tuple[VFS, VFS]]:
         await collector.close()
 
 
-async def _bootstrap(vfs: VFS) -> tuple[str, str]:
+async def _admin_with_admin_read_write_delete(vfs: VFS) -> tuple[str, str]:
     namespace, principal = await self_admin(
         vfs, {"admin", "read", "write", "delete"}, admin_name="replica-admin", namespace_name="replica-namespace"
     )
@@ -94,7 +94,7 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
     bytes after GC deletes them, so the published version is readable and searchable.
     """
     writer, collector = replicas
-    namespace_id, principal_id = await _bootstrap(writer)
+    namespace_id, principal_id = await _admin_with_admin_read_write_delete(writer)
     content = b"shared content that GC is reclaiming"
     await _seed_orphan(collector, content)
 
@@ -141,7 +141,7 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
     re-stores the bytes instead of publishing a version over deleted content.
     """
     writer, collector = replicas
-    namespace_id, principal_id = await _bootstrap(writer)
+    namespace_id, principal_id = await _admin_with_admin_read_write_delete(writer)
     content = b"content revived while GC sweeps it"
 
     writer_paused, release_writer = asyncio.Event(), asyncio.Event()
@@ -176,7 +176,7 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
 async def test_live_referenced_content_never_swept(replicas):
     """LiveReferencedContentNeverSwept: with a negative grace window, referenced content stays."""
     writer, collector = replicas
-    namespace_id, principal_id = await _bootstrap(writer)
+    namespace_id, principal_id = await _admin_with_admin_read_write_delete(writer)
     await writer.write(namespace_id, "/live.txt", b"referenced content", principal_id=principal_id)
     orphan_hash = await _seed_orphan(collector, b"unreferenced content")
 

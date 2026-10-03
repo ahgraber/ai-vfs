@@ -9,7 +9,7 @@ from ulid import ULID
 from vfs.errors import NotFoundError
 
 
-async def _bootstrap(vfs):
+async def _admin_with_read_write_delete(vfs):
     return await self_admin(
         vfs, {"read", "write", "delete"}, admin_name="identity-admin", namespace_name="identity-namespace"
     )
@@ -17,7 +17,7 @@ async def _bootstrap(vfs):
 
 @pytest.mark.asyncio
 async def test_write_new_path_mints_identity(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
 
     version = await vfs_instance.write(namespace.id, "/new.md", b"content", principal_id=principal.id)
     file = await vfs_instance.stat(namespace.id, "/new.md", principal_id=principal.id)
@@ -29,7 +29,7 @@ async def test_write_new_path_mints_identity(vfs_instance):
 
 @pytest.mark.asyncio
 async def test_write_revives_tombstoned_file(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/x.md", b"v1", principal_id=principal.id)
     await vfs_instance.write(namespace.id, "/x.md", b"v2", principal_id=principal.id)
     original = await vfs_instance.stat(namespace.id, "/x.md", principal_id=principal.id)
@@ -54,7 +54,7 @@ async def test_write_revives_tombstoned_file(vfs_instance):
 
 @pytest.mark.asyncio
 async def test_delete_keeps_identity_and_path(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/x.md", b"content", principal_id=principal.id)
     original = await vfs_instance.stat(namespace.id, "/x.md", principal_id=principal.id)
 
@@ -71,7 +71,7 @@ async def test_delete_keeps_identity_and_path(vfs_instance):
 
 @pytest.mark.asyncio
 async def test_copy_creates_new_identity(vfs_instance):
-    namespace, principal = await _bootstrap(vfs_instance)
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     for index in range(1, 4):
         await vfs_instance.write(
             namespace.id,

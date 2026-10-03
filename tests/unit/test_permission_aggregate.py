@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select
 from tests import access_search_contract
 from tests.access_search_contract import COMPILER_CORPUS, COMPILER_RULE_SETS, permission, rules_from
+from tests.vfs_world import admin_and_reader, self_admin
 
 from vfs.access.evaluate import allowed, visible
 from vfs.access.predicate import mongo_visible_predicate, sql_visible_predicate
@@ -263,10 +264,9 @@ async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
 
 @pytest.mark.asyncio
 async def test_list_and_search_fetch_rules_once(vfs_instance, monkeypatch):
-    principal = await vfs_instance.create_principal("permission-admin")
-    namespace = await vfs_instance.create_namespace("permission-namespace", principal.id)
-    await vfs_instance.bootstrap_admin(principal.id, namespace.id)
-    await vfs_instance.grant(principal.id, principal.id, namespace.id, "/", {"read", "write"})
+    namespace, principal = await self_admin(
+        vfs_instance, {"read", "write"}, admin_name="permission-admin", namespace_name="permission-namespace"
+    )
     await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
     get_permissions = AsyncMock(wraps=vfs_instance._meta.get_permissions)
     monkeypatch.setattr(vfs_instance._meta, "get_permissions", get_permissions)
@@ -306,17 +306,15 @@ async def test_store_pruned_search_matches_per_path_check(vfs_instance, monkeypa
 @pytest.mark.asyncio
 async def test_child_prefixes_follow_visibility(vfs_instance):
     """ChildPrefixesFollowVisibility: a child directory lists only when it holds a visible descendant."""
-    admin = await vfs_instance.create_principal("children-admin")
-    namespace = await vfs_instance.create_namespace("children-namespace", admin.id)
-    await vfs_instance.bootstrap_admin(admin.id, namespace.id)
-    await vfs_instance.grant(admin.id, admin.id, namespace.id, "/", {"admin", "read", "write"})
-    reader = await vfs_instance.create_principal("children-reader")
-    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/", {"read"})
-    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/private/", set())
-    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/private/public/", {"read"})
+    namespace, admin, reader = await admin_and_reader(
+        vfs_instance,
+        {"/": {"read"}, "/private/": set(), "/private/public/": {"read"}, "/sealed/": set()},
+        namespace_name="children-namespace",
+        admin_name="children-admin",
+        reader_name="children-reader",
+    )
     for path in ("/a.txt", "/private/hidden.txt", "/private/public/readable.txt", "/sealed/inner/x.txt"):
         await vfs_instance.write(namespace.id, path, b"x", principal_id=admin.id)
-    await vfs_instance.grant(admin.id, reader.id, namespace.id, "/sealed/", set())
 
     root = await vfs_instance.list_children(namespace.id, "/", principal_id=reader.id)
     private = await vfs_instance.list_children(namespace.id, "/private/", principal_id=reader.id)

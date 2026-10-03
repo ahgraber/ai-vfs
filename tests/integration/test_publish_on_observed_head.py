@@ -16,6 +16,7 @@ from tests.publish_contract import (
     CREATE_OPERATIONS,
     PUBLISH_OPERATIONS,
     check_concurrent_create_lands_as_next_version,
+    check_create_race_with_expected_version_raises_destination_exists,
     check_head_moved_before_every_attempt_exhausts,
     check_stale_publish_does_not_hide_newer_version,
 )
@@ -58,3 +59,11 @@ async def test_head_moved_before_every_attempt_exhausts(backend_vfs, operation):
 @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
 async def test_concurrent_create_lands_as_next_version(backend_vfs, operation):
     await check_concurrent_create_lands_as_next_version(backend_vfs, operation, namespace_name=f"create-{operation}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+async def test_create_race_with_expected_version_raises_destination_exists(backend_vfs, operation):
+    await check_create_race_with_expected_version_raises_destination_exists(
+        backend_vfs, operation, namespace_name=f"create-cas-{operation}"
+    )

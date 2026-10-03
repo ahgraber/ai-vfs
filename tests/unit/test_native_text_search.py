@@ -30,6 +30,7 @@ import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, paging_properties
 from tests.store_builders import create_file, make_version, utc_now
+from tests.store_probes import count_blob_reads
 from tests.vfs_world import admin_and_agent
 from ulid import ULID
 
@@ -47,28 +48,6 @@ from vfs.vfs import VFS
 
 def _hash(text: str) -> str:
     return _blake3.blake3(text.encode()).hexdigest()
-
-
-class _CountingBlobStore:
-    """Blob store wrapper that counts ``get`` calls; used to verify zero blob reads."""
-
-    def __init__(self, inner) -> None:
-        self._inner = inner
-        self.get_count: int = 0
-
-    async def put(self, content_hash: str, content: bytes) -> None:
-        await self._inner.put(content_hash, content)
-
-    async def get(self, content_hash: str) -> bytes:
-        self.get_count += 1
-        return await self._inner.get(content_hash)
-
-    async def list_hashes(self):  # noqa: ANN201 — generator, type not important here
-        async for h in self._inner.list_hashes():
-            yield h
-
-    async def delete(self, content_hash: str) -> None:
-        await self._inner.delete(content_hash)
 
 
 # ---------------------------------------------------------------------------
@@ -300,19 +279,17 @@ class TestNativeTextSearchCapability:
         assert rows[0][0] == "ready"
 
     @pytest.mark.asyncio
-    async def test_accelerated_regex_avoids_blob_reads(self, vfs_nts):
+    async def test_accelerated_regex_avoids_blob_reads(self, vfs_nts, monkeypatch):
         """AcceleratedRegexAvoidsBlobReads: NTS regex uses no blob reads for fresh records."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.py", b"def foo(): return 42", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/b.py", b"def bar(): pass", principal_id=agent.id)
 
-        # Wrap blob store with a counter; reset is implicit (starts at 0).
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "foo", "/", SearchType.REGEX, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "NTS regex must not read blobs for fresh records"
+        assert len(blob_reads) == 0, "NTS regex must not read blobs for fresh records"
         assert {r.path for r in results} == {"/a.py"}
 
     @pytest.mark.asyncio
@@ -387,7 +364,7 @@ class TestNativeTextSearchCapability:
         }
 
     @pytest.mark.asyncio
-    async def test_copy_propagates_search_meta(self, vfs_nts):
+    async def test_copy_propagates_search_meta(self, vfs_nts, monkeypatch):
         """CopyPropagatesSearchMeta: a copied file is searchable with no blob reads (no reindex).
 
         The copy shares the source ``content_hash``, so carrying ``search_meta`` forward keeps the
@@ -398,27 +375,25 @@ class TestNativeTextSearchCapability:
         await vfs_nts.write(ns.id, "/a.py", b"def discover(): return 1", principal_id=agent.id)
         await vfs_nts.copy(ns.id, "/a.py", "/b.py", principal_id=agent.id)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "discover", "/", SearchType.REGEX, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "copied file must be fresh (no straggler blob read)"
+        assert len(blob_reads) == 0, "copied file must be fresh (no straggler blob read)"
         assert {r.path for r in results} == {"/a.py", "/b.py"}
 
     @pytest.mark.asyncio
-    async def test_move_destination_propagates_search_meta(self, vfs_nts):
+    async def test_move_destination_propagates_search_meta(self, vfs_nts, monkeypatch):
         """MoveDestinationPropagatesSearchMeta: a moved file is searchable at the destination, no blob reads."""
         ns, agent = await _setup_vfs(vfs_nts, {"read", "write", "delete"})
         await vfs_nts.write(ns.id, "/old.py", b"def relocate(): return 2", principal_id=agent.id)
         await vfs_nts.move(ns.id, "/old.py", "/new.py", principal_id=agent.id)
 
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (await vfs_nts.search(ns.id, "relocate", "/", SearchType.REGEX, principal_id=agent.id)).items
 
-        assert counting.get_count == 0, "moved file must be fresh at the destination (no straggler blob read)"
+        assert len(blob_reads) == 0, "moved file must be fresh at the destination (no straggler blob read)"
         assert {r.path for r in results} == {"/new.py"}, "destination present; source tombstone absent"
 
     @pytest.mark.asyncio
@@ -921,7 +896,7 @@ class TestDerivedIndexRebuild:
         return rows[0][0]
 
     @pytest.mark.asyncio
-    async def test_word_index_backfilled_from_raw_text_without_blob_reads(self, vfs_nts):
+    async def test_word_index_backfilled_from_raw_text_without_blob_reads(self, vfs_nts, monkeypatch):
         """WordIndexBackfilledFromRawTextWithoutBlobReads: rebuild from raw_text, zero blob reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/doc.txt", b"hello s3 bucket", principal_id=agent.id)
@@ -944,11 +919,10 @@ class TestDerivedIndexRebuild:
         assert await self._word_row_count(store, ch) == 1
 
         # FULLTEXT now serves the rebuilt content with zero blob reads.
-        counting = _CountingBlobStore(vfs_nts._blob)
-        vfs_nts._blob = counting
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
         results = (await vfs_nts.search(ns.id, "s3", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
         assert {r.path for r in results} == {"/doc.txt"}
-        assert counting.get_count == 0, "rebuild + fresh search must not read the blob store"
+        assert len(blob_reads) == 0, "rebuild + fresh search must not read the blob store"
 
     @pytest.mark.asyncio
     async def test_derived_index_rebuild_is_idempotent_and_resumable(self, vfs_nts):
@@ -1019,7 +993,6 @@ class TestDerivedIndexRebuild:
             pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
         ch = _hash("hello s3 bucket")
         await nts.index_text(str(ULID()), ch, nts.params_hash, "hello s3 bucket")
-        # Simulate content whose word-index rows are missing: drop its word rows only.
         async with store._operation():
             await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",
@@ -1132,6 +1105,11 @@ async def test_regex_candidates_batched_in_stable_order(nts_store):
 
 
 @pytest.mark.asyncio
+async def test_regex_candidates_without_literal_admit_every_content(nts_store):
+    await native_candidate_contract.check_regex_candidates_without_literal_admit_every_content(nts_store)
+
+
+@pytest.mark.asyncio
 async def test_fulltext_candidates_paged_in_rank_order(nts_store):
     await native_candidate_contract.check_fulltext_candidates_paged_in_rank_order(nts_store)
 
@@ -1139,6 +1117,11 @@ async def test_fulltext_candidates_paged_in_rank_order(nts_store):
 @pytest.mark.asyncio
 async def test_candidates_limited_to_visible_scope(nts_store):
     await native_candidate_contract.check_candidates_limited_to_visible_scope(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_candidates_limited_to_parent_path(nts_store):
+    await native_candidate_contract.check_candidates_limited_to_parent_path(nts_store)
 
 
 @pytest.mark.asyncio
@@ -1179,8 +1162,13 @@ async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **k
 
 
 @pytest.mark.asyncio
-async def test_regex_page_work_bounded_by_candidates(vfs_nts):
-    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(vfs_nts)
+async def test_regex_page_work_bounded_by_candidates(vfs_nts, monkeypatch):
+    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(vfs_nts, monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_literal_free_regex_pages_across_candidate_batches(vfs_nts):
+    await native_candidate_contract.check_literal_free_regex_pages_across_candidate_batches(vfs_nts)
 
 
 @pytest.mark.asyncio
