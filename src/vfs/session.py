@@ -190,9 +190,9 @@ class Session:
     async def search(
         self,
         query: str,
+        *,
         scope: str,
         search_type: SearchType,
-        *,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
@@ -207,8 +207,8 @@ class Session:
         return await self._vfs.search(
             self._namespace_id,
             query,
-            resolve_path(self._cwd, scope),
-            search_type,
+            scope=resolve_path(self._cwd, scope),
+            search_type=search_type,
             principal_id=self._principal_id,
             find_predicates=find_predicates,
             match_mode=match_mode,
@@ -237,9 +237,9 @@ class Session:
     def iter_search(
         self,
         query: str,
+        *,
         scope: str,
         search_type: SearchType,
-        *,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
@@ -248,8 +248,8 @@ class Session:
         return self._vfs.iter_search(
             self._namespace_id,
             query,
-            resolve_path(self._cwd, scope),
-            search_type,
+            scope=resolve_path(self._cwd, scope),
+            search_type=search_type,
             principal_id=self._principal_id,
             find_predicates=find_predicates,
             match_mode=match_mode,
@@ -267,8 +267,8 @@ class Session:
     async def execute(
         self,
         code: str,
-        provider_name: str,
         *,
+        provider_name: str,
         timeout: float | None = None,
         resource_limits: ResourceLimits | None = None,
     ) -> ExecutionResult:
@@ -281,8 +281,8 @@ class Session:
         return await self._vfs.execute(
             code,
             self._namespace_id,
-            self._principal_id,
-            provider_name,
+            principal_id=self._principal_id,
+            provider_name=provider_name,
             timeout=timeout,
             resource_limits=resource_limits,
             cwd=self._cwd,

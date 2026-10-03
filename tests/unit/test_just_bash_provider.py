@@ -42,11 +42,17 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal); the agent has
     read/write/delete/execute on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("jb-ns", "admin")
+    ns = await vfs_no_audit.create_namespace("jb-ns", created_by="admin")
     admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    await vfs_no_audit.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
     return vfs_no_audit, ns, admin, agent
 
 
@@ -68,8 +74,8 @@ class TestBashCatReadsVfsFile:
             result = await vfs.execute(
                 "cat /work/a.txt",
                 ns.id,
-                agent.id,
-                "just-bash",
+                principal_id=agent.id,
+                provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
                 cwd="/",
             )
@@ -96,8 +102,8 @@ class TestBashWritePersistsVersion:
             result = await vfs.execute(
                 "echo written > /work/b.txt",
                 ns.id,
-                agent.id,
-                "just-bash",
+                principal_id=agent.id,
+                provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
                 cwd="/",
             )
@@ -183,14 +189,20 @@ class TestBashRespectsPermissions:
 
         # A principal with execute+read on '/pub/' only — cannot read '/secret/'.
         restricted = await vfs.create_principal("restricted")
-        await vfs.grant(admin.id, restricted.id, ns.id, "/pub/", {"execute", "read"})
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=restricted.id,
+            namespace_id=ns.id,
+            path_prefix="/pub/",
+            operations={"execute", "read"},
+        )
 
         async with no_task_leaks(action="raise"):
             result = await vfs.execute(
                 "cat /secret/file.txt",
                 ns.id,
-                restricted.id,
-                "just-bash",
+                principal_id=restricted.id,
+                provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
                 cwd="/pub/",
             )
@@ -220,8 +232,8 @@ class TestBashNonZeroExitReportsFailure:
             result = await vfs.execute(
                 "echo oops >&2; exit 3",
                 ns.id,
-                agent.id,
-                "just-bash",
+                principal_id=agent.id,
+                provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
                 cwd="/",
             )
@@ -240,7 +252,7 @@ class TestBashMove:
         await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
 
         async with no_task_leaks(action="raise"):
-            result = await vfs.execute("mv /src.txt /dst.txt", ns.id, agent.id, "just-bash")
+            result = await vfs.execute("mv /src.txt /dst.txt", ns.id, principal_id=agent.id, provider_name="just-bash")
 
         assert result.success is False
         assert "destination" in (result.error_message or "").lower()
@@ -256,7 +268,9 @@ class TestBashMove:
         occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
 
         async with no_task_leaks(action="raise"):
-            result = await vfs.execute("mv -f /src.txt /dst.txt", ns.id, agent.id, "just-bash")
+            result = await vfs.execute(
+                "mv -f /src.txt /dst.txt", ns.id, principal_id=agent.id, provider_name="just-bash"
+            )
 
         assert result.success is True
         assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"source"
@@ -275,7 +289,9 @@ class TestBashMove:
         vfs, ns, _, agent = env
         await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
 
-        result = await vfs.execute("cd /ws && mv src.txt dst.txt", ns.id, agent.id, "just-bash")
+        result = await vfs.execute(
+            "cd /ws && mv src.txt dst.txt", ns.id, principal_id=agent.id, provider_name="just-bash"
+        )
 
         assert result.success is True
         assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"source"
@@ -291,7 +307,7 @@ class TestBashMove:
         vfs, ns, _, agent = env
         await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
 
-        result = await vfs.execute(f"{command}; echo exit=$?", ns.id, agent.id, "just-bash")
+        result = await vfs.execute(f"{command}; echo exit=$?", ns.id, principal_id=agent.id, provider_name="just-bash")
 
         assert result.success is True
         assert "exit=1" in (result.output or "")
@@ -345,7 +361,9 @@ async def _run(env, code: str, **limits) -> ExecutionResult:
 
     vfs, ns, _admin, agent = env
     async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
-        return await vfs.execute(code, ns.id, agent.id, "just-bash", resource_limits=ResourceLimits(**limits))
+        return await vfs.execute(
+            code, ns.id, principal_id=agent.id, provider_name="just-bash", resource_limits=ResourceLimits(**limits)
+        )
 
 
 async def _write(env, paths: list[str], content: bytes = b"needle\n") -> None:
@@ -451,7 +469,9 @@ async def test_ls_missing_path(env):
     """LsMissingPath: a path with no visible file or entry beneath it exits 2 with the POSIX message."""
     vfs, ns, admin, agent = env
     await _write(env, ["/secret/hidden.txt", "/pub/a.txt"])
-    await vfs.grant(admin.id, agent.id, ns.id, "/secret/", set())
+    await vfs.grant(
+        granter_id=admin.id, target_principal_id=agent.id, namespace_id=ns.id, path_prefix="/secret/", operations=set()
+    )
 
     for path in ["/nope", "/secret"]:
         result = await _run(env, f"ls {path}; echo exit=$?")

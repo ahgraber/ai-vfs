@@ -131,7 +131,10 @@ async def check_literal_free_regex_pages_across_candidate_batches(vfs: VFS) -> N
     await seed_files(vfs._meta, ns.id, contents, indexed=True)
 
     pages, _ = await page_all(
-        lambda **kw: vfs.search(ns.id, "[0-9]+", "/n/", SearchType.REGEX, principal_id=admin.id, **kw), 100
+        lambda **kw: vfs.search(
+            ns.id, "[0-9]+", scope="/n/", search_type=SearchType.REGEX, principal_id=admin.id, **kw
+        ),
+        100,
     )
 
     paths = [result.path for page in pages for result in page.items]
@@ -315,7 +318,9 @@ async def check_regex_page_work_bounded_by_candidates(vfs: VFS, monkeypatch: pyt
     monkeypatch.setattr(vfs._meta, "visible_occurrences", count_occurrences)
     blob_reads = count_blob_reads(vfs, monkeypatch)
 
-    page = await vfs.search(ns.id, r"xyzzy \d", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+    page = await vfs.search(
+        ns.id, r"xyzzy \d", scope="/", search_type=SearchType.REGEX, principal_id=admin.id, limit=2
+    )
 
     assert len(page.items) == 2
     assert page.next_cursor is not None
@@ -331,11 +336,19 @@ async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: Search
     )
     for index in range(3):
         await vfs.write(ns.id, f"/f{index}.txt", b"needle\n", principal_id=admin.id)
-    first = await vfs.search(ns.id, "needle", "/", search_type, principal_id=admin.id, limit=1)
+    first = await vfs.search(ns.id, "needle", scope="/", search_type=search_type, principal_id=admin.id, limit=1)
     assert first.next_cursor is not None
 
     straggler = await vfs._meta.get_file(ns.id, "/f2.txt")
     await vfs._meta.update_search_meta(straggler.current_version_id, {})
 
     with pytest.raises(ReindexRequiredError):
-        await vfs.search(ns.id, "needle", "/", search_type, principal_id=admin.id, limit=1, cursor=first.next_cursor)
+        await vfs.search(
+            ns.id,
+            "needle",
+            scope="/",
+            search_type=search_type,
+            principal_id=admin.id,
+            limit=1,
+            cursor=first.next_cursor,
+        )

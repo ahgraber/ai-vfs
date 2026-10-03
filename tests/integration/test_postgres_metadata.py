@@ -1107,9 +1107,15 @@ async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
         await vfs.initialize()
         try:
             admin = await vfs.create_principal("mover")
-            namespace = await vfs.create_namespace("moves", admin.id)
-            await vfs.bootstrap_admin(admin.id, namespace.id)
-            await vfs.grant(admin.id, admin.id, namespace.id, "/", {"read", "write", "delete"})
+            namespace = await vfs.create_namespace("moves", created_by=admin.id)
+            await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
+            await vfs.grant(
+                granter_id=admin.id,
+                target_principal_id=admin.id,
+                namespace_id=namespace.id,
+                path_prefix="/",
+                operations={"read", "write", "delete"},
+            )
             for round_index in range(10):
                 a, b = f"/r{round_index}/a.md", f"/r{round_index}/b.md"
                 await vfs.write(namespace.id, a, b"a", principal_id=admin.id)
@@ -1153,28 +1159,40 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
         await vfs.initialize()
         try:
             admin = await vfs.create_principal("searcher")
-            namespace = await vfs.create_namespace("stragglers", admin.id)
-            await vfs.bootstrap_admin(admin.id, namespace.id)
-            await vfs.grant(admin.id, admin.id, namespace.id, "/", {"read", "write"})
+            namespace = await vfs.create_namespace("stragglers", created_by=admin.id)
+            await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
+            await vfs.grant(
+                granter_id=admin.id,
+                target_principal_id=admin.id,
+                namespace_id=namespace.id,
+                path_prefix="/",
+                operations={"read", "write"},
+            )
             nts = vfs._meta.native_text_search()
 
             await vfs.write(namespace.id, "/old.txt", b"shared phrase old", principal_id=admin.id)
-            await vfs.index_profile_migrate(nts.provider_key, "profile-v2")
+            await vfs.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
             during = (
-                await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+                await vfs.search(
+                    namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
+                )
             ).items
             assert [result.path for result in during] == ["/old.txt"]
 
-            await vfs.index_profile_retire(nts.provider_key, nts.params_hash)
+            await vfs.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
             with pytest.raises(ReindexRequiredError, match="reindex"):
-                await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+                await vfs.search(
+                    namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
+                )
 
             await vfs.reindex(namespace.id)
             await vfs.write(namespace.id, "/straggler.txt", b"shared phrase new", principal_id=admin.id)
             straggler = await vfs._meta.get_file(namespace.id, "/straggler.txt")
             await vfs._meta.update_search_meta(straggler.current_version_id, {})
             with pytest.raises(ReindexRequiredError, match="reindex"):
-                await vfs.search(namespace.id, "shared phrase", "/", SearchType.REGEX, principal_id=admin.id)
+                await vfs.search(
+                    namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
+                )
         finally:
             await vfs.close()
 

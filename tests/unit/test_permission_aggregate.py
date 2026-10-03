@@ -277,8 +277,8 @@ async def test_list_and_search_fetch_rules_once(vfs_instance, monkeypatch):
     await vfs_instance.search(
         namespace.id,
         "*.txt",
-        "/",
-        SearchType.GLOB,
+        scope="/",
+        search_type=SearchType.GLOB,
         principal_id=principal.id,
     )
     assert get_permissions.await_count == 2

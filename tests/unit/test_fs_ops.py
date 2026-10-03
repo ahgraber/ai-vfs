@@ -563,7 +563,13 @@ class TestLsSynthesizesDirectories:
             await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
         reader = await vfs_obj.create_principal("restricted-reader")
         for prefix in ["/proj/c.txt", "/proj/pub/"]:
-            await vfs_obj.grant(agent.id, reader.id, ns.id, prefix, {"read"})
+            await vfs_obj.grant(
+                granter_id=agent.id,
+                target_principal_id=reader.id,
+                namespace_id=ns.id,
+                path_prefix=prefix,
+                operations={"read"},
+            )
         fs_ops = fs_operations_for(Session(vfs_obj, ns.id, reader.id), ResourceLimits())
 
         result = await fs_ops.ls("/proj/")
@@ -1006,7 +1012,13 @@ async def test_grep_of_a_directory_path_under_a_directory_grant(env):
     vfs_obj, _session, ns, agent = env
     await vfs_obj.write(ns.id, "/proj/a.txt", b"needle\n", principal_id=agent.id)
     reader = await vfs_obj.create_principal("proj-reader")
-    await vfs_obj.grant(agent.id, reader.id, ns.id, "/proj/", {"read"})
+    await vfs_obj.grant(
+        granter_id=agent.id,
+        target_principal_id=reader.id,
+        namespace_id=ns.id,
+        path_prefix="/proj/",
+        operations={"read"},
+    )
     session = Session(vfs_obj, ns.id, reader.id)
     fs_ops = fs_operations_for(session, ResourceLimits())
 

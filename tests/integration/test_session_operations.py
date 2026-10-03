@@ -109,7 +109,7 @@ class TestSessionProxiesVFS:
         await vfs_instance.write(ns_id, "/workspace/src/main.py", b"x", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/src/util.py", b"x", principal_id=p_id)
         await vfs_instance.write(ns_id, "/workspace/other/note.txt", b"x", principal_id=p_id)
-        results = (await session.search("*.py", "src/", SearchType.GLOB)).items
+        results = (await session.search("*.py", scope="src/", search_type=SearchType.GLOB)).items
         paths = {r.path for r in results}
         assert paths == {"/workspace/src/main.py", "/workspace/src/util.py"}
 
@@ -124,7 +124,7 @@ class TestSessionProxiesVFS:
         mock_vfs.search.return_value = []
         session = Session(mock_vfs, "ns-id", "p-id")
 
-        await session.search("hello s3", "/", SearchType.FULLTEXT, match_mode=FullTextMatchMode.ANY)
+        await session.search("hello s3", scope="/", search_type=SearchType.FULLTEXT, match_mode=FullTextMatchMode.ANY)
 
         mock_vfs.search.assert_awaited_once()
         assert mock_vfs.search.call_args.kwargs["match_mode"] == FullTextMatchMode.ANY
@@ -159,12 +159,18 @@ class TestSessionCdScopedGrant:
 
     @pytest.mark.asyncio
     async def test_cd_dotdot_under_scoped_grant(self, vfs_instance):
-        ns = await vfs_instance.create_namespace("scoped-ws", "admin")
+        ns = await vfs_instance.create_namespace("scoped-ws", created_by="admin")
         admin = await vfs_instance.create_principal("scoped-admin")
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
+        await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         p = await vfs_instance.create_principal("scoped-agent")
         # Grant scoped strictly to the workspace prefix (with trailing slash) — not root.
-        await vfs_instance.grant(admin.id, p.id, ns.id, "/workspace/", {"read", "write", "delete"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=p.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"read", "write", "delete"},
+        )
 
         session = Session(vfs_instance, ns.id, p.id)
         await session.cd("/workspace/src/")

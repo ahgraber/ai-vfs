@@ -43,9 +43,15 @@ async def vfs_without_native(request, tmp_path, monkeypatch) -> AsyncIterator[VF
 async def test_write_revives_a_tombstoned_file_with_its_identity_and_history(vfs_without_native):
     vfs = vfs_without_native
     principal = await vfs.create_principal("revive-admin")
-    namespace = await vfs.create_namespace("revive", principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", {"admin", "read", "write", "delete"})
+    namespace = await vfs.create_namespace("revive", created_by=principal.id)
+    await vfs.bootstrap_admin(principal_id=principal.id, namespace_id=namespace.id)
+    await vfs.grant(
+        granter_id=principal.id,
+        target_principal_id=principal.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations={"admin", "read", "write", "delete"},
+    )
     await vfs.write(namespace.id, "/x.md", b"one", principal_id=principal.id)
     before = await vfs.stat(namespace.id, "/x.md", principal_id=principal.id)
     await vfs.delete(namespace.id, "/x.md", principal_id=principal.id)

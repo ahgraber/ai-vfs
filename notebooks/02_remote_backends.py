@@ -165,7 +165,7 @@ config = VFSConfig(
 vfs = VFS(config)
 await vfs.initialize()
 
-ns = await vfs.create_namespace("remote-demo", "system")
+ns = await vfs.create_namespace("remote-demo", created_by="system")
 admin = await vfs.create_principal("admin", principal_type="user")
 await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
 await vfs.grant(

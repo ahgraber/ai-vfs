@@ -97,7 +97,7 @@ async def test_regex_results_paged(vfs_instance):
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs_instance.search(
-            namespace.id, "needle", "/text/", SearchType.REGEX, principal_id=principal.id, **kw
+            namespace.id, "needle", scope="/text/", search_type=SearchType.REGEX, principal_id=principal.id, **kw
         ),
         100,
     )
@@ -128,7 +128,9 @@ async def _pages_after(first_cursor, fetch, page_size):
 async def _remaining_paths(vfs, namespace_id, principal_id, cursor, query, search_type, **kwargs):
     pages = await _pages_after(
         cursor,
-        lambda **kw: vfs.search(namespace_id, query, "/text/", search_type, principal_id=principal_id, **kw, **kwargs),
+        lambda **kw: vfs.search(
+            namespace_id, query, scope="/text/", search_type=search_type, principal_id=principal_id, **kw, **kwargs
+        ),
         1,
     )
     return [result.path for page in pages for result in page.items]
@@ -142,7 +144,7 @@ async def test_regex_paging_continues_after_the_cursor_row_stops_matching(vfs_in
     for name in ["a", "b", "c", "d"]:
         await vfs_instance.write(namespace.id, f"/text/{name}.txt", b"needle", principal_id=principal.id)
     result_page = await vfs_instance.search(
-        namespace.id, "needle", "/text/", SearchType.REGEX, principal_id=principal.id, limit=2
+        namespace.id, "needle", scope="/text/", search_type=SearchType.REGEX, principal_id=principal.id, limit=2
     )
     first, cursor = result_page.items, result_page.next_cursor
     await vfs_instance.write(namespace.id, "/text/b.txt", b"no match now", principal_id=principal.id)
@@ -166,8 +168,8 @@ async def test_fulltext_paging_continues_after_the_cursor_rows_score_changes(vfs
     result_page = await vfs_instance.search(
         namespace.id,
         "alpha beta",
-        "/text/",
-        SearchType.FULLTEXT,
+        scope="/text/",
+        search_type=SearchType.FULLTEXT,
         principal_id=principal.id,
         match_mode=FullTextMatchMode.ANY,
         limit=1,
@@ -203,8 +205,8 @@ async def test_fulltext_any_pages_in_rank_order(vfs_instance):
         lambda **kw: vfs_instance.search(
             namespace.id,
             "alpha beta",
-            "/text/",
-            SearchType.FULLTEXT,
+            scope="/text/",
+            search_type=SearchType.FULLTEXT,
             principal_id=principal.id,
             match_mode=FullTextMatchMode.ANY,
             **kw,
@@ -231,9 +233,9 @@ async def test_session_search_passes_paging_through(vfs_instance):
     session = Session(vfs_instance, namespace.id, principal.id)
     await session.cd("/text")
 
-    result_page = await session.search("needle", ".", SearchType.REGEX, limit=2)
+    result_page = await session.search("needle", scope=".", search_type=SearchType.REGEX, limit=2)
     first, cursor = result_page.items, result_page.next_cursor
-    result_page = await session.search("needle", ".", SearchType.REGEX, limit=2, cursor=cursor)
+    result_page = await session.search("needle", scope=".", search_type=SearchType.REGEX, limit=2, cursor=cursor)
     rest, last_cursor = result_page.items, result_page.next_cursor
 
     assert [result.path for result in first + rest] == ["/text/0.txt", "/text/1.txt", "/text/2.txt"]
@@ -327,7 +329,9 @@ def _search_operation(search_type: SearchType, query: str):
     """Return a paged-operation callable that runs ``search_type`` over ``/data/``."""
 
     async def search_page(vfs, namespace, principal, path="/data/", **kwargs):
-        return await vfs.search(namespace.id, query, path, search_type, principal_id=principal.id, **kwargs)
+        return await vfs.search(
+            namespace.id, query, scope=path, search_type=search_type, principal_id=principal.id, **kwargs
+        )
 
     return search_page
 
@@ -415,8 +419,8 @@ _LIST_CURSOR_MISUSES = {
 async def test_cursor_refused_for_other_arguments(vfs_instance, misuse):
     """CursorRefusedForOtherArguments: a list cursor names what it was minted for."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    other_namespace = await vfs_instance.create_namespace("pagination-other", principal.id)
-    await vfs_instance.bootstrap_admin(principal.id, other_namespace.id)
+    other_namespace = await vfs_instance.create_namespace("pagination-other", created_by=principal.id)
+    await vfs_instance.bootstrap_admin(principal_id=principal.id, namespace_id=other_namespace.id)
     await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
     cursor = (await _list_page(vfs_instance, namespace, principal, limit=1)).next_cursor
 
@@ -457,9 +461,15 @@ _CHILDREN_AND_VERSIONS_CURSOR_MISUSES = {
 async def test_children_and_versions_cursors_refused_for_other_arguments(vfs_instance, misuse):
     """CursorRefusedForOtherArguments: list_children and versions cursors are bound to their path and namespace."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    other_namespace = await vfs_instance.create_namespace("pagination-other", principal.id)
-    await vfs_instance.bootstrap_admin(principal.id, other_namespace.id)
-    await vfs_instance.grant(principal.id, principal.id, other_namespace.id, "/", {"read", "write"})
+    other_namespace = await vfs_instance.create_namespace("pagination-other", created_by=principal.id)
+    await vfs_instance.bootstrap_admin(principal_id=principal.id, namespace_id=other_namespace.id)
+    await vfs_instance.grant(
+        granter_id=principal.id,
+        target_principal_id=principal.id,
+        namespace_id=other_namespace.id,
+        path_prefix="/",
+        operations={"read", "write"},
+    )
     for space in (namespace, other_namespace):
         await _write_files(
             vfs_instance, space, principal, [f"/{d}/f{i}.txt" for d in ("data", "other") for i in range(3)]
@@ -484,7 +494,13 @@ async def test_cursor_refused_for_other_principal(vfs_instance, operation):
     """CursorRefusedForOtherPrincipal: another principal cannot resume a cursor."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     other = await vfs_instance.create_principal("pagination-other-reader")
-    await vfs_instance.grant(principal.id, other.id, namespace.id, "/", {"read"})
+    await vfs_instance.grant(
+        granter_id=principal.id,
+        target_principal_id=other.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations={"read"},
+    )
     await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
     await _write_history(vfs_instance, namespace, principal, 3)
     fetch = _PAGED_OPERATIONS[operation]
@@ -522,7 +538,7 @@ async def test_search_cursor_refused_for_other_arguments(vfs_instance, argument)
 
     async def search(*, query, search_type, scope="/data/", **kwargs):
         return await vfs_instance.search(
-            namespace.id, query, scope, search_type, principal_id=principal.id, limit=1, **kwargs
+            namespace.id, query, scope=scope, search_type=search_type, principal_id=principal.id, limit=1, **kwargs
         )
 
     cursor = (await search(**minted_with)).next_cursor
@@ -869,7 +885,13 @@ async def test_regex_resume_inside_a_path_of_a_non_recursive_search(vfs_instance
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs_instance.search(
-            namespace.id, "needle", "/text/", SearchType.REGEX, principal_id=principal.id, recursive=False, **kw
+            namespace.id,
+            "needle",
+            scope="/text/",
+            search_type=SearchType.REGEX,
+            principal_id=principal.id,
+            recursive=False,
+            **kw,
         ),
         2,
     )
@@ -896,7 +918,7 @@ async def test_fulltext_pages_equal_scores_across_distinct_contents(vfs_instance
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs_instance.search(
-            namespace.id, "alpha", "/text/", SearchType.FULLTEXT, principal_id=principal.id, **kw
+            namespace.id, "alpha", scope="/text/", search_type=SearchType.FULLTEXT, principal_id=principal.id, **kw
         ),
         limit,
     )

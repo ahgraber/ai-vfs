@@ -44,11 +44,17 @@ async def _make_vfs(tmp_dir: str) -> tuple[VFS, str, str]:
     )
     vfs = VFS(config)
     await vfs.initialize()
-    namespace = await vfs.create_namespace("langgraph", "system")
+    namespace = await vfs.create_namespace("langgraph", created_by="system")
     admin = await vfs.create_principal("admin")
-    await vfs.bootstrap_admin(admin.id, namespace.id)
+    await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, agent.id, namespace.id, "/", {"read", "write", "execute"})
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations={"read", "write", "execute"},
+    )
     return vfs, namespace.id, agent.id
 
 
@@ -62,8 +68,8 @@ async def main() -> None:
                 result = await vfs.execute(
                     "21 * 2",
                     state["namespace_id"],
-                    state["principal_id"],
-                    "monty",
+                    principal_id=state["principal_id"],
+                    provider_name="monty",
                     resource_limits=ResourceLimits(timeout_seconds=10.0),
                     cwd="/",
                 )
@@ -74,8 +80,8 @@ async def main() -> None:
                 await vfs.execute(
                     "open('/note.txt', 'w').write('final\\n')",
                     state["namespace_id"],
-                    state["principal_id"],
-                    "monty",
+                    principal_id=state["principal_id"],
+                    provider_name="monty",
                     resource_limits=ResourceLimits(timeout_seconds=10.0),
                     cwd="/",
                 )

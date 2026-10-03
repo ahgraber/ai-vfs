@@ -82,22 +82,40 @@ class TestVFSList:
         await vfs_instance.write(ns.id, "/secret/b.py", b"x", principal_id=p.id)
         # Create limited principal with read on /public/ only
         limited = await vfs_instance.create_principal("limited")
-        await vfs_instance.grant(admin.id, limited.id, ns.id, "/public/", {"read"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=limited.id,
+            namespace_id=ns.id,
+            path_prefix="/public/",
+            operations={"read"},
+        )
         results = (await vfs_instance.list(ns.id, "/", principal_id=limited.id, recursive=True)).items
         paths = {r.path for r in results}
         assert paths == {"/public/a.py"}
 
     @pytest.mark.asyncio
     async def test_list_namespace_isolation(self, vfs_instance):
-        ns_a = await vfs_instance.create_namespace("ws-a", "admin")
-        ns_b = await vfs_instance.create_namespace("ws-b", "admin")
+        ns_a = await vfs_instance.create_namespace("ws-a", created_by="admin")
+        ns_b = await vfs_instance.create_namespace("ws-b", created_by="admin")
         admin_a = await vfs_instance.create_principal("admin-a")
         admin_b = await vfs_instance.create_principal("admin-b")
-        await vfs_instance.bootstrap_admin(admin_a.id, ns_a.id)
-        await vfs_instance.bootstrap_admin(admin_b.id, ns_b.id)
+        await vfs_instance.bootstrap_admin(principal_id=admin_a.id, namespace_id=ns_a.id)
+        await vfs_instance.bootstrap_admin(principal_id=admin_b.id, namespace_id=ns_b.id)
         p = await vfs_instance.create_principal("agent")
-        await vfs_instance.grant(admin_a.id, p.id, ns_a.id, "/", {"read", "write"})
-        await vfs_instance.grant(admin_b.id, p.id, ns_b.id, "/", {"read", "write"})
+        await vfs_instance.grant(
+            granter_id=admin_a.id,
+            target_principal_id=p.id,
+            namespace_id=ns_a.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
+        await vfs_instance.grant(
+            granter_id=admin_b.id,
+            target_principal_id=p.id,
+            namespace_id=ns_b.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
         await vfs_instance.write(ns_a.id, "/a.py", b"a", principal_id=p.id)
         await vfs_instance.write(ns_b.id, "/b.py", b"b", principal_id=p.id)
         results_a = (await vfs_instance.list(ns_a.id, "/", principal_id=p.id, recursive=True)).items
@@ -275,7 +293,13 @@ class TestVFSDelete:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         read_only = await vfs_instance.create_principal("reader")
-        await vfs_instance.grant(admin.id, read_only.id, ns.id, "/", {"read"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=read_only.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read"},
+        )
         from vfs.errors import PermissionDeniedError
 
         with pytest.raises(PermissionDeniedError):
@@ -396,7 +420,13 @@ class TestVFSMove:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         read_only = await vfs_instance.create_principal("reader")
-        await vfs_instance.grant(admin.id, read_only.id, ns.id, "/", {"read"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=read_only.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read"},
+        )
         from vfs.errors import PermissionDeniedError
 
         with pytest.raises(PermissionDeniedError):
@@ -524,7 +554,7 @@ class TestULIDIdentifierFormat:
 
     @pytest.mark.asyncio
     async def test_namespace_id_is_ulid_format(self, vfs_instance):
-        ns = await vfs_instance.create_namespace("ws-format", "admin")
+        ns = await vfs_instance.create_namespace("ws-format", created_by="admin")
         assert len(ns.id) == 26, f"expected 26-char ULID, got {len(ns.id)}: {ns.id!r}"
         # ULID base32 charset (Crockford): excludes I, L, O, U
         valid = set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
@@ -600,7 +630,7 @@ class TestAbsolutePathsOnly:
         with pytest.raises(ValueError, match="absolute"):
             from vfs.models import SearchType
 
-            await vfs_instance.search(ns.id, "q", "relative/", SearchType.GLOB, principal_id=p.id)
+            await vfs_instance.search(ns.id, "q", scope="relative/", search_type=SearchType.GLOB, principal_id=p.id)
         with pytest.raises(ValueError, match="absolute"):
             await vfs_instance.reindex(ns.id, scope="relative/")
 
@@ -633,7 +663,7 @@ class TestAbsolutePathsOnly:
         # search / reindex — absolute scope accepted
         from vfs.models import SearchType
 
-        await vfs_instance.search(ns.id, "*", "/", SearchType.GLOB, principal_id=p.id)
+        await vfs_instance.search(ns.id, "*", scope="/", search_type=SearchType.GLOB, principal_id=p.id)
         await vfs_instance.reindex(ns.id, scope="/")
 
         # Absolute path to a missing file: NotFoundError, not ValueError

@@ -16,9 +16,15 @@ async def self_admin(
     The principal is also the namespace's bootstrap admin.
     """
     principal = await vfs.create_principal(admin_name)
-    namespace = await vfs.create_namespace(namespace_name, principal.id)
-    await vfs.bootstrap_admin(principal.id, namespace.id)
-    await vfs.grant(principal.id, principal.id, namespace.id, "/", set(operations))
+    namespace = await vfs.create_namespace(namespace_name, created_by=principal.id)
+    await vfs.bootstrap_admin(principal_id=principal.id, namespace_id=namespace.id)
+    await vfs.grant(
+        granter_id=principal.id,
+        target_principal_id=principal.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations=set(operations),
+    )
     return namespace, principal
 
 
@@ -40,7 +46,13 @@ async def admin_and_reader(
     )
     reader = await vfs.create_principal(reader_name)
     for prefix, operations in grants.items():
-        await vfs.grant(admin.id, reader.id, namespace.id, prefix, set(operations))
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=reader.id,
+            namespace_id=namespace.id,
+            path_prefix=prefix,
+            operations=set(operations),
+        )
     return namespace, admin, reader
 
 
@@ -56,9 +68,15 @@ async def admin_and_agent(
 
     Returns ``(namespace, admin, agent)``.
     """
-    namespace = await vfs.create_namespace(namespace_name, "admin")
+    namespace = await vfs.create_namespace(namespace_name, created_by="admin")
     admin = await vfs.create_principal(admin_name)
-    await vfs.bootstrap_admin(admin.id, namespace.id)
+    await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal(agent_name)
-    await vfs.grant(admin.id, agent.id, namespace.id, "/", set(operations))
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations=set(operations),
+    )
     return namespace, admin, agent

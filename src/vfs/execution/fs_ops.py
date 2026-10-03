@@ -379,7 +379,7 @@ async def _op_grep(
     # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
     prefix = dir_prefix(resolved)
     page = await session.search(
-        pattern, prefix, SearchType.REGEX, recursive=recursive, limit=page_limit, cursor=cursor
+        pattern, scope=prefix, search_type=SearchType.REGEX, recursive=recursive, limit=page_limit, cursor=cursor
     )
     return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
 
@@ -464,7 +464,7 @@ async def _op_find(
     query = find_preds.name if find_preds.name is not None else "*"
     page_limit, clamped = _clamp(limit, max_result_items)
     page = await session.search(
-        query, resolved, SearchType.FIND, find_predicates=find_preds, limit=page_limit, cursor=cursor
+        query, scope=resolved, search_type=SearchType.FIND, find_predicates=find_preds, limit=page_limit, cursor=cursor
     )
     return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
 
@@ -484,7 +484,7 @@ async def _op_glob(
     scope = resolve_path(session.pwd(), path) if path is not None else session.pwd()
     scope = dir_prefix(scope)
     page_limit, clamped = _clamp(limit, max_result_items)
-    page = await session.search(pattern, scope, SearchType.GLOB, limit=page_limit, cursor=cursor)
+    page = await session.search(pattern, scope=scope, search_type=SearchType.GLOB, limit=page_limit, cursor=cursor)
     return _page_dict(
         [{"path": result.path, "score": result.score} for result in page.items], page.next_cursor, clamped
     )

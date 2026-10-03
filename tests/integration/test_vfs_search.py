@@ -20,7 +20,9 @@ class TestVFSSearch:
         await vfs_instance.write(ns.id, "/src/a.py", b"x", principal_id=p.id)
         await vfs_instance.write(ns.id, "/src/b.txt", b"x", principal_id=p.id)
         await vfs_instance.write(ns.id, "/src/c.py", b"x", principal_id=p.id)
-        results = (await vfs_instance.search(ns.id, "*.py", "/src/", SearchType.GLOB, principal_id=p.id)).items
+        results = (
+            await vfs_instance.search(ns.id, "*.py", scope="/src/", search_type=SearchType.GLOB, principal_id=p.id)
+        ).items
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/c.py"}
 
@@ -30,7 +32,9 @@ class TestVFSSearch:
         await vfs_instance.write(ns.id, "/a.txt", b"x", principal_id=p.id)
         await vfs_instance.write(ns.id, "/sub/b.txt", b"x", principal_id=p.id)
         await vfs_instance.write(ns.id, "/c.py", b"x", principal_id=p.id)
-        results = (await vfs_instance.search(ns.id, "*.txt", "/", SearchType.FIND, principal_id=p.id)).items
+        results = (
+            await vfs_instance.search(ns.id, "*.txt", scope="/", search_type=SearchType.FIND, principal_id=p.id)
+        ).items
         paths = {r.path for r in results}
         assert paths == {"/a.txt", "/sub/b.txt"}
 
@@ -39,7 +43,9 @@ class TestVFSSearch:
         ns, admin, p = await _agent_with_read_write(vfs_instance)
         content = b"line 1\nline 2\nline 3\nline 4\n# TODO: fix\nline 6\n"
         await vfs_instance.write(ns.id, "/src/main.py", content, principal_id=p.id)
-        results = (await vfs_instance.search(ns.id, "TODO", "/", SearchType.REGEX, principal_id=p.id)).items
+        results = (
+            await vfs_instance.search(ns.id, "TODO", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+        ).items
         assert len(results) >= 1
         assert results[0].line_number == 5
 
@@ -49,8 +55,16 @@ class TestVFSSearch:
         await vfs_instance.write(ns.id, "/public/a.py", b"data", principal_id=p.id)
         await vfs_instance.write(ns.id, "/secret/b.py", b"data", principal_id=p.id)
         limited = await vfs_instance.create_principal("limited")
-        await vfs_instance.grant(admin.id, limited.id, ns.id, "/public/", {"read"})
-        results = (await vfs_instance.search(ns.id, "*.py", "/", SearchType.FIND, principal_id=limited.id)).items
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=limited.id,
+            namespace_id=ns.id,
+            path_prefix="/public/",
+            operations={"read"},
+        )
+        results = (
+            await vfs_instance.search(ns.id, "*.py", scope="/", search_type=SearchType.FIND, principal_id=limited.id)
+        ).items
         paths = {r.path for r in results}
         assert paths == {"/public/a.py"}
 
@@ -59,4 +73,6 @@ class TestVFSSearch:
         """Requesting a search type no provider supports raises ValueError."""
         ns, admin, p = await _agent_with_read_write(vfs_instance)
         with pytest.raises(ValueError, match="semantic"):
-            await vfs_instance.search(ns.id, "meaning of life", "/", SearchType.SEMANTIC, principal_id=p.id)
+            await vfs_instance.search(
+                ns.id, "meaning of life", scope="/", search_type=SearchType.SEMANTIC, principal_id=p.id
+            )

@@ -1182,9 +1182,9 @@ class VFS:
         self,
         namespace_id: str,
         query: str,
+        *,
         scope: str,
         search_type: SearchType,
-        *,
         principal_id: str,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
@@ -1335,9 +1335,9 @@ class VFS:
         self,
         namespace_id: str,
         query: str,
+        *,
         scope: str,
         search_type: SearchType,
-        *,
         principal_id: str,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
@@ -1348,8 +1348,8 @@ class VFS:
             lambda cursor: self.search(
                 namespace_id,
                 query,
-                scope,
-                search_type,
+                scope=scope,
+                search_type=search_type,
                 principal_id=principal_id,
                 find_predicates=find_predicates,
                 match_mode=match_mode,
@@ -1370,9 +1370,9 @@ class VFS:
         self,
         code: str,
         namespace_id: str,
+        *,
         principal_id: str,
         provider_name: str,
-        *,
         timeout: float | None = None,
         resource_limits=None,
         cwd: str = "/",
@@ -1519,7 +1519,7 @@ class VFS:
 
     # --- GC / reindex ---
 
-    async def run_gc(self, namespace_id: str | None = None):
+    async def run_gc(self, *, namespace_id: str | None = None):
         """Run garbage collection and return a GCResult."""
         gc = GarbageCollector(self._meta, self._blob, self._config)
         attrs = {"vfs.namespace": namespace_id} if namespace_id is not None else {}
@@ -1527,7 +1527,7 @@ class VFS:
             result = await gc.run(namespace_id)
         return result
 
-    async def reindex(self, namespace_id: str, provider_name: str = "default", scope: str = "/") -> int:
+    async def reindex(self, namespace_id: str, *, provider_name: str = "default", scope: str = "/") -> int:
         """Backfill search metadata for files in scope; returns the count of versions updated.
 
         With the store's ``NativeTextSearch`` capability, each file's text artifact and
@@ -1540,11 +1540,11 @@ class VFS:
             count = await self._indexing.reindex(namespace_id, provider_name, scope)
         return count
 
-    async def index_profile_migrate(self, provider_key: str, new_params_hash: str) -> None:
+    async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:
         """Begin a dual-profile migration with ``new_params_hash`` serving new writes."""
         await self._indexing.migrate_profile(provider_key, new_params_hash)
 
-    async def index_profile_retire(self, provider_key: str, params_hash: str) -> None:
+    async def index_profile_retire(self, provider_key: str, *, params_hash: str) -> None:
         """Retire a non-serving profile and sweep its derived text artifacts."""
         await self._indexing.retire_profile(provider_key, params_hash)
 
@@ -1552,6 +1552,7 @@ class VFS:
 
     async def grant(
         self,
+        *,
         granter_id: str,
         target_principal_id: str,
         namespace_id: str,
@@ -1589,7 +1590,7 @@ class VFS:
             audit_log_enabled=self._config.audit_log_enabled,
         )
 
-    async def bootstrap_admin(self, principal_id: str, namespace_id: str) -> None:
+    async def bootstrap_admin(self, *, principal_id: str, namespace_id: str) -> None:
         """One-time grant of `admin` on `/` to the first admin in an empty namespace.
 
         Rejected with `PermissionDeniedError` if any principal already holds
@@ -1620,7 +1621,7 @@ class VFS:
         )
         await audit(self._meta, event, audit_log_enabled=self._config.audit_log_enabled)
 
-    async def create_namespace(self, display_name: str, created_by: str) -> Namespace:
+    async def create_namespace(self, display_name: str, *, created_by: str) -> Namespace:
         """Create and register a namespace, returning the Namespace record.
 
         Raises ``ConflictError`` when ``display_name`` is taken.  With auditing enabled,
@@ -1648,7 +1649,7 @@ class VFS:
             )
         return ns
 
-    async def create_principal(self, display_name: str, principal_type: str = "agent") -> Principal:
+    async def create_principal(self, display_name: str, *, principal_type: str = "agent") -> Principal:
         """Create and register a principal (UUID4 id), returning the Principal record."""
         p = Principal(
             id=str(uuid.uuid4()),
@@ -1665,6 +1666,6 @@ class VFS:
             await self._meta.put_principal(p)
         return p
 
-    async def resolve_name(self, entity_type: str, display_name: str) -> str | None:
+    async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None."""
         return await self._meta.resolve_name(entity_type, display_name)

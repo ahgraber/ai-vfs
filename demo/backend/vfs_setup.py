@@ -41,13 +41,25 @@ async def build_world(repo_root: pathlib.Path) -> DemoWorld:
     vfs = VFS(config)
     await vfs.initialize()
 
-    ns = await vfs.create_namespace("demo", "system")
+    ns = await vfs.create_namespace("demo", created_by="system")
     admin = await vfs.create_principal("admin", principal_type="user")
-    await vfs.bootstrap_admin(admin.id, ns.id)
-    await vfs.grant(admin.id, admin.id, ns.id, "/", {"admin", "read", "write", "delete", "execute"})
+    await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=admin.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"admin", "read", "write", "delete", "execute"},
+    )
 
     agent_principal = await vfs.create_principal("agent", principal_type="agent")
-    await vfs.grant(admin.id, agent_principal.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=agent_principal.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
 
     await _seed_specs(vfs, ns.id, admin.id, repo_root)
 

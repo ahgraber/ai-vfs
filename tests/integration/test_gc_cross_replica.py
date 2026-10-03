@@ -129,7 +129,11 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
 
     assert gc_result.blobs_reclaimed == 1
     assert await writer.read(namespace_id, "/shared.txt", principal_id=principal_id) == content
-    found = (await writer.search(namespace_id, "reclaiming", "/", SearchType.REGEX, principal_id=principal_id)).items
+    found = (
+        await writer.search(
+            namespace_id, "reclaiming", scope="/", search_type=SearchType.REGEX, principal_id=principal_id
+        )
+    ).items
     assert [result.path for result in found] == ["/shared.txt"]
 
 
@@ -205,7 +209,7 @@ async def test_second_replica_sweep_refused(replicas, monkeypatch):
     async with no_task_leaks(action="raise"), asyncio.timeout(_ACT_TIMEOUT_SECONDS):
         first = asyncio.create_task(collector.run_gc())
         await first_running.wait()
-        second = await writer.run_gc("any-namespace")
+        second = await writer.run_gc(namespace_id="any-namespace")
         release_first.set()
         first_result = await first
 

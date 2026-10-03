@@ -18,32 +18,56 @@ from vfs.vfs import VFS
 class TestAccessControl:
     @pytest.mark.asyncio
     async def test_grant_and_use_permission(self, vfs_instance, admin_factory):
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await admin_factory(ns.id)
         bob = await vfs_instance.create_principal("bob")
-        await vfs_instance.grant(admin.id, bob.id, ns.id, "/", {"read", "write"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=bob.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
         await vfs_instance.write(ns.id, "/file.py", b"hello", principal_id=bob.id)
         content = await vfs_instance.read(ns.id, "/file.py", principal_id=bob.id)
         assert content == b"hello"
 
     @pytest.mark.asyncio
     async def test_cross_namespace_denied(self, vfs_instance, admin_factory):
-        ns_a = await vfs_instance.create_namespace("ws-a", "admin")
-        ns_b = await vfs_instance.create_namespace("ws-b", "admin")
+        ns_a = await vfs_instance.create_namespace("ws-a", created_by="admin")
+        ns_b = await vfs_instance.create_namespace("ws-b", created_by="admin")
         admin_a = await admin_factory(ns_a.id, "admin-a")
         p = await vfs_instance.create_principal("agent")
-        await vfs_instance.grant(admin_a.id, p.id, ns_a.id, "/", {"read", "write"})
+        await vfs_instance.grant(
+            granter_id=admin_a.id,
+            target_principal_id=p.id,
+            namespace_id=ns_a.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
         await vfs_instance.write(ns_a.id, "/file.py", b"data", principal_id=p.id)
         with pytest.raises(PermissionDeniedError):
             await vfs_instance.read(ns_b.id, "/file.py", principal_id=p.id)
 
     @pytest.mark.asyncio
     async def test_admin_grants_subtree(self, vfs_instance, admin_factory):
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await admin_factory(ns.id)
         bob = await vfs_instance.create_principal("bob")
-        await vfs_instance.grant(admin.id, bob.id, ns.id, "/workspace/docs/", {"write"})
-        await vfs_instance.grant(admin.id, bob.id, ns.id, "/workspace/", {"read"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=bob.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/docs/",
+            operations={"write"},
+        )
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=bob.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"read"},
+        )
         # Write within docs
         await vfs_instance.write(
             ns.id,
@@ -62,8 +86,8 @@ class TestAccessControl:
 
     @pytest.mark.asyncio
     async def test_name_resolution_namespace_returns_id(self, vfs_instance):
-        ns = await vfs_instance.create_namespace("my-workspace", "admin")
-        resolved = await vfs_instance.resolve_name("namespace", "my-workspace")
+        ns = await vfs_instance.create_namespace("my-workspace", created_by="admin")
+        resolved = await vfs_instance.resolve_name("namespace", display_name="my-workspace")
         assert resolved == ns.id
 
     @pytest.mark.asyncio
@@ -71,7 +95,7 @@ class TestAccessControl:
         import uuid
 
         p = await vfs_instance.create_principal("agent-bob")
-        resolved = await vfs_instance.resolve_name("principal", "agent-bob")
+        resolved = await vfs_instance.resolve_name("principal", display_name="agent-bob")
         assert resolved == p.id
         # Verify it's a valid UUID4
         parsed = uuid.UUID(p.id)
@@ -81,14 +105,14 @@ class TestAccessControl:
     async def test_duplicate_namespace_name_is_atomic(self, vfs_instance):
         """A duplicate display name raises ConflictError and leaves no orphan namespace:
         the name still resolves to the first namespace, and the VFS stays usable."""
-        first = await vfs_instance.create_namespace("dup-ws", "admin")
+        first = await vfs_instance.create_namespace("dup-ws", created_by="admin")
         with pytest.raises(ConflictError):
-            await vfs_instance.create_namespace("dup-ws", "admin")
+            await vfs_instance.create_namespace("dup-ws", created_by="admin")
         # The first namespace's name mapping is intact (the failed create rolled back).
-        assert await vfs_instance.resolve_name("namespace", "dup-ws") == first.id
+        assert await vfs_instance.resolve_name("namespace", display_name="dup-ws") == first.id
         # Store remains usable for subsequent, non-conflicting work.
-        other = await vfs_instance.create_namespace("other-ws", "admin")
-        assert await vfs_instance.resolve_name("namespace", "other-ws") == other.id
+        other = await vfs_instance.create_namespace("other-ws", created_by="admin")
+        assert await vfs_instance.resolve_name("namespace", display_name="other-ws") == other.id
 
     @pytest.mark.asyncio
     async def test_duplicate_principal_name_is_atomic(self, vfs_instance):
@@ -96,9 +120,9 @@ class TestAccessControl:
         first = await vfs_instance.create_principal("dup-agent")
         with pytest.raises(ConflictError):
             await vfs_instance.create_principal("dup-agent")
-        assert await vfs_instance.resolve_name("principal", "dup-agent") == first.id
+        assert await vfs_instance.resolve_name("principal", display_name="dup-agent") == first.id
         again = await vfs_instance.create_principal("fresh-agent")
-        assert await vfs_instance.resolve_name("principal", "fresh-agent") == again.id
+        assert await vfs_instance.resolve_name("principal", display_name="fresh-agent") == again.id
 
     @pytest.mark.asyncio
     async def test_duplicate_namespace_no_orphan_on_best_effort_store(self, vfs_instance):
@@ -115,48 +139,78 @@ class TestAccessControl:
 
         vfs_instance._meta.transaction = _noop_txn
 
-        first = await vfs_instance.create_namespace("dup", "admin")
+        first = await vfs_instance.create_namespace("dup", created_by="admin")
         with pytest.raises(ConflictError):
-            await vfs_instance.create_namespace("dup", "admin")
+            await vfs_instance.create_namespace("dup", created_by="admin")
 
         # Exactly one namespace resolves for "dup", and it is the first id — no orphan written
         # despite the no-op transaction.
-        assert await vfs_instance.resolve_name("namespace", "dup") == first.id
+        assert await vfs_instance.resolve_name("namespace", display_name="dup") == first.id
 
     @pytest.mark.asyncio
     async def test_execute_permission_storable(self, vfs_instance, admin_factory):
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await admin_factory(ns.id)
         p = await vfs_instance.create_principal("agent")
-        await vfs_instance.grant(admin.id, p.id, ns.id, "/workspace/", {"execute"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=p.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"execute"},
+        )
         has_exec = await vfs_instance._meta.check_permission(p.id, ns.id, "/workspace/script.sh", "execute")
         assert has_exec is True
 
     @pytest.mark.asyncio
     async def test_admin_permission_storable(self, vfs_instance, admin_factory):
         """OperationGranularity: admin operation can be stored and used to gate further grants."""
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await admin_factory(ns.id)
         delegate = await vfs_instance.create_principal("delegate")
         # admin grants admin on /workspace/ to delegate
-        await vfs_instance.grant(admin.id, delegate.id, ns.id, "/workspace/", {"admin"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=delegate.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"admin"},
+        )
         # The delegate can now grant within /workspace/
         recipient = await vfs_instance.create_principal("recipient")
-        await vfs_instance.grant(delegate.id, recipient.id, ns.id, "/workspace/", {"read"})
+        await vfs_instance.grant(
+            granter_id=delegate.id,
+            target_principal_id=recipient.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"read"},
+        )
         has_read = await vfs_instance._meta.check_permission(recipient.id, ns.id, "/workspace/file.txt", "read")
         assert has_read is True
 
     @pytest.mark.asyncio
     async def test_non_admin_cannot_grant(self, vfs_instance, admin_factory):
         """PermissionGranting: principal lacking admin on the target subtree cannot grant."""
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await admin_factory(ns.id)
         non_admin = await vfs_instance.create_principal("non-admin")
         recipient = await vfs_instance.create_principal("recipient")
         # non_admin has read+write but no admin
-        await vfs_instance.grant(admin.id, non_admin.id, ns.id, "/workspace/", {"read", "write"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=non_admin.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"read", "write"},
+        )
         with pytest.raises(PermissionDeniedError):
-            await vfs_instance.grant(non_admin.id, recipient.id, ns.id, "/workspace/", {"read"})
+            await vfs_instance.grant(
+                granter_id=non_admin.id,
+                target_principal_id=recipient.id,
+                namespace_id=ns.id,
+                path_prefix="/workspace/",
+                operations={"read"},
+            )
         # recipient gained no permissions
         has_read = await vfs_instance._meta.check_permission(recipient.id, ns.id, "/workspace/file.txt", "read")
         assert has_read is False
@@ -164,36 +218,48 @@ class TestAccessControl:
     @pytest.mark.asyncio
     async def test_bootstrap_admin_creates_first_admin(self, vfs_instance):
         """PermissionGranting: bootstrap_admin creates the initial admin on an empty namespace."""
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         first = await vfs_instance.create_principal("first-admin")
-        await vfs_instance.bootstrap_admin(first.id, ns.id)
+        await vfs_instance.bootstrap_admin(principal_id=first.id, namespace_id=ns.id)
         # first now holds admin on /
         has_admin = await vfs_instance._meta.check_permission(first.id, ns.id, "/", "admin")
         assert has_admin is True
         # first can grant via the normal admin-gated path
         second = await vfs_instance.create_principal("second")
-        await vfs_instance.grant(first.id, second.id, ns.id, "/", {"read"})
+        await vfs_instance.grant(
+            granter_id=first.id,
+            target_principal_id=second.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read"},
+        )
         has_read = await vfs_instance._meta.check_permission(second.id, ns.id, "/file", "read")
         assert has_read is True
 
     @pytest.mark.asyncio
     async def test_bootstrap_admin_rejected_when_admin_exists(self, vfs_instance, admin_factory):
         """PermissionGranting: bootstrap_admin is single-use per namespace."""
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         # admin_factory bootstraps the first admin
         await admin_factory(ns.id)
         # Second bootstrap_admin call must fail
         second = await vfs_instance.create_principal("second-admin")
         with pytest.raises(PermissionDeniedError):
-            await vfs_instance.bootstrap_admin(second.id, ns.id)
+            await vfs_instance.bootstrap_admin(principal_id=second.id, namespace_id=ns.id)
 
     @pytest.mark.asyncio
     async def test_grant_creates_audit_event(self, vfs_instance, admin_factory):
         """AuditLogStateChanges: grant() emits an audit event with operation='permission_change'."""
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await admin_factory(ns.id)
         recipient = await vfs_instance.create_principal("recipient")
-        await vfs_instance.grant(admin.id, recipient.id, ns.id, "/data/", {"read"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=recipient.id,
+            namespace_id=ns.id,
+            path_prefix="/data/",
+            operations={"read"},
+        )
         rows = await vfs_instance._meta._execute_fetchall(
             "SELECT operation, principal_id, detail FROM audit_events WHERE namespace_id=? AND operation=?",
             (ns.id, "permission_change"),
@@ -210,9 +276,9 @@ class TestAccessControl:
     @pytest.mark.asyncio
     async def test_bootstrap_admin_creates_audit_event(self, vfs_instance):
         """bootstrap_admin emits an audit event with operation='bootstrap_admin'."""
-        ns = await vfs_instance.create_namespace("ws", "admin")
+        ns = await vfs_instance.create_namespace("ws", created_by="admin")
         admin = await vfs_instance.create_principal("first-admin")
-        await vfs_instance.bootstrap_admin(admin.id, ns.id)
+        await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         rows = await vfs_instance._meta._execute_fetchall(
             "SELECT operation, principal_id FROM audit_events WHERE namespace_id=? AND operation=?",
             (ns.id, "bootstrap_admin"),

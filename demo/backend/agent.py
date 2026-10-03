@@ -156,7 +156,11 @@ async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:
     """
     warnings.warn("run_python is deprecated; use run_code (code mode).", DeprecationWarning, stacklevel=2)
     result = await ctx.deps.vfs.execute(
-        code, ctx.deps.namespace_id, ctx.deps.principal_id, "monty", resource_limits=EXEC_LIMITS
+        code,
+        ctx.deps.namespace_id,
+        principal_id=ctx.deps.principal_id,
+        provider_name="monty",
+        resource_limits=EXEC_LIMITS,
     )
     return f"[deprecated: prefer run_code] {_fmt_exec(result)}"
 
@@ -164,7 +168,11 @@ async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:
 async def run_bash(ctx: RunContext[AgentDeps], code: str) -> str:
     """Run a bash snippet. File commands, pipes, and tools like `grep`, `find`, and `glob` operate on the same files the other tools see; there is no network access. Each run is time- and resource-limited (~15s, capped file operations and read size), so avoid long-running or unbounded commands."""
     result = await ctx.deps.vfs.execute(
-        code, ctx.deps.namespace_id, ctx.deps.principal_id, "just-bash", resource_limits=EXEC_LIMITS
+        code,
+        ctx.deps.namespace_id,
+        principal_id=ctx.deps.principal_id,
+        provider_name="just-bash",
+        resource_limits=EXEC_LIMITS,
     )
     return _fmt_exec(result)
 
@@ -223,7 +231,7 @@ async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "re
     - words: treat `query` as a set of words and return files whose contents contain all of them (ranked full-text search, not line-oriented).
     """
     search_type = SearchType.FULLTEXT if mode == "words" else SearchType.REGEX
-    page = await _session(ctx.deps).search(query, "/", search_type, limit=DEFAULT_PAGE_SIZE)
+    page = await _session(ctx.deps).search(query, scope="/", search_type=search_type, limit=DEFAULT_PAGE_SIZE)
     pattern = query if search_type == SearchType.REGEX else None
     return _render_hits(page.items, more=page.next_cursor is not None, pattern=pattern)
 
@@ -237,7 +245,7 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
     - glob: match `pattern` against the full path (`/` and `**` are meaningful); `**/*.md` matches at any depth, `*.md` only the direct children of root.
     """
     search_type = SearchType.GLOB if kind == "glob" else SearchType.FIND
-    page = await _session(ctx.deps).search(pattern, "/", search_type, limit=DEFAULT_PAGE_SIZE)
+    page = await _session(ctx.deps).search(pattern, scope="/", search_type=search_type, limit=DEFAULT_PAGE_SIZE)
     return _render_hits(page.items, more=page.next_cursor is not None)
 
 

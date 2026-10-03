@@ -673,10 +673,18 @@ async def test_brute_force_page_within_budget(brute_force_vfs):
     await _write_numbered(vfs, ns_id, principal_id, [first] + [f"plain {i}".encode() for i in range(11)])
     vfs.blob_reads.clear()
 
-    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5)
+    page = await vfs.search(
+        ns_id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=principal_id, limit=5
+    )
     first_page_reads = len(vfs.blob_reads)
     rest = await vfs.search(
-        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5, cursor=page.next_cursor
+        ns_id,
+        "needle",
+        scope="/",
+        search_type=SearchType.REGEX,
+        principal_id=principal_id,
+        limit=5,
+        cursor=page.next_cursor,
     )
 
     assert [(r.path, r.line_number) for r in page.items] == [("/f00.txt", n) for n in range(1, 6)]
@@ -695,7 +703,10 @@ async def test_brute_force_look_ahead_finds_next_result(brute_force_vfs):
     await _write_numbered(vfs, ns_id, principal_id, contents)
 
     pages, _ = await paging_properties.page_all(
-        lambda **kw: vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, **kw), 1
+        lambda **kw: vfs.search(
+            ns_id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=principal_id, **kw
+        ),
+        1,
     )
 
     assert [[r.path for r in page.items] for page in pages] == [["/f00.txt"], ["/f02.txt"]]
@@ -708,7 +719,7 @@ async def test_brute_force_budget_exceeded(brute_force_vfs):
     await _write_numbered(vfs, ns_id, principal_id, [f"plain {i}".encode() for i in range(11)])
 
     with pytest.raises(ReadBudgetExceededError):
-        await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id)
+        await vfs.search(ns_id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=principal_id)
 
 
 @pytest.mark.asyncio
@@ -719,11 +730,19 @@ async def test_brute_force_cursor_does_not_reread_files(brute_force_vfs):
     await _write_numbered(vfs, ns_id, principal_id, [first] + [f"plain {i}".encode() for i in range(14)])
     vfs.blob_reads.clear()
 
-    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5)
+    page = await vfs.search(
+        ns_id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=principal_id, limit=5
+    )
     first_reads = set(vfs.blob_reads)
     vfs.blob_reads.clear()
     await vfs.search(
-        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=5, cursor=page.next_cursor
+        ns_id,
+        "needle",
+        scope="/",
+        search_type=SearchType.REGEX,
+        principal_id=principal_id,
+        limit=5,
+        cursor=page.next_cursor,
     )
 
     assert len(page.items) == 2
@@ -739,10 +758,18 @@ async def test_brute_force_cursor_after_a_finished_file_does_not_reread_it(brute
     await _write_numbered(vfs, ns_id, principal_id, [b"needle 1\nneedle 2\n", b"needle 3\n"])
     first_hash = (await vfs.versions(ns_id, "/f00.txt", principal_id=principal_id)).items[0].content_hash
 
-    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=2)
+    page = await vfs.search(
+        ns_id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=principal_id, limit=2
+    )
     vfs.blob_reads.clear()
     rest = await vfs.search(
-        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=2, cursor=page.next_cursor
+        ns_id,
+        "needle",
+        scope="/",
+        search_type=SearchType.REGEX,
+        principal_id=principal_id,
+        limit=2,
+        cursor=page.next_cursor,
     )
 
     assert [(r.path, r.line_number) for r in page.items] == [("/f00.txt", 1), ("/f00.txt", 2)]
@@ -760,10 +787,18 @@ async def test_brute_force_cursor_skips_files_read_before_the_look_ahead(brute_f
         for path in ("/f01.txt", "/f02.txt")
     }
 
-    page = await vfs.search(ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=1)
+    page = await vfs.search(
+        ns_id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=principal_id, limit=1
+    )
     vfs.blob_reads.clear()
     rest = await vfs.search(
-        ns_id, "needle", "/", SearchType.REGEX, principal_id=principal_id, limit=1, cursor=page.next_cursor
+        ns_id,
+        "needle",
+        scope="/",
+        search_type=SearchType.REGEX,
+        principal_id=principal_id,
+        limit=1,
+        cursor=page.next_cursor,
     )
 
     assert [r.path for r in page.items + rest.items] == ["/f00.txt", "/f03.txt"]
@@ -783,7 +818,13 @@ async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs.search(
-            ns_id, "needle", "/t/", SearchType.REGEX, principal_id=principal_id, recursive=False, **kw
+            ns_id,
+            "needle",
+            scope="/t/",
+            search_type=SearchType.REGEX,
+            principal_id=principal_id,
+            recursive=False,
+            **kw,
         ),
         2,
     )
@@ -809,7 +850,7 @@ async def test_brute_force_invalid_pattern_selects_and_reads_no_files(brute_forc
 
     monkeypatch.setattr(vfs._meta, "list_search_files", spy)
 
-    page = await vfs.search(ns_id, "needle(", "/", SearchType.REGEX, principal_id=principal_id)
+    page = await vfs.search(ns_id, "needle(", scope="/", search_type=SearchType.REGEX, principal_id=principal_id)
 
     assert page.items == []
     assert page.next_cursor is None
@@ -829,15 +870,17 @@ async def test_brute_force_cursor_with_malformed_key_refused(brute_force_vfs, ke
         await vfs.write(ns_id, f"/t/f{index:02}.txt", b"needle", principal_id=principal_id)
     await vfs.write(ns_id, "/elsewhere/x.txt", b"needle\nneedle\n", principal_id=principal_id)
     cursor = (
-        await vfs.search(ns_id, "needle", "/t/", SearchType.REGEX, principal_id=principal_id, limit=1)
+        await vfs.search(
+            ns_id, "needle", scope="/t/", search_type=SearchType.REGEX, principal_id=principal_id, limit=1
+        )
     ).next_cursor
 
     with pytest.raises(ValueError, match="invalid cursor"):
         await vfs.search(
             ns_id,
             "needle",
-            "/t/",
-            SearchType.REGEX,
+            scope="/t/",
+            search_type=SearchType.REGEX,
             principal_id=principal_id,
             limit=1,
             cursor=paging_properties.with_key(cursor, key),

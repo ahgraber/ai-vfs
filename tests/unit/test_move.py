@@ -345,7 +345,13 @@ async def _admin_with_admin_read_write_delete(vfs):
 async def _restricted_agent(vfs, namespace_id, admin_id, grants):
     agent = await vfs.create_principal("restricted-agent")
     for prefix, operations in grants.items():
-        await vfs.grant(admin_id, agent.id, namespace_id, prefix, operations)
+        await vfs.grant(
+            granter_id=admin_id,
+            target_principal_id=agent.id,
+            namespace_id=namespace_id,
+            path_prefix=prefix,
+            operations=operations,
+        )
     return agent
 
 

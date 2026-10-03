@@ -58,11 +58,17 @@ async def demo_setup(tmp_dir: str) -> tuple[VFS, str, str]:
     vfs = VFS(config)
     await vfs.initialize()
 
-    namespace = await vfs.create_namespace("codemode", "system")
+    namespace = await vfs.create_namespace("codemode", created_by="system")
     admin = await vfs.create_principal("admin")
-    await vfs.bootstrap_admin(admin.id, namespace.id)
+    await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal("agent")
-    await vfs.grant(admin.id, agent.id, namespace.id, "/", {"read", "write", "delete", "execute"})
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
     return vfs, namespace.id, agent.id
 
 

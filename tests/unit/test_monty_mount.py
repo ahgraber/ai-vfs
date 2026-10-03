@@ -29,11 +29,17 @@ skip_no_monty = pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not ins
 @pytest_asyncio.fixture
 async def env(vfs_no_audit):
     """Returns (vfs, ns, admin, agent); agent has full rights on '/'."""
-    ns = await vfs_no_audit.create_namespace("mount-ns", "admin")
+    ns = await vfs_no_audit.create_namespace("mount-ns", created_by="admin")
     admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    await vfs_no_audit.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
     return vfs_no_audit, ns, admin, agent
 
 
@@ -48,8 +54,8 @@ class TestNativeFilesystemMount:
         result = await vfs.execute(
             "from pathlib import Path\nPath('/ws/src.txt').rename('/ws/dst.txt')",
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             cwd="/ws/",
         )
 
@@ -75,8 +81,8 @@ class TestNativeFilesystemMount:
         result = await vfs.execute(
             "from pathlib import Path\nPath('/ws/src.txt').replace('/ws/dst.txt')",
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             cwd="/ws/",
         )
 
@@ -92,7 +98,7 @@ class TestNativeFilesystemMount:
         vfs, ns, _, agent = env
         await vfs.write(ns.id, "/ws/a.txt", b"hello\nworld", principal_id=agent.id)
         code = "from pathlib import Path\nPath('/ws/a.txt').read_text()"
-        result = await vfs.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         assert result.output == "hello\nworld"
 
@@ -102,7 +108,7 @@ class TestNativeFilesystemMount:
         vfs, ns, _, agent = env
         await vfs.write(ns.id, "/ws/a.txt", b"opened", principal_id=agent.id)
         code = "open('/ws/a.txt').read()"
-        result = await vfs.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         assert result.output == "opened"
 
@@ -111,7 +117,7 @@ class TestNativeFilesystemMount:
     async def test_native_write_persists_version(self, env):
         vfs, ns, _, agent = env
         code = "from pathlib import Path\nPath('/ws/new.txt').write_text('native write')\n'done'"
-        result = await vfs.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         content = await vfs.read(ns.id, "/ws/new.txt", principal_id=agent.id)
         assert content == b"native write"
@@ -124,7 +130,7 @@ class TestNativeFilesystemMount:
         await vfs.write(ns.id, "/ws/data.txt", b"42", principal_id=agent.id)
         # Uses pathlib only — no injected shell verb.
         code = "from pathlib import Path\nint(Path('/ws/data.txt').read_text())"
-        result = await vfs.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         assert result.output == 42
 
@@ -132,18 +138,30 @@ class TestNativeFilesystemMount:
     @pytest.mark.asyncio
     async def test_mount_denial_translates_to_permission_denied(self, vfs_no_audit):
         """An unauthorized native read surfaces error_type='permission_denied'."""
-        ns = await vfs_no_audit.create_namespace("ns2", "admin")
+        ns = await vfs_no_audit.create_namespace("ns2", created_by="admin")
         admin = await vfs_no_audit.create_principal("admin2")
-        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         # Author a secret outside the agent's grant.
         author = await vfs_no_audit.create_principal("author")
-        await vfs_no_audit.grant(admin.id, author.id, ns.id, "/", {"read", "write"})
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=author.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
         await vfs_no_audit.write(ns.id, "/secret/data.txt", b"top secret", principal_id=author.id)
         # Agent may execute + read only under /ws/.
         agent = await vfs_no_audit.create_principal("agent")
-        await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/ws/", {"read", "execute"})
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=agent.id,
+            namespace_id=ns.id,
+            path_prefix="/ws/",
+            operations={"read", "execute"},
+        )
         code = "from pathlib import Path\nPath('/secret/data.txt').read_text()"
-        result = await vfs_no_audit.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+        result = await vfs_no_audit.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is False
         assert result.error_type == "permission_denied"
         assert "/Users" not in (result.error_message or "")
@@ -153,7 +171,7 @@ class TestNativeFilesystemMount:
     async def test_host_filesystem_not_reachable(self, env):
         vfs, ns, _, agent = env
         code = "from pathlib import Path\nPath('/etc/hosts').read_text()"
-        result = await vfs.execute(code, ns.id, agent.id, "monty", cwd="/")
+        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/")
         # Host file is not reachable: the mount routes to the VFS, which has no such file.
         assert result.success is False
         assert result.error_type == "not_found"
@@ -181,7 +199,7 @@ class TestNativeFilesystemMount:
         )
         async with no_thread_leaks(action="raise"):
             hb = asyncio.create_task(heartbeat())
-            result = await vfs.execute(code, ns.id, agent.id, "monty", cwd="/ws/")
+            result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
             stop = True
             await hb
 
@@ -194,7 +212,7 @@ async def _execute_without_leaks(vfs, code, ns, agent, **kwargs):
     from pyleak import no_task_leaks, no_thread_leaks
 
     async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
-        return await vfs.execute(code, ns.id, agent.id, "monty", **kwargs)
+        return await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", **kwargs)
 
 
 @skip_no_monty

@@ -63,15 +63,15 @@ async def test_migration_in_progress_serves_both_profiles(vfs_nts):
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts.write(ns.id, "/old.txt", b"migration old", principal_id=agent.id)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     await vfs_nts.write(ns.id, "/new.txt", b"migration new", principal_id=agent.id)
 
     results = (
         await vfs_nts.search(
             ns.id,
             "migration",
-            "/",
-            SearchType.REGEX,
+            scope="/",
+            search_type=SearchType.REGEX,
             principal_id=agent.id,
         )
     ).items
@@ -90,8 +90,8 @@ async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatc
             f"content-{index}".encode(),
             principal_id=agent.id,
         )
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
-    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
     blob_reads = count_blob_reads(vfs_nts, monkeypatch)
     original_list = vfs_nts._meta.list_files_for_reindex
     calls = 0
@@ -121,12 +121,12 @@ async def test_accepted_set_holds_only_previous_profiles(vfs_nts):
     nts = vfs_nts._meta.native_text_search()
     original = nts.params_hash
 
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     after_migrate = await vfs_nts._meta.get_index_profile(nts.provider_key)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v3")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v3")
     after_second_migrate = await vfs_nts._meta.get_index_profile(nts.provider_key)
-    await vfs_nts.index_profile_retire(nts.provider_key, original)
-    await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=original)
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash="profile-v2")
     after_retire = await vfs_nts._meta.get_index_profile(nts.provider_key)
 
     assert after_migrate == ("profile-v2", {original})
@@ -143,11 +143,13 @@ async def test_migrate_reindex_retire_runbook_keeps_search_up(vfs_nts):
     nts = vfs_nts._meta.native_text_search()
     old_profile = nts.params_hash
     await vfs_nts.write(ns.id, "/old.txt", b"runbook content", principal_id=agent.id)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
 
     reindexed = await vfs_nts.reindex(ns.id, scope="/")
-    await vfs_nts.index_profile_retire(nts.provider_key, old_profile)
-    results = (await vfs_nts.search(ns.id, "runbook", "/", SearchType.REGEX, principal_id=agent.id)).items
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=old_profile)
+    results = (
+        await vfs_nts.search(ns.id, "runbook", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+    ).items
 
     assert reindexed == 1
     assert [result.path for result in results] == ["/old.txt"]
@@ -167,7 +169,9 @@ async def test_trash_scoped_reindex_clears_trash_stragglers(vfs_nts):
     await _clear_search_meta(vfs_nts, ns.id, trash_path)
 
     await vfs_nts.reindex(ns.id, scope="/.trash/")
-    results = (await vfs_nts.search(ns.id, "displaced", "/.trash/", SearchType.REGEX, principal_id=agent.id)).items
+    results = (
+        await vfs_nts.search(ns.id, "displaced", scope="/.trash/", search_type=SearchType.REGEX, principal_id=agent.id)
+    ).items
 
     assert [result.path for result in results] == [trash_path]
 
@@ -184,8 +188,8 @@ async def test_reindex_under_a_new_serving_profile_ignores_the_old_profiles_curs
     nts = vfs_nts._meta.native_text_search()
     for index in range(DEFAULT_PAGE_SIZE + 1):
         await vfs_nts.write(ns.id, f"/files/{index:03}.txt", f"content-{index}".encode(), principal_id=agent.id)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
-    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
     original_list = vfs_nts._meta.list_files_for_reindex
     calls = 0
 
@@ -200,8 +204,8 @@ async def test_reindex_under_a_new_serving_profile_ignores_the_old_profiles_curs
     with pytest.raises(RuntimeError, match="interrupted"):
         await vfs_nts.reindex(ns.id, scope="/files/")
     monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", original_list)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v3")
-    await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v3")
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash="profile-v2")
 
     assert await vfs_nts.reindex(ns.id, scope="/files/") == DEFAULT_PAGE_SIZE + 1
 
@@ -211,9 +215,9 @@ async def test_rollback_to_stale_profile_version_derives_fresh_artifact(vfs_nts,
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts.write(ns.id, "/file.txt", b"old content", principal_id=agent.id)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     await vfs_nts.write(ns.id, "/file.txt", b"new content", principal_id=agent.id)
-    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
     blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
     rolled_back = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
@@ -228,8 +232,8 @@ async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts, m
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts.write(ns.id, "/source.txt", b"old content", principal_id=agent.id)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
-    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
     blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
     copied = await vfs_nts.copy(
@@ -252,10 +256,10 @@ async def test_binary_version_from_a_retired_profile_derives_an_unsupported_arti
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     source = await vfs_nts.write(ns.id, "/file.bin", b"\xff\xfe binary", principal_id=agent.id)
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     if operation == "rollback":
         await vfs_nts.write(ns.id, "/file.bin", b"text content", principal_id=agent.id)
-    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
 
     if operation == "copy":
         derived = await vfs_nts.copy(ns.id, "/file.bin", "/copied.bin", principal_id=agent.id)
@@ -296,10 +300,10 @@ async def test_malformed_stored_artifact_is_derived_again(vfs_nts, operation):
 async def test_retiring_the_serving_profile_is_refused(vfs_nts):
     """RetireRemovesFromAccepted: only a non-serving profile can retire; the profile is unchanged."""
     nts = vfs_nts._meta.native_text_search()
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
 
     with pytest.raises(ValueError, match="serving"):
-        await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
+        await vfs_nts.index_profile_retire(nts.provider_key, params_hash="profile-v2")
 
     assert await vfs_nts._meta.get_index_profile(nts.provider_key) == ("profile-v2", {nts.params_hash})
 
@@ -349,7 +353,11 @@ class TestFreshIndexCompleteNoBlobReads:
 
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
-        results = (await vfs_nts.search(ns.id, "unique phrase", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(
+                ns.id, "unique phrase", scope="/", search_type=SearchType.REGEX, principal_id=agent.id
+            )
+        ).items
 
         assert len(blob_reads) == 0, "fresh index must serve regex with zero blob reads"
         assert {r.path for r in results} == {"/a.txt", "/b.txt"}
@@ -363,7 +371,9 @@ class TestFreshIndexCompleteNoBlobReads:
 
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
-        results = (await vfs_nts.search(ns.id, "galaxy", "/", SearchType.FULLTEXT, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "galaxy", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
+        ).items
 
         assert len(blob_reads) == 0, "fresh index must serve fulltext with zero blob reads"
         assert {r.path for r in results} == {"/a.txt"}
@@ -388,7 +398,7 @@ class TestAnyStragglerFailsLoud:
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
-            await vfs_nts.search(ns.id, "phrase", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "phrase", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
         assert len(blob_reads) == 0, "fail-loud must not read blobs"
 
     @pytest.mark.asyncio
@@ -402,7 +412,7 @@ class TestAnyStragglerFailsLoud:
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
-            await vfs_nts.search(ns.id, "galaxy", "/", SearchType.FULLTEXT, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "galaxy", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
         assert len(blob_reads) == 0, "fail-loud must not read blobs"
 
     @pytest.mark.asyncio
@@ -426,7 +436,9 @@ class TestAnyStragglerFailsLoud:
         await vfs_nts._meta.update_search_artifact(ver.id, nts.provider_key, stale_artifact)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
-            await vfs_nts.search(ns.id, "fresh content", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(
+                ns.id, "fresh content", scope="/", search_type=SearchType.REGEX, principal_id=agent.id
+            )
 
 
 class TestDecidedNonMatchExcluded:
@@ -457,7 +469,9 @@ class TestDecidedNonMatchExcluded:
 
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
-        results = (await vfs_nts.search(ns.id, "target", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "target", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        ).items
 
         assert len(blob_reads) == 0, "decided non-match must not read blobs and must not fail loud"
         assert {r.path for r in results} == {"/match.txt"}, "failed-artifact file is excluded, not a straggler"
@@ -480,7 +494,7 @@ class TestColdIndexFailsLoud:
         monkeypatch.setattr(nts, "regex_candidates", AsyncMock(side_effect=RuntimeError("DB connection lost")))
 
         with pytest.raises(IndexUnavailableError, match="reindex"):
-            await vfs_nts.search(ns.id, "test", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "test", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_fulltext_index_store_error_raises_index_unavailable(self, vfs_nts, monkeypatch):
@@ -491,7 +505,7 @@ class TestColdIndexFailsLoud:
         monkeypatch.setattr(nts, "fulltext_candidates", AsyncMock(side_effect=RuntimeError("DB connection lost")))
 
         with pytest.raises(IndexUnavailableError, match="reindex"):
-            await vfs_nts.search(ns.id, "test", "/", SearchType.FULLTEXT, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "test", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
@@ -502,19 +516,27 @@ class TestColdIndexFailsLoud:
         monkeypatch.setattr(vfs_nts._meta, "visible_occurrences", AsyncMock(side_effect=RuntimeError("metadata down")))
 
         with pytest.raises(RuntimeError, match="metadata down"):
-            await vfs_nts.search(ns.id, "test", "/", search_type, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "test", scope="/", search_type=search_type, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_metadata_store_error_while_resuming_a_file_is_not_an_index_outage(self, vfs_nts, monkeypatch):
         """A metadata failure fetching the cursor's file to resume inside it propagates unchanged."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test one\ntest two\n", principal_id=agent.id)
-        first = await vfs_nts.search(ns.id, "test", "/", SearchType.REGEX, principal_id=agent.id, limit=1)
+        first = await vfs_nts.search(
+            ns.id, "test", scope="/", search_type=SearchType.REGEX, principal_id=agent.id, limit=1
+        )
         monkeypatch.setattr(vfs_nts._meta, "list_search_files", AsyncMock(side_effect=RuntimeError("metadata down")))
 
         with pytest.raises(RuntimeError, match="metadata down"):
             await vfs_nts.search(
-                ns.id, "test", "/", SearchType.REGEX, principal_id=agent.id, limit=1, cursor=first.next_cursor
+                ns.id,
+                "test",
+                scope="/",
+                search_type=SearchType.REGEX,
+                principal_id=agent.id,
+                limit=1,
+                cursor=first.next_cursor,
             )
 
     @pytest.mark.asyncio
@@ -527,7 +549,7 @@ class TestColdIndexFailsLoud:
             nts, "regex_candidates", AsyncMock(side_effect=AssertionError("no candidate query expected"))
         )
 
-        page = await vfs_nts.search(ns.id, "needle(", "/", SearchType.REGEX, principal_id=agent.id)
+        page = await vfs_nts.search(ns.id, "needle(", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
 
         assert page.items == []
         assert page.next_cursor is None
@@ -544,7 +566,7 @@ class TestColdIndexFailsLoud:
         monkeypatch.setattr(nts, "fulltext_candidates", AsyncMock(side_effect=failure))
 
         with pytest.raises(ValueError, match="bad query") as exc_info:
-            await vfs_nts.search(ns.id, "test", "/", search_type, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "test", scope="/", search_type=search_type, principal_id=agent.id)
 
         assert exc_info.value is failure
 
@@ -556,7 +578,7 @@ class TestColdIndexFailsLoud:
         await _clear_search_meta(vfs_nts, ns.id, "/a.txt")
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
-            await vfs_nts.search(ns.id, "content", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "content", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_reindex_required_message_names_scope(self, vfs_nts):
@@ -568,7 +590,7 @@ class TestColdIndexFailsLoud:
         await _clear_search_meta(vfs_nts, ns.id, "/sub/b.txt")
 
         with pytest.raises(ReindexRequiredError) as exc_info:
-            await vfs_nts.search(ns.id, "x", "/sub/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "x", scope="/sub/", search_type=SearchType.REGEX, principal_id=agent.id)
 
         msg = str(exc_info.value)
         assert "/sub/" in msg, "message must name the search scope for a path-scoped reindex"
@@ -604,7 +626,9 @@ class TestBinaryUnsupportedSkipsBudget:
         await vfs_nts.reindex(ns.id)
 
         # Search must succeed — binary files are confirmed non-matches, not stragglers.
-        results = (await vfs_nts.search(ns.id, "findable", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "findable", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        ).items
         assert {r.path for r in results} == {"/text.txt"}
 
     @pytest.mark.asyncio
@@ -622,11 +646,13 @@ class TestBinaryUnsupportedSkipsBudget:
         await _clear_search_meta(vfs_nts, ns.id, "/binary.bin")
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
-            await vfs_nts.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
 
         # reindex records the unsupported artifact; the binary file is then a decided non-match.
         await vfs_nts.reindex(ns.id)
-        results = (await vfs_nts.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        ).items
         assert {r.path for r in results} == {"/text.txt"}
 
 
@@ -667,7 +693,9 @@ class TestUndecodableContentIsUnsupported:
         await vfs_nts.write(ns.id, "/text.txt", b"searchable text", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/binary.bin", b"\xff\xfe\x00binary", principal_id=agent.id)
 
-        results = (await vfs_nts.search(ns.id, "searchable", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "searchable", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        ).items
 
         # Only the text file matches; the binary file is a decided non-match, excluded (not errored).
         assert {r.path for r in results} == {"/text.txt"}
@@ -711,7 +739,9 @@ class TestBatchReindex:
 
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
-        results = (await vfs_nts.search(ns.id, "reindexed", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "reindexed", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        ).items
 
         assert len(blob_reads) == 0, "after reindex, search must use zero blob reads"
         assert {r.path for r in results} == {"/doc.txt"}
@@ -767,7 +797,7 @@ class TestSearchPerformsNoLazyBackfill:
 
         # First search fails loud and must NOT write an artifact (no lazy backfill).
         with pytest.raises(ReindexRequiredError):
-            await vfs_nts.search(ns.id, "recoverable", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "recoverable", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
 
         nts = vfs_nts._meta.native_text_search()
         ver = await _get_version(vfs_nts, ns.id, "/doc.txt")
@@ -775,12 +805,14 @@ class TestSearchPerformsNoLazyBackfill:
 
         # A second search before reindex still fails loud (no self-healing happened).
         with pytest.raises(ReindexRequiredError):
-            await vfs_nts.search(ns.id, "recoverable", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(ns.id, "recoverable", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
 
         # reindex is the remedy — afterward the search succeeds with zero blob reads.
         await vfs_nts.reindex(ns.id)
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
-        results = (await vfs_nts.search(ns.id, "recoverable", "/", SearchType.REGEX, principal_id=agent.id)).items
+        results = (
+            await vfs_nts.search(ns.id, "recoverable", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        ).items
         assert len(blob_reads) == 0
         assert {r.path for r in results} == {"/doc.txt"}
 
@@ -820,7 +852,9 @@ class TestRollbackCopiesSearchMeta:
         blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (
-            await vfs_nts.search(ns.id, "searchable rollback", "/", SearchType.REGEX, principal_id=agent.id)
+            await vfs_nts.search(
+                ns.id, "searchable rollback", scope="/", search_type=SearchType.REGEX, principal_id=agent.id
+            )
         ).items
 
         assert len(blob_reads) == 0, "rollback reuses content-addressed artifact; no blob read needed"
@@ -858,11 +892,15 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
     await vfs_nts.write(ns.id, "/src/sub/b.py", b"needle\n", principal_id=agent.id)
     await _clear_search_meta(vfs_nts, ns.id, "/src/sub/b.py")
 
-    direct = await vfs_nts.search(ns.id, "needle", "/src/", SearchType.REGEX, principal_id=agent.id, recursive=False)
+    direct = await vfs_nts.search(
+        ns.id, "needle", scope="/src/", search_type=SearchType.REGEX, principal_id=agent.id, recursive=False
+    )
 
     assert [result.path for result in direct.items] == ["/src/a.py"]
     with pytest.raises(ReindexRequiredError):
-        await vfs_nts.search(ns.id, "needle", "/src/", SearchType.REGEX, principal_id=agent.id, recursive=True)
+        await vfs_nts.search(
+            ns.id, "needle", scope="/src/", search_type=SearchType.REGEX, principal_id=agent.id, recursive=True
+        )
 
 
 @pytest.mark.asyncio
@@ -877,14 +915,22 @@ async def test_ranked_cursor_refused_after_profile_change(vfs_nts):
     ns, agent = await _setup_vfs(vfs_nts)
     for index in range(3):
         await vfs_nts.write(ns.id, f"/doc-{index}.txt", b"quokka sighting", principal_id=agent.id)
-    first = await vfs_nts.search(ns.id, "quokka", "/", SearchType.FULLTEXT, principal_id=agent.id, limit=1)
+    first = await vfs_nts.search(
+        ns.id, "quokka", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id, limit=1
+    )
     nts = vfs_nts._meta.native_text_search()
 
-    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
 
     with pytest.raises(ValueError, match="minted for search"):
         await vfs_nts.search(
-            ns.id, "quokka", "/", SearchType.FULLTEXT, principal_id=agent.id, limit=1, cursor=first.next_cursor
+            ns.id,
+            "quokka",
+            scope="/",
+            search_type=SearchType.FULLTEXT,
+            principal_id=agent.id,
+            limit=1,
+            cursor=first.next_cursor,
         )
 
 
@@ -900,7 +946,9 @@ async def test_resumed_path_with_decided_non_match_is_excluded(vfs_nts):
     content = b"needle one\nplain\nneedle two\n"
     await vfs_nts.write(ns.id, "/a.py", content, principal_id=agent.id)
     version = await vfs_nts.write(ns.id, "/b.py", content, principal_id=agent.id)
-    first = await vfs_nts.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=agent.id, limit=3)
+    first = await vfs_nts.search(
+        ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=agent.id, limit=3
+    )
     assert [(r.path, r.line_number) for r in first.items] == [("/a.py", 1), ("/a.py", 3), ("/b.py", 1)]
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts._meta.update_search_artifact(
@@ -921,7 +969,13 @@ async def test_resumed_path_with_decided_non_match_is_excluded(vfs_nts):
     )
 
     rest = await vfs_nts.search(
-        ns.id, "needle", "/", SearchType.REGEX, principal_id=agent.id, limit=3, cursor=first.next_cursor
+        ns.id,
+        "needle",
+        scope="/",
+        search_type=SearchType.REGEX,
+        principal_id=agent.id,
+        limit=3,
+        cursor=first.next_cursor,
     )
 
     assert rest.items == []

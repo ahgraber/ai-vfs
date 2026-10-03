@@ -33,11 +33,17 @@ from vfs.session import Session
 @pytest_asyncio.fixture
 async def env(vfs_no_audit):
     """Namespace + full-access principal; returns (vfs, ns, admin, agent, port)."""
-    ns = await vfs_no_audit.create_namespace("testns", "admin")
+    ns = await vfs_no_audit.create_namespace("testns", created_by="admin")
     admin = await vfs_no_audit.create_principal("admin-user")
-    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent-user")
-    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete"})
+    await vfs_no_audit.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete"},
+    )
     port = SessionFsPort(Session(vfs_no_audit, ns.id, agent.id))
     return vfs_no_audit, ns, admin, agent, port
 
@@ -99,7 +105,13 @@ class TestFsPortContract:
     async def test_fs_port_delete_requires_delete_permission(self, env):
         vfs_no_audit, ns, admin, _, _ = env
         writer = await vfs_no_audit.create_principal("no-delete")
-        await vfs_no_audit.grant(admin.id, writer.id, ns.id, "/", {"read", "write"})
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=writer.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
         port = SessionFsPort(Session(vfs_no_audit, ns.id, writer.id))
         await port.write("/kept.txt", b"bytes")
 
@@ -134,15 +146,27 @@ class TestFsPortContract:
 
     @pytest.mark.asyncio
     async def test_rejects_unauthorized_path(self, vfs_no_audit):
-        ns = await vfs_no_audit.create_namespace("ns2", "admin")
+        ns = await vfs_no_audit.create_namespace("ns2", created_by="admin")
         admin = await vfs_no_audit.create_principal("admin2")
-        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         author = await vfs_no_audit.create_principal("author")
-        await vfs_no_audit.grant(admin.id, author.id, ns.id, "/", {"read", "write"})
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=author.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
         await SessionFsPort(Session(vfs_no_audit, ns.id, author.id)).write("/secret.txt", b"x")
         # A principal granted only under /pub cannot read /secret.txt.
         outsider = await vfs_no_audit.create_principal("outsider")
-        await vfs_no_audit.grant(admin.id, outsider.id, ns.id, "/pub/", {"read"})
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=outsider.id,
+            namespace_id=ns.id,
+            path_prefix="/pub/",
+            operations={"read"},
+        )
         port = SessionFsPort(Session(vfs_no_audit, ns.id, outsider.id))
         with pytest.raises(PermissionDeniedError):
             await port.read("/secret.txt")

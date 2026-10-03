@@ -149,7 +149,9 @@ class TestNativeCapabilityServesRegex:
         stub_nts.regex_candidates = AsyncMock(return_value=[(version.content_hash, "hello world")])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        results = (await vfs_no_audit.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=p.id)).items
+        results = (
+            await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+        ).items
 
         stub_nts.regex_candidates.assert_called_once()
         assert _call_arguments(NativeTextSearch.regex_candidates, stub_nts.regex_candidates)["literal"] == "hello"
@@ -165,7 +167,7 @@ class TestNativeCapabilityServesRegex:
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "content", "/", SearchType.FULLTEXT, principal_id=p.id)
+        await vfs_no_audit.search(ns.id, "content", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
 
         stub_nts.fulltext_candidates.assert_called_once()
         assert (
@@ -183,7 +185,12 @@ class TestNativeCapabilityServesRegex:
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
         await vfs_no_audit.search(
-            ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=p.id, match_mode=FullTextMatchMode.ANY
+            ns.id,
+            "hello s3",
+            scope="/",
+            search_type=SearchType.FULLTEXT,
+            principal_id=p.id,
+            match_mode=FullTextMatchMode.ANY,
         )
 
         assert (
@@ -201,7 +208,7 @@ class TestNativeCapabilityServesRegex:
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "hello s3", "/", SearchType.FULLTEXT, principal_id=p.id)
+        await vfs_no_audit.search(ns.id, "hello s3", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
 
         assert (
             _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["mode"]
@@ -219,7 +226,9 @@ class TestNativeCapabilityServesRegex:
         stub_nts.regex_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "xyz", "/src/", SearchType.REGEX, principal_id=p.id, recursive=False)
+        await vfs_no_audit.search(
+            ns.id, "xyz", scope="/src/", search_type=SearchType.REGEX, principal_id=p.id, recursive=False
+        )
 
         arguments = _call_arguments(NativeTextSearch.regex_candidates, stub_nts.regex_candidates)
         assert (arguments["namespace_id"], arguments["scope"]) == (ns.id, "/src/")
@@ -240,7 +249,9 @@ class TestGlobFindAlwaysAvailable:
         await vfs_no_audit.write(ns.id, "/src/a.py", b"x", principal_id=p.id)
         await vfs_no_audit.write(ns.id, "/src/b.txt", b"x", principal_id=p.id)
 
-        results = (await vfs_no_audit.search(ns.id, "*.py", "/src/", SearchType.GLOB, principal_id=p.id)).items
+        results = (
+            await vfs_no_audit.search(ns.id, "*.py", scope="/src/", search_type=SearchType.GLOB, principal_id=p.id)
+        ).items
         assert {r.path for r in results} == {"/src/a.py"}
 
     @pytest.mark.asyncio
@@ -250,7 +261,9 @@ class TestGlobFindAlwaysAvailable:
         await vfs_no_audit.write(ns.id, "/a.txt", b"x", principal_id=p.id)
         await vfs_no_audit.write(ns.id, "/b.py", b"x", principal_id=p.id)
 
-        results = (await vfs_no_audit.search(ns.id, "*.txt", "/", SearchType.FIND, principal_id=p.id)).items
+        results = (
+            await vfs_no_audit.search(ns.id, "*.txt", scope="/", search_type=SearchType.FIND, principal_id=p.id)
+        ).items
         assert {r.path for r in results} == {"/a.txt"}
 
     @pytest.mark.asyncio
@@ -264,7 +277,7 @@ class TestGlobFindAlwaysAvailable:
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=p.id)
+        await vfs_no_audit.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=p.id)
 
         stub_nts.regex_candidates.assert_not_called()
         stub_nts.fulltext_candidates.assert_not_called()
@@ -280,7 +293,7 @@ class TestGlobFindAlwaysAvailable:
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "*.py", "/", SearchType.FIND, principal_id=p.id)
+        await vfs_no_audit.search(ns.id, "*.py", scope="/", search_type=SearchType.FIND, principal_id=p.id)
 
         stub_nts.regex_candidates.assert_not_called()
         stub_nts.fulltext_candidates.assert_not_called()
@@ -316,10 +329,12 @@ class TestMatchModeIgnoredForNonFulltext:
         await vfs_no_audit.write(ns.id, "/src/a.py", b"hello world\n", principal_id=p.id)
         await vfs_no_audit.write(ns.id, "/src/b.txt", b"hello there\n", principal_id=p.id)
 
-        default_results = (await vfs_no_audit.search(ns.id, query, scope, search_type, principal_id=p.id)).items
+        default_results = (
+            await vfs_no_audit.search(ns.id, query, scope=scope, search_type=search_type, principal_id=p.id)
+        ).items
         any_results = (
             await vfs_no_audit.search(
-                ns.id, query, scope, search_type, principal_id=p.id, match_mode=FullTextMatchMode.ANY
+                ns.id, query, scope=scope, search_type=search_type, principal_id=p.id, match_mode=FullTextMatchMode.ANY
             )
         ).items
 
@@ -355,7 +370,7 @@ class TestMongoRegexDeferred:
         vfs_no_audit._meta.native_text_search = lambda: None
 
         with pytest.raises(SearchTypeUnsupportedError, match="fulltext"):
-            await vfs_no_audit.search(ns.id, "hello", "/", SearchType.FULLTEXT, principal_id=p.id)
+            await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
 
     @pytest.mark.asyncio
     async def test_regex_without_capability_uses_brute_force(self, vfs_no_audit):
@@ -370,7 +385,9 @@ class TestMongoRegexDeferred:
         # Simulate a no-NativeTextSearch backend (e.g. MongoDB).
         vfs_no_audit._meta.native_text_search = lambda: None
 
-        results = (await vfs_no_audit.search(ns.id, "hello", "/", SearchType.REGEX, principal_id=p.id)).items
+        results = (
+            await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+        ).items
         assert {r.path for r in results} == {"/src/a.py"}
 
     @pytest.mark.asyncio
@@ -378,7 +395,7 @@ class TestMongoRegexDeferred:
         """SEMANTIC search is rejected regardless of native capability."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
         with pytest.raises(ValueError, match="semantic"):
-            await vfs_no_audit.search(ns.id, "meaning", "/", SearchType.SEMANTIC, principal_id=p.id)
+            await vfs_no_audit.search(ns.id, "meaning", scope="/", search_type=SearchType.SEMANTIC, principal_id=p.id)
 
 
 # ---------------------------------------------------------------------------
@@ -691,7 +708,10 @@ async def test_glob_and_find_page_in_path_order(vfs_no_audit, monkeypatch, nativ
     await seed_files(vfs_no_audit._meta, ns.id, {"/data/other.txt": "h"}, indexed=False)
 
     pages, _ = await paging_properties.page_all(
-        lambda **kw: vfs_no_audit.search(ns.id, "*.py", "/data/", search_type, principal_id=p.id, **kw), 100
+        lambda **kw: vfs_no_audit.search(
+            ns.id, "*.py", scope="/data/", search_type=search_type, principal_id=p.id, **kw
+        ),
+        100,
     )
 
     assert [len(page.items) for page in pages] == [100, 100, 50]
@@ -714,7 +734,9 @@ async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
     monkeypatch.setattr(vfs_no_audit._search, "search", record_batch)
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
 
-    page = await vfs_no_audit.search(ns.id, "*.py", "/data/", SearchType.GLOB, principal_id=p.id, limit=10)
+    page = await vfs_no_audit.search(
+        ns.id, "*.py", scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
+    )
 
     assert len(page.items) == 10
     assert page.next_cursor is not None
@@ -730,7 +752,9 @@ async def test_sparse_glob_last_page_scans_rest(vfs_no_audit, monkeypatch):
     await seed_files(vfs_no_audit._meta, ns.id, {f"/data/b{i:05}.txt": "h" for i in range(9_990)}, indexed=False)
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
 
-    page = await vfs_no_audit.search(ns.id, "a*.py", "/data/", SearchType.GLOB, principal_id=p.id, limit=10)
+    page = await vfs_no_audit.search(
+        ns.id, "a*.py", scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
+    )
 
     assert len(page.items) == 10
     assert page.next_cursor is None
@@ -748,6 +772,8 @@ async def test_non_recursive_search_limited_to_direct_files(vfs_no_audit, monkey
     await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
     await vfs_no_audit.write(ns.id, "/src/sub/b.py", b"needle\n", principal_id=p.id)
 
-    page = await vfs_no_audit.search(ns.id, query, "/src/", search_type, principal_id=p.id, recursive=False)
+    page = await vfs_no_audit.search(
+        ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id, recursive=False
+    )
 
     assert [result.path for result in page.items] == ["/src/a.py"]

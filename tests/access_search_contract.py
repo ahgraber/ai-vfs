@@ -116,7 +116,7 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
         found = [
             result.path
             async for result in vfs.iter_search(
-                namespace.id, queries[search_type], "/", search_type, principal_id=reader.id
+                namespace.id, queries[search_type], scope="/", search_type=search_type, principal_id=reader.id
             )
         ]
         assert len(found) == len(set(found)), f"{search_type.value}: a path repeats across pages"

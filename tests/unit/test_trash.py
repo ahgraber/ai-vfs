@@ -84,8 +84,8 @@ async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
         await vfs_instance.search(
             namespace.id,
             "*.md",
-            "/",
-            SearchType.GLOB,
+            scope="/",
+            search_type=SearchType.GLOB,
             principal_id=principal.id,
         )
     ).items
@@ -203,18 +203,18 @@ async def test_trash_visibility_follows_former_path(vfs_instance):
     former_path_reader = await vfs_instance.create_principal("former-path-reader")
     trash_prefix_reader = await vfs_instance.create_principal("trash-prefix-reader")
     await vfs_instance.grant(
-        admin.id,
-        former_path_reader.id,
-        namespace.id,
-        "/secret/",
-        {"read"},
+        granter_id=admin.id,
+        target_principal_id=former_path_reader.id,
+        namespace_id=namespace.id,
+        path_prefix="/secret/",
+        operations={"read"},
     )
     await vfs_instance.grant(
-        admin.id,
-        trash_prefix_reader.id,
-        namespace.id,
-        "/.trash/",
-        {"read"},
+        granter_id=admin.id,
+        target_principal_id=trash_prefix_reader.id,
+        namespace_id=namespace.id,
+        path_prefix="/.trash/",
+        operations={"read"},
     )
 
     visible = (
@@ -247,9 +247,27 @@ async def _displace_secret_with_readers(vfs):
     await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
     former_path_reader = await vfs.create_principal("former-path-reader")
     trash_prefix_user = await vfs.create_principal("trash-prefix-user")
-    await vfs.grant(admin.id, former_path_reader.id, namespace.id, "/secret/", {"read"})
-    await vfs.grant(admin.id, trash_prefix_user.id, namespace.id, "/.trash/", {"read", "write", "delete"})
-    await vfs.grant(admin.id, trash_prefix_user.id, namespace.id, "/out/", {"read", "write"})
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=former_path_reader.id,
+        namespace_id=namespace.id,
+        path_prefix="/secret/",
+        operations={"read"},
+    )
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=trash_prefix_user.id,
+        namespace_id=namespace.id,
+        path_prefix="/.trash/",
+        operations={"read", "write", "delete"},
+    )
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=trash_prefix_user.id,
+        namespace_id=namespace.id,
+        path_prefix="/out/",
+        operations={"read", "write"},
+    )
     return namespace, former_path_reader, trash_prefix_user, f"/.trash/{occupant.id}/plan.md"
 
 
@@ -299,10 +317,14 @@ async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
     trash_directory = trash_path.rsplit("/", 1)[0] + "/"
 
     reader_found = (
-        await vfs_instance.search(namespace.id, "**/*.md", "/.trash/", SearchType.GLOB, principal_id=reader.id)
+        await vfs_instance.search(
+            namespace.id, "**/*.md", scope="/.trash/", search_type=SearchType.GLOB, principal_id=reader.id
+        )
     ).items
     trash_user_found = (
-        await vfs_instance.search(namespace.id, "**/*.md", "/.trash/", SearchType.GLOB, principal_id=trash_user.id)
+        await vfs_instance.search(
+            namespace.id, "**/*.md", scope="/.trash/", search_type=SearchType.GLOB, principal_id=trash_user.id
+        )
     ).items
     reader_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=reader.id)
     trash_user_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=trash_user.id)
@@ -319,10 +341,14 @@ async def test_trash_search_visibility_follows_former_path(vfs_instance):
     namespace, reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
 
     reader_found = (
-        await vfs_instance.search(namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=reader.id)
+        await vfs_instance.search(
+            namespace.id, "secret", scope="/.trash/", search_type=SearchType.REGEX, principal_id=reader.id
+        )
     ).items
     trash_user_found = (
-        await vfs_instance.search(namespace.id, "secret", "/.trash/", SearchType.REGEX, principal_id=trash_user.id)
+        await vfs_instance.search(
+            namespace.id, "secret", scope="/.trash/", search_type=SearchType.REGEX, principal_id=trash_user.id
+        )
     ).items
 
     assert [(result.path, result.line_number) for result in reader_found] == [(trash_path, 1)]

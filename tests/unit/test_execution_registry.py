@@ -108,11 +108,17 @@ class TestVfsImportsWithoutAnyProvider:
         # Make both execution drivers appear absent for the duration of the op.
         monkeypatch.setattr(importlib.util, "find_spec", _find_spec_absent(_MONTY_DRIVER, _JUST_BASH_DRIVER))
 
-        ns = await vfs_no_audit.create_namespace("reg-ns", "admin")
+        ns = await vfs_no_audit.create_namespace("reg-ns", created_by="admin")
         admin = await vfs_no_audit.create_principal("admin")
-        await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+        await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         agent = await vfs_no_audit.create_principal("agent")
-        await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write"})
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=agent.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
 
         await vfs_no_audit.write(ns.id, "/doc.txt", b"hello", principal_id=agent.id)
         content = await vfs_no_audit.read(ns.id, "/doc.txt", principal_id=agent.id)

@@ -60,27 +60,33 @@ async def demo_setup(tmp_dir: str) -> tuple:
     vfs = VFS(config)
     await vfs.initialize()
 
-    ns = await vfs.create_namespace("demo", "system")
+    ns = await vfs.create_namespace("demo", created_by="system")
     admin = await vfs.create_principal("admin", principal_type="user")
 
     # bootstrap_admin: one-time grant of `admin` on `/`; closes once any admin exists.
-    await vfs.bootstrap_admin(admin.id, ns.id)
+    await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
 
     # Admin also needs explicit op grants — `admin` permission ≠ `read`/`write`/etc.
     # Include "admin" here: grant() does an upsert on (principal, namespace, path_prefix),
     # so this call replaces the bootstrap_admin row.  Keeping "admin" in the set preserves
     # the ability to call grant() again later in the demo.
     await vfs.grant(
-        admin.id,
-        admin.id,
-        ns.id,
-        "/",
-        {"admin", "read", "write", "delete", "execute"},
+        granter_id=admin.id,
+        target_principal_id=admin.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"admin", "read", "write", "delete", "execute"},
     )
 
     # Reader: read-only on /docs/.  Every other path is invisible (silent pruning).
     reader = await vfs.create_principal("reader", principal_type="agent")
-    await vfs.grant(admin.id, reader.id, ns.id, "/docs/", {"read"})
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=reader.id,
+        namespace_id=ns.id,
+        path_prefix="/docs/",
+        operations={"read"},
+    )
 
     print(f"namespace : {ns.id}")
     print(f"admin     : {admin.id}")

@@ -73,7 +73,13 @@ class TestVFSRollback:
         ns, admin, p = await _agent_with_read_write_delete(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         delete_only = await vfs_instance.create_principal("deleter")
-        await vfs_instance.grant(admin.id, delete_only.id, ns.id, "/", {"delete"})
+        await vfs_instance.grant(
+            granter_id=admin.id,
+            target_principal_id=delete_only.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"delete"},
+        )
         from vfs.errors import PermissionDeniedError
 
         with pytest.raises(PermissionDeniedError):

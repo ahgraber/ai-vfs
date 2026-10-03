@@ -86,7 +86,7 @@ class TestOTelTracing:
         from vfs.models import SearchType
 
         with patch.object(search_candidate_histogram, "record") as mock_record:
-            await vfs.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=principal.id)
+            await vfs.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=principal.id)
         mock_record.assert_called_once()
         count, attrs = mock_record.call_args[0]
         assert count == 2
@@ -104,7 +104,7 @@ class TestOTelTracing:
         ns, admin = await self_admin(vfs, {"read"}, admin_name="admin-page-work", namespace_name="ws-page-work")
 
         def search():
-            return vfs.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=admin.id, limit=10)
+            return vfs.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=admin.id, limit=10)
 
         await seed_files(vfs._meta, ns.id, {f"/a-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
         small_page, [small_scope] = await _page_and_candidate_points(search)
@@ -131,7 +131,7 @@ class TestOTelTracing:
         written = await vfs.write(ns.id, "/a-0000.txt", b"needle\n", principal_id=admin.id)
 
         def search():
-            return vfs.search(ns.id, "needle", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+            return vfs.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=admin.id, limit=2)
 
         await seed_files(
             vfs._meta, ns.id, {f"/a-{i:04}.txt": written.content_hash for i in range(1, 50)}, indexed=False
@@ -168,7 +168,9 @@ class TestOTelTracing:
             await seed_files(vfs._meta, ns.id, contents, indexed=True)
 
         def search():
-            return vfs.search(ns.id, "xyzzy", "/", SearchType.FULLTEXT, principal_id=admin.id, limit=2)
+            return vfs.search(
+                ns.id, "xyzzy", scope="/", search_type=SearchType.FULLTEXT, principal_id=admin.id, limit=2
+            )
 
         await seed("a", 50)
         small_page, [small_scope] = await _page_and_candidate_points(search)
@@ -199,7 +201,7 @@ class TestOTelTracing:
         await seed_files(vfs._meta, ns.id, contents, indexed=True)
 
         page, [point] = await _page_and_candidate_points(
-            lambda: vfs.search(ns.id, "xyzzy", "/", SearchType.REGEX, principal_id=admin.id, limit=2)
+            lambda: vfs.search(ns.id, "xyzzy", scope="/", search_type=SearchType.REGEX, principal_id=admin.id, limit=2)
         )
 
         assert len(page.items) == 2
@@ -403,7 +405,7 @@ class TestSpanAttributes:
             await vfs.delete(ns.id, "/a.py", principal_id=principal.id)
             from vfs.models import SearchType
 
-            await vfs.search(ns.id, "*.py", "/", SearchType.GLOB, principal_id=principal.id)
+            await vfs.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=principal.id)
 
             # Drive vfs.execute with a fake provider so no optional extra is needed.
             from vfs.execution import registry
@@ -414,7 +416,7 @@ class TestSpanAttributes:
                     return ExecutionResult(success=True, output=None)
 
             with patch.object(registry, "resolve_execution_provider", return_value=_FakeProvider()):
-                await vfs.execute("noop", ns.id, principal.id, "fake", cwd="/")
+                await vfs.execute("noop", ns.id, principal_id=principal.id, provider_name="fake", cwd="/")
 
         # Group captured spans by operation name.
         by_op: dict[str, list[dict]] = defaultdict(list)
@@ -512,7 +514,7 @@ class TestExecuteObservabilityContract:
             with patch.object(
                 registry, "resolve_execution_provider", return_value=_FakeExecProvider(inner_write="/inner.txt")
             ):
-                await vfs.execute("noop", ns.id, agent.id, "fake", cwd="/")
+                await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
             finished = exporter.get_finished_spans()
             exec_spans = [s for s in finished if s.name == "vfs.execute"]
@@ -548,7 +550,7 @@ class TestExecuteObservabilityContract:
             patch("vfs.observability.tracing._tracer.start_as_current_span", side_effect=_capture),
             patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
         ):
-            result = await vfs.execute("noop", ns.id, agent.id, "fake", cwd="/")
+            result = await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
         assert result.success is True
         assert "vfs.execute" not in captured
@@ -565,7 +567,7 @@ class TestExecuteObservabilityContract:
             with patch.object(
                 registry, "resolve_execution_provider", return_value=_FakeExecProvider(inner_write="/inner.txt")
             ):
-                await vfs.execute("noop", ns.id, agent.id, "fake", cwd="/")
+                await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
             exec_events = [e for e in events if e.operation == "execute"]
             write_events = [e for e in events if e.operation == "write"]
@@ -587,7 +589,7 @@ class TestExecuteObservabilityContract:
             patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
             pytest.raises(PermissionDeniedError),
         ):
-            await vfs.execute("noop", ns.id, agent.id, "fake", cwd="/")
+            await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
         assert not [e for e in events if e.operation == "execute"]
 
     @pytest.mark.asyncio
@@ -600,7 +602,7 @@ class TestExecuteObservabilityContract:
         ns, agent = await _agent_with(vfs, "execauditoff", {"read", "write", "execute"})
         events = _spy_audit(vfs)
         with patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()):
-            await vfs.execute("noop", ns.id, agent.id, "fake", cwd="/")
+            await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
         assert not [e for e in events if e.operation == "execute"]
 
 
@@ -852,7 +854,7 @@ class TestOperationCoverage:
         vfs = otel_vfs_instance
         ns, _ = await _agent_with(vfs, "gcspan", {"read"})
         with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
-            await vfs.run_gc(ns.id if limited else None)
+            await vfs.run_gc(namespace_id=ns.id if limited else None)
         [span] = spans_named(exporter, "vfs.gc")
         assert dict(span.attributes) == ({"vfs.namespace": ns.id} if limited else {})
         assert children_of(exporter, span) == []
@@ -879,7 +881,7 @@ class TestOperationCoverage:
         ns, agent = await _agent_with(vfs, "execls", {"read", "write", "execute"})
         await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
         with captured_spans() as exporter:
-            result = await vfs.execute("ls /docs/", ns.id, agent.id, "just-bash")
+            result = await vfs.execute("ls /docs/", ns.id, principal_id=agent.id, provider_name="just-bash")
         assert result.success, result
         [execute_span] = spans_named(exporter, "vfs.execute")
         listing_spans = spans_named(exporter, "vfs.list_children")
@@ -907,11 +909,14 @@ _OPERATION_CASES = {
     "versions": (lambda vfs, ns, who: vfs.versions(ns, "/a.py", principal_id=who), "get_file"),
     "rollback": (lambda vfs, ns, who: vfs.rollback(ns, "/a.py", 1, principal_id=who), "get_file"),
     "search": (
-        lambda vfs, ns, who: vfs.search(ns, "*.py", "/", _search_type("GLOB"), principal_id=who),
+        lambda vfs, ns, who: vfs.search(ns, "*.py", scope="/", search_type=_search_type("GLOB"), principal_id=who),
         "list_search_files",
     ),
-    "execute": (lambda vfs, ns, who: vfs.execute("noop", ns, who, "fake", cwd="/"), "append_audit_event"),
-    "gc": (lambda vfs, ns, who: vfs.run_gc(ns), "acquire_gc_lease"),
+    "execute": (
+        lambda vfs, ns, who: vfs.execute("noop", ns, principal_id=who, provider_name="fake", cwd="/"),
+        "append_audit_event",
+    ),
+    "gc": (lambda vfs, ns, who: vfs.run_gc(namespace_id=ns), "acquire_gc_lease"),
     "reindex": (lambda vfs, ns, who: vfs.reindex(ns), "get_reindex_cursor"),
 }
 
@@ -992,7 +997,9 @@ class TestOperationMetric:
         monkeypatch.setattr("vfs.vfs.encode_cursor", fail_encode)
         with patch.object(op_counter, "add") as counted, pytest.raises(RuntimeError, match="encode failed"):
             if operation == "search":
-                await vfs.search(ns.id, "*.py", "/", _search_type("GLOB"), principal_id=agent.id, limit=1)
+                await vfs.search(
+                    ns.id, "*.py", scope="/", search_type=_search_type("GLOB"), principal_id=agent.id, limit=1
+                )
             else:
                 await vfs.versions(ns.id, "/a.py", principal_id=agent.id, limit=1)
         assert _counted_operations(counted) == [operation]
@@ -1045,7 +1052,7 @@ class TestWriteSpan:
         """Store calls made by untraced administrative calls create no span of their own."""
         vfs = otel_vfs_instance
         with captured_spans() as exporter:
-            await vfs.create_namespace("quiet", "creator")
+            await vfs.create_namespace("quiet", created_by="creator")
             await vfs.create_principal("quiet-principal")
         assert exporter.get_finished_spans() == ()
 
@@ -1125,7 +1132,7 @@ class TestNamespaceCreationAudit:
         vfs = otel_vfs_instance
         creator = await vfs.create_principal("ns-creator")
         events = _spy_audit(vfs)
-        ns = await vfs.create_namespace("team-a", creator.id)
+        ns = await vfs.create_namespace("team-a", created_by=creator.id)
         [event] = events
         assert (event.operation, event.namespace_id, event.principal_id) == ("create_namespace", ns.id, creator.id)
         assert event.detail == {"display_name": "team-a"}
@@ -1136,8 +1143,8 @@ class TestNamespaceCreationAudit:
         from vfs.errors import ConflictError
 
         vfs = otel_vfs_instance
-        await vfs.create_namespace("team-a", "creator")
+        await vfs.create_namespace("team-a", created_by="creator")
         events = _spy_audit(vfs)
         with pytest.raises(ConflictError):
-            await vfs.create_namespace("team-a", "creator")
+            await vfs.create_namespace("team-a", created_by="creator")
         assert events == []

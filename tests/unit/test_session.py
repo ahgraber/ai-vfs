@@ -187,7 +187,7 @@ async def test_session_collections_return_page(small_page_vfs):
     calls = {
         "list": lambda **kw: session.list("/data/", recursive=True, **kw),
         "list_children": lambda **kw: session.list_children("/data/", **kw),
-        "search": lambda **kw: session.search("needle", "/data/", SearchType.REGEX, **kw),
+        "search": lambda **kw: session.search("needle", scope="/data/", search_type=SearchType.REGEX, **kw),
         "versions": lambda **kw: session.versions("/data/0.txt", **kw),
     }
 
@@ -271,7 +271,10 @@ async def test_iter_stops_early(small_page_vfs, monkeypatch):
 #: The iterators other than ``iter_list``: the VFS operation each pages through, and how to start it.
 _OTHER_ITERATORS = {
     "iter_children": ("list_children", lambda session: session.iter_children("/data/")),
-    "iter_search": ("search", lambda session: session.iter_search("*.txt", "/data/", SearchType.GLOB)),
+    "iter_search": (
+        "search",
+        lambda session: session.iter_search("*.txt", scope="/data/", search_type=SearchType.GLOB),
+    ),
     "iter_versions": ("versions", lambda session: session.iter_versions("/data/history.txt")),
 }
 
@@ -337,9 +340,9 @@ async def test_iter_matches_paged_results(small_page_vfs):
         "versions": (session.iter_versions("b.txt"), lambda **kw: session.versions("b.txt", **kw)),
         **{
             name: (
-                session.iter_search(query, "./", search_type, **options),
+                session.iter_search(query, scope="./", search_type=search_type, **options),
                 lambda query=query, search_type=search_type, options=options, **kw: session.search(
-                    query, "./", search_type, **options, **kw
+                    query, scope="./", search_type=search_type, **options, **kw
                 ),
             )
             for name, (query, search_type, options) in searches.items()

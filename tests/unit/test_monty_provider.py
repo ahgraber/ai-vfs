@@ -42,11 +42,17 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal).
     The agent has read/write/execute on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("monty-ns", "admin")
+    ns = await vfs_no_audit.create_namespace("monty-ns", created_by="admin")
     admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(admin.id, ns.id)
+    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(admin.id, agent.id, ns.id, "/", {"read", "write", "delete", "execute"})
+    await vfs_no_audit.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
     return vfs_no_audit, ns, admin, agent
 
 
@@ -65,8 +71,8 @@ class TestSimpleExpressionReturnsOutput:
         result = await vfs.execute(
             "1 + 2",
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
         )
         assert result.success is True
@@ -129,8 +135,8 @@ class TestExecuteGrantedAllowsMonty:
         result = await vfs.execute(
             "42",
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
             cwd="/",
         )
@@ -231,8 +237,8 @@ class TestGrepBridgesAsyncSearch:
         result = await vfs.execute(
             code,
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
         )
 
@@ -277,8 +283,8 @@ class TestEventLoopHeartbeatDuringExecution:
                 result = await vfs.execute(
                     code,
                     ns.id,
-                    agent.id,
-                    "monty",
+                    principal_id=agent.id,
+                    provider_name="monty",
                     resource_limits=ResourceLimits(timeout_seconds=30.0),
                 )
             finally:
@@ -321,7 +327,13 @@ class TestVfsErrorPropagation:
         # Create a restricted principal with execute+read on /workspace/ only.
         # This principal can cd into /workspace/ but NOT read from /secret/.
         restricted = await vfs.create_principal("restricted")
-        await vfs.grant(admin.id, restricted.id, ns.id, "/workspace/", {"execute", "read"})
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=restricted.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"execute", "read"},
+        )
 
         # Sandbox code tries to cat a file outside the permitted prefix
         code = "await cat('/secret/file.txt')"
@@ -329,8 +341,8 @@ class TestVfsErrorPropagation:
         result = await vfs.execute(
             code,
             ns.id,
-            restricted.id,
-            "monty",
+            principal_id=restricted.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
             cwd="/workspace/",
         )
@@ -372,8 +384,8 @@ result
         result = await vfs.execute(
             code,
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
         )
 
@@ -400,8 +412,8 @@ cat_result
         result = await vfs.execute(
             code,
             ns.id,
-            agent.id,
-            "monty",
+            principal_id=agent.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
         )
 
@@ -434,7 +446,13 @@ class TestSentinelDoesNotMaskUnrelatedErrors:
 
         # Create a restricted principal with execute+read on /workspace/ only.
         restricted = await vfs.create_principal("restricted-sentinel")
-        await vfs.grant(admin.id, restricted.id, ns.id, "/workspace/", {"execute", "read"})
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=restricted.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"execute", "read"},
+        )
 
         # Sandbox: catch the permission error, then reference an undefined name.
         code = """
@@ -447,8 +465,8 @@ undefined_name  # NameError: this is the actual terminating error
         result = await vfs.execute(
             code,
             ns.id,
-            restricted.id,
-            "monty",
+            principal_id=restricted.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
             cwd="/workspace/",
         )
@@ -467,7 +485,13 @@ undefined_name  # NameError: this is the actual terminating error
         vfs, ns, admin, agent = env
 
         restricted = await vfs.create_principal("restricted-sentinel2")
-        await vfs.grant(admin.id, restricted.id, ns.id, "/workspace/", {"execute", "read"})
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=restricted.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"execute", "read"},
+        )
 
         # Sandbox raises PermissionDeniedError (NOT caught) — sentinel should fire
         code = "await cat('/secret/file.txt')"
@@ -475,8 +499,8 @@ undefined_name  # NameError: this is the actual terminating error
         result = await vfs.execute(
             code,
             ns.id,
-            restricted.id,
-            "monty",
+            principal_id=restricted.id,
+            provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
             cwd="/workspace/",
         )

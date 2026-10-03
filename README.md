@@ -123,10 +123,10 @@ These settings use the `AIFS_` environment-variable prefix:
 
 When a native text index changes its extraction or tokenization parameters, migrate it in this order:
 
-1. Call `index_profile_migrate(provider_key, new_params_hash)` to serve new writes under the new profile while accepting existing artifacts.
+1. Call `index_profile_migrate(provider_key, new_params_hash=...)` to serve new writes under the new profile while accepting existing artifacts.
 2. Call `reindex(namespace_id, scope=...)`.
    Reindexing records its cursor and resumes after interruption.
-3. After reindexing all required namespaces, call `index_profile_retire(provider_key, old_params_hash)` to stop accepting the old profile and delete its derived text artifacts.
+3. After reindexing all required namespaces, call `index_profile_retire(provider_key, params_hash=old_params_hash)` to stop accepting the old profile and delete its derived text artifacts.
 
 ## References
 
