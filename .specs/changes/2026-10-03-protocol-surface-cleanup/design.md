@@ -1,0 +1,484 @@
+# Design: Protocol surface cleanup
+
+## Context
+
+- The audit at `._scratch/audit-2026-10-02/protocol-drift.md` maps each use case to the protocol members it calls.
+  It found members that nothing calls (`MetadataStore.update_search_meta`, `SearchProvider.capabilities`, `ExecutionProvider.reset`), members that only native text search can call (`visible_occurrences`, `count_search_stragglers`), a member the VFS calls but no protocol declares (`close`), backend knowledge in the VFS (`_is_retryable_move_transaction_error` reads Postgres SQLSTATE codes), and reach-ins from the execution layer to the metadata store (`fs_ops._oversized`, `fs_ops._op_ls`, `SessionFsPort._stat`).
+- `MetadataStore.delete_file` and `SearchMetaEntry.search_meta` were removed on `main` in `eb2dcf3`.
+  Commit `02bd542` made the optional and order-sensitive arguments of `VFS` and `Session` keyword-only.
+  This change applies the same rule to the store protocols and records the `VFS`/`Session` signatures in the specs.
+- `Session.cd` calls the private `VFS._require_perm`.
+  The trash-directory rule for `cd` (a trash directory with a readable entry is a valid `cwd`; otherwise `NotFoundError`) is implemented in `VFS._require_perm` and tested in `tests/unit/test_trash.py`.
+  At the time of writing, that fix is uncommitted in the working tree; it must be committed before group 5 (Session) starts.
+- `VFSConfig` is a pydantic-settings `BaseSettings` with `env_prefix="AIFS_"` and `extra="forbid"`.
+  An unknown constructor argument already fails with a generic "Extra inputs are not permitted" error.
+  An unknown `AIFS_*` environment variable is ignored silently.
+- `instrument_calls(obj, prefix, protocol)` wraps every coroutine method that `protocol` declares.
+  A wrapped call opens a child span only while a `vfs.*` operation span that allows child spans is open.
+- The operation-journal change (`.worktrees/operation-journal`, `2026-10-02-operation-journal`) modifies `MetadataStoreProtocol`, `PydanticSettingsConfig`, and `SessionProxiesVFS`.
+  It rebases onto this change.
+- The observability-coverage change (`2026-10-02-observability-coverage`) is implemented but not yet synced.
+  The `OTelSpansOnAllOperations` delta in this change is written against its post-sync text.
+- The package is at `0.1.0` and unreleased.
+  It has no external users, so this change removes members without a deprecation period.
+
+## Decisions
+
+Decisions are in build-dependency order: storage, search, file-operations, access-control, session, execution, versioning, observability, then cross-cutting.
+
+### Decision: StoreCloseOnProtocol
+
+**Chosen:** `MetadataStore` and `BlobStore` each declare `async def close(self) -> None`.
+`LocalFSBlobStore` gains a `close()` that does nothing.
+`CachedBlobStore.close` becomes `async`: it closes the wrapped store first and then the disk cache, the order `VFS.close` uses today.
+`VFS.close` becomes `await self._meta.close()` then `await self._blob.close()`.
+It drops the `isinstance(self._blob, CachedBlobStore)` check, the `._inner` reach-in, and the `getattr`/`inspect.isawaitable` probe; the `inspect` and `CachedBlobStore` imports go if nothing else in `vfs.py` uses them (`_maybe_wrap_cache` still constructs `CachedBlobStore`, so that import stays).
+`instrument_calls` wraps `close` on both stores because it is now a declared coroutine method.
+`VFS.close` opens no operation span, so the wrapped `close` creates no span.
+
+**Rationale:** The VFS calls `close` on every store; a protocol that omits it lets a conforming third-party store fail at `VFS.close()` with `AttributeError`.
+Closing the wrapped store inside the cache layer keeps the knowledge of what the cache wraps inside the cache layer.
+
+**Alternatives considered:**
+
+- Keep the duck-typed probe and document it: the protocol would still not describe what the VFS calls, which is the defect.
+- Make `close` an optional capability: every shipped store already has resources or a trivial no-op, so the floor holds for all of them.
+
+### Decision: RemoveUpdateSearchMetaWithTestHelper
+
+**Chosen:** Remove `update_search_meta` from the protocol, `BaseSqlMetadataStore`, and `MongoMetadataStore`.
+Delete its direct tests (`tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres equivalent).
+The eight test sites that use it to make stragglers or malformed manifests call a test-only helper, `set_search_meta(store, version_id, search_meta)`, in `tests/store_probes.py`.
+The helper writes the `versions.search_meta` column through the store's SQLAlchemy connection for SQL stores and through `update_one` for MongoDB.
+The shared check `native_candidate_contract.check_straggler_between_pages_fails_loud` receives the helper as a parameter (`set_search_meta`), and each backend's test module passes it in.
+
+**Rationale:** No VFS operation replaces a whole manifest; `update_search_artifact` is the only production write and it merges per provider key.
+`update_search_artifact` cannot write an empty or malformed manifest, which the straggler tests need, so the tests need their own writer.
+The contract module is shared by SQLite and Postgres modules, so the writer is injected rather than imported from a backend module.
+
+**Alternatives considered:**
+
+- Keep `update_search_meta` as a test seam on the protocol: every third-party store would implement a method only tests call.
+- Make each test write the column inline: eight copies of backend-specific SQL; the helper keeps one.
+
+### Decision: NativeOnlyQueriesMoveToCapability
+
+**Chosen:** Move `visible_occurrences` and `count_search_stragglers` from `MetadataStore` to `NativeTextSearch`.
+On the capability, `count_search_stragglers` drops its `provider_key` argument, because the capability carries `provider_key`; its signature is `count_search_stragglers(namespace_id, scope, *, read_rules, accepted_params_hashes, parent_path=None)`.
+`visible_occurrences(namespace_id, scope, content_hashes, *, parent_path=None, read_rules=None, after=None, limit)` keeps its signature.
+The SQL implementations move from `BaseSqlMetadataStore` to `BaseSqlNativeTextSearch` and use the store through `self._store`.
+MongoDB's implementations (about 150 lines in `mongo_metadata.py`) are deleted.
+`store_collection_contract.check_visible_occurrences_paged` and `check_count_stragglers_respects_parent_path` move to `tests/native_candidate_contract.py`, take the capability, and stop running on MongoDB.
+`SearchPipeline` calls both through `nts`, so the calls produce `search.visible_occurrences` and `search.count_search_stragglers` spans instead of `metadata.*` spans.
+
+**Rationale:** Both queries take content hashes or a provider key, which only exist with the capability; the pipeline calls them only inside `if nts is not None`.
+CLAUDE.md requires capabilities that only some backends provide to be optional and queryable.
+
+**Alternatives considered:**
+
+- Keep them on the protocol at the "family floor": a document-family store must implement two set-based queries that the VFS never calls on it.
+
+### Decision: RetryableTransactionErrorAtTheStoreBoundary
+
+**Chosen:** Add `RetryableTransactionError(ConflictError)` to `vfs.errors` and export it from `vfs`.
+`BaseSqlMetadataStore._operation()` wraps its body, including the nested-reuse branch and the commit at `engine.begin()` exit, in `except sa.exc.DBAPIError`.
+It calls a dialect hook `_is_retryable(exc) -> bool` and, when the hook returns `True`, raises `RetryableTransactionError(...) from exc`.
+`PostgresMetadataStore._is_retryable` returns `True` when the driver error's SQLSTATE (`exc.orig.sqlstate`, or `pgcode`) is `40001` or `40P01`.
+The base hook returns `False`, so SQLite translates nothing.
+MongoDB's `transaction()` is a no-op and raises nothing new.
+Because `transaction()` and `lock_files_for_update` both run inside `_operation()`, a failure in a statement, a row lock, or the commit is translated at the point it occurs, and an outer `_operation()` passes the translated error through.
+`VFS._is_retryable_move_transaction_error` is deleted.
+
+**Rationale:** Stores already translate driver errors into protocol errors for version collisions (`MetadataCASSemantics`); retry classification is the same kind of knowledge.
+`_operation()` is the one place every SQL statement and commit passes through, so one translation covers the three write-sites (statement, lock, commit).
+`raise ... from exc` keeps the driver error as `__cause__` for diagnosis; the caller catches and sees only `RetryableTransactionError`.
+
+**Alternatives considered:**
+
+- Translate only in `transaction()` and `lock_files_for_update`: a statement failure inside the transaction would reach `lock_files_for_update`'s caller untranslated when the lock is nested.
+- Translate SQLite `SQLITE_BUSY`: the SQLite store uses one pooled connection per process, so in-process writers serialize; a cross-process `SQLITE_BUSY` after `busy_timeout` is a timeout, not a conflict a retry resolves.
+  Revisit if a multi-process SQLite deployment is supported.
+
+### Decision: KeywordOnlyStoreSignatures
+
+**Chosen:** Apply the `02bd542` rule to `MetadataStore` and `BlobStore`.
+The leading identity arguments stay positional: the arguments that name the record a method reads or writes.
+A source-and-destination pair (`rename_file`, `rename_prefix`, `restore_from_trash`) stays positional, following `VFS.move(namespace_id, src, dst)` and `VFS.copy` in `02bd542`.
+Every other optional argument, and every non-identity argument with the same type as an adjacent argument, becomes keyword-only:
+
+| Method                                      | Signature after this change                         |
+| ------------------------------------------- | --------------------------------------------------- |
+| `get_version`                               | `(file_id, *, version_number=None)`                 |
+| `check_permission`                          | `(principal_id, namespace_id, path, *, operation)`  |
+| `set_name`                                  | `(entity_type, entity_id, *, display_name)`         |
+| `resolve_name`                              | `(entity_type, *, display_name)`                    |
+| `list_reclaimable_versions`                 | `(policy, *, namespace_id=None, after=None, limit)` |
+| `claim_blob_for_reclaim`                    | `(content_hash, *, owner, ttl, grace)`              |
+| `verify_and_renew_reclaim`                  | `(content_hash, *, owner, ttl)`                     |
+| `clear_reclaim`, `delete_blob_row_if_owner` | `(content_hash, *, owner)`                          |
+| `acquire_gc_lease`, `renew_gc_lease`        | `(name, *, owner, ttl)`                             |
+| `release_gc_lease`                          | `(name, *, owner)`                                  |
+| `set_gc_cursor`                             | `(name, *, cursor)`                                 |
+| `set_reindex_cursor`                        | `(key, *, cursor)`                                  |
+
+`get_permissions(principal_id, namespace_id)` and `update_search_artifact(version_id, provider_key, artifact)` keep their signatures: every argument names the record (a permission set is keyed by principal and namespace; an artifact by version and provider key).
+`set_index_profile(provider_key, serving, accepted)` keeps its signature: `serving` and `accepted` have different types, so a swap fails.
+`BlobStore` methods keep their signatures; none has an optional argument or an adjacent argument of the same type.
+`NativeTextSearch` carries the rule too (search `NativeTextSearchCapability`): its leading identity argument stays positional and every other argument becomes keyword-only:
+
+| Method                    | Signature after this change                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| `index_text`              | `(version_id, *, content_hash, params_hash, text)`                                               |
+| `regex_candidates`        | `(namespace_id, *, scope, literal, read_rules=None, parent_path=None, start_at=None, batch)`     |
+| `fulltext_candidates`     | `(namespace_id, *, scope, query, mode, read_rules=None, parent_path=None, start_at=None, limit)` |
+| `visible_occurrences`     | `(namespace_id, *, scope, content_hashes, parent_path=None, read_rules=None, after=None, limit)` |
+| `count_search_stragglers` | `(namespace_id, *, scope, read_rules, accepted_params_hashes, parent_path=None)`                 |
+| `delete_text_artifacts`   | `(*, content_hashes, retired_params_hashes)`                                                     |
+
+`index_text` takes four strings, so a positional swap would write a wrong index entry without an error; `delete_text_artifacts` takes two lists of hashes.
+`ExecutionProvider` keeps its signatures; its requirements do not carry the rule.
+Every store, every test fake and monkeypatched replacement, and every call site in `src/`, `tests/`, `demo/`, and `notebooks/` changes in the same task as the protocol.
+A test compares the parameter kinds of each concrete store method with the protocol, so a store and its protocol cannot drift.
+
+**Rationale:** The rule prevents silent argument swaps such as `check_permission(p, ns, path, "read")` with `operation` and `path` exchanged.
+Treating source/destination pairs as identity keeps the store consistent with the `VFS` precedent the user approved.
+
+**Alternatives considered:**
+
+- Make the destination of each pair keyword-only (literal reading of "exchangeable with an adjacent argument"): it contradicts the `VFS.move`/`VFS.copy` precedent; the user kept source/destination pairs positional.
+- Reorder `check_permission` to `(namespace_id, path, *, principal_id, operation)` to match `VFS.require_permission`: more churn (38 call sites) for no added safety at the store level, where permission rows are keyed by principal first.
+- Extend the rule to `NativeTextSearch.index_text` (four `str` arguments): 48 test call sites, and the search delta does not require it; listed as an open item.
+
+### Decision: RemovedSettingsFailLoud
+
+**Chosen:** Remove `search_providers` and `execution_providers` from `VFSConfig`.
+Add a module-level mapping `_REMOVED_SETTINGS: dict[str, str]` in `vfs/config.py` from field name to a one-line reason, and a `model_validator(mode="before")` that raises `ValueError` naming the setting when either the constructor input holds a removed name or `os.environ` holds `AIFS_<NAME>` (compared case-insensitively, as pydantic-settings does).
+The message reads, for example, `"search_providers was removed: search dispatches by the store's NativeTextSearch capability; unset AIFS_SEARCH_PROVIDERS"`.
+The operation-journal change adds `audit_log_enabled` to the same mapping when it rebases, instead of adding its own validator.
+
+**Rationale:** pydantic-settings ignores unknown prefixed variables, so only an explicit check makes a stale deployment fail.
+A before-validator runs before `extra="forbid"`, so a removed constructor argument also gets the naming message instead of the generic one.
+One mapping keeps the journal's precedent and this change's two names in one place.
+
+**Alternatives considered:**
+
+- Rely on `extra="forbid"`: covers constructor arguments only, with a message that does not say the setting was removed.
+- Keep the fields and warn: the setting would still be accepted and still do nothing.
+
+### Decision: ProtocolSurfaceEvidence
+
+**Chosen:** Evidence for "declares every method the VFS calls and no other" comes from two tests in a new `tests/unit/test_protocol_surface.py`:
+
+- A dynamic test runs a VFS over `ProtocolOnlyMetadataStore` and `ProtocolOnlyBlobStore` (`tests/protocol_only_stores.py`).
+  Each class is built from the protocol's member names and delegates each member, and nothing else, to a real `SQLiteMetadataStore` or `LocalFSBlobStore`; `native_text_search()` returns `None`, and `close()` counts calls.
+  The test injects them as `vfs._meta` and `vfs._blob` before `initialize()` and runs the `MinimalAdapterRunsEndToEnd` workload.
+- A static test asserts that every `MetadataStore` and `BlobStore` member name is called as `.<name>(` somewhere in `src/vfs` outside `stores/` and `protocols/`.
+
+**Rationale:** The dynamic test proves the VFS needs nothing outside the protocol; the static test proves the protocol has no member that only tests reach, which a single workload cannot prove for rare paths (GC reclaim, lease renewal).
+
+**Alternatives considered:**
+
+- Record which protocol methods the dynamic workload calls and require all of them: rare failure-path members (`clear_reclaim`, `renew_gc_lease`) would need contrived workloads.
+
+### Decision: BuiltinSearchBecomesPrivate
+
+**Chosen:** Remove the `SearchProvider` protocol.
+`DefaultSearchProvider` becomes `BuiltinSearch` in `vfs/search/_builtin.py`, without `index()` and `capabilities()`.
+`SearchRequest`, `SearchResponse`, `SearchMetaEntry`, and `SearchLimits` move to `vfs/search/_types.py`; `vfs/search/reader.py` and `_pipeline.py` import from there.
+`vfs/protocols/search.py` keeps `FindPredicates` (part of the public `search` signature) and `NativeTextSearch`.
+`vfs/search/default.py` is deleted.
+`SearchPipeline(meta, blob)` constructs its own `BuiltinSearch`; `VFS` no longer holds `self._search`.
+Deleted with the seam: `VFS._provider_search_meta` (writes use `{}` as the base manifest), `IndexMaintenance._index_with_provider`, the provider parameter of `IndexMaintenance`, and `instrument_calls(self._search, "search", SearchProvider)`.
+`_SEARCH_TYPES` stays as the dispatch table.
+The requirement `PluggableSearchProviders` is removed and `SearchDispatchByCapability` added, so tests and docstrings that cite the old name cite the new one.
+
+**Rationale:** A native index answers candidate queries over a whole scope; it cannot satisfy a protocol that filters a caller-listed batch, so the seam had one implementation and one dead hook (`index()` returned `None`).
+`NativeTextSearch` is the real extension point; keeping a second, unusable one misleads backend authors.
+
+**Alternatives considered:**
+
+- Keep `SearchProvider` and consult `capabilities()` in dispatch: preserves a seam no planned provider can implement.
+- Collapse `BuiltinSearch` into module functions: a larger diff with no behavioral gain; the class can be flattened later.
+
+### Decision: NoArtifactsWithoutCapability
+
+**Chosen:** On a store without `NativeTextSearch`, `write` publishes `search_meta = {}`, and `IndexMaintenance.propagate_search_meta` returns `{}` (not `source.search_meta`) for `copy` and `rollback`.
+
+**Rationale:** The spec requires every published manifest to be empty without the capability.
+A source version can carry a non-empty manifest when the store lost the capability after the version was written (for example, SQLite without FTS5); copying it forward would publish an artifact nothing can serve.
+
+**Alternatives considered:**
+
+- Keep copying the source manifest: violates `SearchMetadataExtensible` for the lost-capability case.
+
+### Decision: CapabilityNamedErrors
+
+**Chosen:** The FULLTEXT-without-capability message becomes `"fulltext search requires the NativeTextSearch capability, which the active metadata store does not expose"`.
+The unknown-type `ValueError` becomes `"search type 'semantic' is not supported; supported types: ['find', 'fulltext', 'glob', 'regex']"`.
+
+**Rationale:** Contract-level messages name capabilities, not exemplar classes or backends (CLAUDE.md contract floor); "No search provider supports" names a concept this change removes.
+
+**Alternatives considered:**
+
+- Keep the backend hint ("Use a SQLite or PostgreSQL store"): names exemplars in a contract-level error.
+
+### Decision: FileStatSubtypeFromCurrentVersion
+
+**Chosen:** Add `class FileStat(FileMeta)` with `size: int` to `vfs/models.py`.
+`VFS.stat` keeps its permission check and `get_file`, then calls `get_current_versions(namespace_id, [file.id])` and returns `FileStat(**file.model_dump(), size=version.size)`.
+A tombstone version has `size=0`, so a tombstoned file reports 0 without a special case.
+A file row whose current version is absent raises `NotFoundError`, as `read` does.
+`Session.stat` returns the `FileStat` unchanged.
+
+**Rationale:** A subtype keeps every caller that accepts `FileMeta` working.
+Reading the size from the current version row keeps `stat` blob-free and keeps `get_current_versions` on the protocol with a VFS caller.
+
+**Alternatives considered:**
+
+- Add `size` to `FileMeta`: a persisted-model change in three stores and a migration, for a value the version row already holds.
+- A separate `current_size(path)` query: two calls where one suffices, and two spans per sandbox size check.
+
+### Decision: BatchedStatPermissionOnce
+
+**Chosen:** `VFS.stat_many(namespace_id, paths, *, principal_id) -> dict[str, FileStat]`:
+
+1. Refuse more than `page_max` paths with `ValueError`, then call `require_canonical` on each path, before any storage access.
+2. Open the `vfs.stat_many` span with `vfs.path` set to the common directory prefix of the paths (`posixpath.commonpath` of their parent directories, with a trailing `/`; `/` for an empty list).
+3. Read the principal's rules once with `get_permissions`.
+4. For each path, call `get_file`; skip a missing file; decide readability with `access.evaluate.allowed(rules, governing_path, "read")`, where the governing path is the entry's `former_path` for a path in the trash prefix and the path otherwise; skip an unreadable file.
+5. Call `get_current_versions` once for the kept files and build the `FileStat` values.
+
+`Session.stat_many(paths)` resolves each path through `cwd` and returns the VFS mapping, which is keyed by the resolved paths.
+
+**Rationale:** One rules read and one version batch replace a permission round-trip per path; the governing-path rule is the one `_require_perm` applies, so the mapping holds exactly what `stat` would return.
+Omitting hidden and missing paths alike reveals nothing (`InvisiblePruning`).
+
+**Alternatives considered:**
+
+- Call `stat` per path: one span and one `check_permission` round-trip per path.
+- Add a batched `get_files(namespace_id, paths)` store method: removes the per-path `get_file` round-trip but adds protocol surface to three stores; deferred until `ls -l` latency shows a need (see Risks).
+
+### Decision: MoveRetriesOnTypeOnly
+
+**Chosen:** The move loop catches `RetryableTransactionError` only.
+It retries up to `_MAX_MOVE_TRANSACTION_ATTEMPTS` (3) attempts; on the last failure it audits any partial move (unchanged) and re-raises the `RetryableTransactionError`.
+Any other exception is audited for partial progress and re-raised on the first attempt.
+The constant's docstring names retryable transaction failures instead of serialization and deadlock codes.
+The unit tests in `tests/unit/test_move.py` that inject an exception with `sqlstate = "40001"`/`"40P01"` change to inject `RetryableTransactionError` and expect `RetryableTransactionError`; a new test asserts that an untranslated error carrying `sqlstate = "40001"` is not retried.
+
+**Rationale:** The retry decision depends only on the protocol error, so any store that translates gets the retry and the VFS holds no driver knowledge.
+`RetryableTransactionError` is a `ConflictError`, so callers that catch `ConflictError` (including `vfs.execute`'s error mapping) keep working.
+
+**Alternatives considered:**
+
+- Keep raising `ConflictError("... three attempts")` on exhaustion: the spec requires `RetryableTransactionError`, and the subtype already satisfies `ConflictError` handlers.
+
+### Decision: PublicRequirePermissionWrapsPrivateCheck
+
+**Chosen:** Add `VFS.require_permission(namespace_id, path, *, principal_id, operation) -> None`.
+It refuses an `operation` outside `_OPERATION_TYPES = frozenset({"read", "write", "delete", "execute", "admin"})` with `ValueError` and a non-canonical `path` via `require_canonical`, both before any storage access.
+It then opens a `vfs.require_permission` span with `_op_attrs(namespace_id, path, principal_id)` and awaits `self._require_perm(...)`.
+`_require_perm` stays private and unchanged, including the trash-directory branch, and every VFS operation keeps calling it inside its own span.
+
+**Rationale:** Delegating to the same private check makes "its decision equals the decision the VFS operations make" true by construction; the public wrapper adds only validation and the span.
+
+**Alternatives considered:**
+
+- Rename `_require_perm` to public: internal callers would open a nested operation span per check.
+- A narrower `check_read(path)`: `Session.cd` needs only read, but a general check with an explicit operation is the same size and serves future facade users.
+
+### Decision: SessionUsesPublicVfsQueries
+
+**Chosen:** `Session.cd` calls `self._vfs.require_permission(self._namespace_id, resolved, principal_id=self._principal_id, operation="read")`.
+`Session.stat` returns `FileStat`, and `Session.stat_many` is added.
+The fake VFS in `tests/unit/test_session.py` replaces `_require_perm` with `require_permission`; the two `monkeypatch.setattr(vfs, "_require_perm", ...)` sites in `test_trash.py` and `test_move.py` stay, because they patch the internal check that operations use.
+
+**Rationale:** `cd` becomes a traced VFS operation, which closes the audit's F9 bypass for `cd`.
+
+**Alternatives considered:**
+
+- Keep the private call and add a span in `Session`: `Session` would reach into private VFS state, the pattern this change removes.
+
+### Decision: SessionIdentityReachInsOutOfScope
+
+**Chosen:** `fs_ops._grep_file` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id`.
+This change adds no public `Session` properties.
+
+**Rationale:** None of the three is a metadata or blob store call, so `ShellOperationsLayer` and `FsPortContract` do not forbid them.
+The user has a separate, pending decision on public read-only `Session` properties; deciding it here would pre-empt that decision.
+That decision is a dependency for removing the remaining reach-ins, not for this change.
+
+**Alternatives considered:**
+
+- Add `Session.namespace_id`, `principal_id`, and a page-limit accessor now: decides the pending question by side effect.
+
+### Decision: SandboxSizesThroughSession
+
+**Chosen:** `fs_ops._oversized(file_stat, max_read_bytes)` becomes a pure check on `FileStat.size`.
+The four size-reading write-sites change:
+
+- `_check_size_before_read` (`cat`, `head`, `tail`): uses the `FileStat` from `session.stat`.
+- `_grep_file` (grep of a file operand): `_op_grep` already holds the `FileStat` from `session.stat`; `_grep_file` checks it.
+- `SessionFsPort._enforce_read_size` and `SessionFsPort._stat`: use `FileStat.size` from `session.stat`; `_stat` makes no second call.
+- `_op_ls(long=True)`: calls `session.stat_many` with the paths of the page's files and reads `size` by path.
+
+No module under `vfs/execution/` references `session._vfs._meta` afterwards.
+Evidence for "only through the bound `Session`" comes from a probe, `store_calls_outside_operations(vfs, monkeypatch)` in `tests/store_probes.py`, that wraps every `MetadataStore` and `BlobStore` protocol method on the VFS's stores and records each call made while no `vfs.*` span is open (the `vfs.observability.tracing._child_spans` context variable is false).
+A sweep test runs every `FsOperations` verb and every FS-port operation and asserts that the probe recorded nothing.
+
+**Rationale:** Each reach-in followed a permission-checked `stat` or listing of the same file, so it was no authorization hole, but it ran outside any operation span and so escaped tracing and, later, journal attribution.
+The probe tests the contract (no untraced store call) rather than the absence of an attribute access.
+
+**Alternatives considered:**
+
+- A grep test for `_vfs._meta` in `vfs/execution/`: tests the spelling, not the behavior; a helper could still call the store outside an operation.
+
+### Decision: ExecuteSessionSetupInsideExecuteSpan
+
+**Chosen:** In `VFS.execute`, the `Session` construction, `session.cd(cwd)`, and the construction of `FsOperations` and the FS-port move inside the `with self._op("execute", ...)` block, before the `try` that maps execution-time errors.
+The `execute` permission check and provider resolution stay before the span.
+
+**Rationale:** `cd` now opens a `vfs.require_permission` span.
+Outside the execute span it would start a second root trace for every execution; inside, the invocation remains one trace.
+A `PermissionDeniedError` from `cd` still propagates as a Tier 1 error, because it is raised outside the `try`.
+
+**Alternatives considered:**
+
+- Leave the order unchanged: each execution produces two traces, and an operator cannot attribute the `cwd` check to the execution.
+
+### Decision: RemoveResetAndRegistryConfig
+
+**Chosen:** Remove `ExecutionProvider.reset()` from the protocol, `MontyExecutionProvider`, `JustBashExecutionProvider`, and the fake provider in `tests/unit/test_execute.py`; delete the two "reset does not raise" assertions.
+`resolve_execution_provider(name)` drops the `config` parameter and its `noqa: ARG001`; `VFS.execute` calls it with the name only.
+
+**Rationale:** No caller uses `reset`, and the protocol already states that a provider keeps no state between executions.
+A public function with a dead parameter is part of the public contract, so it changes now, before a release.
+
+**Alternatives considered:**
+
+- Keep `config` for future provider settings: speculative; a future need can add a keyword-only parameter.
+
+### Decision: ReindexWithoutProvider
+
+**Chosen:** `VFS.reindex(namespace_id, *, scope="/")`.
+`IndexMaintenance.reindex(namespace_id, scope)` returns 0 before it reads a cursor when the store has no `NativeTextSearch`.
+The resume key becomes `f"{namespace_id}:{scope}:{serving}"`.
+A cursor saved under the old key (`{ns}:{scope}:{provider_name}:{serving}`) is not read again, so an interrupted reindex restarts from the beginning once after upgrade.
+No migration step deletes the old rows: they are unreachable and few (one per interrupted run), and `reindex` is idempotent.
+The CHANGELOG states the one-time restart.
+
+**Rationale:** `provider_name` selected only which saved position to read; two labels gave two positions for the same work.
+Without the capability there is nothing to repair, and the early return makes "changes no version" hold without walking the scope.
+
+**Alternatives considered:**
+
+- Rewrite old cursor keys at startup: a migration for a resumable, idempotent operation whose only cost is repeating work once.
+
+### Decision: SpansFollowOperations
+
+**Chosen:** `stat_many` and `require_permission` open operation spans through `_op` and record the operation metric like every other operation.
+Removing the `SearchProvider` instrumentation removes the `search.index` child span from every write; on a store with the capability a write still has `search.index_text`.
+The existing tests that expect `search.index` (`tests/unit/test_observability.py::test_write_child_spans`, `tests/integration/test_observability_backends.py::test_write_child_spans_on_backend`) change to the spec's expected set; `test_all_vfs_operations_carry_principal_id_on_spans` gains `stat_many` and `require_permission`.
+Span tests for new operations are written in the group that adds the operation, test-first; the observability group holds the remaining span scenarios.
+
+**Rationale:** The observability requirement says every operation has a span and every capability call inside one has a child span; the new operations join the existing mechanism with no new tracing code.
+
+**Alternatives considered:**
+
+- Collect all span tests in the observability group: they would be written after the code they test, which breaks test-first.
+
+### Decision: TestsRemovedWithTheirBehavior
+
+**Chosen:** The following tests are deleted, not rewritten, because the behavior they test is removed by a spec delta in this change:
+
+- `tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres `update_search_meta` round-trip test.
+- `tests/unit/test_default_search.py::test_conforms_to_protocol`, `test_capabilities`, `test_index_returns_none`.
+- `tests/unit/test_write_failure_paths.py::test_write_rejects_a_provider_that_returns_the_wrong_type`.
+- `tests/integration/test_vfs_file_operations.py::test_write_updates_search_meta` (provider artifact on write).
+- `tests/unit/test_cold_index_reindex.py` test that patches `vfs._search.index` to make reindex store a provider artifact (around line 310).
+- The `reset()` assertions in `tests/unit/test_monty_provider.py` and `tests/unit/test_just_bash_provider.py`.
+- `tests/unit/test_config.py::test_search_providers_default`.
+- `tests/unit/test_vfs_uri_resolution.py::TestVFSCloseDispatches::test_close_calls_sync_inner_close` (a synchronous `close` no longer satisfies `BlobStore`).
+
+`tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` measures batch sizes by patching `vfs._search.search`; it changes to measure the rows `list_search_files` returns, with the same bound.
+
+**Rationale:** CLAUDE.md forbids weakening a test to make it pass; listing each deletion with its removing requirement lets the reviewer check that each removal traces to the spec.
+
+**Alternatives considered:**
+
+- Keep them skipped: dead tests for removed behavior.
+
+### Decision: LandBeforeOperationJournal
+
+**Chosen:** This change lands on `main` first.
+The operation-journal change then rebases: its `MetadataStoreProtocol` delta copies the post-change requirement text (with `close`, the keyword-only rule, and without the two moved queries); its six new store methods follow the keyword-only rule; it adds `audit_log_enabled` to `_REMOVED_SETTINGS`; its `SessionProxiesVFS` delta includes `stat_many`.
+The CHANGELOG's "protocol changes for third-party adapters" entry is written once, by this change, and the journal extends it.
+
+**Rationale:** The journal adds six methods and a `put_version` parameter; landing them on a protocol that still carries dead members would make that changelog entry describe an incoherent protocol.
+
+**Alternatives considered:**
+
+- Land the journal first: the cleanup would then rewrite the journal's new signatures a second time.
+
+## Architecture
+
+```text
+            Session (cwd)                     vfs.execution
+   cd ──► VFS.require_permission       fs_ops / SessionFsPort
+   stat ─► VFS.stat ──────────────┐     │ cat/head/tail/grep-file ─► Session.stat
+   stat_many ─► VFS.stat_many ───┐│     │ ls -l ─────────────────► Session.stat_many
+                                 ││     │ FS-port read/stat ─────► Session.stat
+                                 ▼▼
+                 VFS (spans via _op; _require_perm private)
+            ┌──────────────┬───────────────────┬──────────────────────┐
+            ▼              ▼                   ▼                      ▼
+     MetadataStore     BlobStore        SearchPipeline          IndexMaintenance
+     + close()         + close()        └─ BuiltinSearch (private: glob/find/
+     keyword-only      Cached closes       brute-force regex)
+     raises Retryable-   wrapped        └─ NativeTextSearch (optional capability)
+     TransactionError                       + visible_occurrences
+          │                                 + count_search_stragglers
+          ▼
+     SQL _operation(): DBAPIError --_is_retryable--> RetryableTransactionError
+                                                    │
+                     VFS.move retry loop ◄──────────┘ (type only, 3 attempts)
+```
+
+`VFSConfig` validates against `_REMOVED_SETTINGS` before field validation.
+`resolve_execution_provider(name)` resolves the provider named on each `vfs.execute` call.
+
+## Migration Plan
+
+The package is at `0.1.0`, unreleased, with no external users; there is no deprecation period.
+Each contract change below is recorded in the CHANGELOG under Unreleased so that the first release notes describe the final surface.
+
+- **Third-party `MetadataStore` / `BlobStore` authors:** implement `async close()`; drop `update_search_meta`; move `visible_occurrences` and `count_search_stragglers` (without `provider_key`) to the `NativeTextSearch` object if the store has one, otherwise delete them; make the keyword-only parameters in the `KeywordOnlyStoreSignatures` table keyword-only; raise `RetryableTransactionError` for serialization and deadlock failures.
+- **Callers of `VFS.stat` / `Session.stat`:** none; `FileStat` is a `FileMeta`.
+- **Callers of `VFS.reindex`:** drop `provider_name`.
+  An interrupted reindex restarts from the beginning once after upgrade; no data migration.
+- **Callers of `resolve_execution_provider`:** drop the second argument.
+- **Execution provider authors:** delete `reset()`.
+- **Code importing `SearchProvider`, `DefaultSearchProvider`, `SearchRequest`, or `SearchResponse`:** call `VFS.search` or `Session.search`; a backend that serves REGEX or FULLTEXT from its own index implements `NativeTextSearch`.
+- **Operators:** unset `AIFS_SEARCH_PROVIDERS` and `AIFS_EXECUTION_PROVIDERS`; `VFSConfig` construction fails while either is set.
+- **Code catching `ConflictError` from `move`:** unchanged; exhaustion now raises the subtype `RetryableTransactionError`.
+- **Persisted data:** no schema change.
+  `search_meta` rows written by a provider artifact (none shipped) are left in place and ignored.
+
+## Risks
+
+- **`stat_many` round-trips:** one `get_file` per path, up to `page_max` (10,000) per call.
+  Mitigation: `ls -l` pages are bounded by `max_result_items` (default 100); the design names a batched `get_files` store method as the follow-up if latency is measured as a problem.
+- **Real-database retry tests are timing-sensitive:** the Postgres serialization and deadlock tests depend on two concurrent transactions.
+  Mitigation: coordinate the two transactions with `asyncio.Event`s, set the isolation level explicitly in the test, and bound each test with `asyncio.timeout`; the deadlock test relies on Postgres's `deadlock_timeout` (1 s default).
+- **Translating inside `_operation()` changes the error type for every SQL statement that fails with 40001/40P01**, not only in moves.
+  Mitigation: `RetryableTransactionError` is a `ConflictError`, which write paths and `vfs.execute` already handle; the full suite and the Postgres integration suite run in the final group.
+- **Keyword-only churn hides a missed call site:** a positional call to a now keyword-only parameter raises `TypeError` only at run time.
+  Mitigation: the signature-conformance test covers the stores; the full unit, integration, and isolate suites cover call sites (`prek` runs no type checker); each keyword-only task greps for the method name across `src/`, `tests/`, `demo/`, and `notebooks/` before it is marked done.
+- **The probe for untraced store calls relies on a private context variable** (`_child_spans`).
+  Mitigation: the probe lives in one helper in `tests/store_probes.py`; if the tracing internals change, one helper changes.
+- **Rebase conflicts with the operation-journal change** in `protocols/metadata.py`, `config.py`, `session.py`, and the storage and session deltas.
+  Mitigation: land this change first (decision `LandBeforeOperationJournal`) and record in the journal change which delta texts to recopy.
+- **Uncommitted trash-directory fix:** the `cd` trash behavior that `require_permission` must keep is in the working tree, not on `main`.
+  Mitigation: commit it before group 5; its tests (`tests/unit/test_trash.py::test_former_path_reader_can_cd_into_trash`, `test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missing_one`) are part of this change's evidence.
+- **Sync order with observability-coverage:** this change's `OTelSpansOnAllOperations` delta assumes that change's post-sync baseline.
+  Mitigation: sync `2026-10-02-observability-coverage` before syncing this change.

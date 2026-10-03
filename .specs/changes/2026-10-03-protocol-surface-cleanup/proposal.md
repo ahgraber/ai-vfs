@@ -1,0 +1,71 @@
+# Proposal: Protocol surface cleanup
+
+## Intent
+
+The store and provider protocols declare more than the VFS uses, and in three places the VFS reaches around them.
+Declarations from the original design survived two redesigns: search moved from choosing a provider by name to using the store's native index capability, and execution moved from a configured provider list to a provider named on each call.
+A third-party storage backend author therefore implements methods nothing calls, misses one the VFS does call (`close`), and gets no retry on serialization failures; an operator can set two provider settings that do nothing.
+This change makes each protocol declare exactly what its callers use, keeps capabilities that only some backends have optional, and makes every accepted setting mean something.
+
+## User Stories
+
+### Story: backend-works-on-first-run
+
+As a builder writing a storage backend or an execution provider for ai-vfs, I want the store and provider protocols to declare exactly the methods the VFS calls, with backend-specific capabilities kept optional, so that a backend or provider that satisfies its protocol works end to end on its first run.
+
+### Story: settings-mean-what-they-say
+
+As an operator configuring ai-vfs, I want every setting the VFS accepts to change its behavior, and settings that no longer exist to fail at startup, so that I never deploy a configuration that silently does nothing.
+
+### Story: examples-run-as-written
+
+As a developer embedding ai-vfs, I want the specs and their examples to show the signatures the library accepts, so that an example I copy runs.
+
+### Story: sandbox-calls-are-governed
+
+As an operator who must account for what an agent did, I want every metadata read the sandbox makes to go through the VFS operation that serves it, so that each read is traced like any other operation and the operation journal can attribute it.
+
+## Scope
+
+In build-dependency order.
+
+**In scope:**
+
+- **storage** — `close()` declared on `MetadataStore` and `BlobStore`; `update_search_meta` removed from `MetadataStore`; `visible_occurrences` and `count_search_stragglers` moved from `MetadataStore` to the `NativeTextSearch` capability; `RetryableTransactionError`, which stores raise for serialization and deadlock failures; keyword-only arguments on store protocol methods where arguments are optional or order-sensitive; removed settings (`AIFS_SEARCH_PROVIDERS`, `AIFS_EXECUTION_PROVIDERS`) fail construction with a message that names them.
+- **search** — the `SearchProvider` protocol removed and the default provider made internal to `vfs.search`; `VFSConfig.search_providers` removed; the native-search error names the missing capability, not backends.
+- **file-operations** — `stat` returns the current size (`FileStat`); a batched `stat_many`; move retries on `RetryableTransactionError`.
+- **access-control** — a public permission check, `VFS.require_permission`.
+- **session** — `Session.stat_many`; `cd` uses the public permission check; examples show the keyword-only signatures.
+- **execution** — the sandbox reads sizes and versions only through `Session`; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
+- **versioning** — `VFS.reindex` loses its `provider_name` argument.
+- **observability** — spans follow the changed operations.
+
+**Out of scope:**
+
+- Streaming blob methods (`put_stream`, `get_stream`): a specified placeholder; unchanged.
+- Module placement (`_gc_cursor`, `access.predicate`, the demo's private regex import).
+- The operation-journal change's protocol additions; it rebases onto this change.
+- Already done on `main` outside this change: `MetadataStore.delete_file` removed; `SearchMetaEntry.search_meta` removed; keyword-only arguments on `VFS` and `Session`.
+
+## Approach
+
+- Each protocol member is kept only if a use case calls it or a spec names it as a deliberate seam; the audit at `._scratch/audit-2026-10-02/protocol-drift.md` maps use cases to members.
+- Capabilities some backends lack stay behind optional, queryable capability objects, following `NativeTextSearch`.
+- Stores translate driver errors into protocol errors, as they already do for version collisions; the VFS retries on the protocol error and never reads driver codes.
+- Removed settings follow the operation-journal precedent for `AIFS_AUDIT_LOG_ENABLED`: construction fails with a message naming the setting.
+- Land on `main` before the operation-journal session implements, so its six new `MetadataStore` methods join a clean protocol in one CHANGELOG section.
+
+## Resolved Questions
+
+- **Search provider seam.**
+  Removed.
+  A native index answers candidate queries over a whole scope without a file list, so it cannot satisfy `SearchProvider`, which filters a batch of files the caller lists; the default provider becomes internal to the search package.
+  `SearchProvider.index()`, the provider-indexing path in `write` and `reindex`, `VFSConfig.search_providers`, and the `provider_name` argument of `VFS.reindex` go with it.
+- **Execution provider list.**
+  `VFSConfig.execution_providers` is removed, and `resolve_execution_provider` loses its unused `config` parameter.
+  The `ExecutionProvider` protocol stays, because Monty and just-bash implement it and `VFS.execute` resolves the provider named on each call.
+- **`ExecutionProvider.reset()`.**
+  Removed: no caller uses it, and the protocol already says a provider keeps no state between executions.
+- **Size query shape.**
+  `VFS.stat` and `Session.stat` return the file record plus the current version's `size`, as a subtype of the file record, so existing callers keep working; listings carry no sizes.
+  A batched stat on `VFS` and `Session` gives `ls -l` its sizes through a permission-checked, traced operation, and the sandbox reads sizes and versions only through `Session`.

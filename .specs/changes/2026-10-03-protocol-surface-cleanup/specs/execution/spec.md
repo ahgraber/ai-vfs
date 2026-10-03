@@ -1,0 +1,369 @@
+# Delta for Execution
+
+## MODIFIED Requirements
+
+### Requirement: ExecutionProtocol
+
+> Previously: the protocol also declared `reset()`, which no caller used and which every shipped provider implemented as a no-op.
+
+The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
+`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code
+string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the
+session-backed filesystem a provider mounts as the sandbox's native filesystem), and a
+`ResourceLimits` value, and SHALL return an `ExecutionResult`.
+(End-to-end timeout is enforced by `vfs.execute` via `asyncio.wait_for`; providers may use
+`resource_limits.timeout_seconds` as a secondary inner limit.)
+`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language,
+tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
+
+`ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
+`stderr` SHALL carry the diagnostic text the run wrote to standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
+`output_truncated` SHALL be `True` if and only if a command in the run delivered fewer results than existed because of `max_result_items` without a cursor to continue (the just-bash `ls`/`grep`/`find`/`glob` builtins), so a caller learns of truncation even when a pipeline or a zero exit status hides it.
+`ExecutionCapabilities` SHALL be a frozen dataclass with fields `supports_async: bool`, `language: str`, `tier: str`, and `enforces_memory_limit: bool` (default `False`).
+`enforces_memory_limit` reports whether the provider honours `max_memory_bytes` inside the sandbox; the remaining limits are enforced uniformly regardless of provider, so memory is the only provider-variable guarantee callers must feature-detect.
+`ResourceLimits` SHALL be a dataclass with fields `timeout_seconds: float`, `max_memory_bytes: int | None`, `max_operations: int`, `max_read_bytes: int | None`, `max_write_bytes: int | None`, and `max_result_items: int | None`, with defaults `timeout_seconds=30.0`, `max_operations=1000`, and `max_result_items=100`.
+`max_read_bytes` caps the content size returned by a single direct read (`cat`/`head`/`tail` or a native-mount read), and `max_write_bytes` caps the payload accepted by a single write (both the injected `write` verb and a native-mount write); an oversized read/write is refused (a structured error for the injected verbs, or `ResourceLimitExceededError` for the native-mount surface) rather than causing a host OOM.
+`max_result_items` caps the items one call returns from the injected `ls`/`grep`/`find`/`glob` verbs, the output of the just-bash `ls`/`grep`/`find`/`glob` builtins, and a directory listing through the FS-port; `None` removes the cap.
+A capped result SHALL say so: the injected verbs through `next_cursor` and `truncated_by`, the just-bash builtins through a stderr line and `ExecutionResult.output_truncated`, and the FS-port listing by refusing the call.
+The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount via a single shared counter, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
+
+Serves: backend-works-on-first-run
+
+#### Scenario: ExecutionResultFields
+
+- **GIVEN** `ExecutionResult(success=True, output=42)` is constructed
+- **WHEN** the fields are inspected
+- **THEN** `success` is `True`, `output` is `42`, `error_type` is `None`, `error_message` is `None`, `stderr` is `""`, and `output_truncated` is `False`
+
+#### Scenario: ExecutionResultFailureFields
+
+- **GIVEN** `ExecutionResult(success=False, error_type="conflict", error_message="Version conflict; re-read and retry")` is constructed
+- **WHEN** the fields are inspected
+- **THEN** `success` is `False`, `error_type` is `"conflict"`, and `error_message` is non-empty
+
+#### Scenario: ResourceLimitsDefaults
+
+- **GIVEN** `ResourceLimits()` is constructed with no arguments
+- **WHEN** the fields are inspected
+- **THEN** `timeout_seconds` is `30.0`, `max_operations` is `1000`, and `max_result_items` is `100`
+
+#### Scenario: CapabilitiesExposeMemoryEnforcement
+
+- **GIVEN** a memory-capping provider (Monty) and a non-capping provider (just-bash)
+- **WHEN** `capabilities()` is inspected on each
+- **THEN** `enforces_memory_limit` is `True` for the capping provider and `False` for the non-capping one
+
+#### Scenario: ProviderWithoutResetSatisfiesProtocol
+
+- **GIVEN** a third-party provider class that defines only `execute` and `capabilities`
+- **WHEN** it is checked against the `ExecutionProvider` protocol and `vfs.execute` runs code with it
+- **THEN** the check passes, the run returns an `ExecutionResult`, and the protocol declares no `reset` member
+
+### Requirement: FsPortContract
+
+> Previously: the FS-port read a file's current size from the metadata store under the `Session`, outside any VFS operation, when it served `stat` and the `max_read_bytes` check.
+
+The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir` as a no-op over implicit directories.
+`list(path)` SHALL return the immediate children of `path` that the principal may see — the files directly under it and its child directory prefixes (file-operations `ListDirectoryChildren`) — in the same name order.
+When constructed with a `ResourceLimits` whose `max_result_items` is set, the FS-port SHALL refuse a `list` whose directory holds more children than `max_result_items` with `ResourceLimitExceededError` naming the limit, rather than return part of the directory.
+`move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
+Every FS-port operation SHALL route through the bound `Session`, so the principal's permissions are enforced and state-changing operations are audited exactly as for direct VFS calls.
+The FS-port SHALL obtain a file's size and version only from `Session.stat` (file-operations `StatReportsCurrentSize`), and SHALL NOT call the metadata store or the blob store directly.
+The FS-port SHALL NOT expose the host operating system's filesystem.
+A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed.
+When constructed with a `ResourceLimits` and a shared operation counter (as `vfs.execute` does for a sandboxed run), the FS-port SHALL charge each operation against the counter and SHALL refuse a read whose target exceeds `max_read_bytes` (checked via `stat` before the blob is fetched) or a write whose payload exceeds `max_write_bytes`, raising `ResourceLimitExceededError` — so a sandbox using the native mount is governed identically to the injected verbs.
+
+Serves: sandbox-calls-are-governed
+
+#### Scenario: FsPortReadWriteRouteThroughSession
+
+- **GIVEN** an FS-port bound to a `(namespace, principal)` with read+write permission
+- **WHEN** `write` then `read` are called for a path
+- **THEN** the write creates a new VFS version and the read returns its content — both subject
+  to the principal's permission checks
+
+#### Scenario: FsPortRejectsUnauthorizedPath
+
+- **GIVEN** an FS-port whose principal lacks read permission on a path
+- **WHEN** `read` is called for that path
+- **THEN** `PermissionDeniedError` is raised
+
+#### Scenario: FsPortMkdirIsNoOp
+
+- **GIVEN** an FS-port over the VFS (directories are implicit prefixes)
+- **WHEN** `mkdir` is called for a path
+- **THEN** the call succeeds without creating a directory entity, and writing a file under that
+  prefix later still works
+
+#### Scenario: FsPortUnsupportedOperationRaises
+
+- **GIVEN** an FS-port
+- **WHEN** a symlink, mode-change, or mtime-change operation is requested
+- **THEN** an unsupported-operation error is raised (the operation is not silently accepted)
+
+#### Scenario: FsPortEnforcesResourceLimits
+
+- **GIVEN** an FS-port constructed with `ResourceLimits(max_read_bytes=N)` and a shared counter
+- **WHEN** a read targets a file larger than `N` bytes
+- **THEN** `ResourceLimitExceededError` is raised before the blob is fetched, and the operation is charged against the shared budget
+
+#### Scenario: FsPortMoveKeepsHistory
+
+- **GIVEN** an FS-port whose principal has read, delete, and write permission, and a file at `/a.md` with three versions
+- **WHEN** `move("/a.md", "/b.md")` is called
+- **THEN** `/b.md` has the same identity and three versions, `/a.md` is absent, the operation is charged against the shared budget, and one move audit event is recorded
+
+#### Scenario: FsPortMoveRefusesOccupiedDestination
+
+- **GIVEN** an FS-port and live files at `/a.md` and `/b.md`
+- **WHEN** `move("/a.md", "/b.md")` is called without `replace`
+- **THEN** `DestinationExistsError` is raised and both files are unchanged
+
+#### Scenario: FsPortListIncludesChildDirectories
+
+- **GIVEN** files `/p/b.txt`, `/p/a/x.txt`, and `/p/c/d/y.txt`
+- **WHEN** `list("/p")` is called on an FS-port
+- **THEN** it returns `/p/a/`, `/p/b.txt`, and `/p/c/` in that order
+
+#### Scenario: FsPortListOverCeilingRefused
+
+- **GIVEN** an FS-port constructed with `ResourceLimits(max_result_items=3)` and a directory with four children
+- **WHEN** `list` is called on that directory
+- **THEN** `ResourceLimitExceededError` naming `max_result_items` is raised, and a `list` of a directory with three children succeeds
+
+#### Scenario: FsPortStatThroughSession
+
+- **GIVEN** OTel is configured, and an FS-port bound inside `vfs.execute` to a principal that may read a file whose current version holds 1,234 bytes
+- **WHEN** `stat` is called for that file
+- **THEN** it returns size 1,234 and the file's current version number, and every metadata store call it makes is made while a `vfs.stat` span is open
+
+### Requirement: ShellOperationsLayer
+
+> Previously: `ls(path, long=True)` read the page's current versions from the metadata store under the `Session`, and the grep of a file operand read the file's size the same way, both outside any VFS operation.
+
+The `FsOperations` shell wrappers SHALL implement the following dispatch:
+
+- `grep(pattern, path, recursive=True, limit=None, cursor=None)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
+  When `recursive=False`, only matches in files directly under the resolved scope are returned, and every page still meets `CollectionPaging` (no empty page that is not the last).
+  When `path` names a visible file, only that file's lines are matched, in line order, and the matches page per `CollectionPaging` like any other result.
+- `find(path, limit=None, cursor=None, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
+- `glob(pattern, path=None, limit=None, cursor=None)` → `session.search` with `search_type=GLOB` over `path`, or over the current directory when `path` is `None`.
+- `cat(path)` → `session.read(path)` decoded as strict UTF-8; undecodable content yields a structured error.
+  Returns `{"lines": [...], "error": None}`; content split on `\n` only (`\r` kept in line content); trailing-newline presence preserved.
+  A path beginning with `//` is accepted as a canonical absolute path by the POSIX path resolver and is permission-checked like any other absolute path.
+  Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; the size check is performed via `stat` before the blob is fetched when `max_read_bytes` is set.
+- `head(path, n)` / `tail(path, n)` → same UTF-8 decode and line model as `cat`, returning the sliced lines as `{"lines": [...], "error": None}`.
+- `ls(path, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
+  `size` is included only when `long=True`, from one batched stat of the files on the page through the session (`session.stat_many`, file-operations `BatchedStat`).
+- `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int}` (a plain marshalable dict, not the raw `VersionMeta` model).
+
+Every shell wrapper SHALL obtain file content, file metadata, sizes, and versions only through the bound `Session`, and SHALL NOT call the metadata store or the blob store directly.
+
+`ls`, `grep`, `find`, and `glob` SHALL return a plain marshalable page dict `{"items": [...], "next_cursor": str | None, "truncated_by": str | None}` with the meaning of file-operations `CollectionPaging`.
+Each call SHALL return at most `min(limit, resource_limits.max_result_items)` items, where an absent `limit` counts as `max_result_items`.
+When `max_result_items` reduced the page below the caller's `limit`, `truncated_by` SHALL be `"max_result_items"`.
+A `next_cursor` passed back to the same verb with the same arguments SHALL continue from where the previous page ended.
+
+**Budget independence:** `ls`, `grep`, `find`, and `glob` each count as ONE operation against `ResourceLimits.max_operations` per call, including a call that continues from a cursor.
+Their internal blob I/O is governed exclusively by the search layer's own `SearchLimits` budget; it does not draw from `max_read_bytes`.
+`max_read_bytes` governs only direct content reads (`cat`/`head`/`tail`), not search-internal reads.
+
+Serves: sandbox-calls-are-governed
+
+#### Scenario: GrepDispatchesToSearch
+
+- **GIVEN** a session-backed `FsOperations` with `NativeTextSearch` active
+- **WHEN** `grep(pattern, path)` is called
+- **THEN** `session.search` is invoked with `search_type=REGEX` and matching lines are returned
+
+#### Scenario: GrepPropagatesColdIndex
+
+- **GIVEN** the active metadata store has a cold (unindexed) search index
+- **WHEN** `grep(pattern, path)` is called
+- **THEN** `ReindexRequiredError` propagates out of `grep` unchanged (not swallowed)
+
+#### Scenario: FindWithPredicates
+
+- **GIVEN** an `FsOperations` instance with files of varying names and sizes
+- **WHEN** `find(path, name="*.py", size_max=10000)` is called
+- **THEN** only `.py` files under the size limit are returned
+
+#### Scenario: GlobPatternMatch
+
+- **GIVEN** a directory containing `a.py`, `b.py`, and `c.txt`
+- **WHEN** `glob("*.py")` is called
+- **THEN** only `a.py` and `b.py` are returned
+
+#### Scenario: LsStructuredOutput
+
+- **GIVEN** a directory with known files and one child directory
+- **WHEN** `ls(path)` is called
+- **THEN** each item is a dict containing `name`, `path`, `is_dir`, `version_number`, and `updated_at`; `size` is absent; the child directory appears with `is_dir` true; items are in name order
+
+#### Scenario: LsLongIncludesSize
+
+- **GIVEN** a directory with known entries
+- **WHEN** `ls(path, long=True)` is called
+- **THEN** each file item additionally contains `size`, equal to the size of the file's current version, from one batched stat through the session
+
+#### Scenario: HeadTailSlice
+
+- **GIVEN** a file with 20 lines
+- **WHEN** `head(path, 5)` is called
+- **THEN** the first 5 lines are returned
+- **WHEN** `tail(path, 5)` is called
+- **THEN** the last 5 lines are returned
+
+#### Scenario: OversizedReadReturnsError
+
+- **GIVEN** a file whose content size exceeds `resource_limits.max_read_bytes`
+- **WHEN** `cat(path)` is called
+- **THEN** a structured error is returned; the host does not OOM
+
+#### Scenario: BinaryFileReturnsError
+
+- **GIVEN** a file whose content is not valid UTF-8
+- **WHEN** `cat(path)` is called
+- **THEN** a structured error is returned
+
+#### Scenario: VerbPageClampedByCeiling
+
+- **GIVEN** `ResourceLimits(max_result_items=50)` and 120 files that `find` selects
+- **WHEN** `find(path, limit=100)` is called, and separately `find(path)` with no `limit`
+- **THEN** each returns 50 items and a non-`None` `next_cursor`; the first has `truncated_by="max_result_items"`, the second has `truncated_by` `None`
+
+#### Scenario: VerbCursorContinues
+
+- **GIVEN** `ResourceLimits(max_result_items=50)` and 120 matches for a `grep` pattern
+- **WHEN** `grep` is called, then called again with each returned `next_cursor` until it is `None`
+- **THEN** three calls return all 120 matches exactly once, and each call is charged one operation against `max_operations`
+
+#### Scenario: NonRecursiveGrepPages
+
+- **GIVEN** 30 matching files directly under `/src/` and 300 matching files deeper under `/src/`, and `max_result_items=10`
+- **WHEN** `grep(pattern, "/src/", recursive=False)` is called and paged to its end
+- **THEN** exactly the matches in the 30 direct files are returned, and every page except the last holds 10 items
+
+#### Scenario: LsPagesChildren
+
+- **GIVEN** 250 children under `/p/` and `max_result_items=100`
+- **WHEN** `ls("/p/")` is called and paged with `next_cursor`
+- **THEN** three calls return 100, 100, and 50 items in name order, each child exactly once
+
+#### Scenario: GrepFileOperand
+
+- **GIVEN** files `/p/a.txt` and `/p/a.txt.bak` that both hold matching lines
+- **WHEN** `grep(pattern, "/p/a.txt")` is called
+- **THEN** only the matching lines of `/p/a.txt` are returned, in line order
+
+#### Scenario: GlobInPath
+
+- **GIVEN** the current directory is `/`, and files `/proj/a.py` and `/b.py`
+- **WHEN** `glob("*.py", path="/proj/")` is called
+- **THEN** only `/proj/a.py` is returned
+
+#### Scenario: LsLongMetadataReadsTraced
+
+- **GIVEN** OTel is configured, and executed code calls `ls(path, long=True)` on a directory with files
+- **WHEN** the execution completes
+- **THEN** a `vfs.stat_many` span is a descendant of the `vfs.execute` span, and every metadata store call the verb makes is made while a VFS operation span is open
+
+#### Scenario: GrepFileOperandOversizedRefused
+
+- **GIVEN** `ResourceLimits(max_read_bytes=N)` and a file larger than `N` bytes
+- **WHEN** `grep(pattern, path)` names that file
+- **THEN** `ResourceLimitExceededError` is raised before the file content is read, and every metadata store call the verb makes is made while a VFS operation span is open
+
+### Requirement: VfsExecutePermission
+
+> Previously: the requirement showed `vfs.execute(code, namespace_id, principal_id, provider_name, timeout, resource_limits, cwd="/")` with every argument positional.
+
+The system SHALL provide `vfs.execute(code, namespace_id, *, principal_id, provider_name, timeout=None, resource_limits=None, cwd="/")`; every argument after `namespace_id` SHALL be keyword-only.
+`cwd` must be a canonical path and defaults to `"/"`.
+`vfs.execute` uses a two-tier error contract:
+
+**Tier 1 — raises for caller-side errors (before dispatch):**
+
+- `ValueError` for malformed arguments (non-canonical `cwd`) or unknown provider name.
+- `PermissionDeniedError` if the principal does not have `execute` permission on `cwd`
+  (consistent with every other VFS operation; no session or FsOperations is constructed).
+
+**Tier 2 — returns `ExecutionResult(success=False, ...)` for errors arising during execution.**
+
+If the caller-side checks pass, `vfs.execute` SHALL construct a `Session` bound to `cwd` via `session.cd(cwd)` (which also enforces read permission on `cwd`), construct an `FsOperations` and the FS-port the provider mounts, resolve the named provider via `resolve_execution_provider`, and dispatch to the provider's `execute` method wrapped in `asyncio.wait_for(..., timeout=timeout)`.
+Sandbox filesystem access is NOT confined to the execute scope (`cwd`); it is governed by the principal's normal read/write/delete permissions.
+The `execute` permission gates entry at a scope; per-operation permissions gate every FS call inside.
+
+Serves: examples-run-as-written
+
+#### Scenario: ExecuteRequiresPermission
+
+- **GIVEN** a principal with no `execute` permission on the namespace
+- **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty")` is called
+- **THEN** `PermissionDeniedError` is raised and no session, `FsOperations`, or provider is constructed
+
+#### Scenario: ExecuteGrantedAllows
+
+> Requires the `monty` extra; mark `pytest.mark.skipif(not HAS_MONTY, ...)`.
+
+- **GIVEN** a principal with `execute` permission on `/workspace/` and `cwd="/workspace/"`
+- **WHEN** `vfs.execute` is called with `MontyExecutionProvider` and a simple expression (`"1 + 1"`)
+- **THEN** `ExecutionResult(success=True, output=2)` is returned
+
+#### Scenario: ExecuteCwdDenied
+
+- **GIVEN** a principal with `execute` permission on `/workspace/` only
+- **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty", cwd="/")` is called (cwd not covered by the grant)
+- **THEN** `PermissionDeniedError` is raised before any session or FsOperations is constructed
+
+#### Scenario: ExecuteArgumentsKeywordOnly
+
+- **GIVEN** a principal with `execute` permission on `/`
+- **WHEN** `vfs.execute(code, namespace_id, principal_id, "monty")` is called with the principal and provider name as positional arguments
+- **THEN** `TypeError` is raised and no provider is resolved
+
+### Requirement: ExecutionProviderRegistry
+
+> Previously: `resolve_execution_provider(name, config)` took a configuration argument it never read, and `VFSConfig.execution_providers` accepted a provider list that no operation read.
+
+The system SHALL provide `resolve_execution_provider(name)` that maps a provider name string to an `ExecutionProvider` instance, using lazy imports following the same pattern as the metadata and blob resolver factories.
+When a provider name is unknown, `resolve_execution_provider` SHALL raise with a clear actionable message (e.g. "Unknown provider 'X'").
+When a provider requires an optional extra that is not installed, `resolve_execution_provider` SHALL raise with a clear "install ai-vfs[extra]" message naming that provider's extra, rather than an import-error traceback.
+`MontyExecutionProvider` SHALL be registered behind the `monty` extra and the just-bash provider behind the `just-bash` extra; the `codemode` umbrella extra installs both.
+The VFS layer SHALL import and operate with no execution provider installed; providers are resolved only on demand.
+Each `vfs.execute` call SHALL run on the provider that its `provider_name` argument names; no `VFSConfig` setting selects, preloads, or restricts execution providers.
+
+Serves: settings-mean-what-they-say
+
+#### Scenario: UnknownProviderRejected
+
+- **GIVEN** `resolve_execution_provider("nonexistent")` is called
+- **WHEN** the factory looks up the name
+- **THEN** an error is raised with a message identifying the unknown name before any
+  `FsOperations` or session is constructed
+
+#### Scenario: MissingMontyExtraRaises
+
+- **GIVEN** the `pydantic-monty` package is not installed
+- **WHEN** `resolve_execution_provider("monty")` is called
+- **THEN** an error is raised instructing the caller to run `pip install ai-vfs[monty]` (or
+  equivalent); no `ImportError` traceback is exposed
+
+#### Scenario: MissingJustBashExtraRaises
+
+- **GIVEN** the `just-bash` package is not installed
+- **WHEN** `resolve_execution_provider("just-bash")` is called
+- **THEN** an error is raised instructing the caller to run `pip install ai-vfs[just-bash]` (or
+  equivalent); no `ImportError` traceback is exposed
+
+#### Scenario: VfsImportsWithoutAnyProvider
+
+- **GIVEN** neither execution extra is installed
+- **WHEN** the `vfs` package is imported and a non-execute VFS operation is performed
+- **THEN** it succeeds; the absence of any execution provider does not break the VFS layer
+
+#### Scenario: ProviderNamedPerCall
+
+- **GIVEN** both execution extras are installed and `VFSConfig` is constructed with its defaults
+- **WHEN** `vfs.execute` runs one call with `provider_name="monty"` and a second with `provider_name="just-bash"`
+- **THEN** each call runs on the provider it names, and the execute audit event of each call names that provider
