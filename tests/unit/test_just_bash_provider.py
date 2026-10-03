@@ -473,7 +473,7 @@ async def test_ls_missing_path(env):
         granter_id=admin.id, target_principal_id=agent.id, namespace_id=ns.id, path_prefix="/secret/", operations=set()
     )
 
-    for path in ["/nope", "/secret"]:
+    for path in ["/nope", "/secret", "/secret/", "/secret/hidden.txt", "/secret/nope.txt"]:
         result = await _run(env, f"ls {path}; echo exit=$?")
         assert (result.output, result.stderr) == (
             "exit=2\n",

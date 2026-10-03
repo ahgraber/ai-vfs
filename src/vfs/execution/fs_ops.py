@@ -463,10 +463,33 @@ async def _op_find(
     # predicate as the query, or ``"*"`` (match all) without one.
     query = find_preds.name if find_preds.name is not None else "*"
     page_limit, clamped = _clamp(limit, max_result_items)
+    if not resolved.endswith("/") and await _is_readable_file(session, resolved):
+        # A scope is a path prefix, and the file sorts before every path that extends its
+        # name, so a one-entry page holds the file if it matches the predicates.
+        page = await session.search(
+            query, scope=resolved, search_type=SearchType.FIND, find_predicates=find_preds, limit=1, cursor=cursor
+        )
+        items = [_match_item(result) for result in page.items if result.path == resolved]
+        return _page_dict(items, None, clamped)
+    # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
     page = await session.search(
-        query, scope=resolved, search_type=SearchType.FIND, find_predicates=find_preds, limit=page_limit, cursor=cursor
+        query,
+        scope=dir_prefix(resolved),
+        search_type=SearchType.FIND,
+        find_predicates=find_preds,
+        limit=page_limit,
+        cursor=cursor,
     )
     return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
+
+
+async def _is_readable_file(session: Session, path: str) -> bool:
+    """Whether ``path`` names a file the principal may read."""
+    try:
+        await session.stat(path)
+    except (NotFoundError, PermissionDeniedError):
+        return False
+    return True
 
 
 async def _op_glob(

@@ -274,6 +274,30 @@ class TestFindWithPredicates:
         assert "/code/data.txt" not in paths
         assert "/code/big.py" not in paths
 
+    @pytest.mark.asyncio
+    async def test_find_unslashed_scope_does_not_bleed_into_sibling_prefix(self, env):
+        """find("/proj") must not return files under a sibling prefix like "/projector/"."""
+        vfs_obj, session, ns, agent = env
+        await vfs_obj.write(ns.id, "/proj/a.py", b"pass\n", principal_id=agent.id)
+        await vfs_obj.write(ns.id, "/projector/b.py", b"pass\n", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits())
+
+        result = await fs_ops.find("/proj")
+
+        assert [r["path"] for r in result["items"]] == ["/proj/a.py"]
+
+    @pytest.mark.asyncio
+    async def test_find_file_operand_returns_only_that_file(self, env):
+        """find of a file returns that file alone, not files whose paths extend its name."""
+        vfs_obj, session, ns, agent = env
+        await vfs_obj.write(ns.id, "/proj", b"a file\n", principal_id=agent.id)
+        await vfs_obj.write(ns.id, "/projector/b.py", b"pass\n", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits())
+
+        result = await fs_ops.find("/proj")
+
+        assert ([r["path"] for r in result["items"]], result["next_cursor"]) == (["/proj"], None)
+
 
 class TestGlobPatternMatch:
     """ShellOperationsLayer/GlobPatternMatch."""

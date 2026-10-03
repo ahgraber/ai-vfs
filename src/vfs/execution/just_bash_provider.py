@@ -32,7 +32,13 @@ from typing import TYPE_CHECKING, Any
 from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 
-from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, UnsupportedOperationError
+from vfs.errors import (
+    ConflictError,
+    DestinationExistsError,
+    NotFoundError,
+    PermissionDeniedError,
+    UnsupportedOperationError,
+)
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.session import resolve_path
@@ -225,12 +231,13 @@ class _LsCommand:
         return _combined(results, max(result.exit_code for result in results))
 
     async def _list(self, operand: str, path: str, long: bool) -> ExecResult:
-        page = await self._fs_ops.ls(path, long=long)
-        if not page["items"]:
-            try:
-                stat = await self._fs_port.stat(path)
-            except NotFoundError:
-                return ExecResult(stderr=f"ls: cannot access '{operand}': No such file or directory\n", exit_code=2)
+        # A path the principal may not read is reported like a missing one (InvisiblePruning).
+        try:
+            page = await self._fs_ops.ls(path, long=long)
+            stat = None if page["items"] else await self._fs_port.stat(path)
+        except (NotFoundError, PermissionDeniedError):
+            return ExecResult(stderr=f"ls: cannot access '{operand}': No such file or directory\n", exit_code=2)
+        if stat is not None:
             return ExecResult(stdout=f"- {stat.size} {operand}\n" if long else f"{operand}\n", exit_code=0)
         lines = [
             (f"d - {item['name']}" if item["is_dir"] else f"- {item['size']} {item['name']}") if long else item["name"]
