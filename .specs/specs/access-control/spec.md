@@ -1,6 +1,6 @@
 # Access Control — Spec
 
-> **Why (trust thesis):** default-deny, path-prefix permissions, and invisible pruning are the _isolation_ facet of `NORTH-STAR.md` bet #2 (trust) — they make delegating write access to a non-deterministic agent defensible. The rationale lives in the north star; this spec is the contract.
+> **Why (trust thesis):** default-deny, path-prefix permissions, and invisible pruning are the _isolation_ facet of `NORTH-STAR.md` principle 2 (trust) — they make delegating write access to a non-deterministic agent defensible. The rationale lives in the north star; this spec is the contract.
 
 ## Requirements
 

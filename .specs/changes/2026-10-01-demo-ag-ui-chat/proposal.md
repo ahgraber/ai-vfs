@@ -21,25 +21,25 @@ It also lets the demo show three things that VFS versioning makes possible: a li
 
 As a builder evaluating ai-vfs, I want the demo chat to run over AG-UI with pydantic-ai and Monty code mode, so that I can see how ai-vfs fits into a standard agentic chat stack that I could deploy.
 
-Ladders to `NORTH-STAR.md` defining bet 4 (portable, embeddable, no lock-in) and bet 3 (code-mode interaction).
+Ladders to `NORTH-STAR.md` principle 4 (portable, embeddable, no lock-in) and principle 3 (code-mode interaction).
 
 ### Story: shared-workspace-view
 
 As a user chatting with the agent, I want the UI and the agent to share one view of the workspace (for example the file tree, the open file, and pending changes), so that I see each change when the agent makes it.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: attributable changes) and bet 1 (authorship: files are the source of truth).
+Ladders to `NORTH-STAR.md` principle 2 (trust: attributable changes) and principle 1 (authorship: files are the source of truth).
 
 ### Story: approve-agent-writes
 
 As an operator who gives an agent write access, I want to approve or reject the agent's file changes before they take effect, so that I keep control of what the agent changes.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: contained and reversible).
+Ladders to `NORTH-STAR.md` principle 2 (trust: contained and reversible).
 
 ### Story: inline-change-diff
 
 As a user chatting with the agent, I want each file change to show as a diff in the chat, with a way to undo it, so that I can review the agent's work and reverse it from the conversation.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: every change is reversible through versions and rollback).
+Ladders to `NORTH-STAR.md` principle 2 (trust: every change is reversible through versions and rollback).
 
 ## Scope
 

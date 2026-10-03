@@ -1,52 +1,57 @@
-# North Star — ai-vfs
+# North Star: ai-vfs
 
-> The product's reason for being. Durable, project-global singleton; changes rarely.
-> Apex of the value chain **north star → user story → requirement**:
-> every change's user stories (`proposal.md`) ladder up to this,
-> and each delta requirement backlinks to a story via `Serves:`.
-> A change whose stories don't connect here is drifting from product intent — surface that rather than proceeding.
+> This document states the product's purpose.
+> There is one for the whole project, and it changes rarely.
+> It is the top of the chain north star → user story → requirement: each change's user stories (`proposal.md`) connect to this document, and each delta requirement names its story with `Serves:`.
+> A change whose stories do not connect here has drifted from the product's purpose.
+> Report that instead of proceeding.
 
-## Elevator pitch
+## What ai-vfs is
 
-ai-vfs gives autonomous agents a **durable place to work**: a versioned, permissioned
-virtual filesystem where an agent can read, write, search, and run code over files it
-owns — with the safety scaffolding that makes handing write access to a non-deterministic
-actor a defensible decision.
+ai-vfs is a versioned, permissioned virtual filesystem for autonomous agents.
+An agent can read, write, search, and run code over files it owns, and the files persist after the session ends.
+Versioning, an audit log, and path permissions make it defensible to hand write access to a non-deterministic actor.
 
-It is a **library-first SDK**: one workspace abstraction that runs on a laptop
-(SQLite + local files) for development and, unchanged, on a production stack — a
-relational or document database for metadata, S3-compatible object storage for blobs.
+It is a library first.
+One workspace abstraction runs on a laptop (SQLite and local files) during development and, unchanged, on a production stack: a relational or document database for metadata and S3-compatible object storage for blobs.
 
-## Who it's for
+## Who it is for
 
-The **builder or operator embedding agents into a product** — someone who must give one
-or many agents a persistent, governed workspace over shared data, and be able to answer
-afterward: _what did the agent do, and can I undo it?_
+The builder or operator who embeds agents into a product.
+They must give one or many agents a persistent, governed workspace over shared data, and afterward answer two questions: what did the agent do, and can I undo it?
 
-## The job to be done
+## The job it does
 
-Let an agent **do work that survives the session** — draft and revise artifacts, build and reorganize a knowledge base, run multi-step transforms — and keep that work safe, attributable, and isolated.
-A read-only retrieval lens over an existing corpus cannot hold an agent's output; ai-vfs is where the output lives.
+An agent does work that survives the session: it drafts and revises documents, builds and reorganizes a knowledge base, and runs multi-step transforms.
+It keeps that work safe, attributable, and isolated.
+A read-only retrieval layer over an existing corpus has nowhere to put an agent's output; ai-vfs is where the output lives.
 
-## Defining bets (what keeps the product coherent)
+## Design principles
 
-1. **Authorship, not retrieval.**
-   Files are the agent's durable source of truth, not a read-only view of a corpus stored elsewhere.
-2. **Trust is a feature, not an add-on.**
-   Because the writer is a non-deterministic agent, every change is reversible (versions + rollback), attributable (audit), and contained (namespaces + path permissions with invisible pruning).
-   These are what make delegating write access acceptable in the first place.
-3. **Filesystem interface, code-mode interaction.**
-   Agents work through familiar shell verbs and by writing code that composes operations — not through a sprawl of bespoke tools.
-4. **Portable, embeddable, no lock-in.**
-   One contract from local dev to enterprise backends; dropped into any Python agent framework as a library.
+Specs and proposals refer to these by number.
 
-## What it is deliberately not
+1. **Files are the source of truth.**
+   An agent's files live in ai-vfs.
+   They are not a read-only view of a corpus stored elsewhere.
+2. **Trust is built in.**
+   The writer is non-deterministic, so every change is reversible (versions and rollback), attributable (the audit log), and contained (namespaces and path permissions with invisible pruning).
+   These three properties are what make delegating write access acceptable.
+3. **A filesystem interface, driven by code.**
+   Agents work through familiar shell verbs and by writing code that composes operations.
+   It does not expose a large set of bespoke tools.
+4. **Portable and embeddable.**
+   One contract holds from local development to enterprise backends.
+   It drops into any Python agent framework as a library and imposes no lock-in.
 
-- **Not a read-only retrieval / RAG lens** over an external corpus — it owns the files
-  agents create.
-- **Does not require a VM or container** — full virtual-filesystem functionality is available with in-process interpreters alone (the default profile).
-  A heavier sandbox may exist only as an optional, non-required execution backend; how ai-vfs is itself deployed (e.g. inside a container) is out of scope.
-- **Not a human real-time collaborative editor** — no CRDT / co-editing; the writer is an
-  agent.
-- **Not a general database or object store** — a filesystem abstraction with versioning
-  and search, not a query engine.
+## What ai-vfs is not
+
+- Not a read-only retrieval or RAG layer over an external corpus.
+  It owns the files agents create.
+- Not dependent on a VM or container.
+  The full virtual filesystem works with in-process interpreters alone (the default profile).
+  A heavier sandbox can exist only as an optional execution backend.
+  How ai-vfs itself is deployed, for example inside a container, is out of scope.
+- Not a real-time collaborative editor for humans.
+  There is no CRDT or co-editing; the writer is an agent.
+- Not a general database or object store.
+  It is a filesystem abstraction with versioning and search, not a query engine.

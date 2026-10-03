@@ -1,6 +1,6 @@
 # Observability — Spec
 
-> **Why (trust thesis):** the append-only audit log is the _accountability_ facet of `NORTH-STAR.md` bet #2 (trust) — every agent state-change is attributable after the fact. The rationale lives in the north star; this spec is the contract.
+> **Why (trust thesis):** the append-only audit log is the _accountability_ facet of `NORTH-STAR.md` principle 2 (trust) — every agent state-change is attributable after the fact. The rationale lives in the north star; this spec is the contract.
 
 ## Requirements
 

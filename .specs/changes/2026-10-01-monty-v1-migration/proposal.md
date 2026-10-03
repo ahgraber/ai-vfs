@@ -32,31 +32,31 @@ One environment holds one pydantic-monty version, so the demo must move to a har
 
 As an operator embedding agents into a product, I want agent code to run in isolated worker processes that the VFS starts and stops, so that a crash or memory exhaustion in agent code cannot take down my service.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: changes are contained) and bet 3 (code-mode interaction).
+Ladders to `NORTH-STAR.md` principle 2 (trust: changes are contained) and principle 3 (code-mode interaction).
 
 ### Story: one-io-budget
 
 As a builder setting sandbox limits, I want the operation budget I set in `ResourceLimits` to be the only cap on a run's file operations, so that an I/O-heavy agent run fails only when it exceeds the budget I chose.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: contained, predictable limits).
+Ladders to `NORTH-STAR.md` principle 2 (trust: contained, predictable limits).
 
 ### Story: posix-rename-in-sandbox
 
 As an agent writing Python in the sandbox, I want `os.rename` and `os.replace` to behave as they do on a POSIX system, so that the common write-to-temp-then-replace pattern works without special cases.
 
-Ladders to `NORTH-STAR.md` defining bet 3 (filesystem interface: familiar verbs).
+Ladders to `NORTH-STAR.md` principle 3 (filesystem interface: familiar verbs).
 
 ### Story: hidden-names-stay-hidden
 
 As an operator sharing a namespace among principals with different views, I want a refused move to name no file below the paths the mover gave, so that moving files cannot be used to learn the names of files a principal cannot read.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: contained, with invisible pruning).
+Ladders to `NORTH-STAR.md` principle 2 (trust: contained, with invisible pruning).
 
 ### Story: demo-code-mode-on-v1
 
 As a developer evaluating ai-vfs through the demo, I want the demo's code mode to run on the same Monty version as the library, so that the demo shows the sandbox I would deploy.
 
-Ladders to `NORTH-STAR.md` defining bet 3 (code-mode interaction).
+Ladders to `NORTH-STAR.md` principle 3 (code-mode interaction).
 
 ## Scope
 

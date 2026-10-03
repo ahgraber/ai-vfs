@@ -1,6 +1,6 @@
 # Versioning — Spec
 
-> **Why (trust thesis):** immutable history and rollback are the _reversibility_ facet of `NORTH-STAR.md` bet #2 (trust) — an agent's bad write is always recoverable. The rationale lives in the north star; this spec is the contract.
+> **Why (trust thesis):** immutable history and rollback are the _reversibility_ facet of `NORTH-STAR.md` principle 2 (trust) — an agent's bad write is always recoverable. The rationale lives in the north star; this spec is the contract.
 
 ## Requirements
 

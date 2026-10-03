@@ -13,7 +13,7 @@ The failure is visible exactly when recovery matters most: an undo during concur
 
 As a builder or operator embedding several agents over shared files, I want rollback and delete to succeed while other agents write to the same file, so that undoing a bad write never fails just because another agent was active.
 
-Ladders to `NORTH-STAR.md` defining bet 2, "Trust is a feature": every change is reversible.
+Ladders to `NORTH-STAR.md` principle 2, "Trust is a feature": every change is reversible.
 
 ## Scope
 

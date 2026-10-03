@@ -24,19 +24,19 @@ The code falls short in five places:
 
 As an operator embedding agents into a product, I want every VFS operation, including directory listings and maintenance runs, to appear in traces and operation metrics with the attributes the spec names, so that I can see what an agent did and where its time went.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: every change is attributable) and bet 4 (one contract from local dev to enterprise backends).
+Ladders to `NORTH-STAR.md` principle 2 (trust: every change is attributable) and principle 4 (one contract from local dev to enterprise backends).
 
 ### Story: see-inside-a-write
 
 As an operator diagnosing a slow agent, I want the metadata, blob, and index steps of an operation to appear as child spans, so that I can tell which backend causes the delay.
 
-Ladders to `NORTH-STAR.md` defining bet 4 (one contract across backends, so the same trace shape on every backend).
+Ladders to `NORTH-STAR.md` principle 4 (one contract across backends, so the same trace shape on every backend).
 
 ### Story: audited-namespace-creation
 
 As an auditor of a shared deployment, I want the creation of each namespace recorded in the audit log with its creator, so that every new data boundary is attributable.
 
-Ladders to `NORTH-STAR.md` defining bet 2 (trust: attributable, contained).
+Ladders to `NORTH-STAR.md` principle 2 (trust: attributable, contained).
 
 ## Scope
 
