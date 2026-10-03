@@ -330,11 +330,6 @@ class BaseSqlMetadataStore(abc.ABC):
             ).fetchall()
         return [self._row_to_file(row) for row in rows]
 
-    async def delete_file(self, namespace_id: str, path: str) -> None:
-        """Hard-delete the file record (use put_version with is_tombstone for soft delete)."""
-        async with self._operation():
-            await self._db.execute(delete(files).where(files.c.namespace_id == namespace_id, files.c.path == path))
-
     async def rename_file(self, file_id: str, src_path: str, dst_path: str) -> None:
         """Move one file with a compare-and-swap on its observed source path."""
         async with self._operation():

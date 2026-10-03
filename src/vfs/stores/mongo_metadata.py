@@ -315,10 +315,6 @@ class MongoMetadataStore:
         if result.matched_count == 0:
             raise ConflictError(f"restore source changed for file {file_id}")
 
-    async def delete_file(self, namespace_id: str, path: str) -> None:
-        """Hard-delete the file record (use put_version with is_tombstone for soft delete)."""
-        await self._db.files.delete_one({"namespace_id": namespace_id, "path": path})
-
     async def list_dir(
         self,
         namespace_id: str,

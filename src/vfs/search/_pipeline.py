@@ -148,7 +148,6 @@ def _search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
         updated_at=file.updated_at,
         version_number=version.version_number,
         is_deleted=file.is_deleted,
-        search_meta=version.search_meta,
     )
 
 

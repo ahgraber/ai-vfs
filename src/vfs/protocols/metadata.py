@@ -71,10 +71,6 @@ class MetadataStore(Protocol):
         """
         ...
 
-    async def delete_file(self, namespace_id: str, path: str) -> None:
-        """Remove the file record for the given namespace and path."""
-        ...
-
     async def list_dir(
         self,
         namespace_id: str,

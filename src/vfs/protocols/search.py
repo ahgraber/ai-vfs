@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
 
@@ -34,8 +34,7 @@ class SearchMetaEntry:
 
     Carries the information the search provider and the guarded reader need:
     ``content_hash`` for blob retrieval by immutable hash; ``size`` and
-    ``updated_at`` for predicate evaluation; ``search_meta`` for artifact
-    usability checks (keyed by provider key, values are ``SearchArtifact.to_dict()`` dicts).
+    ``updated_at`` for predicate evaluation.
     """
 
     version_id: str
@@ -45,7 +44,6 @@ class SearchMetaEntry:
     updated_at: datetime
     version_number: int
     is_deleted: bool = False
-    search_meta: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
