@@ -88,7 +88,7 @@ def record_blob_size(size: int, *, otel_enabled: bool) -> None:
 
 
 def record_search_candidates(count: int, attrs: dict[str, Any], *, otel_enabled: bool) -> None:
-    """Record the number of permission-pruned candidates a search considered."""
+    """Record the number of candidates or files one search page examined."""
     if not otel_enabled:
         return
     search_candidate_histogram.record(count, attrs)

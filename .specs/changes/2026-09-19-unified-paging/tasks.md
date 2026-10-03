@@ -11,10 +11,10 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Create `src/vfs/paging.py` with `Page[T]` (frozen dataclass: `items`, `next_cursor`, `truncated_by`) and the cursor codec `encode_cursor(op, bind, key) -> str` / `decode_cursor(token, op, bind) -> key` per design `PageAndCursor`.
 - [x] Test `tests/unit/test_paging.py::test_cursor_round_trips_key` — encode then decode with the same `op` and `bind` returns the key.
 - [x] Test `tests/unit/test_paging.py::test_cursor_refused_for_other_op_or_bind` — a different `op`, namespace, principal, or argument raises `ValueError` whose message names the minting `op` and arguments — evidence for `CursorRefusedForOtherArguments`, `CursorRefusedForOtherPrincipal` (codec level).
-- [x] Test `tests/unit/test_paging.py::test_malformed_and_legacy_cursors_refused` — non-base64 input, JSON without `v`, and a legacy bare-path list cursor each raise `ValueError`.
+- [x] Test `tests/unit/test_paging.py::test_malformed_cursors_refused` — non-base64 input, JSON without `v`, and a legacy bare-path list cursor each raise `ValueError`.
 - [x] Rename `VFSConfig.list_page_size`/`list_page_max` to `page_size` (100) / `page_max` (10000) in `src/vfs/config.py`; update every reader.
-- [x] Test `tests/unit/test_config.py::test_page_size_settings` — defaults and env overrides (`AIFS_PAGE_SIZE`, `AIFS_PAGE_MAX`).
-- [x] Add `stderr: str = ""` and `output_truncated: bool = False` to `ExecutionResult`; set `ResourceLimits.max_result_items` default to `200` (`src/vfs/protocols/execution.py`).
+- [x] Test `tests/unit/test_config.py::TestVFSConfigDefaults::test_page_size_defaults` and `::test_page_size_settings_from_environment` — defaults and env overrides (`AIFS_PAGE_SIZE`, `AIFS_PAGE_MAX`).
+- [x] Add `stderr: str = ""` and `output_truncated: bool = False` to `ExecutionResult`; set `ResourceLimits.max_result_items` default to `DEFAULT_PAGE_SIZE` (100) (`src/vfs/protocols/execution.py`).
 - [x] Test `tests/unit/test_execution_protocol.py::TestExecutionResult::test_success_fields` and `::TestResourceLimitsDefaults::test_defaults` — evidence for `ExecutionResultFields`, `ResourceLimitsDefaults`.
 - [x] Add `RunDiagnostics` (`output_truncated: bool`, `listing_refused: bool`) to `src/vfs/execution/` per design `ExecutionDiagnostics`.
 
@@ -44,7 +44,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Test `::test_search_selection_paged` on each store — `list_search_files` returns 100, 100, 50 in path order — evidence for `SearchSelectionPagedOnEveryFamily`.
 - [x] Test `::test_list_search_files_excludes_tombstoned_current_version` on each store — a file whose current version is a tombstone is not returned.
 - [x] Test `::test_visible_occurrences_paged` on each store — 3 hashes × 40 occurrences, bound 50, pages in `(content_hash, path)` order, each occurrence once; hidden occurrences never returned.
-- [x] Test `::test_list_children_paged_and_ordered` on each store — evidence for `ChildrenPaged`, `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`, `ChildrenUnicodeByteOrder` (store level).
+- [x] Test `::test_list_children_paged` on each store (shared check `check_list_children_paged` in `tests/store_collection_contract.py`) — evidence for `ChildrenPaged`, `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`, `ChildrenUnicodeByteOrder` (store level).
 - [x] Test `::test_count_stragglers_respects_parent_path` on SQLite and Postgres — a stale descendant is counted only when `parent_path` is absent.
 
 ## 4. Storage: native candidate queries
@@ -75,7 +75,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Test `tests/unit/test_pagination.py::test_cursor_refused_for_other_principal` for `list` and `list_children` — evidence for `CursorRefusedForOtherPrincipal` (one per minting operation; `versions` and each search type land with those operations).
 - [x] Test `tests/unit/test_pagination.py::test_cursor_survives_writes` — evidence for `CursorSurvivesWrites`.
 - [x] Test `tests/unit/test_pagination.py::test_cursor_does_not_disclose_hidden_path` for `list` and `list_children` — decode every cursor; no hidden path — evidence for `CursorDoesNotDiscloseHiddenPath` (each search type lands with search).
-- [x] Test `tests/unit/test_pagination.py::test_list_paged` (existing, adapted to `Page`) — evidence for `ListPaged`; keep `NonRecursiveList`, `RecursiveList`, `ListExcludesDeleted` tests passing on the new return type.
+- [x] Test `tests/unit/test_pagination.py::test_list_paged_exactly_once` (existing, adapted to `Page`) — evidence for `ListPaged`; keep `NonRecursiveList`, `RecursiveList`, `ListExcludesDeleted` tests passing on the new return type.
 - [x] Test `tests/unit/test_pagination.py::test_list_children_paged` — 150 files + 100 child directories, page 100 → 100, 100, 50 in name order, one metadata query per page (query-count spy) — evidence for `ChildrenPaged`, `ChildListingDoesNotScanSubtree`.
 - [x] Test `tests/unit/test_permission_aggregate.py::test_child_prefixes_follow_visibility` (VFS level) — evidence for `ChildPrefixesFollowVisibility`.
 - [x] Test `tests/unit/test_pagination.py::test_children_interleave_by_name`, `::test_children_name_tie_file_first` — evidence for `ChildrenInterleaveByName`, `ChildrenNameTieFileFirst`.
