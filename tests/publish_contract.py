@@ -1,9 +1,9 @@
-"""Publishing on the observed head, checked against a VFS on any metadata backend.
+"""Publishing on the observed current version, checked against a VFS on any metadata backend.
 
 A writer that read an old current version must not make a newer current version
 disappear when GC has reclaimed the version number it will reuse
 (``StalePublishDoesNotHideNewerVersion``, ``StaleCopyRollbackDeleteRetry``), and a
-head that moves before every attempt exhausts the retry budget (``PublishCollisionRetriesExhausted``).
+current version that moves before every attempt exhausts the retry budget (``PublishCollisionRetriesExhausted``).
 Two writers that both find a path free and create it both succeed (``ConcurrentCreateBothSucceed``),
 unless the second passed ``expected_version``, which then raises ``DestinationExistsError``.
 """
@@ -20,7 +20,7 @@ from tests.vfs_world import self_admin
 from vfs.errors import DestinationExistsError, VersionCollisionError
 from vfs.vfs import VFS
 
-#: The publishing operations the stale-head check covers.
+#: The publishing operations the stale-current-version check covers.
 PUBLISH_OPERATIONS = ("write", "copy", "rollback", "delete")
 
 #: The publishing operations that can create a file at a free path.
@@ -98,10 +98,12 @@ async def check_stale_publish_does_not_hide_newer_version(vfs: VFS, operation: s
     assert [version.version_number for version in history] == [5, 4, 1]
 
 
-async def check_head_moved_before_every_attempt_exhausts(vfs: VFS, operation: str, *, namespace_name: str) -> None:
-    """A publish that reads a stale head on every attempt raises VersionCollisionError and changes nothing.
+async def check_current_version_moved_before_every_attempt_exhausts(
+    vfs: VFS, operation: str, *, namespace_name: str
+) -> None:
+    """A publish that reads a stale current version on every attempt raises VersionCollisionError and changes nothing.
 
-    Version 2, the number the stale publish reuses, is reclaimed, so only the head check
+    Version 2, the number the stale publish reuses, is reclaimed, so only the current-version check
     can stop it.
     """
     namespace, principal = await self_admin(

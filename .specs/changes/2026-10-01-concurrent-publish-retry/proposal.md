@@ -1,4 +1,4 @@
-# Proposal: Concurrent publish retry for rollback and delete, and publish only on the observed head
+# Proposal: Concurrent publish retry for rollback and delete, and publish only on the observed current version
 
 ## Intent
 

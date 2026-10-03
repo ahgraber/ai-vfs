@@ -1,7 +1,7 @@
-"""Publishing on the observed head on the server metadata backends.
+"""Publishing on the observed current version on the server metadata backends.
 
 Scenarios: ``StalePublishDoesNotHideNewerVersion`` and ``StaleCopyRollbackDeleteRetry`` on
-PostgreSQL and MongoDB, plus retry exhaustion when the head moves before every attempt and ``ConcurrentCreateBothSucceed``; the SQLite leg is in ``tests/unit/test_boundary_hardening.py``.
+PostgreSQL and MongoDB, plus retry exhaustion when the current version moves before every attempt and ``ConcurrentCreateBothSucceed``; the SQLite leg is in ``tests/unit/test_boundary_hardening.py``.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tests.publish_contract import (
     PUBLISH_OPERATIONS,
     check_concurrent_create_lands_as_next_version,
     check_create_race_with_expected_version_raises_destination_exists,
-    check_head_moved_before_every_attempt_exhausts,
+    check_current_version_moved_before_every_attempt_exhausts,
     check_stale_publish_does_not_hide_newer_version,
 )
 
@@ -28,7 +28,7 @@ from vfs.vfs import VFS
 @pytest_asyncio.fixture(params=["postgres", "mongo"])
 async def backend_vfs(request, tmp_path) -> AsyncIterator[VFS]:
     provision = migrated_database if request.param == "postgres" else mongo_database
-    async with provision("observed_head") as uri:
+    async with provision("observed_current") as uri:
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=uri,
@@ -51,8 +51,10 @@ async def test_stale_publish_does_not_hide_newer_version(backend_vfs, operation)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
-async def test_head_moved_before_every_attempt_exhausts(backend_vfs, operation):
-    await check_head_moved_before_every_attempt_exhausts(backend_vfs, operation, namespace_name=f"moved-{operation}")
+async def test_current_version_moved_before_every_attempt_exhausts(backend_vfs, operation):
+    await check_current_version_moved_before_every_attempt_exhausts(
+        backend_vfs, operation, namespace_name=f"moved-{operation}"
+    )
 
 
 @pytest.mark.asyncio

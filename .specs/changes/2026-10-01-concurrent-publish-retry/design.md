@@ -12,7 +12,7 @@ Without `expected_version`, both stores move the pointer unconditionally, and th
 
 ### RetryEveryUnguardedPublish
 
-Every operation that publishes a version without `expected_version` retries a version-number collision with the same bound (`_MAX_WRITE_RETRIES`, 5 attempts), re-reading the file on each attempt.
+Every operation that publishes a version without `expected_version` retries a version-number collision with the same bound (`_MAX_PUBLISH_ATTEMPTS`, 5 attempts), re-reading the file on each attempt.
 
 - **Rationale:** a racing writer is the normal case for agents that share files; the caller of an unguarded publish has asked for last-writer-wins, and failing on a collision leaks a store-internal retry signal to the caller.
 - **Alternative rejected:** raise `VersionCollisionError` and let the caller retry.
@@ -24,7 +24,7 @@ Every publish passes the current version number its attempt read (0 for a file t
 When the caller passed no `expected_version`, a `ConflictError` from that check means another version became current first: the VFS re-reads and retries, counting the attempt against the same budget, and raises `VersionCollisionError` when the budget is spent.
 When the caller passed `expected_version`, the check uses the caller's value and a mismatch raises `ConflictError`, as before.
 
-- **Rationale:** the stores already implement the conditional pointer update; using it for every publish closes the stale-head lost update with no store or schema change, and the version a publish read becomes its predecessor by construction, which the operation-journal change records.
+- **Rationale:** the stores already implement the conditional pointer update; using it for every publish closes the lost update by a writer whose current version went stale with no store or schema change, and the version a publish read becomes its predecessor by construction, which the operation-journal change records.
 - **Alternative rejected:** never reuse a reclaimed version number (a per-file high-water mark).
   It stops the duplicate insert but still lets a slow publish move the pointer past a version that became current after the read.
 

@@ -147,9 +147,13 @@ def _load_optional_adapter(scheme: str, spec: tuple[str, str, str, str]) -> type
     return getattr(module, class_name)
 
 
-_MAX_WRITE_RETRIES: int = 5
-"""Maximum publication attempts for write/copy/rollback after a version-number collision or a
-GC fence taking the hash between registration and publication."""
+_MAX_PUBLISH_ATTEMPTS: int = 5
+"""Attempts, the first included, that write, copy, rollback, and delete make to publish a version.
+
+An attempt is repeated when another writer made a different version current after the attempt
+read the file, took the same version number, or created the path first, and (write, copy,
+rollback) when GC fenced the content hash before publication.
+"""
 
 _MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
 """Maximum relational move attempts after serialization or deadlock failures."""
@@ -501,15 +505,15 @@ class VFS:
         ``expected_version`` or no attempt is left.  Each attempt re-reads what it publishes
         onto, so a retry uses the version that became current.
         """
-        for n in range(_MAX_WRITE_RETRIES):
+        for n in range(_MAX_PUBLISH_ATTEMPTS):
             try:
                 return await attempt(n)
             except _BlobFenceConflictError as exc:
-                if n == _MAX_WRITE_RETRIES - 1:
+                if n == _MAX_PUBLISH_ATTEMPTS - 1:
                     raise ConflictError(f"content hash remained fenced during publication: {content_hash}") from exc
                 await refresh()
             except VersionCollisionError:
-                if expected_version is not None or n == _MAX_WRITE_RETRIES - 1:
+                if expected_version is not None or n == _MAX_PUBLISH_ATTEMPTS - 1:
                     raise
         raise AssertionError("the last attempt returns or raises")
 
@@ -828,7 +832,7 @@ class VFS:
             await self._require_perm(principal_id, namespace_id, path, "delete")
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
             # retry after a version-number collision re-reads the path.
-            for attempt in range(_MAX_WRITE_RETRIES):
+            for attempt in range(_MAX_PUBLISH_ATTEMPTS):
                 existing = await self._meta.get_file(namespace_id, path)
                 if existing is None:
                     raise NotFoundError(f"File not found: {namespace_id}:{path}")
@@ -847,7 +851,7 @@ class VFS:
                     await self._publish(tombstone, observed=existing)
                     break
                 except VersionCollisionError:
-                    if attempt == _MAX_WRITE_RETRIES - 1:
+                    if attempt == _MAX_PUBLISH_ATTEMPTS - 1:
                         raise
 
             await audit_delete(

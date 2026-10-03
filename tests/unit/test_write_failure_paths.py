@@ -54,7 +54,7 @@ async def test_write_retries_a_collision_then_raises_it(vfs_instance, monkeypatc
     with pytest.raises(VersionCollisionError):
         await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
 
-    assert put_version.await_count == vfs_module._MAX_WRITE_RETRIES
+    assert put_version.await_count == vfs_module._MAX_PUBLISH_ATTEMPTS
 
 
 @pytest.mark.asyncio

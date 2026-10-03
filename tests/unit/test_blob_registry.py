@@ -216,7 +216,7 @@ async def test_write_gives_up_when_the_fence_never_clears(vfs_instance, monkeypa
         await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
 
     assert isinstance(excinfo.value.__cause__, vfs_module._BlobFenceConflictError)
-    assert put.await_count == vfs_module._MAX_WRITE_RETRIES
+    assert put.await_count == vfs_module._MAX_PUBLISH_ATTEMPTS
     with pytest.raises(NotFoundError):
         await vfs_instance.stat(namespace.id, "/file.txt", principal_id=principal.id)
 

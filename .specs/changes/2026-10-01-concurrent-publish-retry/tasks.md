@@ -1,4 +1,4 @@
-# Tasks: Concurrent publish retry for rollback and delete, and publish only on the observed head
+# Tasks: Concurrent publish retry for rollback and delete, and publish only on the observed current version
 
 Follow TDD: write the named test, see it fail, then make the implementation task pass it.
 
@@ -12,13 +12,13 @@ Follow TDD: write the named test, see it fail, then make the implementation task
 - [x] Give `VFS.rollback` a per-attempt re-read with the file-identity check and retry on `VersionCollisionError`.
 - [x] Give `VFS.delete` the bounded retry loop, re-reading the path on each attempt.
 
-## 2. Publish only on the observed head
+## 2. Publish only on the observed current version
 
-- [x] Test `tests/publish_contract.py::check_stale_publish_does_not_hide_newer_version`, run for write, copy, rollback, and delete in `tests/unit/test_boundary_hardening.py::TestVersionCollisionError::test_stale_publish_does_not_hide_newer_version` (SQLite) and `tests/integration/test_publish_on_observed_head.py` (PostgreSQL, MongoDB) — evidence for `StalePublishDoesNotHideNewerVersion` and `StaleCopyRollbackDeleteRetry`; fails before the change on every backend.
-- [x] Test `tests/publish_contract.py::check_head_moved_before_every_attempt_exhausts`, run the same way, with the reused version number reclaimed so only the head check can stop the publish — evidence for `PublishCollisionRetriesExhausted` when another version is current before every attempt; fails before the change on every backend.
-- [x] Test `tests/unit/test_boundary_hardening.py::TestVersionCollisionError::test_compare_and_swap_publish_of_an_existing_number_raises_version_collision` — write-site: the SQL head-checked publish translates a duplicate version number to `VersionCollisionError`; make the SQL compare-and-swap insert raise it.
+- [x] Test `tests/publish_contract.py::check_stale_publish_does_not_hide_newer_version`, run for write, copy, rollback, and delete in `tests/unit/test_boundary_hardening.py::TestVersionCollisionError::test_stale_publish_does_not_hide_newer_version` (SQLite) and `tests/integration/test_publish_on_observed_current_version.py` (PostgreSQL, MongoDB) — evidence for `StalePublishDoesNotHideNewerVersion` and `StaleCopyRollbackDeleteRetry`; fails before the change on every backend.
+- [x] Test `tests/publish_contract.py::check_current_version_moved_before_every_attempt_exhausts`, run the same way, with the reused version number reclaimed so only the current-version check can stop the publish — evidence for `PublishCollisionRetriesExhausted` when another version is current before every attempt; fails before the change on every backend.
+- [x] Test `tests/unit/test_boundary_hardening.py::TestVersionCollisionError::test_compare_and_swap_publish_of_an_existing_number_raises_version_collision` — write-site: the SQL publish conditioned on the current version translates a duplicate version number to `VersionCollisionError`; make the SQL compare-and-swap insert raise it.
 - [x] Route every publish in `VFS` through one helper that passes the observed current version as the store's compare-and-swap value and turns a mismatch into a retry when the caller passed no `expected_version`.
-- [x] Test `tests/publish_contract.py::check_concurrent_create_lands_as_next_version`, run for write and copy on SQLite (`tests/unit/test_boundary_hardening.py`) and PostgreSQL and MongoDB (`tests/integration/test_publish_on_observed_head.py`) — evidence for `ConcurrentCreateBothSucceed`; fails before the change on every backend.
+- [x] Test `tests/publish_contract.py::check_concurrent_create_lands_as_next_version`, run for write and copy on SQLite (`tests/unit/test_boundary_hardening.py`) and PostgreSQL and MongoDB (`tests/integration/test_publish_on_observed_current_version.py`) — evidence for `ConcurrentCreateBothSucceed`; fails before the change on every backend.
 - [x] Turn a `DestinationExistsError` from creating the file record into a retry in `write` and `copy` when the caller passed no `expected_version`.
 - [x] Test `tests/publish_contract.py::check_create_race_with_expected_version_raises_destination_exists`, run for write and copy on SQLite, PostgreSQL, and MongoDB — write-site: with `expected_version`, a lost create race raises `DestinationExistsError` and changes nothing.
 

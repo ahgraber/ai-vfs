@@ -22,7 +22,7 @@ from tests.publish_contract import (
     PUBLISH_OPERATIONS,
     check_concurrent_create_lands_as_next_version,
     check_create_race_with_expected_version_raises_destination_exists,
-    check_head_moved_before_every_attempt_exhausts,
+    check_current_version_moved_before_every_attempt_exhausts,
     check_stale_publish_does_not_hide_newer_version,
 )
 from tests.store_builders import create_file, make_version, utc_now
@@ -516,9 +516,9 @@ class TestVersionCollisionError:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
-    async def test_head_moved_before_every_attempt_exhausts(self, vfs_no_audit, operation):
+    async def test_current_version_moved_before_every_attempt_exhausts(self, vfs_no_audit, operation):
         """PublishCollisionRetriesExhausted when another version is current before every attempt."""
-        await check_head_moved_before_every_attempt_exhausts(
+        await check_current_version_moved_before_every_attempt_exhausts(
             vfs_no_audit, operation, namespace_name=f"moved-{operation}"
         )
 
@@ -539,7 +539,7 @@ class TestVersionCollisionError:
 
     @pytest.mark.asyncio
     async def test_compare_and_swap_publish_of_an_existing_number_raises_version_collision(self, sqlite_store):
-        """A head-checked put_version whose version number already exists raises
+        """A put_version conditioned on the current version whose version number already exists raises
         VersionCollisionError, not IntegrityError, and leaves the file unchanged."""
         file_meta = await create_file(sqlite_store, "ns", "/a.txt")
         await sqlite_store.put_version(_version("ns", file_meta.id, 1))
