@@ -1044,29 +1044,45 @@ class TestFulltextTermCap:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["write", "reindex"])
+@pytest.mark.parametrize("path", ["write", "reindex", "copy", "rollback"])
 async def test_undecodable_content_logs_a_warning(vfs_nts, caplog, path):
     """UndecodableContentIsUnsupported: the unsupported artifact is recorded and a warning
-    names the version and content hash."""
+    names the namespace, path, and content hash.
+
+    Copy and rollback derive an artifact only when the source's artifact is under a profile
+    no longer accepted, so those cases retire the profile the source was indexed under.
+    """
     ns, agent = await _setup_vfs(vfs_nts)
     nts = vfs_nts._meta.native_text_search()
     content = b"\xff\xfe binary"
-    if path == "reindex":
+    target = "/copy.dat" if path == "copy" else "/bin.dat"
+    if path != "write":
         await vfs_nts.write(ns.id, "/bin.dat", content, principal_id=agent.id)
+    if path == "reindex":
         file = await vfs_nts._meta.get_file(ns.id, "/bin.dat")
         await vfs_nts._meta.update_search_meta((await vfs_nts._meta.get_version(file.id)).id, {})
-        caplog.clear()
+    if path in ("copy", "rollback"):
+        await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+        if path == "rollback":
+            await vfs_nts.write(ns.id, "/bin.dat", b"text content", principal_id=agent.id)
+        await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+    caplog.clear()
 
-    with caplog.at_level(logging.WARNING, logger="vfs.vfs"):
+    with caplog.at_level(logging.WARNING, logger="vfs.search._indexing"):
         if path == "write":
             await vfs_nts.write(ns.id, "/bin.dat", content, principal_id=agent.id)
-        else:
+        elif path == "reindex":
             await vfs_nts.reindex(ns.id, scope="/")
+        elif path == "copy":
+            await vfs_nts.copy(ns.id, "/bin.dat", target, principal_id=agent.id)
+        else:
+            await vfs_nts.rollback(ns.id, "/bin.dat", 1, principal_id=agent.id)
 
-    version = await vfs_nts._meta.get_version((await vfs_nts._meta.get_file(ns.id, "/bin.dat")).id)
+    version = await vfs_nts._meta.get_version((await vfs_nts._meta.get_file(ns.id, target)).id)
     assert version.search_meta[nts.provider_key]["status"] == "unsupported"
     [record] = [record for record in caplog.records if record.levelno == logging.WARNING]
-    assert version.content_hash in record.getMessage()
+    assert record.name == "vfs.search._indexing"
+    assert all(part in record.getMessage() for part in (ns.id, f"path={target}", version.content_hash))
 
 
 @pytest.mark.asyncio

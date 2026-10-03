@@ -244,6 +244,95 @@ async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts, m
     assert len(blob_reads) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["copy", "rollback"])
+async def test_binary_version_from_a_retired_profile_derives_an_unsupported_artifact(vfs_nts, operation):
+    """Copy and rollback of non-UTF-8 content whose artifact is under a retired profile record an
+    ``unsupported`` artifact under the serving profile."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    source = await vfs_nts.write(ns.id, "/file.bin", b"\xff\xfe binary", principal_id=agent.id)
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+    if operation == "rollback":
+        await vfs_nts.write(ns.id, "/file.bin", b"text content", principal_id=agent.id)
+    await vfs_nts.index_profile_retire(nts.provider_key, nts.params_hash)
+
+    if operation == "copy":
+        derived = await vfs_nts.copy(ns.id, "/file.bin", "/copied.bin", principal_id=agent.id)
+    else:
+        derived = await vfs_nts.rollback(ns.id, "/file.bin", 1, principal_id=agent.id)
+
+    artifact = SearchArtifact.from_dict(derived.search_meta[nts.provider_key])
+    assert (artifact.status, artifact.error_code) == ("unsupported", "decode_error")
+    assert (artifact.params_hash, artifact.content_hash) == ("profile-v2", source.content_hash)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["copy", "rollback", "reindex"])
+async def test_malformed_stored_artifact_is_derived_again(vfs_nts, operation):
+    """A stored native artifact that does not parse is treated as missing: copy, rollback, and
+    reindex derive a ready artifact under the serving profile."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    nts = vfs_nts._meta.native_text_search()
+    source = await vfs_nts.write(ns.id, "/file.txt", b"malformed artifact content", principal_id=agent.id)
+    if operation == "rollback":
+        await vfs_nts.write(ns.id, "/file.txt", b"other content", principal_id=agent.id)
+    await vfs_nts._meta.update_search_meta(source.id, {nts.provider_key: {"unexpected": "shape"}})
+
+    if operation == "copy":
+        derived = await vfs_nts.copy(ns.id, "/file.txt", "/copied.txt", principal_id=agent.id)
+    elif operation == "rollback":
+        derived = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
+    else:
+        assert await vfs_nts.reindex(ns.id) == 1
+        derived = await _get_version(vfs_nts, ns.id, "/file.txt")
+
+    artifact = SearchArtifact.from_dict(derived.search_meta[nts.provider_key])
+    assert artifact.status == "ready"
+    assert (artifact.params_hash, artifact.content_hash) == (nts.params_hash, source.content_hash)
+
+
+@pytest.mark.asyncio
+async def test_retiring_the_serving_profile_is_refused(vfs_nts):
+    """RetireRemovesFromAccepted: only a non-serving profile can retire; the profile is unchanged."""
+    nts = vfs_nts._meta.native_text_search()
+    await vfs_nts.index_profile_migrate(nts.provider_key, "profile-v2")
+
+    with pytest.raises(ValueError, match="serving"):
+        await vfs_nts.index_profile_retire(nts.provider_key, "profile-v2")
+
+    assert await vfs_nts._meta.get_index_profile(nts.provider_key) == ("profile-v2", {nts.params_hash})
+
+
+@pytest.mark.asyncio
+async def test_reindex_without_native_search_stores_the_providers_artifacts(vfs_no_audit, monkeypatch):
+    """Without the native capability, reindex stores what the search provider returns and
+    counts only the versions it produced an artifact for."""
+    ns, agent = await _setup_vfs(vfs_no_audit)
+    monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    version = await vfs_no_audit.write(ns.id, "/a.txt", b"provider content", principal_id=agent.id)
+    assert await vfs_no_audit.reindex(ns.id) == 0
+    produced = SearchArtifact(
+        status="ready",
+        schema_version=1,
+        provider_key="custom",
+        provider_version="1",
+        params_hash="custom-params",
+        content_hash=version.content_hash,
+        created_at=version.created_at,
+        storage="inline",
+    )
+    index = AsyncMock(return_value=produced)
+    monkeypatch.setattr(vfs_no_audit._search, "index", index)
+
+    count = await vfs_no_audit.reindex(ns.id)
+
+    assert count == 1
+    assert index.await_args.args[:2] == ("/a.txt", b"provider content")
+    stored = await _get_version(vfs_no_audit, ns.id, "/a.txt")
+    assert SearchArtifact.from_dict(stored.search_meta["custom"]) == produced
+
+
 # ---------------------------------------------------------------------------
 # ColdIndexFailsLoud/FreshIndexCompleteNoBlobReads
 # ---------------------------------------------------------------------------

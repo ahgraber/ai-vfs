@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`VFS.move()` write order**: destination version is now created _before_ the source is tombstoned. On SQL stores the surrounding `transaction()` keeps this atomic; on MongoDB, which has no transactions, a crash between the two writes leaves the file readable at both paths (duplicate, not lost) rather than tombstoning the source before the destination exists.
 - **`SQLiteMetadataStore`** re-expressed on SQLAlchemy Core (`BaseSqlMetadataStore`), sharing one schema and one CAS implementation with `PostgresMetadataStore`.
 - **`check_permission` no longer applies `normpath`** to the requested path: the VFS boundary already enforces canonical paths, so in-store normalization was redundant and incorrectly stripped trailing slashes (e.g. `/team/` → `/team`), breaking exact-match checks for trailing-slash grants.
+- **Native-index warnings log under `vfs.search._indexing`**: the "indexed as unsupported" warning for content that is not valid UTF-8 logs under the `vfs.search._indexing` logger instead of `vfs.vfs`, and `copy()` and `rollback()` now log it too when they derive an `unsupported` artifact, with the same namespace, path, and content hash as `write()` and `reindex()`.
 
 ### Removed
 

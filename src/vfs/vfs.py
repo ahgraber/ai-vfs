@@ -71,7 +71,7 @@ from vfs.observability.tracing import (
     record_search_candidates,
     vfs_span,
 )
-from vfs.paging import DEFAULT_PAGE_SIZE, Page, decode_cursor, encode_cursor
+from vfs.paging import Page, decode_cursor, encode_cursor
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.execution import ExecutionProvider, ExecutionResult, ResourceLimits
 from vfs.protocols.metadata import MetadataStore
@@ -80,6 +80,7 @@ from vfs.protocols.search import (
     NativeTextSearch,
     SearchProvider,
 )
+from vfs.search._indexing import IndexMaintenance, decode_for_index
 from vfs.search._pipeline import SearchPipeline, SearchRun, search_bind, validated_search_start
 from vfs.search.default import DefaultSearchProvider
 from vfs.session import Session
@@ -185,22 +186,6 @@ def _require_public_destination(path: str) -> None:
     """Reject caller-selected paths in the reserved trash namespace."""
     if in_trash(path):
         raise ValueError(f"destination path uses the reserved trash prefix: {path!r}")
-
-
-def _decode_error_artifact(provider_key: str, params_hash: str, content_hash: str) -> SearchArtifact:
-    """Return the ``unsupported`` artifact recorded for content that is not valid UTF-8."""
-    return SearchArtifact(
-        status="unsupported",
-        schema_version=1,
-        provider_key=provider_key,
-        provider_version="2",
-        params_hash=params_hash,
-        content_hash=content_hash,
-        created_at=datetime.now(timezone.utc),
-        storage="inline",
-        error_code="decode_error",
-        error_message="content is not valid UTF-8",
-    )
 
 
 def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
@@ -534,47 +519,10 @@ class VFS:
         if not await self._blob.exists(content_hash):
             raise NotFoundError(f"content was reclaimed before it could be referenced again: {content_hash}")
 
-    async def _serving_params_hash(self, nts: NativeTextSearch) -> str:
-        """Return the params hash new artifacts use: the stored profile's, else the store default."""
-        profile = await self._meta.get_index_profile(nts.provider_key)
-        return nts.params_hash if profile is None else profile[0]
-
-    async def _require_index_profile(self, provider_key: str) -> tuple[NativeTextSearch, str, set[str]]:
-        """Return the native capability with its serving and accepted params hashes.
-
-        Raises ``ValueError`` when the store has no native capability for ``provider_key``.
-        """
-        nts = self._meta.native_text_search()
-        if nts is None or nts.provider_key != provider_key:
-            raise ValueError(f"native search provider is unavailable: {provider_key}")
-        profile = await self._meta.get_index_profile(provider_key)
-        serving, accepted = (nts.params_hash, set()) if profile is None else profile
-        return nts, serving, accepted
-
-    async def _propagate_search_meta(self, source: VersionMeta, new_version_id: str) -> dict:
-        """Copy an accepted manifest or derive the native artifact under the serving profile."""
-        nts = self._meta.native_text_search()
-        if nts is None:
-            return source.search_meta
-        accepted = await nts.accepted_params_hashes()
-        artifact_dict = source.search_meta.get(nts.provider_key)
-        if artifact_dict is not None:
-            try:
-                artifact = SearchArtifact.from_dict(artifact_dict)
-            except (TypeError, ValueError):
-                pass
-            else:
-                if artifact.content_hash == source.content_hash and artifact.params_hash in accepted:
-                    return source.search_meta
-        serving = await self._serving_params_hash(nts)
-        content = await self._blob.get(source.content_hash)
-        try:
-            text = content.decode("utf-8")
-        except UnicodeDecodeError:
-            derived = _decode_error_artifact(nts.provider_key, serving, source.content_hash)
-        else:
-            derived = await nts.index_text(new_version_id, source.content_hash, serving, text)
-        return {**source.search_meta, nts.provider_key: derived.to_dict()}
+    @property
+    def _indexing(self) -> IndexMaintenance:
+        """Native text index maintenance over this instance's stores and search provider."""
+        return IndexMaintenance(self._meta, self._blob, self._search)
 
     # --- stat / list ---
 
@@ -711,21 +659,18 @@ class VFS:
             nts = self._meta.native_text_search()
             nts_params_hash: str | None = None
             nts_text: str | None = None
-            nts_unsupported_meta: dict = {}
+            nts_unsupported: SearchArtifact | None = None
             if nts is not None:
-                nts_params_hash = await self._serving_params_hash(nts)
-                try:
-                    nts_text = content.decode("utf-8")
-                except UnicodeDecodeError:
-                    # Content-level failure: record an unsupported artifact; write succeeds.
-                    _log.warning(
-                        "Content is not valid UTF-8; indexed as unsupported: namespace=%s path=%s content_hash=%s",
-                        namespace_id,
-                        path,
-                        content_hash,
-                    )
-                    _unsupported = _decode_error_artifact(nts.provider_key, nts_params_hash, content_hash)
-                    nts_unsupported_meta = {nts.provider_key: _unsupported.to_dict()}
+                nts_params_hash = await self._indexing.serving_params_hash(nts)
+                # Content that is not valid UTF-8 records an unsupported artifact; the write succeeds.
+                nts_text, nts_unsupported = decode_for_index(
+                    content,
+                    nts,
+                    nts_params_hash,
+                    namespace_id=namespace_id,
+                    path=path,
+                    content_hash=content_hash,
+                )
 
             # Retry on VersionCollisionError (a concurrent writer took the same version_number,
             # or made another version current first). Re-read current state each attempt so the
@@ -749,7 +694,7 @@ class VFS:
                             nts_artifact = await nts.index_text(version_id, content_hash, nts_params_hash, nts_text)
                             version_search_meta = {**base_search_meta, nts.provider_key: nts_artifact.to_dict()}
                         else:
-                            version_search_meta = {**base_search_meta, **nts_unsupported_meta}
+                            version_search_meta = {**base_search_meta, nts.provider_key: nts_unsupported.to_dict()}
                     version = VersionMeta(
                         id=version_id,
                         file_id=file_meta.id,
@@ -906,7 +851,7 @@ class VFS:
                 version_id = str(ULID())
                 async with self._meta.transaction():
                     await self._retouch_blob_or_raise(src_version.content_hash)
-                    search_meta = await self._propagate_search_meta(src_version, version_id)
+                    search_meta = await self._indexing.propagate_search_meta(src_version, version_id, dst)
                     new_version = VersionMeta(
                         id=version_id,
                         file_id=dst_file.id,
@@ -1197,7 +1142,7 @@ class VFS:
                 version_id = str(ULID())
                 async with self._meta.transaction():
                     await self._retouch_blob_or_raise(target.content_hash)
-                    search_meta = await self._propagate_search_meta(target, version_id)
+                    search_meta = await self._indexing.propagate_search_meta(target, version_id, path)
                     new_version = VersionMeta(
                         id=version_id,
                         file_id=existing.id,
@@ -1286,7 +1231,7 @@ class VFS:
             recursive=recursive,
         )
         if search_type == SearchType.FULLTEXT:
-            bind["params_hash"] = await self._serving_params_hash(nts)
+            bind["params_hash"] = await self._indexing.serving_params_hash(nts)
         parent_path = None if recursive else scope
         start = (
             validated_search_start(
@@ -1592,89 +1537,16 @@ class VFS:
         """
         require_canonical(scope)
         with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
-            count = await self._reindex(namespace_id, provider_name, scope)
+            count = await self._indexing.reindex(namespace_id, provider_name, scope)
         return count
-
-    async def _reindex(self, namespace_id: str, provider_name: str, scope: str) -> int:
-        nts = self._meta.native_text_search()
-        serving_params_hash = await self._serving_params_hash(nts) if nts is not None else None
-        # Reindex converges on the serving profile: an artifact under an accepted previous
-        # profile still serves searches, but reindex rewrites it so the old profile can retire.
-        serving_only = {serving_params_hash}
-        # A saved position is only valid for the profile it was indexing toward: after the
-        # serving profile changes, files before it may be stale again.
-        cursor_key = f"{namespace_id}:{scope}:{provider_name}:{serving_params_hash}"
-        cursor = await self._meta.get_reindex_cursor(cursor_key)
-        count = 0
-        while True:
-            files = await self._meta.list_files_for_reindex(
-                namespace_id,
-                scope,
-                after=cursor,
-                limit=DEFAULT_PAGE_SIZE,
-            )
-            if not files:
-                await self._meta.clear_reindex_cursor(cursor_key)
-                return count
-            for file in files:
-                ver = await self._meta.get_version(file.id)
-                if ver is None or ver.is_tombstone:
-                    continue
-                if nts is not None:
-                    artifact_dict = ver.search_meta.get(nts.provider_key)
-                    if artifact_dict is not None:
-                        try:
-                            existing_artifact = SearchArtifact.from_dict(artifact_dict)
-                        except (TypeError, ValueError):
-                            pass
-                        else:
-                            if existing_artifact.is_usable(
-                                current_content_hash=ver.content_hash,
-                                accepted_params_hashes=serving_only,
-                            ):
-                                continue
-                content = await self._blob.get(ver.content_hash)
-                if nts is not None:
-                    try:
-                        text = content.decode("utf-8")
-                        async with self._meta.transaction():
-                            artifact = await nts.index_text(ver.id, ver.content_hash, serving_params_hash, text)
-                            await self._meta.update_search_artifact(ver.id, nts.provider_key, artifact)
-                    except UnicodeDecodeError:
-                        _log.warning(
-                            "Content is not valid UTF-8; indexed as unsupported: namespace=%s path=%s content_hash=%s",
-                            namespace_id,
-                            file.path,
-                            ver.content_hash,
-                        )
-                        unsupported = _decode_error_artifact(nts.provider_key, serving_params_hash, ver.content_hash)
-                        await self._meta.update_search_artifact(ver.id, nts.provider_key, unsupported)
-                    count += 1
-                else:
-                    artifact = await self._search.index(file.path, content, file)
-                    if artifact is not None:
-                        await self._meta.update_search_artifact(ver.id, artifact.provider_key, artifact)
-                        count += 1
-            cursor = files[-1].id
-            await self._meta.set_reindex_cursor(cursor_key, cursor)
-            if len(files) < DEFAULT_PAGE_SIZE:
-                await self._meta.clear_reindex_cursor(cursor_key)
-                return count
 
     async def index_profile_migrate(self, provider_key: str, new_params_hash: str) -> None:
         """Begin a dual-profile migration with ``new_params_hash`` serving new writes."""
-        _, serving, accepted = await self._require_index_profile(provider_key)
-        # The accepted set holds only previously serving profiles still honored; readers add
-        # the serving profile themselves, so an empty set means no migration is in progress.
-        await self._meta.set_index_profile(provider_key, new_params_hash, (accepted | {serving}) - {new_params_hash})
+        await self._indexing.migrate_profile(provider_key, new_params_hash)
 
     async def index_profile_retire(self, provider_key: str, params_hash: str) -> None:
         """Retire a non-serving profile and sweep its derived text artifacts."""
-        nts, serving, accepted = await self._require_index_profile(provider_key)
-        if params_hash == serving:
-            raise ValueError("cannot retire the serving index profile")
-        await self._meta.set_index_profile(provider_key, serving, accepted - {params_hash})
-        await nts.delete_text_artifacts([], [params_hash])
+        await self._indexing.retire_profile(provider_key, params_hash)
 
     # --- Namespace / permission helpers ---
 
