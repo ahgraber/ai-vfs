@@ -121,7 +121,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Test `tests/unit/test_default_search.py::test_brute_force_budget_exceeded` — evidence for `BruteForceRegexBudgetExceeded`, `RegexFallbackToBruteForce`.
 - [x] Test `tests/unit/test_default_search.py::test_brute_force_cursor_does_not_reread_files` — after a budget stop, the next page reads no file the previous page read (reader spy) — write-site: budget-stop cursor.
 - [x] Test `tests/unit/test_cold_index_reindex.py::test_resumed_path_with_decided_non_match_is_excluded` — write-site: a page that resumes inside a path applies the `ColdIndexFailsLoud` confirmed-non-match exclusion to that path, as the occurrence walk does.
-- [x] Remove `MetadataStore.get_current_versions` (SQL, Mongo, protocol), which the whole-scope search prelude was its only caller of, with its test.
+- [x] Remove the whole-scope search prelude's call to `MetadataStore.get_current_versions`; the method stays for the batched size lookup of the sandbox `ls` long listing.
 - [x] Keep existing tests passing, adapted to `Page`: `test_search_dispatch.py` (`NativeCapabilityServesRegex`, `GlobFindAlwaysAvailable`, `FulltextUnsupportedWithoutNativeCapability`, `UnknownCapabilityRejected`), `test_default_search.py` (`DefaultProviderMigratedToRequest`), `test_native_text_search.py` (the `NativeTextSearchCapability` scenarios), `test_cold_index_reindex.py` (the `ColdIndexFailsLoud` scenarios), `test_search_envelope.py`, `test_regex_engine.py`, `test_search_literal.py`, `test_postgres_fulltext_tsquery.py`, and the integration search tests.
 
 ## 9. Session and iterate-all
@@ -213,6 +213,12 @@ Decision tasks for the user; each ends in a recorded decision, and any change it
 - [x] Decrease the default page size and make the size constants consistent: one `DEFAULT_PAGE_SIZE` (100) for pages, the sandbox ceiling, the demo tools, and internal store batches; the remaining sizes and their constraints are in `design.md` `SizeConstants`.
 - [x] Make `limit` required on `MetadataStore.list_reclaimable_versions` so it has one return shape, `(versions, next_cursor)`, and remove the no-limit drain from both stores; versioning `TierBasedRetention` delta.
   The SQLite and Mongo reclaimable tests page with `limit` and assert the last page's cursor is `None`.
-- [ ] /simplify and /refactor audit
-- [ ] good tests audit
+- [x] /simplify and /refactor audit
+- [x] good tests audit: the test-quality findings over this change's tests are fixed; they add the following evidence.
+  - Test `tests/unit/test_fs_ops.py::TestVerbLimitBounds` — `ls`, `grep` of a directory or a file, `find`, and `glob` refuse a `limit` outside 1..`page_max`; grep of one file now checks `limit` like every other listing (`ShellOperationsLayer`, `CollectionPaging`).
+  - Test `tests/unit/test_pagination.py::test_search_cursor_refused_for_other_arguments` — a search cursor replayed with any other query, search type, scope, `recursive`, `match_mode`, or `find_predicates` is refused (`CursorRefusedForOtherArguments`).
+  - Test `check_children_page_bound_counts_visible_entries` in `tests/store_collection_contract.py`, on SQLite, PostgreSQL, and MongoDB — `list_children` pages fill with visible entries when read rules hide children (`PageBoundCountsVisibleEntries`).
+  - Test `tests/unit/test_move.py::test_history_visible_under_new_path` — a write after a move is in the history read under the new path (`HistoryVisibleUnderNewPath`).
+  - Test `check_literal_free_regex_pages_across_candidate_batches` in `tests/native_candidate_contract.py`, on SQLite and PostgreSQL — a REGEX with no mandatory literal pages across candidate batches.
+  - Tests that the per-page freshness check fails a FULLTEXT page as well as a REGEX page, that the brute-force REGEX path never discloses a hidden path in a cursor, and that every `iter_*` stops early.
 - [ ] assess spec drift over implementation
