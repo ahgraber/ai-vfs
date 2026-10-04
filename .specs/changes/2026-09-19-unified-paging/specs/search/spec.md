@@ -4,7 +4,7 @@
 
 ### Requirement: GlobSearch
 
-> Previously: a pattern without `**` matched only files directly under the scope, so a pattern naming a directory, such as `tests/*.py`, matched nothing.
+> Previously: a pattern without `**` matched only files directly under the scope, so a pattern naming a directory, such as `tests/*.py`, matched nothing; a scope without a trailing slash matched no pattern without `**`.
 
 The system SHALL support glob pattern matching against file paths within a scoped directory, with optional recursion.
 A pattern SHALL match a file's whole path relative to the scope, one pattern segment per path segment: `*`, `?`, and `[...]` match within one segment, and `**` matches zero or more whole segments.
@@ -30,12 +30,22 @@ Serves: posix-order-expectations
 - **WHEN** a principal searches with glob pattern "tests/\*.py" in scope /src/
 - **THEN** only /src/tests/test_main.py is returned
 
+#### Scenario: GlobInUnslashedScope
+
+- **GIVEN** files /src/main.py and /srcfoo/other.py
+- **WHEN** a principal searches with glob pattern "\*.py" in scope /src, and again with "\*\*/\*.py"
+- **THEN** each search returns only /src/main.py
+
 ### Requirement: SearchResultPaging
 
-> Previously: `search` returned a bare list without `limit` or `cursor` and a tuple with them; every call evaluated the whole scope and returned a window over the full result; REGEX paged in ascending path order.
+> Previously: `search` returned a bare list without `limit` or `cursor` and a tuple with them; every call evaluated the whole scope and returned a window over the full result; REGEX paged in ascending path order; a scope was a path prefix, so scope /src also searched /srcfoo/.
 
 `vfs.search` SHALL page per file-operations `CollectionPaging`.
 `vfs.search` SHALL accept `recursive` (default true); when it is false, only files directly under the scope SHALL be searched.
+A scope SHALL name a directory: a scope without a trailing slash SHALL be searched as the same path with one, for every search type.
+A scope without a trailing slash that names a file the principal may read SHALL be refused with `ValueError` naming the file and its directory, even when files also exist under that path as a directory.
+A scope that names a file the principal may not read SHALL be answered as a scope that holds nothing visible would be (access-control `InvisiblePruning`).
+A scope with a trailing slash SHALL NOT be refused for naming a file.
 Results SHALL be ordered by search type:
 
 - GLOB and FIND results SHALL be in ascending path order, as `ls` orders them.
@@ -153,6 +163,24 @@ Serves: one-paging-contract, work-bound-search, posix-order-expectations
 - **GIVEN** a store without `NativeTextSearch` and more than `SearchLimits.max_content_reads` files in scope, none of which match
 - **WHEN** a principal runs a REGEX search
 - **THEN** it fails with `ReadBudgetExceededError`
+
+#### Scenario: UnslashedScopeIsADirectory
+
+- **GIVEN** files /src/a.py and /srcfoo/b.py that every search type matches
+- **WHEN** a principal searches scope /src with each search type
+- **THEN** each search returns /src/a.py and not /srcfoo/b.py, the same results as scope /src/
+
+#### Scenario: ScopeNamingReadableFileRefused
+
+- **GIVEN** a file /src/a.py the principal may read
+- **WHEN** the principal searches scope /src/a.py
+- **THEN** `ValueError` is raised, naming /src/a.py and its directory /src/
+
+#### Scenario: ScopeNamingHiddenFileLooksMissing
+
+- **GIVEN** a file /secret/plan.py the principal may not read
+- **WHEN** the principal searches scope /secret/plan.py, and separately scope /secret/nothing.py, which no file holds
+- **THEN** both searches return an empty last page, and neither raises
 
 ### Requirement: PluggableSearchProviders
 

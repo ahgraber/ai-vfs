@@ -215,6 +215,26 @@ The permission check runs first, so the error discloses nothing that `stat` does
 
 - Keep the empty page, as `git log -- <path>` prints nothing for an unknown path: rejected; history here follows file identity, not a path filter, and the empty page misleads callers.
 
+### Decision: SearchScopeIsADirectory
+
+**Chosen:** `vfs.search` adds the trailing slash to a scope that lacks one, for every search type, so scope `/src` searches `/src/` and never `/srcfoo/`.
+Before that, when the scope lacked the slash, it looks up the file at exactly that path: a live file the principal may read raises `ValueError` naming the file and its directory, even when files also exist under that path as a directory.
+A file the principal may not read is not refused, so the search answers as it would for a path that holds nothing.
+A scope with a trailing slash is never refused.
+The sandbox `find` of a file searches the file's directory, without recursion, for its exact name.
+
+**Rationale:** Decided with the user (2026-10-04).
+The baseline spec says a glob searches "within a scoped directory", while the code treated the scope as a text prefix: scope `/src` returned `/srcfoo/` files from FIND and REGEX, and GLOB without `**` matched nothing.
+An agent that omits the slash expects the directory, as `ls` and `find` read it.
+Refusing a readable file tells the caller the scope was a mistake; a hidden file must not differ from a missing one, so it is not refused.
+The check is one indexed lookup, and only for a scope without the slash.
+
+**Alternatives considered:**
+
+- Keep the scope a text prefix and fix only the GLOB segment split: rejected; scope `/src` keeps returning `/srcfoo/` from every search type.
+- Refuse every scope without a trailing slash: rejected; it makes the common mistake an error instead of the result the caller meant.
+- Search the directory when files exist under a readable file's path: rejected; the caller named a file, and one rule is easier to predict.
+
 ### Decision: WorkBoundSearchPipeline
 
 **Chosen:** `VFS.search(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` runs, per call:
@@ -312,7 +332,7 @@ Its page holds the matches after the cursor's line number, and its cursor is `en
 The just-bash `grep` follows GNU `grep`: with no path operand it filters `ctx.stdin` (empty when nothing was piped), capping the output at `max_result_items` with the usual notice, and `-r`/`-R` make it search the current directory instead; `grep`, `find`, and `ls` run once per path operand and resolve operands against the shell's `cwd`; `glob` passes the shell's `cwd` as the new `path` argument.
 
 **Rationale:** just-bash gives a command no signal for whether a pipe exists, so "filter the input when there is any, else search the directory" answered an empty pipe with the whole directory; GNU's rule has no such case (POSIX is silent on `-r`).
-The search scope is a path prefix, so it cannot select exactly one file (`/p/a.txt` also selects `/p/a.txt.bak`); one file is small enough to read directly.
+A search scope is a directory, so it cannot select exactly one file (`SearchScopeIsADirectory`); one file is small enough to read directly.
 The shell's `cwd` changes with `cd` while the session's does not, so every builtin resolves against the shell's.
 Ratified by the user (2026-10-03) after implementation, including the divergence from GNU `grep`: a directory operand is searched recursively without `-r`.
 

@@ -10,6 +10,7 @@ compiler test compares against the evaluator, whichever store runs the compiled 
 
 from __future__ import annotations
 
+import pytest
 from tests.store_builders import utc_now
 from tests.vfs_world import admin_and_reader, self_admin
 
@@ -164,3 +165,31 @@ async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[Se
         }
 
         assert found == {former_path_reader.id: [trash_path], trash_prefix_reader.id: []}, search_type.value
+
+
+async def check_scope_is_a_directory(vfs: VFS, search_types: list[SearchType]) -> None:
+    """UnslashedScopeIsADirectory and ScopeNamingReadableFileRefused through ``VFS.search``.
+
+    Scope ``/src`` returns ``/src/a.md`` and never the sibling ``/srcfoo/b.md``; a scope that
+    names a readable file raises ``ValueError``.
+    """
+    namespace, admin = await self_admin(
+        vfs, {"admin", "read", "write"}, admin_name="scope-admin", namespace_name="scope-directory"
+    )
+    for path in ("/src/a.md", "/srcfoo/b.md"):
+        await vfs.write(namespace.id, path, _CONTENT, principal_id=admin.id)
+
+    queries = {SearchType.GLOB: "*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
+    for search_type in search_types:
+        page = await vfs.search(
+            namespace.id, queries[search_type], scope="/src", search_type=search_type, principal_id=admin.id
+        )
+        assert [result.path for result in page.items] == ["/src/a.md"], search_type.value
+        with pytest.raises(ValueError, match="names the file"):
+            await vfs.search(
+                namespace.id,
+                queries[search_type],
+                scope="/src/a.md",
+                search_type=search_type,
+                principal_id=admin.id,
+            )

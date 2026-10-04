@@ -334,6 +334,14 @@ async def test_trash_search_visibility_follows_former_path(backend_vfs):
     await access_search_contract.check_trash_search_follows_former_path(vfs, _BACKEND_SEARCH_TYPES[backend])
 
 
+@pytest.mark.asyncio
+async def test_scope_is_a_directory(backend_vfs):
+    """UnslashedScopeIsADirectory and ScopeNamingReadableFileRefused on the server backends."""
+    backend, vfs = backend_vfs
+
+    await access_search_contract.check_scope_is_a_directory(vfs, _BACKEND_SEARCH_TYPES[backend])
+
+
 #: One backend database serves every example: each case creates its own namespace.
 _MODEL_SETTINGS = settings(
     max_examples=15,

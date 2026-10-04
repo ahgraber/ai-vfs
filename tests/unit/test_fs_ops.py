@@ -298,6 +298,37 @@ class TestFindWithPredicates:
 
         assert ([r["path"] for r in result["items"]], result["next_cursor"]) == (["/proj"], None)
 
+    @pytest.mark.asyncio
+    async def test_find_file_operand_with_glob_characters_in_its_name(self, env):
+        """find of a file whose name holds glob characters returns that file, not the names the characters match."""
+        vfs_obj, session, ns, agent = env
+        for path in ["/p/a[1].txt", "/p/a1.txt", "/p/a*.txt", "/p/ab.txt"]:
+            await vfs_obj.write(ns.id, path, b"x\n", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits())
+
+        bracketed = await fs_ops.find("/p/a[1].txt")
+        starred = await fs_ops.find("/p/a*.txt")
+
+        assert [r["path"] for r in bracketed["items"]] == ["/p/a[1].txt"]
+        assert [r["path"] for r in starred["items"]] == ["/p/a*.txt"]
+
+    @pytest.mark.asyncio
+    async def test_find_file_operand_applies_predicates(self, env):
+        """find of a file returns it only when it also meets the predicates."""
+        vfs_obj, session, ns, agent = env
+        await vfs_obj.write(ns.id, "/p/a.py", b"x" * 100, principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits())
+
+        small = await fs_ops.find("/p/a.py", size_max=10)
+        named = await fs_ops.find("/p/a.py", name="*.py")
+        misnamed = await fs_ops.find("/p/a.py", name="*.txt")
+
+        assert ([r["path"] for r in small["items"]], [r["path"] for r in named["items"]], misnamed["items"]) == (
+            [],
+            ["/p/a.py"],
+            [],
+        )
+
 
 class TestGlobPatternMatch:
     """ShellOperationsLayer/GlobPatternMatch."""

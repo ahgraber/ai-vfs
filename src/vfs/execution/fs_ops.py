@@ -395,7 +395,7 @@ async def _grep_file(
 ) -> dict:
     """Grep of one file: its matching lines after the cursor's line number, read directly.
 
-    A search scope is a path prefix, so it cannot select exactly one file; the file is
+    A search scope is a directory, so it cannot select exactly one file; the file is
     read after the same ``max_read_bytes`` check as ``cat``.  The cursor holds the last
     line number returned and is bound to the pattern and path.
     """
@@ -464,23 +464,33 @@ async def _op_find(
     query = find_preds.name if find_preds.name is not None else "*"
     page_limit, clamped = _clamp(limit, max_result_items)
     if not resolved.endswith("/") and await _is_readable_file(session, resolved):
-        # A scope is a path prefix, and the file sorts before every path that extends its
-        # name, so a one-entry page holds the file if it matches the predicates.
+        # A search scope is a directory, so search the file's directory for its exact name;
+        # the ``name`` predicate, when given, still applies on top.
+        parent, name = posixpath.split(resolved)
         page = await session.search(
-            query, scope=resolved, search_type=SearchType.FIND, find_predicates=find_preds, limit=1, cursor=cursor
+            _escape_glob(name),
+            scope=dir_prefix(parent),
+            search_type=SearchType.FIND,
+            find_predicates=find_preds,
+            recursive=False,
+            limit=1,
+            cursor=cursor,
         )
-        items = [_match_item(result) for result in page.items if result.path == resolved]
-        return _page_dict(items, None, clamped)
-    # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
+        return _page_dict([_match_item(result) for result in page.items], None, clamped)
     page = await session.search(
         query,
-        scope=dir_prefix(resolved),
+        scope=resolved,
         search_type=SearchType.FIND,
         find_predicates=find_preds,
         limit=page_limit,
         cursor=cursor,
     )
     return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
+
+
+def _escape_glob(name: str) -> str:
+    """Return an ``fnmatch`` pattern that matches exactly ``name``."""
+    return "".join(f"[{char}]" if char in "*?[" else char for char in name)
 
 
 async def _is_readable_file(session: Session, path: str) -> bool:

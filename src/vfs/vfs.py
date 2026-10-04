@@ -20,7 +20,7 @@ import blake3
 import setproctitle
 from ulid import ULID
 
-from vfs._paths import in_trash, require_canonical
+from vfs._paths import dir_prefix, in_trash, require_canonical
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -1203,6 +1203,10 @@ class VFS:
     ) -> Page[SearchResult]:
         """Return one page of search results in ``scope``, silently pruning what the principal cannot read.
 
+        ``scope`` names a directory: ``"/src"`` searches ``/src/``, never a sibling such as
+        ``/srcfoo/``.  A scope without a trailing slash that names a file the principal may
+        read raises ``ValueError``; one that names a file the principal may not read answers
+        as a path that holds nothing would.
         ``recursive=False`` searches only the files directly under ``scope``.
         ``match_mode`` applies only to ``FULLTEXT`` (``ALL`` = strict-AND, ``ANY`` =
         ranked-OR).  Paging follows :meth:`list`; the cursor is bound to every argument other
@@ -1227,6 +1231,7 @@ class VFS:
           raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
         require_canonical(scope)
+        named_path, scope = scope, dir_prefix(scope)
         page_limit = self._page_limit(limit)
         nts = self._native_search_for(search_type, query)
         bind = search_bind(
@@ -1254,6 +1259,8 @@ class VFS:
             else None
         )
         with self._op("search", _op_attrs(namespace_id, scope, principal_id)):
+            if named_path != scope:
+                await self._refuse_readable_file_scope(namespace_id, named_path, principal_id)
             run = SearchRun(
                 namespace_id=namespace_id,
                 query=query,
@@ -1275,6 +1282,24 @@ class VFS:
         items, next_key = run.page()
         next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)
+
+    async def _refuse_readable_file_scope(self, namespace_id: str, path: str, principal_id: str) -> None:
+        """Raise ``ValueError`` when ``path``, a scope given without a trailing slash, names a readable file.
+
+        A file the principal may not read is not refused, so the search answers as it would
+        for a path that holds nothing (``InvisiblePruning``).
+        """
+        file_meta = await self._meta.get_file(namespace_id, path)
+        if file_meta is None or file_meta.is_deleted:
+            return
+        try:
+            await self._require_perm(principal_id, namespace_id, path, "read")
+        except (PermissionDeniedError, NotFoundError):
+            return
+        raise ValueError(
+            f"Search scope names the file {path!r}, not a directory; "
+            f"search its directory {posixpath.dirname(path).rstrip('/') + '/'!r} or read the file"
+        )
 
     def _native_search_for(self, search_type: SearchType, query: str) -> NativeTextSearch | None:
         """Return the store's native text search for ``search_type``, refusing a search this VFS cannot serve.

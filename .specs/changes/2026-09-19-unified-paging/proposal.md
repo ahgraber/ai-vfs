@@ -123,3 +123,4 @@ Ratified with the user on 2026-10-03, after implementation:
   It diverges from GNU in one case: a directory operand is searched recursively without `-r` (see `design.md` `GrepFileOperandAndPipedInput`).
 - `list_reclaimable_versions` requires `limit` and returns one page shape (see `design.md` `ReclaimablePagesOnly`).
 - `versions` of a path no file owns raises `NotFoundError`, including a cursor replayed after its file moved away (decided with the user on 2026-10-03; see `design.md` `VersionsOfMissingPathNotFound`).
+- A search scope names a directory: scope `/src` searches `/src/` for every search type, and a scope that names a file the caller may read raises `ValueError` (decided with the user on 2026-10-04; see `design.md` `SearchScopeIsADirectory`).

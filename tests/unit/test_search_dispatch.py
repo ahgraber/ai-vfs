@@ -31,7 +31,7 @@ from tests import paging_properties
 from tests.bulk_seed import seed_files
 from tests.store_builders import utc_now
 from tests.store_probes import count_blob_reads
-from tests.vfs_world import admin_and_agent
+from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
@@ -790,3 +790,93 @@ async def test_non_recursive_search_limited_to_direct_files(vfs_no_audit, monkey
     )
 
     assert [result.path for result in page.items] == ["/src/a.py"]
+
+
+#: Every search type with a query that matches ``needle`` files named ``*.py``, with and
+#: without the store's native text search; FULLTEXT has no brute-force path.
+_SCOPE_CASES = [
+    (native, search_type, query)
+    for native in (True, False)
+    for search_type, query in [
+        (SearchType.GLOB, "*.py"),
+        (SearchType.GLOB, "**/*.py"),
+        (SearchType.FIND, "*.py"),
+        (SearchType.REGEX, "needle"),
+        (SearchType.FULLTEXT, "needle"),
+    ]
+    if native or search_type != SearchType.FULLTEXT
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("native", "search_type", "query"), _SCOPE_CASES)
+async def test_unslashed_scope_searches_the_directory(vfs_no_audit, monkeypatch, native, search_type, query):
+    """UnslashedScopeIsADirectory: scope "/src" searches the directory /src/, never the sibling /srcfoo/."""
+    if not native:
+        monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    ns, _, p = await _agent_with_read_write(vfs_no_audit)
+    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write(ns.id, "/srcfoo/b.py", b"needle\n", principal_id=p.id)
+
+    unslashed = await vfs_no_audit.search(ns.id, query, scope="/src", search_type=search_type, principal_id=p.id)
+    slashed = await vfs_no_audit.search(ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id)
+
+    assert [result.path for result in unslashed.items] == ["/src/a.py"]
+    assert unslashed.items == slashed.items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("native", "search_type", "query"), _SCOPE_CASES)
+async def test_scope_naming_a_readable_file_is_refused(vfs_no_audit, monkeypatch, native, search_type, query):
+    """ScopeNamingReadableFileRefused: a scope that names a file the caller may read raises ValueError.
+
+    It raises even when files also exist under the same path as a directory.
+    """
+    if not native:
+        monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    ns, _, p = await _agent_with_read_write(vfs_no_audit)
+    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write(ns.id, "/lib", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write(ns.id, "/lib/c.py", b"needle\n", principal_id=p.id)
+
+    for scope, directory in (("/src/a.py", "/src/"), ("/lib", "/")):
+        with pytest.raises(ValueError, match=f"names the file {scope!r}.*{directory!r}"):
+            await vfs_no_audit.search(ns.id, query, scope=scope, search_type=search_type, principal_id=p.id)
+
+
+@pytest.mark.asyncio
+async def test_slashed_scope_naming_a_file_is_an_empty_directory(vfs_no_audit):
+    """A scope with a trailing slash never names a file: "/src/a.py/" is a directory that holds nothing."""
+    ns, _, p = await _agent_with_read_write(vfs_no_audit)
+    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+
+    page = await vfs_no_audit.search(
+        ns.id, "needle", scope="/src/a.py/", search_type=SearchType.REGEX, principal_id=p.id
+    )
+
+    assert (page.items, page.next_cursor) == ([], None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("native", "search_type", "query"), _SCOPE_CASES)
+async def test_scope_naming_a_hidden_file_looks_missing(vfs_no_audit, monkeypatch, native, search_type, query):
+    """ScopeNamingHiddenFileLooksMissing: a scope naming a file the caller may not read answers as a missing path does."""
+    if not native:
+        monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    ns, admin, reader = await admin_and_reader(
+        vfs_no_audit,
+        {"/": {"read"}, "/secret/": set()},
+        namespace_name="scope-hidden",
+        admin_name="scope-hidden-admin",
+        reader_name="scope-hidden-reader",
+    )
+    await vfs_no_audit.write(ns.id, "/secret/plan.py", b"needle\n", principal_id=admin.id)
+
+    hidden = await vfs_no_audit.search(
+        ns.id, query, scope="/secret/plan.py", search_type=search_type, principal_id=reader.id
+    )
+    missing = await vfs_no_audit.search(
+        ns.id, query, scope="/secret/nothing.py", search_type=search_type, principal_id=reader.id
+    )
+
+    assert (hidden.items, hidden.next_cursor) == (missing.items, missing.next_cursor) == ([], None)
