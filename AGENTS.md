@@ -115,6 +115,30 @@ For multi-step tasks, state a brief plan defining the step task and associated v
 - **Document hierarchy (single source of truth).**
   North star = product intent; baseline `specs/` = contracts; per-change `design.md` = decisions and rationale (there is no separate ADR store).
   On any conflict, north star + specs win.
+- **Signatures only where the shape is the contract.**
+  Restate a method signature in spec prose only when its shape is what the requirement guarantees; otherwise cite the protocol requirement that owns it.
+  A copied signature goes stale when the code changes and nothing checks it.
+
+### Spec changes during implementation
+
+Specs are ground truth.
+When implementation or testing contradicts a spec, the spec may change only with the evidence its kind of change requires; otherwise the code comes back to the spec.
+
+1. **Clarification** — the spec is silent or ambiguous and the code picks a reading consistent with `design.md` and the stories.
+   Requires a `design.md` entry that names the finding.
+   A SHALL may become more precise, never weaker.
+2. **Behavior or contract change** — anything an agent, a library caller, or a store author can observe, any BREAKING CHANGE, and anything that touches the proposal's Resolved Questions or Out of scope.
+   Requires a `design.md` decision (Chosen, Rationale, Alternatives) and a dated "decided with the user" line in the proposal's Resolved Questions, landed in the same commit as the code.
+   Without the user line it goes to the user before sync, however good the rationale.
+3. **Contract-floor change** — anything that changes what every backend must guarantee.
+   Requires everything in rung 2, plus the capability-detection form and a contract test on every declared backend.
+
+The code comes back to the spec when the spec sentence traces to a story, the north star, or a recorded user decision, or when the code's only support is its own tests.
+
+- A commit that edits spec text lists each change in its body, one changelog-style line per change (imperative, plain language, prefixed with the capability), so `git log -- .specs/` reads as a decision log.
+  The line names what changed; the rationale and any user approval stay in `design.md` and the proposal.
+- Run the spec-drift check (diff the delta specs since the proposal commit and map each hunk to a rung) before every sync.
+- Fix baseline errors found mid-change at sync, and list them separately from the change's own edits.
 
 ## Governance Practices
 
