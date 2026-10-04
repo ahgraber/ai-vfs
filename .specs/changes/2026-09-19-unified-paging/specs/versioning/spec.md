@@ -33,8 +33,6 @@ Serves: one-paging-contract
 
 > Previously: `list_reclaimable_versions(policy, namespace_id)` returned every reclaimable version as one list when called without `limit`, and one page with a cursor when called with it.
 
-Serves: one-paging-contract
-
 The system SHALL evaluate the time-based `RetentionPolicy.tiers` field during GC.
 A `RetentionTier(max_age, keep_every)` SHALL be interpreted as: for versions within `max_age` of `now`, keep the first version observed in each consecutive `keep_every` window and reclaim the rest; "first" is the version with the smallest `created_at` in the window — a deterministic rule independent of GC ordering.
 A `keep_every` of `None` means keep every version within the band (no thinning).
@@ -49,8 +47,8 @@ Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-Non
 > default policy uses only `max_recent_versions`. A backend that implements only the simple
 > retention path is conformant; tier evaluation is additive.
 
-The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file_path) -> AsyncIterator[VersionMeta]`, a coarse enumerator returning a file's versions in deterministic order (`created_at`, then `version_number`).
-`list_reclaimable_versions(policy, namespace_id, *, after, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
+The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file_id, *, after=None) -> AsyncIterator[VersionMeta]`, a coarse enumerator yielding a file's non-tombstone versions after `after` in deterministic order (`created_at`, then `version_number`).
+`list_reclaimable_versions(policy, namespace_id=None, *, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
 
 > **Cross-adapter conformance (conditional).** The pure tier evaluator is the single source
 > of truth; an adapter is conformant when, given the same version set, it yields the
@@ -63,6 +61,8 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file
 >
 > **Deferred:** Per-namespace `Namespace.retention_policy` overrides are not yet wired
 > (no `get_namespace` on `MetadataStore`); config-level policy applies uniformly to all namespaces.
+
+Serves: one-paging-contract
 
 #### Scenario: HourlyTierKeepsOnePerHour
 

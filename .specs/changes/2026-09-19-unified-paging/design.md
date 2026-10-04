@@ -187,6 +187,19 @@ Adding a seek then breaks no caller and can serve newer neighbors too, which a `
 Histories are not bounded today: GC never reclaims tombstones, so a file deleted and recreated many times keeps a long history.
 If long histories matter, a tombstone retention rule fixes the cause.
 
+### Decision: ReclaimablePagesOnly
+
+**Chosen:** `MetadataStore.list_reclaimable_versions(policy, namespace_id=None, *, after=None, limit)` requires `limit` and always returns one page, `(versions, next_cursor)`, with `next_cursor` `None` on the last page.
+Neither store keeps a no-limit form that drains every page into one list.
+
+**Rationale:** Ratified by the user (2026-10-03); the move came from the refactor audit of 2026-10-01.
+Two return shapes, chosen by whether `limit` was passed, made every caller branch on its own argument.
+The no-limit form held every reclaimable version of a namespace in memory, which the paging contract exists to prevent, and its only caller, GC, already pages with the cursor.
+
+**Alternatives considered:**
+
+- Keep the no-limit form as a convenience: rejected; it has no caller and two return shapes.
+
 ### Decision: WorkBoundSearchPipeline
 
 **Chosen:** `VFS.search(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` runs, per call:
@@ -286,6 +299,7 @@ The just-bash `grep` follows GNU `grep`: with no path operand it filters `ctx.st
 **Rationale:** just-bash gives a command no signal for whether a pipe exists, so "filter the input when there is any, else search the directory" answered an empty pipe with the whole directory; GNU's rule has no such case (POSIX is silent on `-r`).
 The search scope is a path prefix, so it cannot select exactly one file (`/p/a.txt` also selects `/p/a.txt.bak`); one file is small enough to read directly.
 The shell's `cwd` changes with `cd` while the session's does not, so every builtin resolves against the shell's.
+Ratified by the user (2026-10-03) after implementation, including the divergence from GNU `grep`: a directory operand is searched recursively without `-r`.
 
 **Alternatives considered:**
 

@@ -78,6 +78,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [ ] 1.31 Make `operation` keyword-only in `check_permission` (protocol, SQL, MongoDB) and update every call site.
 - [ ] 1.32 Make `display_name` keyword-only in `set_name` and `resolve_name` and update every call site.
 - [ ] 1.33 Make `namespace_id` and `after` keyword-only in `list_reclaimable_versions` and update every call site and the fake in `tests/unit/test_gc.py`.
+  The parameter-kinds test in 1.28 evidences versioning `TierBasedRetention`.
 - [ ] 1.34 Make `owner`, `ttl`, and `grace` keyword-only in `claim_blob_for_reclaim`, `verify_and_renew_reclaim`, `clear_reclaim`, and `delete_blob_row_if_owner` and update every call site.
 - [ ] 1.35 Make `owner` and `ttl` keyword-only in `acquire_gc_lease`, `renew_gc_lease`, and `release_gc_lease` and update every call site.
 - [ ] 1.36 Make `cursor` keyword-only in `set_gc_cursor` and `set_reindex_cursor` and update every call site and the fake in `tests/unit/test_gc.py`.

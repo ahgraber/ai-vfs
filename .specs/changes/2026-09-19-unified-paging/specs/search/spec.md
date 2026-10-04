@@ -163,7 +163,7 @@ Glob and find (metadata-only) SHALL always be served by the `DefaultSearchProvid
 For regex and fulltext, when the active metadata store exposes the `NativeTextSearch` capability the VFS SHALL use it.
 When the store does not expose `NativeTextSearch`:
 
-- **REGEX**: falls back to `DefaultSearchProvider` brute-force via the guarded reader; `max_content_reads` is enforced per page so a page that needs more reads fails loud (`ReadBudgetExceededError`) rather than issuing unbounded blob reads.
+- **REGEX**: falls back to `DefaultSearchProvider` brute-force via the guarded reader; `max_content_reads` is enforced per page rather than issuing unbounded blob reads: a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`), and a page that spends it after a result ends with a `next_cursor` (`SearchResultPaging`).
 - **FULLTEXT**: raises `SearchTypeUnsupportedError` — no brute-force equivalent exists for unranked full-text search.
 
 The availability and representation per backend SHALL be:
@@ -202,7 +202,7 @@ Serves: work-bound-search
 
 - **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB standalone)
 - **WHEN** a regex search is requested
-- **THEN** the VFS serves it via bounded brute-force through the `DefaultSearchProvider` + guarded reader; `max_content_reads` is enforced so a page that needs more reads fails loud (`ReadBudgetExceededError`)
+- **THEN** the VFS serves it via bounded brute-force through the `DefaultSearchProvider` + guarded reader; `max_content_reads` is enforced so a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`)
 
 #### Scenario: FulltextUnsupportedWithoutNativeCapability
 
@@ -253,7 +253,7 @@ Serves: work-bound-search
 
 > Previously: the capability exposed one `search_text` operation that matched and expanded every candidate for a query in one call.
 
-The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, and `delete_text_artifacts` operations.
+The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, an accepted-profile query (`accepted_params_hashes`), and `delete_text_artifacts` operations.
 The capability SHALL store searchable text keyed by `(provider_key, params_hash, content_hash)` — content is the searchable document; a file version is an occurrence of that content at a path.
 The capability SHALL match content using the representation appropriate to the search type — **trigram** for REGEX, **word tokens** for FULLTEXT (see `FulltextWordRepresentation`) — and, for FULLTEXT, according to the `match_mode` of the search (see `FulltextMatchMode`).
 The candidate queries SHALL return only content that has at least one visible, current occurrence in the search's scope, a bounded batch or page at a time (storage `NativeTextSearchStorage`).

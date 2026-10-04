@@ -221,4 +221,4 @@ Decision tasks for the user; each ends in a recorded decision, and any change it
   - Test `tests/unit/test_move.py::test_history_visible_under_new_path` — a write after a move is in the history read under the new path (`HistoryVisibleUnderNewPath`).
   - Test `check_literal_free_regex_pages_across_candidate_batches` in `tests/native_candidate_contract.py`, on SQLite and PostgreSQL — a REGEX with no mandatory literal pages across candidate batches.
   - Tests that the per-page freshness check fails a FULLTEXT page as well as a REGEX page, that the brute-force REGEX path never discloses a hidden path in a cursor, and that every `iter_*` stops early.
-- [ ] assess spec drift over implementation
+- [x] assess spec drift over implementation: every delta requirement was checked against the code; the code is ground truth for eight wording and signature corrections and for two behavior changes the user ratified on 2026-10-03 (`GrepFileOperandAndPipedInput`, `ReclaimablePagesOnly`); the two shell defects found (`ls` of an unreadable path, `find` past its operand) are fixed in code.

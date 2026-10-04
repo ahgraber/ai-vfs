@@ -132,19 +132,20 @@ Serves: posix-order-expectations, bounded-sandbox-output
 
 The `FsOperations` shell wrappers SHALL implement the following dispatch:
 
-- `grep(pattern, path, recursive=True, limit=None, cursor=None)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
+- `grep(pattern, path, *, recursive=True, limit=None, cursor=None)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
   When `recursive=False`, only matches in files directly under the resolved scope are returned, and every page still meets `CollectionPaging` (no empty page that is not the last).
   When `path` names a visible file, only that file's lines are matched, in line order, and the matches page per `CollectionPaging` like any other result.
-- `find(path, limit=None, cursor=None, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
-- `glob(pattern, path=None, limit=None, cursor=None)` → `session.search` with `search_type=GLOB` over `path`, or over the current directory when `path` is `None`.
+- `find(path, *, limit=None, cursor=None, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
+- `glob(pattern, *, path=None, limit=None, cursor=None)` → `session.search` with `search_type=GLOB` over `path`, or over the current directory when `path` is `None`.
 - `cat(path)` → `session.read(path)` decoded as strict UTF-8; undecodable content yields a structured error.
   Returns `{"lines": [...], "error": None}`; content split on `\n` only (`\r` kept in line content); trailing-newline presence preserved.
   A path beginning with `//` is accepted as a canonical absolute path by the POSIX path resolver and is permission-checked like any other absolute path.
   Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; the size check is performed via `stat` before the blob is fetched when `max_read_bytes` is set.
 - `head(path, n)` / `tail(path, n)` → same UTF-8 decode and line model as `cat`, returning the sliced lines as `{"lines": [...], "error": None}`.
-- `ls(path, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
+- `ls(path, *, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
   `size` is included only when `long=True`, which performs a batched `VersionMeta` lookup for the files on the page (`size` lives on `VersionMeta`, not `FileMeta`).
-- `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int}` (a plain marshalable dict, not the raw `VersionMeta` model).
+- `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int, "error": None}` (a plain marshalable dict, not the raw `VersionMeta` model).
+  A payload over `resource_limits.max_write_bytes` writes nothing and returns `{"version_number": None, "size": 0, "error": {"code": "oversized_write", "message": ...}}`.
 
 `ls`, `grep`, `find`, and `glob` SHALL return a plain marshalable page dict `{"items": [...], "next_cursor": str | None, "truncated_by": str | None}` with the meaning of file-operations `CollectionPaging`.
 Each call SHALL return at most `min(limit, resource_limits.max_result_items)` items, where an absent `limit` counts as `max_result_items`.
@@ -153,7 +154,7 @@ A `next_cursor` passed back to the same verb with the same arguments SHALL conti
 
 **Budget independence:** `ls`, `grep`, `find`, and `glob` each count as ONE operation against `ResourceLimits.max_operations` per call, including a call that continues from a cursor.
 Their internal blob I/O is governed exclusively by the search layer's own `SearchLimits` budget; it does not draw from `max_read_bytes`.
-`max_read_bytes` governs only direct content reads (`cat`/`head`/`tail`), not search-internal reads.
+`max_read_bytes` governs only direct content reads (`cat`/`head`/`tail`, and `grep` of a file operand, which reads the whole file), not search-internal reads.
 
 Serves: one-paging-contract, bounded-sandbox-output, posix-order-expectations
 

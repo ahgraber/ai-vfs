@@ -116,3 +116,9 @@ Resolved after an external design review (Codex `gpt-6-astra`, report `._scratch
   Failing the whole page was rejected: it discards results already found.
 - The replaced builtins reject unsupported options with exit 2 and accept a stated set of no-op options; richer options are later, additive work.
 - `ls` shows dot-named files by default (`-a`/`-A` accepted as no-ops, no `.`/`..` entries), and `ls` of a missing path exits 2 as POSIX `ls` does.
+
+Ratified with the user on 2026-10-03, after implementation:
+
+- The sandbox `grep` follows GNU `grep`: with no path operand it filters piped input, `-r`/`-R` search the current directory, and a file operand matches only that file's lines.
+  It diverges from GNU in one case: a directory operand is searched recursively without `-r` (see `design.md` `GrepFileOperandAndPipedInput`).
+- `list_reclaimable_versions` requires `limit` and returns one page shape (see `design.md` `ReclaimablePagesOnly`).

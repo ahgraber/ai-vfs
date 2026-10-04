@@ -9,7 +9,7 @@ Glob and find (metadata-only) SHALL always be served by the built-in search of t
 For regex and fulltext, when the active metadata store exposes the `NativeTextSearch` capability the VFS SHALL use it.
 When the store does not expose `NativeTextSearch`:
 
-- **REGEX**: falls back to the built-in brute-force search via the guarded reader; `max_content_reads` is enforced per page so a page that needs more reads fails loud (`ReadBudgetExceededError`) rather than issuing unbounded blob reads.
+- **REGEX**: falls back to the built-in brute-force search via the guarded reader; `max_content_reads` is enforced per page rather than issuing unbounded blob reads: a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`), and a page that spends it after a result ends with a `next_cursor` (`SearchResultPaging`).
 - **FULLTEXT**: raises `SearchTypeUnsupportedError` — no brute-force equivalent exists for unranked full-text search.
   The error message SHALL name the missing `NativeTextSearch` capability and SHALL NOT name a store class or a backend.
 
@@ -51,7 +51,7 @@ Serves: backend-works-on-first-run, settings-mean-what-they-say
 
 - **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB standalone)
 - **WHEN** a regex search is requested
-- **THEN** the VFS serves it via bounded brute-force through the built-in search and the guarded reader; `max_content_reads` is enforced so a page that needs more reads fails loud (`ReadBudgetExceededError`)
+- **THEN** the VFS serves it via bounded brute-force through the built-in search and the guarded reader; `max_content_reads` is enforced so a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`)
 
 #### Scenario: FulltextUnsupportedWithoutNativeCapability
 
@@ -71,7 +71,7 @@ Serves: backend-works-on-first-run, settings-mean-what-they-say
 
 > Previously: the visible-occurrence query and the straggler count were mandatory `MetadataStore` methods, so every store implemented them although only native text search calls them; capability operations took several same-type arguments by position.
 
-The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, a visible-occurrence query, a straggler count, and `delete_text_artifacts` operations.
+The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, a visible-occurrence query, a straggler count, an accepted-profile query (`accepted_params_hashes`), and `delete_text_artifacts` operations.
 These operations SHALL belong to the capability only; the mandatory MetadataStore protocol SHALL NOT require them (storage `MetadataStoreProtocol`).
 Only the leading identity argument of a capability operation SHALL be positional (the version for `index_text`, the namespace for the candidate and occurrence queries); every other argument SHALL be keyword-only, so that two arguments of the same type cannot be exchanged without an error.
 The capability SHALL store searchable text keyed by `(provider_key, params_hash, content_hash)` — content is the searchable document; a file version is an occurrence of that content at a path.

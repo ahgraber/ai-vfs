@@ -37,7 +37,7 @@ In build-dependency order.
 - **access-control** — a public permission check, `VFS.require_permission`.
 - **session** — `Session.stat_many`; `cd` uses the public permission check; examples show the keyword-only signatures.
 - **execution** — the sandbox reads sizes and versions only through `Session`; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
-- **versioning** — `VFS.reindex` loses its `provider_name` argument.
+- **versioning** — `VFS.reindex` loses its `provider_name` argument; `list_reclaimable_versions` takes `namespace_id` as a keyword argument (`TierBasedRetention`).
 - **observability** — spans follow the changed operations.
 
 **Out of scope:**

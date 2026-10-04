@@ -119,7 +119,7 @@ Serves: one-paging-contract
 The system SHALL list the immediate children of a path prefix as one sequence of entries, each either a file directly under the prefix or a distinct child directory prefix beneath it.
 Entries SHALL be ordered by name in byte order, as `LC_ALL=C ls` orders them, with files and child directories interleaved and a child directory ordered by its name without the trailing `/`; when a file and a child directory have the same name, the file SHALL come first.
 `list_children` SHALL page per `CollectionPaging`.
-Each page SHALL cost one metadata query whatever the depth of the subtree, and the entries returned to the caller SHALL be bounded by the page — the listing SHALL NOT transfer the subtree to the application to synthesize directory entries.
+Each page SHALL cost one metadata listing query whatever the depth of the subtree, and the entries returned to the caller SHALL be bounded by the page — the listing SHALL NOT transfer the subtree to the application to synthesize directory entries.
 The database work for one page MAY grow with the number of entries under the prefix.
 A child prefix SHALL appear only when at least one entry beneath it is visible to the principal (`InvisiblePruning`), and a file that is not visible SHALL NOT be returned.
 
