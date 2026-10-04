@@ -241,6 +241,7 @@ class TestBashNonZeroExitReportsFailure:
         assert result.success is False
         assert result.error_type == "nonzero_exit"
         assert "oops" in (result.error_message or "")
+        assert result.stderr == "oops\n"
 
 
 class TestBashMove:

@@ -865,6 +865,35 @@ async def test_verb_ceiling_not_named_when_nothing_follows(env, verb):
     assert (len(page["items"]), page["next_cursor"], page["truncated_by"]) == (30, None, None)
 
 
+@pytest.mark.asyncio
+async def test_grep_file_page_clamped_by_ceiling(env):
+    """VerbPageClampedByCeiling for grep of one file: the ceiling is named only when it cut the page."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/lines.txt", b"needle\n" * 120, principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=50))
+
+    over = await fs_ops.grep("needle", "/p/lines.txt", limit=100)
+    default = await fs_ops.grep("needle", "/p/lines.txt")
+    under = await fs_ops.grep("needle", "/p/lines.txt", limit=10)
+
+    assert (len(over["items"]), over["truncated_by"]) == (50, "max_result_items")
+    assert (len(default["items"]), default["truncated_by"]) == (50, None)
+    assert (len(under["items"]), under["truncated_by"]) == (10, None)
+    assert all(page["next_cursor"] is not None for page in (over, default, under))
+
+
+@pytest.mark.asyncio
+async def test_grep_file_ceiling_not_named_when_nothing_follows(env):
+    """A limit above the ceiling does not report truncation when every matching line of the file fits the page."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/lines.txt", b"needle\n" * 30, principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=50))
+
+    page = await fs_ops.grep("needle", "/p/lines.txt", limit=100)
+
+    assert (len(page["items"]), page["next_cursor"], page["truncated_by"]) == (30, None, None)
+
+
 async def _pages(call, *args, **kwargs) -> list[dict]:
     """Return every page of a paged verb call, following ``next_cursor`` to the last page."""
     pages, cursor = [], None
@@ -997,6 +1026,32 @@ async def test_grep_file_and_directory_cursors_refuse_each_other(env):
         await fs_ops.grep("needle", "/p/a.txt", cursor=directory_cursor)
     with pytest.raises(ValueError, match="minted for grep"):
         await fs_ops.grep("other", "/p/a.txt", cursor=file_cursor)
+
+
+@pytest.mark.asyncio
+async def test_grep_file_cursor_refused_for_other_principal_and_namespace(env):
+    """CursorRefusedForOtherPrincipal for grep of one file: another principal or namespace cannot replay the cursor."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/p/a.txt", b"needle\nneedle\n", principal_id=agent.id)
+    cursor = (await fs_operations_for(session, ResourceLimits(max_result_items=1)).grep("needle", "/p/a.txt"))[
+        "next_cursor"
+    ]
+    other = await vfs_obj.create_principal("other-reader")
+    await vfs_obj.grant(
+        granter_id=agent.id, target_principal_id=other.id, namespace_id=ns.id, path_prefix="/", operations={"read"}
+    )
+    other_ns, _, other_ns_agent = await admin_and_agent(
+        vfs_obj,
+        {"read", "write"},
+        namespace_name="other-ns",
+        admin_name="other-ns-admin",
+        agent_name="other-ns-agent",
+    )
+    await vfs_obj.write(other_ns.id, "/p/a.txt", b"needle\nneedle\n", principal_id=other_ns_agent.id)
+
+    for replay_session in (Session(vfs_obj, ns.id, other.id), Session(vfs_obj, other_ns.id, other_ns_agent.id)):
+        with pytest.raises(ValueError, match="minted for grep"):
+            await fs_operations_for(replay_session, ResourceLimits()).grep("needle", "/p/a.txt", cursor=cursor)
 
 
 @pytest.mark.asyncio

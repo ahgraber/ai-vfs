@@ -326,6 +326,14 @@ async def test_store_pruned_search_matches_per_path_check(backend_vfs):
     await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs, _BACKEND_SEARCH_TYPES[backend])
 
 
+@pytest.mark.asyncio
+async def test_trash_search_visibility_follows_former_path(backend_vfs):
+    """TrashSearchVisibilityFollowsFormerPath on the server backends."""
+    backend, vfs = backend_vfs
+
+    await access_search_contract.check_trash_search_follows_former_path(vfs, _BACKEND_SEARCH_TYPES[backend])
+
+
 #: One backend database serves every example: each case creates its own namespace.
 _MODEL_SETTINGS = settings(
     max_examples=15,

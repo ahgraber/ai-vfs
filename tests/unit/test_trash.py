@@ -6,6 +6,7 @@ import posixpath
 from unittest.mock import AsyncMock
 
 import pytest
+from tests import access_search_contract
 from tests.vfs_world import self_admin
 
 from vfs.errors import NotFoundError
@@ -338,23 +339,16 @@ async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
 
 
 @pytest.mark.asyncio
-async def test_trash_search_visibility_follows_former_path(vfs_instance):
-    """TrashSearchVisibilityFollowsFormerPath: a REGEX match in the trash follows the former path."""
-    namespace, reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+@pytest.mark.parametrize("native", [True, False], ids=["with-native-search", "without-native-search"])
+async def test_trash_search_visibility_follows_former_path(vfs_instance, monkeypatch, native):
+    """TrashSearchVisibilityFollowsFormerPath, with and without the store's native text search."""
+    search_types = [SearchType.GLOB, SearchType.REGEX]
+    if native:
+        search_types.append(SearchType.FULLTEXT)
+    else:
+        monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
 
-    reader_found = (
-        await vfs_instance.search(
-            namespace.id, "secret", scope="/.trash/", search_type=SearchType.REGEX, principal_id=reader.id
-        )
-    ).items
-    trash_user_found = (
-        await vfs_instance.search(
-            namespace.id, "secret", scope="/.trash/", search_type=SearchType.REGEX, principal_id=trash_user.id
-        )
-    ).items
-
-    assert [(result.path, result.line_number) for result in reader_found] == [(trash_path, 1)]
-    assert trash_user_found == []
+    await access_search_contract.check_trash_search_follows_former_path(vfs_instance, search_types)
 
 
 @pytest.mark.asyncio

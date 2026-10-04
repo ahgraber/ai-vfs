@@ -6,7 +6,7 @@ Each ``check_*`` coroutine takes an initialized, empty relational metadata store
 start at a position inclusively, so a walk resumes at the last candidate of the previous
 batch and drops it.
 
-``check_regex_page_work_bounded_by_candidates`` and ``check_straggler_between_pages_fails_loud``
+``check_page_work_bounded_by_candidates`` and ``check_straggler_between_pages_fails_loud``
 instead take an initialized ``VFS`` over such a store and drive the scenario through
 ``VFS.search``; the first also takes ``monkeypatch`` to install its counting spies.
 """
@@ -284,11 +284,14 @@ async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
         assert accepted == expected, f"after profile {profile}"
 
 
-async def check_regex_page_work_bounded_by_candidates(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> None:
+async def check_page_work_bounded_by_candidates(
+    vfs: VFS, monkeypatch: pytest.MonkeyPatch, search_type: SearchType
+) -> None:
     """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates over ``vfs``'s native store.
 
-    10,000 fresh-indexed files; a literal admits 5 contents.  The first page (limit=2) reads
-    no blob, and the candidates and occurrence rows it examines number about 5, not 10,000.
+    10,000 fresh-indexed files; the query admits 5 contents.  The first REGEX or FULLTEXT
+    page (limit=2) reads no blob, and the candidates and occurrence rows it examines number
+    about 5, not 10,000.
     """
     ns, admin = await self_admin(
         vfs, {"admin", "read", "write"}, admin_name="bounded-admin", namespace_name="bounded-namespace"
@@ -301,7 +304,8 @@ async def check_regex_page_work_bounded_by_candidates(vfs: VFS, monkeypatch: pyt
     await seed_files(vfs._meta, ns.id, {f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)}, indexed=True)
     await seed_files(vfs._meta, ns.id, matching, indexed=True)
     candidates_read, occurrences_read = [], []
-    original_candidates, original_occurrences = nts.regex_candidates, vfs._meta.visible_occurrences
+    candidate_query = "regex_candidates" if search_type == SearchType.REGEX else "fulltext_candidates"
+    original_candidates, original_occurrences = getattr(nts, candidate_query), vfs._meta.visible_occurrences
 
     async def count_candidates(*args, **kwargs):
         rows = await original_candidates(*args, **kwargs)
@@ -313,14 +317,13 @@ async def check_regex_page_work_bounded_by_candidates(vfs: VFS, monkeypatch: pyt
         occurrences_read.append(len(rows))
         return rows, has_more
 
-    monkeypatch.setattr(nts, "regex_candidates", count_candidates)
+    monkeypatch.setattr(nts, candidate_query, count_candidates)
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: nts)
     monkeypatch.setattr(vfs._meta, "visible_occurrences", count_occurrences)
     blob_reads = count_blob_reads(vfs, monkeypatch)
 
-    page = await vfs.search(
-        ns.id, r"xyzzy \d", scope="/", search_type=SearchType.REGEX, principal_id=admin.id, limit=2
-    )
+    query = r"xyzzy \d" if search_type == SearchType.REGEX else "xyzzy"
+    page = await vfs.search(ns.id, query, scope="/", search_type=search_type, principal_id=admin.id, limit=2)
 
     assert len(page.items) == 2
     assert page.next_cursor is not None

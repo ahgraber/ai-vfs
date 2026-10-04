@@ -565,6 +565,43 @@ async def test_cursor_survives_writes(vfs_instance):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", sorted({**_COLLECTION_OPERATIONS, **_SEARCH_OPERATIONS}))
+async def test_cursor_survives_writes_on_every_paged_collection(vfs_instance, operation):
+    """CursorSurvivesWrites: a write and an unrelated delete between pages leave the cursor valid,
+    and every file that stayed visible appears exactly once.
+    """
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
+    stable = [f"/data/f{i}.txt" for i in range(4)]
+    await _write_files(vfs_instance, namespace, principal, [*stable, "/elsewhere.txt"])
+    fetch = _PAGED_OPERATIONS[operation]
+    first = await fetch(vfs_instance, namespace, principal, limit=2)
+
+    await vfs_instance.write(namespace.id, "/data/g-later.txt", b"x", principal_id=principal.id)
+    await vfs_instance.delete(namespace.id, "/elsewhere.txt", principal_id=principal.id)
+    rest = await _pages_after(first.next_cursor, lambda **kw: fetch(vfs_instance, namespace, principal, **kw), 2)
+    paths = [item.path for page in [first, *rest] for item in page.items]
+
+    assert [paths.count(path) for path in stable] == [1, 1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_versions_cursor_survives_a_newer_version(vfs_instance):
+    """CursorSurvivesWrites for history: a version written between pages leaves the cursor valid,
+    and every version that existed when paging began appears exactly once.
+    """
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
+    await _write_history(vfs_instance, namespace, principal, 5)
+    first = await _versions_page(vfs_instance, namespace, principal, limit=2)
+
+    await vfs_instance.write(namespace.id, _HISTORY_PATH, b"v6", principal_id=principal.id)
+    rest = await _pages_after(
+        first.next_cursor, lambda **kw: _versions_page(vfs_instance, namespace, principal, **kw), 2
+    )
+
+    assert [v.version_number for page in [first, *rest] for v in page.items] == [5, 4, 3, 2, 1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "operation", [*sorted({**_COLLECTION_OPERATIONS, **_SEARCH_OPERATIONS}), "search-regex-brute-force"]
 )
@@ -794,6 +831,37 @@ async def test_tampered_search_cursor_stays_inside_the_callers_results(vfs_insta
             assert "secret" not in str(cursor_key(page.next_cursor))
     finally:
         vfs_instance._meta.native_text_search = native_text_search
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False], ids=["native-regex", "brute-force-regex"])
+async def test_regex_cursor_resuming_inside_a_hidden_file_reveals_nothing(vfs_instance, monkeypatch, native):
+    """InvisiblePruning: a REGEX cursor that resumes inside a file the caller cannot read returns none of its lines.
+
+    The hidden file holds the same content as the visible ones, so a native cursor naming it
+    is an occurrence of the cursor's content hash, and the resumed read starts before its
+    second matching line.  No visible file sorts after the hidden one, so that line is the
+    only result the page could hold.
+    """
+    if not native:
+        monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
+    namespace, admin, reader = await admin_and_reader(
+        vfs_instance,
+        {"/": {"read"}, "/data/secret/": set()},
+        namespace_name="hidden-resume-namespace",
+        admin_name="hidden-resume-admin",
+        reader_name="hidden-resume-reader",
+    )
+    hidden = "/data/secret/s.txt"
+    for path in ["/data/a.txt", "/data/b.txt", hidden]:
+        await vfs_instance.write(namespace.id, path, b"x\nx\n", principal_id=admin.id)
+    fetch = _SEARCH_OPERATIONS["search-regex"]
+    cursor = (await fetch(vfs_instance, namespace, reader, limit=1)).next_cursor
+    forged = [cursor_key(cursor)[0], hidden, 1] if native else [hidden, 1]
+
+    page = await fetch(vfs_instance, namespace, reader, limit=10, cursor=paging_properties.with_key(cursor, forged))
+
+    assert (page.items, page.next_cursor) == ([], None)
 
 
 @pytest.mark.asyncio

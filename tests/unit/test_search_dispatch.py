@@ -762,8 +762,21 @@ async def test_sparse_glob_last_page_scans_rest(vfs_no_audit, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("native", [True, False], ids=["with-native-search", "without-native-search"])
-@pytest.mark.parametrize(("search_type", "query"), [(SearchType.GLOB, "**/*.py"), (SearchType.REGEX, "needle")])
+@pytest.mark.parametrize(
+    ("native", "search_type", "query"),
+    [
+        (native, search_type, query)
+        for native in (True, False)
+        for search_type, query in [
+            (SearchType.GLOB, "**/*.py"),
+            (SearchType.FIND, "*.py"),
+            (SearchType.REGEX, "needle"),
+            (SearchType.FULLTEXT, "needle"),
+        ]
+        # FULLTEXT has no brute-force path (FulltextUnsupportedWithoutNativeCapability).
+        if native or search_type != SearchType.FULLTEXT
+    ],
+)
 async def test_non_recursive_search_limited_to_direct_files(vfs_no_audit, monkeypatch, native, search_type, query):
     """NonRecursiveSearchLimitedToDirectFiles: recursive=False searches only the scope's direct files."""
     if not native:

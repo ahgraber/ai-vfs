@@ -1283,8 +1283,9 @@ async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **k
 
 
 @pytest.mark.asyncio
-async def test_regex_page_work_bounded_by_candidates(vfs_nts, monkeypatch):
-    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(vfs_nts, monkeypatch)
+@pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
+async def test_page_work_bounded_by_candidates(vfs_nts, monkeypatch, search_type):
+    await native_candidate_contract.check_page_work_bounded_by_candidates(vfs_nts, monkeypatch, search_type)
 
 
 @pytest.mark.asyncio

@@ -768,8 +768,18 @@ async def test_count_stragglers_respects_parent_path(mongo_store):
 
 
 @pytest.mark.asyncio
+async def test_count_stragglers_ignores_hidden_files(mongo_store):
+    await store_collection_contract.check_count_stragglers_ignores_hidden_files(mongo_store)
+
+
+@pytest.mark.asyncio
 async def test_search_files_byte_order(mongo_store):
     await store_collection_contract.check_search_files_byte_order(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_byte_order(mongo_store):
+    await store_collection_contract.check_visible_occurrences_byte_order(mongo_store)
 
 
 @pytest.mark.asyncio

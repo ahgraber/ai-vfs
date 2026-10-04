@@ -107,7 +107,7 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 - [x] Test `tests/unit/test_search_dispatch.py::test_glob_and_find_page_in_path_order` — SQLite with and without native search — evidence for `GlobAndFindPageInPathOrder`.
 - [x] Test `tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` — 10,000 files, `limit=10`; files handed to the provider are on the order of the page (provider spy); no blob reads — evidence for `GlobPageWorkBounded`, `ProviderNeverReceivesWholeScope`.
 - [x] Test `tests/unit/test_search_dispatch.py::test_sparse_glob_last_page_scans_rest` — evidence for `SparseGlobLastPageScansRest`.
-- [x] Test `tests/unit/test_native_text_search.py::test_regex_page_work_bounded_by_candidates` (SQLite) and `tests/integration/test_postgres_metadata.py::test_regex_page_work_bounded_by_candidates` — candidates verified and version rows read are on the order of 5 (store spy), not 10,000; no blob reads — evidence for `RegexPageWorkBoundedByCandidates`, `StoredTextReadsBoundedByCandidates`.
+- [x] Test `tests/unit/test_native_text_search.py::test_page_work_bounded_by_candidates` (SQLite) and `tests/integration/test_postgres_metadata.py::test_page_work_bounded_by_candidates`, each for REGEX and FULLTEXT — candidates verified and version rows read are on the order of 5 (store spy), not 10,000; no blob reads — evidence for `RegexPageWorkBoundedByCandidates`, `StoredTextReadsBoundedByCandidates`.
 - [x] Test `tests/unit/test_native_text_search.py::test_regex_with_no_match_ends_at_once` — evidence for `RegexWithNoMatchEndsAtOnce`.
 - [x] Test `tests/unit/test_native_text_search.py::test_regex_matches_shared_content_across_pages` — evidence for `RegexMatchesSharedContentAcrossPages`.
 - [x] Test `tests/unit/test_native_text_search.py::test_fulltext_shared_content_across_pages` — evidence for `FulltextSharedContentAcrossPages`.
@@ -222,3 +222,14 @@ Decision tasks for the user; each ends in a recorded decision, and any change it
   - Test `check_literal_free_regex_pages_across_candidate_batches` in `tests/native_candidate_contract.py`, on SQLite and PostgreSQL — a REGEX with no mandatory literal pages across candidate batches.
   - Tests that the per-page freshness check fails a FULLTEXT page as well as a REGEX page, that the brute-force REGEX path never discloses a hidden path in a cursor, and that every `iter_*` stops early.
 - [x] assess spec drift over implementation: every delta requirement was checked against the code; the code is ground truth for eight wording and signature corrections and for two behavior changes the user ratified on 2026-10-03 (`GrepFileOperandAndPipedInput`, `ReclaimablePagesOnly`); the two shell defects found (`ls` of an unreadable path, `find` past its operand) are fixed in code.
+- [x] Close the test gaps that verification found; they add the following evidence.
+  - Tests `tests/unit/test_fs_ops.py::test_grep_file_page_clamped_by_ceiling` and `::test_grep_file_ceiling_not_named_when_nothing_follows` — grep of one file names `max_result_items` only when the ceiling cut the page (`VerbPageClampedByCeiling`).
+  - Test `tests/unit/test_pagination.py::test_regex_cursor_resuming_inside_a_hidden_file_reveals_nothing`, native and brute-force — a cursor that resumes inside a hidden file returns none of its lines (`InvisiblePruning`, `CursorDoesNotDiscloseHiddenPath`).
+  - Tests `tests/unit/test_pagination.py::test_cursor_survives_writes_on_every_paged_collection` and `::test_versions_cursor_survives_a_newer_version` — `CursorSurvivesWrites` for `list_children`, `versions`, and every search type.
+  - Test `tests/unit/test_fs_ops.py::test_grep_file_cursor_refused_for_other_principal_and_namespace` (`CursorRefusedForOtherPrincipal`).
+  - Shared checks `check_visible_occurrences_byte_order` and `check_count_stragglers_ignores_hidden_files` in `tests/store_collection_contract.py`, on SQLite, PostgreSQL, and MongoDB; the byte-order check also runs under the non-C PostgreSQL collation (`PathOrderIsByteOrder`, `InvisiblePruning`).
+  - `check_list_reclaimable_versions_bounds_a_page_within_one_long_history` also runs on PostgreSQL (`TierBasedRetention`).
+  - `test_page_work_bounded_by_candidates` covers FULLTEXT as well as REGEX, on SQLite and PostgreSQL (`SearchResultPaging` work bound).
+  - `test_non_recursive_search_limited_to_direct_files` covers FIND and FULLTEXT (`NonRecursiveSearchLimitedToDirectFiles`).
+  - `check_trash_search_follows_former_path` in `tests/access_search_contract.py` runs with and without native search on SQLite, and on PostgreSQL and MongoDB (`TrashSearchVisibilityFollowsFormerPath`).
+  - `test_nonzero_exit_surfaces_stderr` asserts `ExecutionResult.stderr` on a failed run (`ExecutionProtocol`).

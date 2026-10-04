@@ -11,7 +11,7 @@ compiler test compares against the evaluator, whichever store runs the compiled 
 from __future__ import annotations
 
 from tests.store_builders import utc_now
-from tests.vfs_world import admin_and_reader
+from tests.vfs_world import admin_and_reader, self_admin
 
 from vfs.models import Permission, SearchType
 from vfs.vfs import VFS
@@ -121,3 +121,46 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
         ]
         assert len(found) == len(set(found)), f"{search_type.value}: a path repeats across pages"
         assert set(found) == expected, f"{search_type.value}: results differ from the per-path read decision"
+
+
+async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[SearchType]) -> None:
+    """TrashSearchVisibilityFollowsFormerPath: a search of the trash returns an entry to a reader of its former path only.
+
+    A principal who may read the whole trash prefix but not the former path finds nothing.
+    """
+    namespace, admin = await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-search-admin", namespace_name="trash-search"
+    )
+    await vfs.write(namespace.id, "/source.md", b"source\n", principal_id=admin.id)
+    await vfs.write(namespace.id, "/secret/plan.md", _CONTENT, principal_id=admin.id)
+    occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
+    await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
+    trash_path = f"/.trash/{occupant.id}/plan.md"
+    former_path_reader = await vfs.create_principal("former-path-reader")
+    trash_prefix_reader = await vfs.create_principal("trash-prefix-reader")
+    for principal, prefix in ((former_path_reader, "/secret/"), (trash_prefix_reader, "/.trash/")):
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=principal.id,
+            namespace_id=namespace.id,
+            path_prefix=prefix,
+            operations={"read"},
+        )
+
+    queries = {SearchType.GLOB: "**/*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
+    for search_type in search_types:
+        found = {
+            principal.id: [
+                result.path
+                async for result in vfs.iter_search(
+                    namespace.id,
+                    queries[search_type],
+                    scope="/.trash/",
+                    search_type=search_type,
+                    principal_id=principal.id,
+                )
+            ]
+            for principal in (former_path_reader, trash_prefix_reader)
+        }
+
+        assert found == {former_path_reader.id: [trash_path], trash_prefix_reader.id: []}, search_type.value

@@ -1217,6 +1217,7 @@ async def test_path_order_is_byte_order_under_non_c_locale():
             await store_collection_contract.check_path_order_is_byte_order(store)
             await store_collection_contract.check_list_children_order(store)
             await store_collection_contract.check_search_files_byte_order(store)
+            await store_collection_contract.check_visible_occurrences_byte_order(store)
         finally:
             await store.close()
 
@@ -1282,6 +1283,11 @@ async def test_list_children_order(pg_store):
 @pytest.mark.asyncio
 async def test_count_stragglers_respects_parent_path(pg_store):
     await store_collection_contract.check_count_stragglers_respects_parent_path(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_ignores_hidden_files(pg_store):
+    await store_collection_contract.check_count_stragglers_ignores_hidden_files(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1360,9 +1366,9 @@ async def pg_vfs(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_regex_page_work_bounded_by_candidates(pg_vfs, monkeypatch):
-    """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates on Postgres."""
-    await native_candidate_contract.check_regex_page_work_bounded_by_candidates(pg_vfs, monkeypatch)
+@pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
+async def test_page_work_bounded_by_candidates(pg_vfs, monkeypatch, search_type):
+    await native_candidate_contract.check_page_work_bounded_by_candidates(pg_vfs, monkeypatch, search_type)
 
 
 @pytest.mark.asyncio
@@ -1380,3 +1386,8 @@ async def test_straggler_between_pages_fails_loud(pg_vfs, search_type):
 @pytest.mark.asyncio
 async def test_get_current_versions(pg_store):
     await store_collection_contract.check_get_current_versions(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_list_reclaimable_versions_bounds_a_page_within_one_long_history(pg_store):
+    await store_collection_contract.check_list_reclaimable_versions_bounds_a_page_within_one_long_history(pg_store)

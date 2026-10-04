@@ -277,6 +277,20 @@ async def check_search_files_byte_order(store: Any) -> None:
     assert [meta.path for page in pages for meta, _ in page] == ["/d/B.txt", "/d/_x.txt", "/d/a.txt", "/d/é.txt"]
 
 
+async def check_visible_occurrences_byte_order(store: Any) -> None:
+    """PathOrderIsByteOrder for the occurrences of one content hash, one entry per page."""
+    for path in ("/v/a.txt", "/v/B.txt", "/v/_x.txt", "/v/é.txt"):
+        await put_file(store, path, content_hash="hv")
+
+    pages = await _pages(
+        lambda **kw: store.visible_occurrences(NS, "/v/", ["hv"], **kw),
+        lambda item: (item[1].content_hash, item[0].path),
+        1,
+    )
+
+    assert [meta.path for page in pages for meta, _ in page] == ["/v/B.txt", "/v/_x.txt", "/v/a.txt", "/v/é.txt"]
+
+
 async def check_list_children_paged(store: Any) -> None:
     """ChildrenPaged: 150 files and 100 child prefixes, bound 100 -> 100, 100, 50, prefixes first."""
     for i in range(150):
@@ -331,6 +345,16 @@ async def check_count_stragglers_respects_parent_path(store: Any) -> None:
 
     assert recursive == 1
     assert direct == 0
+
+
+async def check_count_stragglers_ignores_hidden_files(store: Any) -> None:
+    """InvisiblePruning: a stale file the read rules hide is not counted as a straggler."""
+    await put_file(store, "/src/secret/stale.py")
+
+    visible = await store.count_search_stragglers(NS, "/src/", read_rules(), "default", {"p1"})
+    hidden = await store.count_search_stragglers(NS, "/src/", read_rules(denied=("/src/secret/",)), "default", {"p1"})
+
+    assert (visible, hidden) == (1, 0)
 
 
 async def check_path_order_is_byte_order(store: Any) -> None:
