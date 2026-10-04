@@ -141,6 +141,12 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file
 
 Serves: backend-works-on-first-run
 
+#### Scenario: ReclaimableVersionsPagedToEnd
+
+- **GIVEN** a file with versions 1 through 9 and a policy that keeps the two newest versions and the first version
+- **WHEN** `list_reclaimable_versions` is called with `limit=3`, and again with each returned cursor until the cursor is `None`
+- **THEN** each page holds at most 3 versions, versions 2 through 7 each appear exactly once, and the last page's cursor is `None`
+
 #### Scenario: HourlyTierKeepsOnePerHour
 
 - **GIVEN** a file with 60 versions written over the last 6 hours (10 per hour) and a tier `(max_age=24h, keep_every=1h)`

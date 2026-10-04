@@ -4,10 +4,11 @@
 
 ### Requirement: VersionHistoryQuery
 
-> Previously: `versions` returned a bare list, paged with a `before` version number, and gave no signal that older versions remained.
+> Previously: `versions` returned a bare list, paged with a `before` version number, and gave no signal that older versions remained; a path no file owned returned an empty history.
 
 The system SHALL return version history newest-first, paged per file-operations `CollectionPaging`.
 The history returned for a path SHALL be the complete history of the file that currently owns that path, including versions created while the file was at earlier paths.
+When no file owns the path, `versions` SHALL raise `NotFoundError`, as `stat` and `read` do; this includes a cursor replayed after its file moved away, whose history is then under the file's new path.
 
 Serves: one-paging-contract
 
@@ -28,6 +29,18 @@ Serves: one-paging-contract
 - **GIVEN** a file with 5 versions
 - **WHEN** a principal queries versions with limit=3 and then passes `next_cursor`
 - **THEN** the first page holds versions 5, 4, 3 with a non-`None` `next_cursor`, and the second page holds versions 2, 1 with `next_cursor` `None`
+
+#### Scenario: VersionsOfMissingPathNotFound
+
+- **GIVEN** a path that no file owns
+- **WHEN** a principal who may read the path queries its versions
+- **THEN** `NotFoundError` is raised
+
+#### Scenario: VersionsCursorAfterMoveNotFound
+
+- **GIVEN** a `next_cursor` from the first page of the history of `/a.md`, after which the file moves to `/b.md`
+- **WHEN** the cursor is passed to `versions` of `/a.md`
+- **THEN** `NotFoundError` is raised, and the file's history is returned by `versions` of `/b.md`
 
 ### Requirement: TierBasedRetention
 
@@ -63,6 +76,12 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file
 > (no `get_namespace` on `MetadataStore`); config-level policy applies uniformly to all namespaces.
 
 Serves: one-paging-contract
+
+#### Scenario: ReclaimableVersionsPagedToEnd
+
+- **GIVEN** a file with versions 1 through 9 and a policy that keeps the two newest versions and the first version
+- **WHEN** `list_reclaimable_versions` is called with `limit=3`, and again with each returned cursor until the cursor is `None`
+- **THEN** each page holds at most 3 versions, versions 2 through 7 each appear exactly once, and the last page's cursor is `None`
 
 #### Scenario: HourlyTierKeepsOnePerHour
 

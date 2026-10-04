@@ -233,3 +233,6 @@ Decision tasks for the user; each ends in a recorded decision, and any change it
   - `test_non_recursive_search_limited_to_direct_files` covers FIND and FULLTEXT (`NonRecursiveSearchLimitedToDirectFiles`).
   - `check_trash_search_follows_former_path` in `tests/access_search_contract.py` runs with and without native search on SQLite, and on PostgreSQL and MongoDB (`TrashSearchVisibilityFollowsFormerPath`).
   - `test_nonzero_exit_surfaces_stderr` asserts `ExecutionResult.stderr` on a failed run (`ExecutionProtocol`).
+  - `check_list_reclaimable_versions_bounds_a_page_within_one_long_history`, on SQLite, PostgreSQL, and MongoDB, evidences the new scenario `ReclaimableVersionsPagedToEnd`.
+- [x] Test `tests/unit/test_pagination.py::test_versions_of_a_path_with_no_file_raises_not_found` and `::test_versions_cursor_after_move_raises_not_found` (`VersionsOfMissingPathNotFound`, `VersionsCursorAfterMoveNotFound`).
+- [x] Make `VFS.versions` raise `NotFoundError` when no file owns the path; remove the observability test that counted the empty lookup as a success (a failed operation records no metric, which `test_failure_records_no_metric` covers).

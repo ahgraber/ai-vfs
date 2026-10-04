@@ -12,6 +12,7 @@ from tests.vfs_world import admin_and_reader, self_admin
 from ulid import ULID
 
 from vfs.config import VFSConfig
+from vfs.errors import NotFoundError
 from vfs.models import FullTextMatchMode, SearchType
 from vfs.protocols.search import FindPredicates
 
@@ -582,6 +583,29 @@ async def test_cursor_survives_writes_on_every_paged_collection(vfs_instance, op
     paths = [item.path for page in [first, *rest] for item in page.items]
 
     assert [paths.count(path) for path in stable] == [1, 1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_versions_of_a_path_with_no_file_raises_not_found(vfs_instance):
+    """VersionsOfMissingPathNotFound: history of a path no file owns raises NotFoundError, as stat and read do."""
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
+
+    with pytest.raises(NotFoundError):
+        await vfs_instance.versions(namespace.id, "/data/never.txt", principal_id=principal.id)
+    with pytest.raises(NotFoundError):
+        [v async for v in vfs_instance.iter_versions(namespace.id, "/data/never.txt", principal_id=principal.id)]
+
+
+@pytest.mark.asyncio
+async def test_versions_cursor_after_move_raises_not_found(vfs_instance):
+    """VersionsCursorAfterMoveNotFound: a history cursor replayed after its file moved away raises NotFoundError."""
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
+    await _write_history(vfs_instance, namespace, principal, 5)
+    first = await _versions_page(vfs_instance, namespace, principal, limit=2)
+    await vfs_instance.move(namespace.id, _HISTORY_PATH, "/data/moved.txt", principal_id=principal.id)
+
+    with pytest.raises(NotFoundError):
+        await _versions_page(vfs_instance, namespace, principal, limit=2, cursor=first.next_cursor)
 
 
 @pytest.mark.asyncio

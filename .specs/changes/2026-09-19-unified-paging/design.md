@@ -200,6 +200,21 @@ The no-limit form held every reclaimable version of a namespace in memory, which
 
 - Keep the no-limit form as a convenience: rejected; it has no caller and two return shapes.
 
+### Decision: VersionsOfMissingPathNotFound
+
+**Chosen:** `versions` and `iter_versions` raise `NotFoundError` when no file owns the path.
+A history cursor replayed after its file moved away raises the same error.
+
+**Rationale:** Decided with the user (2026-10-03).
+A file always has at least one version, and a delete keeps its history, so an empty history arises only when no file owns the path: the path never existed, or the file moved away.
+Callers read an empty page as "this file has little history": the demo's `undo` told the agent "nothing to undo (only one version)" for a mistyped or moved path.
+`versions` asks about one file, as `stat`, `read`, and `rollback` do, and each of those raises `NotFoundError` for a path no file owns.
+The permission check runs first, so the error discloses nothing that `stat` does not.
+
+**Alternatives considered:**
+
+- Keep the empty page, as `git log -- <path>` prints nothing for an unknown path: rejected; history here follows file identity, not a path filter, and the empty page misleads callers.
+
 ### Decision: WorkBoundSearchPipeline
 
 **Chosen:** `VFS.search(..., recursive=True, limit=None, cursor=None) -> Page[SearchResult]` runs, per call:

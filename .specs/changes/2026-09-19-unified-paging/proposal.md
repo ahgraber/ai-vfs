@@ -122,3 +122,4 @@ Ratified with the user on 2026-10-03, after implementation:
 - The sandbox `grep` follows GNU `grep`: with no path operand it filters piped input, `-r`/`-R` search the current directory, and a file operand matches only that file's lines.
   It diverges from GNU in one case: a directory operand is searched recursively without `-r` (see `design.md` `GrepFileOperandAndPipedInput`).
 - `list_reclaimable_versions` requires `limit` and returns one page shape (see `design.md` `ReclaimablePagesOnly`).
+- `versions` of a path no file owns raises `NotFoundError`, including a cursor replayed after its file moved away (decided with the user on 2026-10-03; see `design.md` `VersionsOfMissingPathNotFound`).

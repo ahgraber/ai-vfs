@@ -1095,8 +1095,10 @@ class VFS:
         """Return one page of the version history of the file at ``path``, newest first.
 
         Paging and cursor binding follow :meth:`list`; the cursor is bound to ``path`` and
-        holds the number of the last version returned.  A path no file owns has an empty
-        history.
+        holds the number of the last version returned.
+
+        Raises ``NotFoundError`` when no file owns ``path``, including a file that moved
+        away while a caller paged its history; its history is under its new path.
         """
         require_canonical(path)
         page_limit = self._page_limit(limit)
@@ -1106,9 +1108,8 @@ class VFS:
             await self._require_perm(principal_id, namespace_id, path, "read")
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
-                result, has_more = [], False
-            else:
-                result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
+                raise NotFoundError(f"Not found: {namespace_id}:{path}")
+            result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
         next_cursor = encode_cursor("versions", bind, [result[-1].version_number]) if has_more else None
         return Page(items=result, next_cursor=next_cursor)
 

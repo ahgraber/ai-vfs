@@ -838,16 +838,6 @@ class TestOperationCoverage:
         assert _counted_operations(counted) == ["list_children"]
 
     @pytest.mark.asyncio
-    async def test_versions_of_missing_path_records_metric(self, otel_vfs_instance):
-        """OperationCountMetric: a history lookup of a path no file owns is counted."""
-        vfs = otel_vfs_instance
-        ns, agent = await _agent_with(vfs, "versmissing", {"read"})
-        with patch.object(op_counter, "add") as counted:
-            page = await vfs.versions(ns.id, "/nothing.txt", principal_id=agent.id)
-        assert page.items == []
-        assert _counted_operations(counted) == ["versions"]
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("limited", [True, False], ids=["one-namespace", "all-namespaces"])
     async def test_gc_run_span(self, otel_vfs_instance, limited):
         """GcRunSpan: a GC run opens vfs.gc, carrying the namespace only when limited to one."""
