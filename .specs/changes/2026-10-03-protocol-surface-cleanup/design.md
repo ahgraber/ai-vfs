@@ -4,12 +4,11 @@
 
 - The audit at `._scratch/audit-2026-10-02/protocol-drift.md` maps each use case to the protocol members it calls.
   It found members that nothing calls (`MetadataStore.update_search_meta`, `SearchProvider.capabilities`, `ExecutionProvider.reset`), members that only native text search can call (`visible_occurrences`, `count_search_stragglers`), a member the VFS calls but no protocol declares (`close`), backend knowledge in the VFS (`_is_retryable_move_transaction_error` reads Postgres SQLSTATE codes), and reach-ins from the execution layer to the metadata store (`fs_ops._oversized`, `fs_ops._op_ls`, `SessionFsPort._stat`).
-- `MetadataStore.delete_file` and `SearchMetaEntry.search_meta` were removed on `main` in `eb2dcf3`.
-  Commit `02bd542` made the optional and order-sensitive arguments of `VFS` and `Session` keyword-only.
+- `MetadataStore` has no `delete_file`, and `SearchMetaEntry` has no `search_meta` field.
+  The optional and order-sensitive arguments of `VFS` and `Session` are keyword-only.
   This change applies the same rule to the store protocols and records the `VFS`/`Session` signatures in the specs.
 - `Session.cd` calls the private `VFS._require_perm`.
   The trash-directory rule for `cd` (a trash directory with a readable entry is a valid `cwd`; otherwise `NotFoundError`) is implemented in `VFS._require_perm` and tested in `tests/unit/test_trash.py`.
-  At the time of writing, that fix is uncommitted in the working tree; it must be committed before group 5 (Session) starts.
 - `VFSConfig` is a pydantic-settings `BaseSettings` with `env_prefix="AIFS_"` and `extra="forbid"`.
   An unknown constructor argument already fails with a generic "Extra inputs are not permitted" error.
   An unknown `AIFS_*` environment variable is ignored silently.
@@ -101,9 +100,9 @@ Because `transaction()` and `lock_files_for_update` both run inside `_operation(
 
 ### Decision: KeywordOnlyStoreSignatures
 
-**Chosen:** Apply the `02bd542` rule to `MetadataStore` and `BlobStore`.
+**Chosen:** Apply the keyword-only rule that `VFS` and `Session` follow to `MetadataStore` and `BlobStore`.
 The leading identity arguments stay positional: the arguments that name the record a method reads or writes.
-A source-and-destination pair (`rename_file`, `rename_prefix`, `restore_from_trash`) stays positional, following `VFS.move(namespace_id, src, dst)` and `VFS.copy` in `02bd542`.
+A source-and-destination pair (`rename_file`, `rename_prefix`, `restore_from_trash`) stays positional, following `VFS.move(namespace_id, src, dst)` and `VFS.copy`.
 Every other optional argument, and every non-identity argument with the same type as an adjacent argument, becomes keyword-only:
 
 | Method                                      | Signature after this change                         |
@@ -410,7 +409,7 @@ Span tests for new operations are written in the group that adds the operation, 
 
 ### Decision: LandBeforeOperationJournal
 
-**Chosen:** This change lands on `main` first.
+**Chosen:** This change is applied and synced before the operation-journal change is implemented.
 The operation-journal change then rebases: its `MetadataStoreProtocol` delta copies the post-change requirement text (with `close`, the keyword-only rule, and without the two moved queries); its six new store methods follow the keyword-only rule; it adds `audit_log_enabled` to `_REMOVED_SETTINGS`; its `SessionProxiesVFS` delta includes `stat_many`.
 The CHANGELOG's "protocol changes for third-party adapters" entry is written once, by this change, and the journal extends it.
 
@@ -478,7 +477,5 @@ Each contract change below is recorded in the CHANGELOG under Unreleased so that
   Mitigation: the probe lives in one helper in `tests/store_probes.py`; if the tracing internals change, one helper changes.
 - **Rebase conflicts with the operation-journal change** in `protocols/metadata.py`, `config.py`, `session.py`, and the storage and session deltas.
   Mitigation: land this change first (decision `LandBeforeOperationJournal`) and record in the journal change which delta texts to recopy.
-- **Uncommitted trash-directory fix:** the `cd` trash behavior that `require_permission` must keep is in the working tree, not on `main`.
-  Mitigation: commit it before group 5; its tests (`tests/unit/test_trash.py::test_former_path_reader_can_cd_into_trash`, `test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missing_one`) are part of this change's evidence.
 - **Sync order with observability-coverage:** this change's `OTelSpansOnAllOperations` delta assumes that change's post-sync baseline.
   Mitigation: sync `2026-10-02-observability-coverage` before syncing this change.

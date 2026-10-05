@@ -8,7 +8,7 @@
 
 The system SHOULD emit OTel metrics: operation count (by operation, namespace), operation duration histogram, and blob size histogram.
 
-Serves: work-bound-search
+Serves: metrics-mean-one-thing
 
 #### Scenario: OperationCountMetric
 

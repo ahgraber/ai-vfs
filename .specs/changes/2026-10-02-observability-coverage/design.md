@@ -20,7 +20,7 @@
 `list_children` opens `vfs_span("list_children", {namespace, path, principal})` around its body and records `record_op("list_children", ...)`.
 `run_gc` opens `vfs_span("gc", ...)` with `vfs.namespace` only when a namespace is given, and records `record_op("gc", ...)`.
 `reindex` opens `vfs_span("reindex", {namespace, path=scope})` and records `record_op("reindex", ...)`.
-`versions` records its metric before the missing-path return as well as on the normal path.
+`versions` has no missing-path return: unified-paging `VersionsOfMissingPathNotFound` makes it raise `NotFoundError`, and a failed operation records no metric.
 
 ### WriteSpanAttributes
 

@@ -2,14 +2,13 @@
 
 Prerequisites:
 
-- Commit the trash-directory `cd` fix (`VFS._require_perm` directory branch, and `tests/unit/test_trash.py::test_former_path_reader_can_cd_into_trash` and `::test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missing_one`) on `main` before group 5.
-- This change lands on `main` before the operation-journal change rebases (design `LandBeforeOperationJournal`).
+- This change is applied and synced before the operation-journal change is implemented (design `LandBeforeOperationJournal`).
 
 Group order follows build dependency: storage, search, file-operations, access-control, session, execution, versioning, observability.
 It differs from the proposal's Scope order: file-operations precedes execution because `ls -l` and the FS-port use `Session.stat_many`, and access-control precedes session because `Session.cd` uses `VFS.require_permission`.
 `Session.stat` and `Session.stat_many` are built in group 3 because `BatchedStat` requires them.
 Span tests for a new operation are written in the group that adds it, before the implementation; group 8 holds the remaining span scenarios.
-A test task marked "passes on arrival" pins behavior that is already on `main`.
+A test task marked "passes on arrival" pins behavior that already exists.
 Each test task names the test as `file::name` and the requirement or scenario it evidences.
 
 ## 1. Storage

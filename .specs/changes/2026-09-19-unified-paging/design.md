@@ -221,7 +221,8 @@ The permission check runs first, so the error discloses nothing that `stat` does
 Before that, when the scope lacked the slash, it looks up the file at exactly that path: a live file the principal may read raises `ValueError` naming the file and its directory, even when files also exist under that path as a directory.
 A file the principal may not read is not refused, so the search answers as it would for a path that holds nothing.
 A scope with a trailing slash is never refused.
-Argument errors (a non-canonical scope, a bad `limit`, a malformed cursor) are raised before the file check, and the check runs on every page, including a page reached by cursor.
+Every argument check runs before the file check: a non-canonical scope, a bad `limit`, a search type this VFS cannot serve (including FULLTEXT without native search, or with too many terms), and a malformed or foreign cursor.
+The file check runs on every page, including a page reached by cursor.
 The sandbox `find` of a file tests that file's own metadata against the predicates, with the FIND provider's matching function: one `stat` and one version lookup, never a scan of the file's directory.
 
 **Rationale:** Decided with the user (2026-10-04).

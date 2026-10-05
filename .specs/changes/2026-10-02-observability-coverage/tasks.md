@@ -8,10 +8,12 @@ Tests live in `tests/unit/test_observability.py` unless named otherwise.
 
 - [x] Test `test_list_children_span_and_metric` — evidence for `ListChildrenSpan` and `OperationCountMetric` (list_children is counted).
 - [x] Test `test_versions_of_missing_path_records_metric` — evidence for `OperationCountMetric` on the missing-path return.
+  Superseded and deleted by unified-paging `38b65d7`: `versions` of a missing path raises `NotFoundError`, and `test_failure_records_no_metric[versions]` covers the metric.
 - [x] Test `test_gc_run_span` (namespace-limited and all-namespace runs) — evidence for `GcRunSpan`.
 - [x] Test `test_reindex_span` — evidence for `ReindexSpan`.
 - [x] Test `test_execute_listing_span_is_descendant` (just-bash `ls`) — evidence for `ExecuteListingSpan`.
 - [x] Add the spans and metrics to `list_children`, `run_gc`, `reindex`, and the `versions` missing-path return.
+  The `versions` missing-path return is superseded by unified-paging `38b65d7`.
 
 ## 2. Write-span attributes
 

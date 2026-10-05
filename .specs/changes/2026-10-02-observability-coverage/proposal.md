@@ -11,6 +11,7 @@ The code falls short in five places:
 - `VFS.list_children` creates no span and records no operation metric.
   Both sandboxes run `ls` through it, so an `execute` trace shows no entry for a listing, and dashboards do not count listings.
 - `VFS.versions` on a path that no file owns returns an empty page before it records the operation metric, so history lookups of missing files are not counted.
+  Superseded by unified-paging decision `VersionsOfMissingPathNotFound` (decided with the user on 2026-10-03): `versions` of a path no file owns raises `NotFoundError`, and a failed operation records no metric (`test_failure_records_no_metric[versions]`).
 - The `vfs.write` span carries only the namespace, path, and principal.
   The `WriteSpanAttributes` scenario requires the version number, content hash, and blob size, and names the namespace attribute `vfs.namespace_id`, while every other scenario and the code use `vfs.namespace`.
 - No store or provider creates a span, so the `ChildSpans` scenario (metadata, blob, and index steps as children of `vfs.write`) is not met.
@@ -43,7 +44,8 @@ Ladders to `NORTH-STAR.md` principle 2 (trust: attributable, contained).
 In scope, in build order:
 
 - **observability** — `OTelSpansOnAllOperations`: `list_children`, `run_gc`, and `reindex` spans; the corrected write-span attributes; child spans for store and provider calls. `AuditLogStateChanges`: namespace creation is audited.
-- **implementation without a spec edit** — the operation metric for `versions` on a path no file owns, and for `list_children`, under the existing `OTelMetrics` requirement ("operation count by operation").
+- **implementation without a spec edit** — the operation metric for `list_children`, under the existing `OTelMetrics` requirement ("operation count by operation").
+  The `versions` missing-path metric is superseded (see Intent).
 
 Out of scope:
 
@@ -58,5 +60,4 @@ Out of scope:
 Add `list_children`, `run_gc`, and `reindex` spans with the same helper the other operations use.
 Set the write-span attributes after the version is published.
 Create child spans by instrumenting the store and provider instances the VFS holds, when OTel is enabled, so every backend produces the same span names without backend code.
-Record the `versions` metric on the missing-path return.
 Audit `create_namespace` with its `created_by` principal.

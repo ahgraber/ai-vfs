@@ -46,8 +46,8 @@ Capabilities are listed in build order.
   Namespace order at the contract floor; co-write with the state change on transactional stores and best effort on the document floor; a coverage marker per namespace; correlation of entries produced inside an `execute` invocation; a paged, permission-pruned read operation with filters by order key, principal, and invocation.
   The audit requirements now in `observability` move here.
 - **storage**: `MetadataStore` additions: append an entry and its effects inside the caller's transaction, allocate the namespace order key, read entries and effects by namespace with the three filters; a Postgres migration and required-revision bump; a SQLite schema-adoption path; MongoDB counters and indexes that exclude legacy events; a payload format version on every entry.
-  Prerequisite, delivered on `main` as its own change: the no-CAS publish path publishes only on the head it observed (the lost update described under Approach).
-  This change is rebased onto that fix before implementation; it does not carry it.
+  Prerequisite, delivered by `2026-10-01-concurrent-publish-retry`: the no-CAS publish path publishes only on the head it observed (the lost update described under Approach).
+  This change builds on that fix; it does not carry it.
 - **file-operations**: `undo(entry)`: invert one entry's recorded effects, dispatching each inverse on the identity's recorded prior state; refuse with `ConflictError` when an identity's current state is neither the entry's recorded after-state nor a state reached only through later undo entries; atomic on transactional stores and non-destructive on the document floor; journal the undo as an entry with its own effects.
   Path-addressed operations (`write`, `copy` destination, `delete`) publish only onto the file that still owns the named path, re-resolving after a concurrent move.
   Session proxies for `history` and `undo`.
@@ -121,10 +121,8 @@ A subtree move is inverted over its recorded identities only, never by re-enumer
 An undo entry carries effects of its own plus the entry it inverted, so its postcondition is checkable and redo is `undo` of it.
 
 Predecessors come from the publish itself.
-Today a write without `expected_version` inserts its version row and advances the pointer unconditionally.
-A writer that observed head 2 and paused while another writer published 3 and 4, and GC then reclaimed 2 and 3, inserts "3" successfully and hides 4.
-That is a lost update on `main` today.
-Every publish will advance the pointer only while the head is the one the writer observed, retrying internally for no-CAS callers; the observed head is then the recorded predecessor by construction.
+Every publish advances the pointer only while the head is the one the writer observed, retrying internally for no-CAS callers (`2026-10-01-concurrent-publish-retry`); the observed head is therefore the recorded predecessor by construction.
+Without that condition, a writer that observed head 2 and paused while another writer published 3 and 4, and GC then reclaimed 2 and 3, would insert "3" and hide 4.
 
 Inverse inputs are resolved and fenced before any mutation, through the same blob registration and fence that `rollback` uses, so GC running during an undo cannot leave an unreadable version.
 A reclaimed input fails the undo with an error distinct from `ConflictError`, naming the version; a composed reversal stops there and reports what it completed.
@@ -190,9 +188,9 @@ Resolved with the product owner on 2026-10-02.
    `audit_log_enabled` is removed; a set `AIFS_AUDIT_LOG_ENABLED` fails startup with a message naming the removal.
 3. **New `journal` capability.**
    The audit requirements move out of `observability` with REMOVED/ADDED provenance.
-4. **The no-CAS lost update is fixed on `main` first.**
-   Landed as `bcf081a` in `2026-10-01-concurrent-publish-retry`: every publish passes the observed version as the store compare-and-swap value, so the observed head is the predecessor by construction.
-   This change is rebased onto it (fast-forward, no merge commits) before implementation.
+4. **The no-CAS lost update is fixed first, in its own change.**
+   `2026-10-01-concurrent-publish-retry` fixes it: every publish passes the observed version as the store compare-and-swap value, so the observed head is the predecessor by construction.
+   This change builds on it.
 5. **A path-addressed operation targets the path, not the file identity.**
    `write`, `copy` (destination), and `delete` act on whichever file owns the named path when the version is published; a publish onto a file that a concurrent move has relocated is refused and retried after re-resolving the path.
    `rollback` names a version and stays anchored to the identity.

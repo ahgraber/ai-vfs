@@ -952,8 +952,15 @@ async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
     hidden = await vfs_no_audit.search(
         ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=trash_prefix_reader.id
     )
+    missing = await vfs_no_audit.search(
+        ns.id,
+        "*",
+        scope="/.trash/no-such-entry/plan.md",
+        search_type=SearchType.GLOB,
+        principal_id=trash_prefix_reader.id,
+    )
 
-    assert (hidden.items, hidden.next_cursor) == ([], None)
+    assert (hidden.items, hidden.next_cursor) == (missing.items, missing.next_cursor) == ([], None)
 
 
 @pytest.mark.asyncio
@@ -974,8 +981,8 @@ async def test_scope_naming_a_readable_file_is_refused_on_a_cursor_page(vfs_no_a
 
 
 @pytest.mark.asyncio
-async def test_argument_errors_precede_the_file_scope_refusal(vfs_no_audit):
-    """A bad limit or a malformed cursor is reported before the scope is checked for a file."""
+async def test_argument_errors_precede_the_file_scope_refusal(vfs_no_audit, monkeypatch):
+    """A bad limit, a malformed cursor, or an unservable search type is reported before the scope is checked for a file."""
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
     await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
 
@@ -987,3 +994,6 @@ async def test_argument_errors_precede_the_file_scope_refusal(vfs_no_audit):
         await vfs_no_audit.search(
             ns.id, "*", scope="/src/a.py", search_type=SearchType.GLOB, principal_id=p.id, cursor="not-a-cursor"
         )
+    monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    with pytest.raises(SearchTypeUnsupportedError):
+        await vfs_no_audit.search(ns.id, "x", scope="/src/a.py", search_type=SearchType.FULLTEXT, principal_id=p.id)

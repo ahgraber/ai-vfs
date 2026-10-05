@@ -40,6 +40,10 @@ As a builder running code-mode agents, I want `ls`, `find`, and `grep` over the 
 
 As an operator, I want sandbox verbs to return a bounded number of items by default and to say when and why they truncated, so that a broad `ls` or `grep` does not flood an agent's context window and the agent knows to narrow or continue.
 
+### Story: metrics-mean-one-thing
+
+As an operator, I want each metric the library emits to measure one defined quantity, whatever operation or search type produced it, so that a dashboard compares like with like and does not report a page's work wrongly.
+
 ### Story: stream-when-you-mean-all
 
 As a builder, I want an iterate-all form of every collection operation in the SDK, so that code that wants the whole result streams it without writing a cursor loop, the way `grep -r` streams until it is done.

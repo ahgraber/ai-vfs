@@ -45,7 +45,7 @@ In build-dependency order.
 - Streaming blob methods (`put_stream`, `get_stream`): a specified placeholder; unchanged.
 - Module placement (`_gc_cursor`, `access.predicate`, the demo's private regex import).
 - The operation-journal change's protocol additions; it rebases onto this change.
-- Already done on `main` outside this change: `MetadataStore.delete_file` removed; `SearchMetaEntry.search_meta` removed; keyword-only arguments on `VFS` and `Session`.
+- Already done outside this change: `MetadataStore.delete_file` removed; `SearchMetaEntry.search_meta` removed; keyword-only arguments on `VFS` and `Session`.
 
 ## Approach
 
@@ -53,7 +53,7 @@ In build-dependency order.
 - Capabilities some backends lack stay behind optional, queryable capability objects, following `NativeTextSearch`.
 - Stores translate driver errors into protocol errors, as they already do for version collisions; the VFS retries on the protocol error and never reads driver codes.
 - Removed settings follow the operation-journal precedent for `AIFS_AUDIT_LOG_ENABLED`: construction fails with a message naming the setting.
-- Land on `main` before the operation-journal session implements, so its six new `MetadataStore` methods join a clean protocol in one CHANGELOG section.
+- Apply and sync before the operation-journal change is implemented, so its six new `MetadataStore` methods join a clean protocol in one CHANGELOG section.
 
 ## Resolved Questions
 
