@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import datetime
 
+from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests.vfs_world import admin_and_agent
@@ -298,19 +299,36 @@ class TestFindWithPredicates:
 
         assert ([r["path"] for r in result["items"]], result["next_cursor"]) == (["/proj"], None)
 
+    @settings(max_examples=50, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @given(name=st.text(alphabet="ab1*?[]!\\-._^", min_size=1, max_size=8).filter(lambda n: n not in {".", ".."}))
     @pytest.mark.asyncio
-    async def test_find_file_operand_with_glob_characters_in_its_name(self, env):
-        """find of a file whose name holds glob characters returns that file, not the names the characters match."""
+    async def test_find_file_operand_returns_exactly_that_file(self, env, name):
+        """find of a file returns that file alone, whatever glob characters its name holds.
+
+        Files from earlier examples stay in the directory, so names that one name's
+        characters would match as a pattern are present.
+        """
         vfs_obj, session, ns, agent = env
-        for path in ["/p/a[1].txt", "/p/a1.txt", "/p/a*.txt", "/p/ab.txt"]:
-            await vfs_obj.write(ns.id, path, b"x\n", principal_id=agent.id)
+        await vfs_obj.write(ns.id, f"/p/{name}", b"x\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits())
 
-        bracketed = await fs_ops.find("/p/a[1].txt")
-        starred = await fs_ops.find("/p/a*.txt")
+        result = await fs_ops.find(f"/p/{name}")
 
-        assert [r["path"] for r in bracketed["items"]] == ["/p/a[1].txt"]
-        assert [r["path"] for r in starred["items"]] == ["/p/a*.txt"]
+        assert [r["path"] for r in result["items"]] == [f"/p/{name}"]
+
+    @pytest.mark.asyncio
+    async def test_find_file_operand_does_not_search_its_directory(self, env, monkeypatch):
+        """find of a file reads that file's own metadata; it does not page through its directory."""
+        vfs_obj, session, ns, agent = env
+        await vfs_obj.write(ns.id, "/p/a.txt", b"x\n", principal_id=agent.id)
+
+        async def no_listing(*_args, **_kwargs):
+            raise AssertionError("find of one file listed its directory")
+
+        monkeypatch.setattr(vfs_obj._meta, "list_search_files", no_listing)
+        result = await fs_operations_for(session, ResourceLimits()).find("/p/a.txt")
+
+        assert [r["path"] for r in result["items"]] == ["/p/a.txt"]
 
     @pytest.mark.asyncio
     async def test_find_file_operand_applies_predicates(self, env):

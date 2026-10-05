@@ -31,7 +31,7 @@ from tests import paging_properties
 from tests.bulk_seed import seed_files
 from tests.store_builders import utc_now
 from tests.store_probes import count_blob_reads
-from tests.vfs_world import admin_and_agent, admin_and_reader
+from tests.vfs_world import admin_and_agent, admin_and_reader, self_admin
 
 from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
@@ -880,3 +880,110 @@ async def test_scope_naming_a_hidden_file_looks_missing(vfs_no_audit, monkeypatc
     )
 
     assert (hidden.items, hidden.next_cursor) == (missing.items, missing.next_cursor) == ([], None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("native", "search_type", "query"), _SCOPE_CASES)
+async def test_hidden_file_scope_searches_the_readable_directory_beneath(
+    vfs_no_audit, monkeypatch, native, search_type, query
+):
+    """ScopeNamingHiddenFileLooksMissing: a hidden file at /src does not stop a search of the readable /src/.
+
+    A grant on /src/ does not cover the file /src, so the reader sees /src/a.py but not /src.
+    """
+    if not native:
+        monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    ns, admin, reader = await admin_and_reader(
+        vfs_no_audit,
+        {"/src/": {"read"}},
+        namespace_name="scope-hidden-parent",
+        admin_name="scope-hidden-parent-admin",
+        reader_name="scope-hidden-parent-reader",
+    )
+    await vfs_no_audit.write(ns.id, "/src", b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=admin.id)
+
+    page = await vfs_no_audit.search(ns.id, query, scope="/src", search_type=search_type, principal_id=reader.id)
+
+    assert [result.path for result in page.items] == ["/src/a.py"]
+
+
+@pytest.mark.asyncio
+async def test_deleted_file_scope_searches_the_directory(vfs_no_audit):
+    """A deleted file is not a file: scope /old searches /old/ without refusal."""
+    ns, admin = await self_admin(
+        vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="old-admin", namespace_name="scope-deleted"
+    )
+    await vfs_no_audit.write(ns.id, "/old", b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write(ns.id, "/old/a.py", b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.delete(ns.id, "/old", principal_id=admin.id)
+
+    page = await vfs_no_audit.search(ns.id, "*.py", scope="/old", search_type=SearchType.GLOB, principal_id=admin.id)
+
+    assert [result.path for result in page.items] == ["/old/a.py"]
+
+
+@pytest.mark.asyncio
+async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
+    """A trash entry as the scope is refused for a reader of its former path and looks missing to anyone else."""
+    ns, admin = await self_admin(
+        vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="scope-trash"
+    )
+    await vfs_no_audit.write(ns.id, "/source.md", b"source\n", principal_id=admin.id)
+    await vfs_no_audit.write(ns.id, "/secret/plan.md", b"needle\n", principal_id=admin.id)
+    occupant = await vfs_no_audit.stat(ns.id, "/secret/plan.md", principal_id=admin.id)
+    await vfs_no_audit.move(ns.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
+    trash_path = f"/.trash/{occupant.id}/plan.md"
+    former_path_reader = await vfs_no_audit.create_principal("former-path-reader")
+    trash_prefix_reader = await vfs_no_audit.create_principal("trash-prefix-reader")
+    for principal, prefix in ((former_path_reader, "/secret/"), (trash_prefix_reader, "/.trash/")):
+        await vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=principal.id,
+            namespace_id=ns.id,
+            path_prefix=prefix,
+            operations={"read"},
+        )
+
+    with pytest.raises(ValueError, match="names the file"):
+        await vfs_no_audit.search(
+            ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=former_path_reader.id
+        )
+    hidden = await vfs_no_audit.search(
+        ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=trash_prefix_reader.id
+    )
+
+    assert (hidden.items, hidden.next_cursor) == ([], None)
+
+
+@pytest.mark.asyncio
+async def test_scope_naming_a_readable_file_is_refused_on_a_cursor_page(vfs_no_audit):
+    """ScopeNamingReadableFileRefused holds on every page: a file created at the scope between pages is refused."""
+    ns, _, p = await _agent_with_read_write(vfs_no_audit)
+    for path in ("/src/a.py", "/src/b.py"):
+        await vfs_no_audit.write(ns.id, path, b"needle\n", principal_id=p.id)
+    first = await vfs_no_audit.search(
+        ns.id, "*.py", scope="/src", search_type=SearchType.GLOB, principal_id=p.id, limit=1
+    )
+    await vfs_no_audit.write(ns.id, "/src", b"needle\n", principal_id=p.id)
+
+    with pytest.raises(ValueError, match="names the file"):
+        await vfs_no_audit.search(
+            ns.id, "*.py", scope="/src", search_type=SearchType.GLOB, principal_id=p.id, cursor=first.next_cursor
+        )
+
+
+@pytest.mark.asyncio
+async def test_argument_errors_precede_the_file_scope_refusal(vfs_no_audit):
+    """A bad limit or a malformed cursor is reported before the scope is checked for a file."""
+    ns, _, p = await _agent_with_read_write(vfs_no_audit)
+    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+
+    with pytest.raises(ValueError, match="limit must be"):
+        await vfs_no_audit.search(
+            ns.id, "*", scope="/src/a.py", search_type=SearchType.GLOB, principal_id=p.id, limit=0
+        )
+    with pytest.raises(ValueError, match="invalid cursor"):
+        await vfs_no_audit.search(
+            ns.id, "*", scope="/src/a.py", search_type=SearchType.GLOB, principal_id=p.id, cursor="not-a-cursor"
+        )

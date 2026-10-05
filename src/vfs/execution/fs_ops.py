@@ -33,7 +33,9 @@ from vfs.errors import (
 from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
+from vfs.search._pipeline import search_entry
 from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search.default import find_entry_matches
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:
@@ -463,20 +465,15 @@ async def _op_find(
     # predicate as the query, or ``"*"`` (match all) without one.
     query = find_preds.name if find_preds.name is not None else "*"
     page_limit, clamped = _clamp(limit, max_result_items)
-    if not resolved.endswith("/") and await _is_readable_file(session, resolved):
-        # A search scope is a directory, so search the file's directory for its exact name;
-        # the ``name`` predicate, when given, still applies on top.
-        parent, name = posixpath.split(resolved)
-        page = await session.search(
-            _escape_glob(name),
-            scope=dir_prefix(parent),
-            search_type=SearchType.FIND,
-            find_predicates=find_preds,
-            recursive=False,
-            limit=1,
-            cursor=cursor,
-        )
-        return _page_dict([_match_item(result) for result in page.items], None, clamped)
+    file_meta = None if resolved.endswith("/") else await _readable_file(session, resolved)
+    if file_meta is not None:
+        # A search scope is a directory, so test the one file's own metadata against the
+        # predicates; a cursor means its single-item page was already returned.
+        [version] = (await session.versions(resolved, limit=1)).items
+        entry = search_entry(file_meta, version)
+        matched = cursor is None and find_entry_matches(entry, query, find_preds)
+        items = [_match_item(SearchResult(path=resolved, version_number=version.version_number))] if matched else []
+        return _page_dict(items, None, clamped)
     page = await session.search(
         query,
         scope=resolved,
@@ -488,18 +485,12 @@ async def _op_find(
     return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
 
 
-def _escape_glob(name: str) -> str:
-    """Return an ``fnmatch`` pattern that matches exactly ``name``."""
-    return "".join(f"[{char}]" if char in "*?[" else char for char in name)
-
-
-async def _is_readable_file(session: Session, path: str) -> bool:
-    """Whether ``path`` names a file the principal may read."""
+async def _readable_file(session: Session, path: str) -> FileMeta | None:
+    """Return the file at ``path`` when the principal may read it, else ``None``."""
     try:
-        await session.stat(path)
+        return await session.stat(path)
     except (NotFoundError, PermissionDeniedError):
-        return False
-    return True
+        return None
 
 
 async def _op_glob(

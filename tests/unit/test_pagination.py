@@ -606,6 +606,9 @@ async def test_versions_cursor_after_move_raises_not_found(vfs_instance):
 
     with pytest.raises(NotFoundError):
         await _versions_page(vfs_instance, namespace, principal, limit=2, cursor=first.next_cursor)
+    moved = [v async for v in vfs_instance.iter_versions(namespace.id, "/data/moved.txt", principal_id=principal.id)]
+
+    assert [v.version_number for v in moved] == [5, 4, 3, 2, 1]
 
 
 @pytest.mark.asyncio

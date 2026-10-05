@@ -406,7 +406,7 @@ class JustBashExecutionProvider:
         # Non-zero exit: the script ran but signalled failure. Surface the exit code
         # and stderr so the caller can diagnose it instead of seeing a false success.
         # (bash stderr references VFS paths only — the host filesystem is never exposed.)
-        message = result.stderr.strip() or f"Command exited with status {result.exit_code}"
+        message = stderr.strip() or f"Command exited with status {result.exit_code}"
         return ExecutionResult(
             success=False,
             output=result.stdout,

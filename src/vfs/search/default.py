@@ -34,6 +34,25 @@ def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
     return match(0, 0)
 
 
+def find_entry_matches(entry: SearchMetaEntry, query: str, find_predicates: FindPredicates | None) -> bool:
+    """Return whether ``entry`` meets a FIND search: its name matches the ``query`` glob and every predicate."""
+    name = PurePosixPath(entry.path).name
+    if not fnmatch.fnmatch(name, query):
+        return False
+    if find_predicates is None:
+        return True
+    checks = (
+        find_predicates.name is None or fnmatch.fnmatch(name, find_predicates.name),
+        find_predicates.size_min is None or entry.size >= find_predicates.size_min,
+        find_predicates.size_max is None or entry.size <= find_predicates.size_max,
+        find_predicates.mtime_after is None or entry.updated_at > find_predicates.mtime_after,
+        find_predicates.mtime_before is None or entry.updated_at < find_predicates.mtime_before,
+        find_predicates.type != "file" or not entry.is_deleted,
+        find_predicates.type != "tombstone" or entry.is_deleted,
+    )
+    return all(checks)
+
+
 class DefaultSearchProvider:
     """Built-in search provider supporting glob, find, and regex patterns.
 
@@ -90,32 +109,11 @@ class DefaultSearchProvider:
         modification-time bounds, and live/tombstone type — that are combined conjunctively
         with each other and with the ``query`` name match.
         """
-        results = []
-        for entry in entries:
-            if not entry.path.startswith(scope):
-                continue
-            name = PurePosixPath(entry.path).name
-            if not fnmatch.fnmatch(name, query):
-                continue
-            # Additional predicates from find_predicates (all optional, conjunctive)
-            if find_predicates is not None:
-                if find_predicates.name is not None and not fnmatch.fnmatch(name, find_predicates.name):
-                    continue
-                if find_predicates.size_min is not None and entry.size < find_predicates.size_min:
-                    continue
-                if find_predicates.size_max is not None and entry.size > find_predicates.size_max:
-                    continue
-                if find_predicates.mtime_after is not None and not (entry.updated_at > find_predicates.mtime_after):
-                    continue
-                if find_predicates.mtime_before is not None and not (entry.updated_at < find_predicates.mtime_before):
-                    continue
-                if find_predicates.type is not None:
-                    if find_predicates.type == "file" and entry.is_deleted:
-                        continue
-                    if find_predicates.type == "tombstone" and not entry.is_deleted:
-                        continue
-            results.append(SearchResult(path=entry.path, version_number=entry.version_number))
-        return results
+        return [
+            SearchResult(path=entry.path, version_number=entry.version_number)
+            for entry in entries
+            if entry.path.startswith(scope) and find_entry_matches(entry, query, find_predicates)
+        ]
 
     async def _regex_search(
         self,

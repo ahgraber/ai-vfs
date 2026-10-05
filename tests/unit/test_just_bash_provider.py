@@ -687,6 +687,19 @@ async def test_truncation_survives_pipeline(env):
 
 @skip_no_just_bash
 @pytest.mark.asyncio
+async def test_truncation_lost_in_a_pipeline_reported_by_a_failed_run(env):
+    """A run that fails after a pipeline lost a truncation notice reports it in stderr, error_message, and output_truncated."""
+    await _write(env, [f"/p/f{index:02}.txt" for index in range(25)])
+    notice = "grep: output truncated after 10 results; narrow the pattern or path"
+
+    result = await _run(env, "grep needle /p | wc -l; exit 1", max_result_items=10)
+
+    assert (result.success, result.error_type, result.output_truncated) == (False, "nonzero_exit", True)
+    assert (result.stderr, result.error_message) == (notice + "\n", notice)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
 @pytest.mark.parametrize("script", ["du /big", "du /big; false"], ids=["exit-0", "nonzero-exit"])
 async def test_swallowed_listing_refusal_fails_run(env, script):
     """SwallowedListingRefusalFailsRun: `du` over a directory above the ceiling fails the run as budget_exceeded."""

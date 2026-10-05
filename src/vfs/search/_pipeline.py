@@ -138,7 +138,7 @@ class SearchRun:
         return items, next_key
 
 
-def _search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
+def search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
     """Return the provider-facing entry for one visible file and its current version."""
     return SearchMetaEntry(
         version_id=version.id,
@@ -254,7 +254,7 @@ class SearchPipeline:
         while not run.full:
             rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, DEFAULT_PAGE_SIZE))
             run.examined += len(rows)
-            entries = [_search_entry(file, version) for file, version in rows]
+            entries = [search_entry(file, version) for file, version in rows]
             reader = ContentReader(entries=entries, blob=self._blob, max_reads=0)
             response = await self._search.search(self._search_request(run, entries, reader))
             for result in response.results:
@@ -304,7 +304,7 @@ class SearchPipeline:
                         )
                     run.stop_key = (last_read, None)
                     return
-                entry = _search_entry(file, version)
+                entry = search_entry(file, version)
                 reader = ContentReader(entries=[entry], blob=self._blob, max_reads=budget)
                 response = await self._search.search(self._search_request(run, [entry], reader))
                 budget -= reader.reads_done
