@@ -7,8 +7,10 @@
 - The audit log (`src/vfs/observability/audit.py`, `audit_events` table) is appended after the state change commits, is gated by `VFSConfig.audit_log_enabled`, orders only by ULID and ISO timestamp, and has no read method on `MetadataStore` (`append_audit_event` only).
 - The contract floor (`MetadataTransactions`) excludes multi-document atomicity: SQLite and Postgres have transactions; MongoDB's `transaction()` is a no-op on every deployment.
   Every mechanism below is designed at that floor and states what the relational family adds.
-- Prerequisites on `main`, delivered by `2026-10-01-concurrent-publish-retry`: `VFS._publish(version, *, observed, expected_version=None)` is the single publish point and passes the observed version to the store's compare-and-swap (commit `bcf081a`); `VFS._create_file` turns a losing concurrent create into a retry.
-  This change rebases onto them (fast-forward only) before implementation.
+- Prerequisites on `main`, delivered by `2026-10-01-concurrent-publish-retry`: `VFS._publish(version, *, observed, expected_version=None)` is the single publish point and passes the observed version to the store's compare-and-swap (commit `bcf081a`); `VFS._create_file` turns a losing concurrent create into a retry; `write`, `copy`, and `rollback` each define an `attempt(n)` closure (re-read outside the transaction, fresh ULID, then one `transaction()` block ending in `_create_file` and `_publish`) and hand it to `VFS._publish_with_retries(attempt, *, content_hash, refresh, expected_version)`, which owns the retry policy (`bc8f5f1`, `dcf9b52`).
+  `delete` still has its own loop and no transaction.
+  This change rebases onto them (fast-forward only) before implementation; journal emission goes inside each operation's `attempt` transaction block, the path-ownership mismatch is one `except` clause in the helper, and `delete` gains a transaction and joins the helper.
+  `observed` is the `FileMeta` the attempt read (a record at version 0 for a file being created), so the path condition reads `observed.path` and no new parameter is needed.
 - The predecessor of every published version is the head the writer observed, by construction of `_publish`; the journal records it from there, never by arithmetic on `version_number`.
 - Decisions were taken with the product owner on 2026-10-02 and are listed in `proposal.md`; this document records how each is realized and why the alternatives were not taken.
 
@@ -174,6 +176,15 @@ The admin of a `path_prefix` could have made the permission change, so may see i
 - All effect-less entries admin-on-`/` only: too strict for delegated permission admins.
 - Execute outcome governed by `cwd`: rejected, see above.
 - Visible to the principal a permission change concerns: no story needs it; the principal learns of a revocation from `PermissionDeniedError`.
+
+### Decision: OperationVocabulary
+
+**Chosen:** The `operation` field takes exactly ten values: `write`, `delete`, `rollback`, `copy`, `move`, `undo`, `permission_change`, `create_namespace`, `gc_run`, `execute`.
+`bootstrap_admin` is journaled as `permission_change` with `detail.bootstrap = True`.
+
+**Rationale:** Readers filter `history` on `operation`, so the vocabulary is a public interface and belongs in the spec.
+Granting the first admin is a permission change; a reader auditing grants must see it under the same name as every other grant.
+The existing strings are kept so legacy rows need no rewrite.
 
 ### Decision: InvocationIdFromContextVar
 

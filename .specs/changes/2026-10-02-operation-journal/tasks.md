@@ -1,6 +1,12 @@
 # Tasks: Operation journal
 
-Prerequisite: rebase `operation-journal` onto `main` (fast-forward only) after `2026-10-01-concurrent-publish-retry` lands `VFS._publish` and `VFS._create_file`.
+Prerequisite: rebase `operation-journal` onto `main` (fast-forward only) after `unified-paging`, `concurrent-publish-retry`, and `observability-coverage` are synced and archived and `2026-10-03-protocol-surface-cleanup` is applied, synced, and archived.
+At the rebase:
+
+- Recopy the MODIFIED blocks for storage `MetadataStoreProtocol`, storage `PydanticSettingsConfig`, and session `SessionProxiesVFS` from the post-sync baseline, then re-apply this change's additions (journal persistence methods; `history` and `undo` on Session).
+- Add `AIFS_AUDIT_LOG_ENABLED` to the cleanup's `_REMOVED_SETTINGS` list instead of a separate validator; the `RemovedAuditSettingFailsConstruction` scenario then tests that list.
+- Apply the cleanup's keyword-only rule to the new store methods: leading identity arguments positional; optional arguments, and any argument a caller could swap with a same-type neighbour, keyword-only; source/destination path pairs stay positional.
+- Build on the post-cleanup protocol: `close()` on both store protocols, `update_search_meta` removed, `visible_occurrences` and `count_search_stragglers` on `NativeTextSearch`, `RetryableTransactionError(ConflictError)` from stores, `VFS.stat` returning `FileStat`, public `VFS.require_permission(namespace_id, path, *, principal_id, operation)`.
 
 ## Models and protocol
 
@@ -53,7 +59,9 @@ Prerequisite: rebase `operation-journal` onto `main` (fast-forward only) after `
 
 - [ ] Add `build_effects(before: FileMeta | None, after: VersionMeta, path)` and move-effect builders to `src/vfs/observability/audit.py`; stamp `format_version = 1`.
   Test: `tests/unit/test_journal.py::test_build_effects_first_write_has_no_before` (`FirstWriteEffectHasNoPriorState`).
-- [ ] Move the entry append inside the publish transaction for `write`: after `_publish`, allocate the key, append effects then header, in the same `transaction()` block.
+- [ ] Give `delete` an `attempt(n)` closure with a `transaction()` block and route it through `VFS._publish_with_retries`, so every publishing operation has one shape before emission is added.
+  Test: `tests/unit/test_fs_ops.py::test_delete_collision_retries_through_helper` (existing `DeleteCollisionRetries` behavior preserved).
+- [ ] Move the entry append inside the publish transaction for `write`: in its `attempt` block after `_publish`, allocate the key, append effects then header.
   Tests: `tests/unit/test_observability.py::test_write_entry_records_predecessor` (`WriteEffectRecordsPredecessor`); `tests/unit/test_observability.py::test_failed_append_rolls_back_version` (`EntryAndVersionAtomic`); `tests/unit/test_observability.py::test_refused_write_has_no_entry` (`NoEntryWithoutStateChange`).
 - [ ] Same for `delete`.
   Test: `tests/unit/test_observability.py::test_delete_effect_records_tombstone` (`DeleteEffectRecordsTombstone`).
@@ -63,8 +71,9 @@ Prerequisite: rebase `operation-journal` onto `main` (fast-forward only) after `
   Tests: `tests/unit/test_observability.py::test_subtree_move_with_replace_effects` (`SubtreeMoveWithReplaceEffects`); `tests/unit/test_observability.py::test_single_move_one_effect`; `tests/integration/test_mongo_metadata.py::test_partial_move_entry_lists_completed_effects`.
 - [ ] Journal `execute`: allocate `invocation_id` before dispatch, set the `ContextVar`, stamp inner entries, write the outcome entry with `event_id = invocation_id` and detail limited to provider, outcome, `error_type`.
   Tests: `tests/unit/test_execute.py::test_inner_entries_carry_invocation` (`InnerEntriesCarryInvocation`, `ExecuteOutcomeDistinctFromInnerEntries`); `tests/unit/test_execute.py::test_cancelled_invocation_leaves_inner_entries` (`CancelledInvocationLeavesInnerEntries`); `tests/unit/test_execute.py::test_two_invocations_distinguishable` (`InvocationsDistinguishable`); `tests/unit/test_execute.py::test_outcome_entry_has_no_exception_text`.
-- [ ] Journal `create_namespace` with the namespace row (`next_order_key`, `coverage_key = 1`), permission changes (no effects, `path_prefix` in detail), and GC runs (no effects).
-  Tests: `tests/unit/test_observability.py::test_new_namespace_covered_from_creation` (`NewNamespaceCoveredFromCreation`); `tests/unit/test_observability.py::test_permission_change_has_no_effects` (`PermissionChangeHasNoEffects`).
+- [ ] Journal `create_namespace` with the namespace row (`next_order_key`, `coverage_key = 1`), permission changes (no effects, `path_prefix` in detail), and GC runs (no effects); journal `bootstrap_admin` as `permission_change` with `detail.bootstrap = True`.
+  Tests: `tests/unit/test_observability.py::test_new_namespace_covered_from_creation` (`NewNamespaceCoveredFromCreation`); `tests/unit/test_observability.py::test_permission_change_has_no_effects` (`PermissionChangeHasNoEffects`); `tests/unit/test_observability.py::test_bootstrap_admin_journaled_as_permission_change`; `tests/unit/test_observability.py::test_operation_vocabulary_is_closed` (every emitted `operation` is one of the ten values).
+- [ ] Rename the `vfs_no_audit` test fixture: with the journal mandatory there is no no-audit mode; the fixture becomes a plain VFS instance and tests that asserted "no audit event" are updated to the journal contract.
 - [ ] Trace id stamping unchanged; reads produce no entries.
   Tests: `tests/unit/test_observability.py::test_trace_id_recorded_when_active` (`TraceIdRecordedWhenActive`, `NoTraceContext`); `tests/unit/test_observability.py::test_read_not_journaled` (`ReadNotJournaled`).
 - [ ] Order on transactional stores.
@@ -74,7 +83,7 @@ Prerequisite: rebase `operation-journal` onto `main` (fast-forward only) after `
 
 ## Path-conditioned publish
 
-- [ ] Pass `observed_path` from `_publish` for every publishing operation; on `VersionCollisionError` the existing retry re-resolves the path and, when the path is vacated, creates a new file.
+- [ ] Pass `observed_path` from `_publish` for every publishing operation; the path mismatch is one `except` clause in `_publish_with_retries`, whose retry re-runs `attempt`, re-resolving the path and, when the path is vacated, creating a new file.
   Tests: `tests/unit/test_fs_ops.py::test_write_after_concurrent_move_lands_at_named_path` (`WriteAfterConcurrentMoveLandsAtNamedPath`); `tests/unit/test_fs_ops.py::test_write_does_not_follow_file_into_trash` (`WriteDoesNotFollowFileIntoTrash`); `tests/unit/test_fs_ops.py::test_write_after_move_onto_new_owner` (`WriteAfterMoveOntoNewOwner`).
 - [ ] Copy destination and delete use the same condition (write-sites: `copy` publish, `delete` publish).
   Tests: `tests/unit/test_fs_ops.py::test_copy_destination_targets_path_at_publish`; `tests/unit/test_fs_ops.py::test_delete_targets_path_at_publish`.

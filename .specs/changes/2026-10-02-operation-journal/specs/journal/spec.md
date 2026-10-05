@@ -5,6 +5,8 @@
 ### Requirement: JournalRecordsEveryStateChange
 
 The system SHALL append one journal entry (`AuditEvent`) for every state-changing operation: write, delete, rollback, copy, move, undo, permission change, namespace creation, GC run, and execute.
+The `operation` field SHALL take exactly one of these values: `write`, `delete`, `rollback`, `copy`, `move`, `undo`, `permission_change`, `create_namespace`, `gc_run`, `execute`.
+Granting the first admin of a namespace (`bootstrap_admin`) is a permission change and SHALL be journaled as `permission_change` with the bootstrap marked in its detail.
 Every entry SHALL record the namespace, the principal, the operation, the time, a payload format version, and the OTel trace id when a trace context is active.
 An entry for a file operation SHALL carry one effect per file identity the operation changed.
 Each effect SHALL record the identity's state before and after the operation: version id and version number, path, former path, and deleted flag; the before state is absent when the operation created the file.
