@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **`vfs.search.candidates` metric**: search no longer records a candidate-count histogram. Its unit differed by search type, and nothing read it; the other metrics are unchanged.
 - **`MetadataStore.delete_file`**: the hard delete of a file record is gone from the store protocol and the SQL and MongoDB stores; nothing called it, and a file is deleted by publishing a tombstone version, which keeps its history.
 - **`SearchMetaEntry.search_meta`**: the per-file entry handed to a search provider no longer carries a copy of the version's native-index manifest; no provider read it.
 - **Query-time search self-healing**: native search no longer verifies stragglers via blob reads, lazily backfills the index, re-checks external-record existence, or approximates FULLTEXT in-process. A fresh index is authoritative; a stale one fails loud (`ReindexRequiredError`) and `vfs.reindex(scope=…)` is the remedy. The guarded reader and `max_content_reads` budget survive only on the brute-force fallback path (REGEX with no native capability).

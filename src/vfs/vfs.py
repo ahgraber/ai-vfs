@@ -68,7 +68,6 @@ from vfs.observability.tracing import (
     instrument_calls,
     record_blob_size,
     record_op,
-    record_search_candidates,
     vfs_span,
 )
 from vfs.paging import Page, decode_cursor, encode_cursor
@@ -1274,11 +1273,6 @@ class VFS:
                 start=start,
             )
             await SearchPipeline(self._meta, self._blob, self._search).dispatch(nts, run)
-            record_search_candidates(
-                run.examined,
-                {"vfs.namespace": namespace_id, "vfs.search_type": search_type.value},
-                otel_enabled=self._config.otel_enabled,
-            )
         items, next_key = run.page()
         next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)

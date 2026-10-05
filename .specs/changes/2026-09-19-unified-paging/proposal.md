@@ -74,7 +74,7 @@ Capabilities are listed in build-dependency order; `design.md` and `tasks.md` us
   The replaced builtins accept a stated option set (some as no-ops) and reject any other option with exit 2.
   `ls` shows dot-named files, and `ls` of a missing path fails as POSIX `ls` does.
   The just-bash `ls` and Monty `Path.iterdir` list child directories as well as files (`readdir` reads through `ListDirectoryChildren`).
-- **observability** — the `search_candidates` metric records candidates scanned for the page, not the pruned scope size.
+- **observability** — the `vfs.search.candidates` metric is removed (see Resolved Questions).
 - Migration note: no table or column changes; one PostgreSQL index migration adds byte-order (`COLLATE "C"`) path indexes so path order is byte order on every backend.
   `MINOR` bump (pre-1.0) for the public API change (`Page` return type, removal of the `versions` `before` argument, `iter_*`, removal of `Session.list_all`, sandbox verb page dict).
   Cursors minted before the upgrade are refused with `ValueError`.
@@ -124,3 +124,4 @@ Ratified with the user on 2026-10-03, after implementation:
 - `list_reclaimable_versions` requires `limit` and returns one page shape (see `design.md` `ReclaimablePagesOnly`).
 - `versions` of a path no file owns raises `NotFoundError`, including a cursor replayed after its file moved away (decided with the user on 2026-10-03; see `design.md` `VersionsOfMissingPathNotFound`).
 - A search scope names a directory: scope `/src` searches `/src/` for every search type, and a scope that names a file the caller may read raises `ValueError` (decided with the user on 2026-10-04; see `design.md` `SearchScopeIsADirectory`).
+- The `vfs.search.candidates` metric is removed: nothing reads it, and its unit differs by search type (decided with the user on 2026-10-05; see `design.md` `SearchCandidatesMetricDropped`).

@@ -92,7 +92,6 @@ class SearchRun:
     limit: int
     start: tuple[Any, ...] | None
     collected: list[tuple[tuple[Any, ...], SearchResult]] = field(default_factory=list)
-    examined: int = 0
     stop_key: tuple[Any, ...] | None = None
     provider_key: str | None = None
     accepted_params_hashes: set[str] = field(default_factory=set)
@@ -253,7 +252,6 @@ class SearchPipeline:
         after = run.start[0] if run.start else None
         while not run.full:
             rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, DEFAULT_PAGE_SIZE))
-            run.examined += len(rows)
             entries = [search_entry(file, version) for file, version in rows]
             reader = ContentReader(entries=entries, blob=self._blob, max_reads=0)
             response = await self._search.search(self._search_request(run, entries, reader))
@@ -308,7 +306,6 @@ class SearchPipeline:
                 reader = ContentReader(entries=[entry], blob=self._blob, max_reads=budget)
                 response = await self._search.search(self._search_request(run, [entry], reader))
                 budget -= reader.reads_done
-                run.examined += 1
                 previous_read, last_read = last_read, file.path
                 for result in response.results:
                     run.add((result.path, result.line_number), result)
@@ -351,7 +348,6 @@ class SearchPipeline:
                 if content_hash == finished:
                     continue
                 finished = content_hash
-                run.examined += 1
                 matches = [
                     (number, line.strip())
                     for number, line in enumerate(text.splitlines(), start=1)
@@ -406,7 +402,6 @@ class SearchPipeline:
                     limit=run.limit + 1,
                 ),
             )
-            run.examined += len(candidates)
             for content_hash, score in candidates:
                 if (score, content_hash) == finished:
                     continue

@@ -6,8 +6,8 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from tests.otel_capture import captured_metrics, captured_spans, children_of, histogram_points, spans_named
-from tests.vfs_world import admin_and_agent, self_admin
+from tests.otel_capture import captured_spans, children_of, spans_named
+from tests.vfs_world import admin_and_agent
 
 from vfs.models import AuditEvent
 from vfs.observability.audit import audit, audit_execute, audit_write
@@ -17,11 +17,8 @@ from vfs.observability.tracing import (
     op_histogram,
     record_blob_size,
     record_op,
-    record_search_candidates,
-    search_candidate_histogram,
     vfs_span,
 )
-from vfs.paging import DEFAULT_PAGE_SIZE
 
 
 class TestOTelTracing:
@@ -61,160 +58,6 @@ class TestOTelTracing:
         with patch.object(blob_histogram, "record") as mock_record:
             record_blob_size(1024, otel_enabled=True)
             mock_record.assert_called_once_with(1024)
-
-    def test_search_candidate_count_recorded(self):
-        with patch.object(search_candidate_histogram, "record") as mock_record:
-            record_search_candidates(7, {"vfs.namespace": "ns1"}, otel_enabled=True)
-            mock_record.assert_called_once()
-            args = mock_record.call_args[0]
-            assert args[0] == 7
-            assert args[1].get("vfs.namespace") == "ns1"
-
-    def test_search_candidate_count_no_op_when_disabled(self):
-        with patch.object(search_candidate_histogram, "record") as mock_record:
-            record_search_candidates(7, {"vfs.namespace": "ns1"}, otel_enabled=False)
-            mock_record.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_search_emits_candidate_count_metric(self, otel_vfs_instance):
-        """End-to-end: VFS.search records the candidate histogram."""
-        vfs = otel_vfs_instance
-        ns, principal = await _agent_with(vfs, "metric", {"read", "write"})
-        await vfs.write(ns.id, "/a.py", b"x", principal_id=principal.id)
-        await vfs.write(ns.id, "/b.py", b"x", principal_id=principal.id)
-
-        from vfs.models import SearchType
-
-        with patch.object(search_candidate_histogram, "record") as mock_record:
-            await vfs.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=principal.id)
-        mock_record.assert_called_once()
-        count, attrs = mock_record.call_args[0]
-        assert count == 2
-        assert attrs.get("vfs.namespace") == ns.id
-        assert attrs.get("vfs.search_type") == "glob"
-
-    @pytest.mark.asyncio
-    async def test_search_candidates_measure_page_work(self, otel_vfs_instance):
-        """SearchCandidatesMeasurePageWork: one GLOB page records at most one batch, whatever the scope size."""
-        from tests.bulk_seed import seed_files
-
-        from vfs.models import SearchType
-
-        vfs = otel_vfs_instance
-        ns, admin = await self_admin(vfs, {"read"}, admin_name="admin-page-work", namespace_name="ws-page-work")
-
-        def search():
-            return vfs.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=admin.id, limit=10)
-
-        await seed_files(vfs._meta, ns.id, {f"/a-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
-        small_page, [small_scope] = await _page_and_candidate_points(search)
-        await seed_files(vfs._meta, ns.id, {f"/b-{i:05}.py": "h" for i in range(10_000)}, indexed=False)
-        large_page, [large_scope] = await _page_and_candidate_points(search)
-
-        assert len(small_page.items) == len(large_page.items) == 10
-        assert small_scope.count == large_scope.count == 1
-        assert small_scope.sum <= DEFAULT_PAGE_SIZE
-        assert large_scope.sum == small_scope.sum
-
-    @pytest.mark.asyncio
-    async def test_brute_force_regex_candidates_count_files_examined(self, otel_vfs_instance, monkeypatch):
-        """SearchCandidatesMetric: a brute-force REGEX page records the files it examined, not the scope."""
-        from tests.bulk_seed import seed_files
-
-        from vfs.models import SearchType
-
-        vfs = otel_vfs_instance
-        monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
-        ns, admin = await self_admin(
-            vfs, {"read", "write"}, admin_name="admin-brute-work", namespace_name="ws-brute-work"
-        )
-        written = await vfs.write(ns.id, "/a-0000.txt", b"needle\n", principal_id=admin.id)
-
-        def search():
-            return vfs.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=admin.id, limit=2)
-
-        await seed_files(
-            vfs._meta, ns.id, {f"/a-{i:04}.txt": written.content_hash for i in range(1, 50)}, indexed=False
-        )
-        small_page, [small_scope] = await _page_and_candidate_points(search)
-        await seed_files(vfs._meta, ns.id, {f"/b-{i:04}.txt": written.content_hash for i in range(500)}, indexed=False)
-        large_page, [large_scope] = await _page_and_candidate_points(search)
-
-        assert len(small_page.items) == len(large_page.items) == 2
-        assert small_scope.count == large_scope.count == 1
-        assert small_scope.sum <= DEFAULT_PAGE_SIZE
-        assert large_scope.sum == small_scope.sum
-
-    @pytest.mark.asyncio
-    async def test_fulltext_candidates_count_contents_fetched(self, otel_vfs_instance):
-        """SearchCandidatesMetric: a FULLTEXT page records the candidate contents it fetched, not the scope."""
-        from tests.bulk_seed import seed_files
-        from ulid import ULID
-
-        from vfs.models import SearchType
-
-        vfs = otel_vfs_instance
-        nts = vfs._meta.native_text_search()
-        if nts is None:
-            pytest.skip("SQLite native text search unavailable")
-        ns, admin = await self_admin(
-            vfs, {"read"}, admin_name="admin-fulltext-work", namespace_name="ws-fulltext-work"
-        )
-
-        async def seed(prefix: str, count: int) -> None:
-            contents = {f"/{prefix}-{i:03}.txt": f"{prefix}-hash-{i:03}" for i in range(count)}
-            for i, content_hash in enumerate(contents.values()):
-                await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {prefix} {i}")
-            await seed_files(vfs._meta, ns.id, contents, indexed=True)
-
-        def search():
-            return vfs.search(
-                ns.id, "xyzzy", scope="/", search_type=SearchType.FULLTEXT, principal_id=admin.id, limit=2
-            )
-
-        await seed("a", 50)
-        small_page, [small_scope] = await _page_and_candidate_points(search)
-        await seed("b", 500)
-        large_page, [large_scope] = await _page_and_candidate_points(search)
-
-        assert len(small_page.items) == len(large_page.items) == 2
-        assert small_scope.count == large_scope.count == 1
-        assert small_scope.sum <= DEFAULT_PAGE_SIZE
-        assert large_scope.sum == small_scope.sum
-
-    @pytest.mark.asyncio
-    async def test_native_regex_candidates_count_verified_not_fetched(self, otel_vfs_instance):
-        """A native REGEX page records the candidates it verified, not the whole batch it fetched."""
-        from tests.bulk_seed import seed_files
-        from ulid import ULID
-
-        from vfs.models import SearchType
-
-        vfs = otel_vfs_instance
-        nts = vfs._meta.native_text_search()
-        if nts is None:
-            pytest.skip("SQLite native text search unavailable")
-        ns, admin = await self_admin(vfs, {"read"}, admin_name="admin-regex-work", namespace_name="ws-regex-work")
-        contents = {f"/m-{i:03}.txt": f"hash-{i:03}" for i in range(100)}
-        for i, content_hash in enumerate(contents.values()):
-            await nts.index_text(str(ULID()), content_hash, nts.params_hash, f"xyzzy {i}")
-        await seed_files(vfs._meta, ns.id, contents, indexed=True)
-
-        page, [point] = await _page_and_candidate_points(
-            lambda: vfs.search(ns.id, "xyzzy", scope="/", search_type=SearchType.REGEX, principal_id=admin.id, limit=2)
-        )
-
-        assert len(page.items) == 2
-        # One matching line per content: the 2 results plus the look-ahead take 3 contents.
-        assert point.count == 1
-        assert point.sum == 3
-
-
-async def _page_and_candidate_points(search):
-    """Await ``search()`` with metrics captured; return its page and the candidate-count histogram points."""
-    with captured_metrics() as reader:
-        page = await search()
-    return page, histogram_points(reader, "vfs.search.candidates")
 
 
 class TestContextPropagation:

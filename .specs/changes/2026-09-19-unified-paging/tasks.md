@@ -187,7 +187,9 @@ Follow TDD inside each group: write the named test, see it fail, then make the i
 ## 12. Observability
 
 - [x] Record `search_candidates` once per page with the files examined (GLOB, FIND, brute-force REGEX), candidates verified (native REGEX), or candidates fetched (FULLTEXT).
+  Dropped with the user on 2026-10-05 (design `SearchCandidatesMetricDropped`): the metric, its run counter, its tests, and the `SearchCandidatesMeasurePageWork` scenario are removed; `OperationCountMetric` still passes.
 - [x] Test `tests/unit/test_observability.py::test_search_candidates_measure_page_work` — 10,000 files, GLOB `limit=10`, recorded value at most one batch (100) and unchanged when the scope doubles — evidence for `SearchCandidatesMeasurePageWork`; keep `OperationCountMetric` passing.
+  Removed with the metric; the work bound is evidenced by `test_page_work_bounded_by_candidates` and `test_glob_page_work_bounded`.
 
 ## 13. Callers, documentation, and verification
 

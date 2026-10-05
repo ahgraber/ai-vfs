@@ -369,9 +369,21 @@ Monty runs keep an ordinary Python contract: code that catches the listing error
 - A non-zero truncation exit status: rejected; the last command of a pipeline hides it, and `set -e` scripts would stop on an ordinary broad `grep`.
 - Put the notice on stdout: rejected; it corrupts counts and data.
 
-### Decision: SearchCandidatesMetric
+### Decision: SearchCandidatesMetricDropped
 
-**Chosen:** `record_search_candidates` records, once per page, the files examined (GLOB, FIND, brute-force REGEX), the candidate contents verified (native REGEX), or the candidate contents fetched (FULLTEXT).
+**Chosen:** The `vfs.search.candidates` metric is removed; search records no work metric.
+The work bound is enforced by tests that count store rows and blob reads directly.
+
+**Rationale:** Decided with the user (2026-10-05).
+Nothing outside the test suite reads the metric: the library uses only the OTel API, no `MeterProvider` is configured in the repo, and the demo exports traces only.
+Its unit differs by search type: files examined for GLOB, FIND, and brute-force REGEX; contents verified for native REGEX; contents fetched for FULLTEXT.
+It also omits the occurrence expansion, so 1,000 files that share one content record 1.
+A metric whose meaning changes with the search type cannot be compared across searches.
+
+**Alternatives considered:**
+
+- Keep the metric and state its per-type units in the spec: rejected; a reader still cannot compare two searches, and the omitted occurrence rows understate the work.
+- Replace it now with work counters that have fixed units: deferred to a later observability change.
 
 ## Architecture
 
