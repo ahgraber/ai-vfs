@@ -17,13 +17,13 @@ The file then gives a split view with no error: `read` still returns version 4, 
 
 As a builder or operator embedding several agents over shared files, I want rollback and delete to succeed while other agents write to the same file, so that undoing a bad write never fails just because another agent was active.
 
-Ladders to `NORTH-STAR.md` principle 2, "Trust is a feature": every change is reversible.
+Ladders to `NORTH-STAR.md` principle 2, "Trust is built in": every change is reversible.
 
 ### Story: no-silent-overwrite-of-newer-work
 
 As a builder or operator embedding several agents over shared files, I want a delayed write never to replace a newer version as the current one, so that the current content of a file is always the last publish that saw it.
 
-Ladders to `NORTH-STAR.md` defining bet 2, "Trust is a feature": changes are attributable and contained, and none is undone silently.
+Ladders to `NORTH-STAR.md` principle 2, "Trust is built in": changes are attributable and contained, and none is undone silently.
 
 ## Scope
 

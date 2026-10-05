@@ -15,7 +15,7 @@ Because `FsOperations` is exported, a provider written against the public API co
 
 As a builder who writes or configures an execution provider, I want every file operation that the execution layer offers to count against the run's budget and size limits, so that a provider cannot give agent code an unlimited read or delete by passing along a field it found on a public type.
 
-Ladders to `NORTH-STAR.md` principle 2, "Trust is a feature": changes are contained.
+Ladders to `NORTH-STAR.md` principle 2, "Trust is built in": changes are contained.
 
 ## Scope
 
