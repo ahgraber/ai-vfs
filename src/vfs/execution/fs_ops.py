@@ -468,10 +468,14 @@ async def _op_find(
     file_meta = None if resolved.endswith("/") else await _readable_file(session, resolved)
     if file_meta is not None:
         # A search scope is a directory, so test the one file's own metadata against the
-        # predicates; a cursor means its single-item page was already returned.
+        # predicates.  The page is always the last, so no cursor belongs to it.
+        session._vfs._page_limit(page_limit)
+        if cursor is not None:
+            decode_cursor(cursor, "find", {"namespace": session._namespace_id, "path": resolved})
+            raise ValueError("invalid cursor")
         [version] = (await session.versions(resolved, limit=1)).items
         entry = search_entry(file_meta, version)
-        matched = cursor is None and find_entry_matches(entry, query, find_preds)
+        matched = find_entry_matches(entry, query, find_preds)
         items = [_match_item(SearchResult(path=resolved, version_number=version.version_number))] if matched else []
         return _page_dict(items, None, clamped)
     page = await session.search(

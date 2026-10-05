@@ -29,7 +29,7 @@ from datetime import datetime
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
-from tests.vfs_world import admin_and_agent
+from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
 from vfs.execution.fs_ops import FsOperations, OperationCounter, fs_operations_for
@@ -197,7 +197,7 @@ class TestGrepDispatchesToSearch:
 
 
 class TestVerbLimitBounds:
-    """ShellOperationsLayer pages per CollectionPaging, so ls, grep (directory or file), find, and glob refuse a limit outside 1..page_max."""
+    """ShellOperationsLayer pages per CollectionPaging, so ls, grep and find (directory or file), and glob refuse a limit outside 1..page_max."""
 
     @staticmethod
     async def _call(fs_ops: FsOperations, verb: str, limit: int):
@@ -207,12 +207,14 @@ class TestVerbLimitBounds:
             return await fs_ops.grep("hello", "/src/", limit=limit)
         if verb == "grep_file":
             return await fs_ops.grep("hello", "/src/a.py", limit=limit)
-        if verb == "find":
+        if verb == "find_directory":
             return await fs_ops.find("/src/", name="*.py", limit=limit)
+        if verb == "find_file":
+            return await fs_ops.find("/src/a.py", limit=limit)
         return await fs_ops.glob("*.py", path="/src/", limit=limit)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("verb", ["ls", "grep_directory", "grep_file", "find", "glob"])
+    @pytest.mark.parametrize("verb", ["ls", "grep_directory", "grep_file", "find_directory", "find_file", "glob"])
     @pytest.mark.parametrize(
         ("limit", "max_result_items"), [(0, None), (-1, None), (10_001, None), (0, 100), (-1, 100)]
     )
@@ -315,6 +317,38 @@ class TestFindWithPredicates:
         result = await fs_ops.find(f"/p/{name}")
 
         assert [r["path"] for r in result["items"]] == [f"/p/{name}"]
+
+    @pytest.mark.asyncio
+    async def test_find_file_operand_refuses_any_cursor(self, env):
+        """find of a file returns one page and mints no cursor, so a malformed cursor or one from a directory find is refused."""
+        vfs_obj, session, ns, agent = env
+        for path in ["/p/a.txt", "/p/b.txt"]:
+            await vfs_obj.write(ns.id, path, b"x\n", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=1))
+        directory_cursor = (await fs_ops.find("/p/"))["next_cursor"]
+
+        with pytest.raises(ValueError, match="invalid cursor"):
+            await fs_ops.find("/p/a.txt", cursor="garbage")
+        with pytest.raises(ValueError, match="minted for search"):
+            await fs_ops.find("/p/a.txt", cursor=directory_cursor)
+
+    @pytest.mark.asyncio
+    async def test_find_hidden_file_operand_looks_missing(self, vfs_no_audit):
+        """find of a file the principal may not read answers as find of a missing path does."""
+        ns, admin, reader = await admin_and_reader(
+            vfs_no_audit,
+            {"/": {"read"}, "/secret/": set()},
+            namespace_name="find-hidden",
+            admin_name="find-hidden-admin",
+            reader_name="find-hidden-reader",
+        )
+        await vfs_no_audit.write(ns.id, "/secret/plan.py", b"x\n", principal_id=admin.id)
+        fs_ops = fs_operations_for(Session(vfs_no_audit, ns.id, reader.id), ResourceLimits())
+
+        hidden = await fs_ops.find("/secret/plan.py")
+        missing = await fs_ops.find("/secret/nothing.py")
+
+        assert hidden == missing == {"items": [], "next_cursor": None, "truncated_by": None}
 
     @pytest.mark.asyncio
     async def test_find_file_operand_does_not_search_its_directory(self, env, monkeypatch):
