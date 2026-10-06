@@ -15,6 +15,7 @@ the bash program asynchronously over the async FS-port adapter.
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 
 from pyleak import no_task_leaks
@@ -400,6 +401,97 @@ async def test_bash_output_truncation_named(env, verb, command):
     assert (len(lines), lines[-1]) == (11, "exit=0")
     assert result.stderr == f"{verb}: output truncated after 10 results; narrow the pattern or path\n"
     assert result.output_truncated is True
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verb", "command"), [("ls", "ls /p /q"), ("grep", "grep needle /p /q"), ("find", "find /p /q")]
+)
+async def test_bash_output_ceiling_spans_operands(env, verb, command):
+    """BashOutputTruncationNamed with several operands: one ceiling for the command, filled in operand order, one notice."""
+    await _write(env, [f"/p/p{index:02}.txt" for index in range(6)] + [f"/q/q{index:02}.txt" for index in range(6)])
+
+    result = await _run(env, f"{command}; echo exit=$?", max_result_items=10)
+
+    *lines, status = result.output.splitlines()
+    assert ["p" if "p0" in line else "q" for line in lines] == ["p"] * 6 + ["q"] * 4
+    assert status == "exit=0"
+    assert result.stderr == f"{verb}: output truncated after 10 results; narrow the pattern or path\n"
+    assert result.output_truncated is True
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["grep needle /p /q", "find /p /q -name 'p*'"])
+async def test_bash_output_ceiling_filled_with_no_results_left_has_no_notice(env, command):
+    """BashOutputUntruncatedHasNoNotice with several operands: a later operand with no results adds no notice."""
+    await _write(env, [f"/p/p{index:02}.txt" for index in range(10)])
+    await _write(env, [f"/q/q{index:02}.txt" for index in range(3)], content=b"hay\n")
+
+    result = await _run(env, command, max_result_items=10)
+
+    assert (len(result.output.splitlines()), result.stderr, result.output_truncated) == (10, "", False)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["ls /p /q", "grep needle /p /q", "find /p /q"])
+async def test_truncation_kept_when_a_later_operand_fails_the_run(env, command):
+    """A run that fails on a later operand still sets output_truncated for an earlier operand's truncation."""
+    await _write(env, ["/p/a.txt", "/p/b.txt", "/q/c.txt"])
+
+    result = await _run(env, command, max_result_items=1, max_operations=1)
+
+    assert (result.success, result.error_type, result.output_truncated) == (False, "budget_exceeded", True)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_truncation_kept_when_a_later_operand_times_out(env, monkeypatch):
+    """A run that times out on a later operand still sets output_truncated for an earlier operand's truncation."""
+    from vfs.session import Session
+
+    search = Session.search
+
+    async def stalled_for_q(self, query, **kwargs):
+        if kwargs["scope"].startswith("/q/"):
+            await asyncio.sleep(30)
+        return await search(self, query, **kwargs)
+
+    monkeypatch.setattr(Session, "search", stalled_for_q)
+    await _write(env, ["/p/a.txt", "/p/b.txt", "/q/c.txt"])
+
+    result = await _run(env, "grep needle /p /q", max_result_items=1, timeout_seconds=0.5)
+
+    assert (result.success, result.error_type, result.output_truncated) == (False, "timeout", True)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_bash_ls_file_operands_share_the_ceiling(env):
+    """Each file operand of `ls` is one result under the command's ceiling."""
+    await _write(env, ["/p/a.txt", "/p/b.txt"])
+
+    result = await _run(env, "ls /p/a.txt /p/b.txt", max_result_items=1)
+
+    assert result.output == "/p/a.txt\n"
+    assert result.stderr == "ls: output truncated after 1 results; narrow the pattern or path\n"
+    assert result.output_truncated is True
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_bash_ls_reports_a_missing_operand_after_the_ceiling_is_filled(env):
+    """LsMissingPath after the ceiling is filled: the missing operand still writes its error and sets exit status 2."""
+    await _write(env, [f"/p/p{index:02}.txt" for index in range(10)])
+
+    result = await _run(env, "ls /p /missing; echo exit=$?", max_result_items=10)
+
+    *lines, status = result.output.splitlines()
+    assert (len(lines), status) == (10, "exit=2")
+    assert result.stderr == "ls: cannot access '/missing': No such file or directory\n"
+    assert result.output_truncated is False
 
 
 @skip_no_just_bash
