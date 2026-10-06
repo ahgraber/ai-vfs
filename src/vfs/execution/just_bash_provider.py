@@ -209,14 +209,14 @@ def _note_truncation(verb: str, count: int, diagnostics: RunDiagnostics) -> str:
     return notice
 
 
-_OperandPage = tuple[list[str], bool]
-"""One operand's result lines, and whether more results exist past them."""
+_OperandPage = tuple[list[str], str | None]
+"""One page of an operand's result lines, and the cursor to its next page (``None`` at the end)."""
 
 
 async def _paged_operands(
     verb: str,
     operands: list[str],
-    fetch: Callable[[str, int | None], Awaitable[_OperandPage | ExecResult]],
+    fetch: Callable[[str, int | None, str | None], Awaitable[_OperandPage | ExecResult]],
     ceiling: int | None,
     diagnostics: RunDiagnostics,
     *,
@@ -224,15 +224,15 @@ async def _paged_operands(
 ) -> ExecResult:
     """Return one builtin run over ``operands``, in operand order, under one ``max_result_items`` ceiling.
 
-    Each operand asks only for the results the ceiling has left, so the command writes
-    at most ``ceiling`` results and at most one truncation notice.  Once the ceiling is
-    filled, each later operand is still fetched with a limit of one: its error is
-    reported, and a result it has counts as truncation without being written.
-    ``fetch(operand, limit)`` returns the operand's lines and whether more results
-    exist, or an ``ExecResult`` when the operand fails, whose stderr is kept.  The exit
-    status is the highest failed operand's status; with no failure it is 0 when any
-    operand had a result and ``empty_exit`` otherwise.  A ``ceiling`` of ``None`` means
-    no limit.  When a fetch raises or the run is cancelled, a truncation already found is
+    Each operand is read page by page, following its cursor, until it ends or the
+    ceiling is filled.  The command writes at most ``ceiling`` results and at most one
+    truncation notice.  Once the ceiling is filled, each later operand is still fetched
+    with a limit of one: its error is reported, and a result it has counts as truncation
+    without being written.  ``fetch(operand, limit, cursor)`` returns one page of the
+    operand's lines and the cursor to its next page, or an ``ExecResult`` when the
+    operand fails, whose stderr is kept.  The exit status is the highest failed
+    operand's status; with no failure it is 0 when any operand had a result and
+    ``empty_exit`` otherwise.  A ``ceiling`` of ``None`` means no limit.  When a fetch raises or the run is cancelled, a truncation already found is
     recorded on the run's diagnostics before the error propagates, so the failed run still
     reports it.
     """
@@ -242,19 +242,25 @@ async def _paged_operands(
     found = truncated = False
     try:
         for operand in operands:
-            remaining = None if ceiling is None else ceiling - len(shown)
-            page = await fetch(operand, 1 if remaining == 0 else remaining)
-            if isinstance(page, ExecResult):
-                errors.append(page.stderr)
-                error_exits.append(page.exit_code)
-                continue
-            lines, more = page
-            found = found or bool(lines)
-            if remaining == 0:
-                truncated = truncated or bool(lines)
-            else:
+            cursor = None
+            while True:
+                remaining = None if ceiling is None else ceiling - len(shown)
+                page = await fetch(operand, 1 if remaining == 0 else remaining, cursor)
+                if isinstance(page, ExecResult):
+                    errors.append(page.stderr)
+                    error_exits.append(page.exit_code)
+                    break
+                lines, cursor = page
+                found = found or bool(lines)
+                if remaining == 0:
+                    truncated = truncated or bool(lines)
+                    break
                 shown.extend(lines)
-                truncated = truncated or more
+                if cursor is None:
+                    break
+                if ceiling is not None and len(shown) >= ceiling:
+                    truncated = True
+                    break
     except BaseException:
         if truncated:
             _note_truncation(verb, len(shown), diagnostics)
@@ -281,26 +287,30 @@ class _LsCommand:
         return await _paged_operands(
             "ls",
             operands or [cwd],
-            lambda operand, limit: self._list(operand, resolve_path(cwd, operand), "-l" in flags, limit),
+            lambda operand, limit, cursor: self._list(
+                operand, resolve_path(cwd, operand), "-l" in flags, limit, cursor
+            ),
             self._ceiling,
             self._fs_ops.diagnostics,
             empty_exit=0,
         )
 
-    async def _list(self, operand: str, path: str, long: bool, limit: int | None) -> _OperandPage | ExecResult:
+    async def _list(
+        self, operand: str, path: str, long: bool, limit: int | None, cursor: str | None
+    ) -> _OperandPage | ExecResult:
         # A path the principal may not read is reported like a missing one (InvisiblePruning).
         try:
-            page = await self._fs_ops.ls(path, long=long, limit=limit)
-            stat = None if page["items"] else await self._fs_port.stat(path)
+            page = await self._fs_ops.ls(path, long=long, limit=limit, cursor=cursor)
+            stat = None if page["items"] or cursor is not None else await self._fs_port.stat(path)
         except (NotFoundError, PermissionDeniedError):
             return ExecResult(stderr=f"ls: cannot access '{operand}': No such file or directory\n", exit_code=2)
         if stat is not None:
-            return [f"- {stat.size} {operand}" if long else operand], False
+            return [f"- {stat.size} {operand}" if long else operand], None
         lines = [
             (f"d - {item['name']}" if item["is_dir"] else f"- {item['size']} {item['name']}") if long else item["name"]
             for item in page["items"]
         ]
-        return lines, page["next_cursor"] is not None
+        return lines, page["next_cursor"]
 
 
 class _GrepCommand:
@@ -328,7 +338,7 @@ class _GrepCommand:
         return await _paged_operands(
             "grep",
             paths or [cwd],
-            lambda path, limit: self._search(pattern, resolve_path(cwd, path), limit),
+            lambda path, limit, cursor: self._search(pattern, resolve_path(cwd, path), limit, cursor),
             self._ceiling,
             self._fs_ops.diagnostics,
             empty_exit=1,
@@ -343,15 +353,15 @@ class _GrepCommand:
         shown = matches if self._ceiling is None else matches[: self._ceiling]
         return _listing_output("grep", shown, len(shown) < len(matches), self._fs_ops.diagnostics, empty_exit=1)
 
-    async def _search(self, pattern: str, path: str, limit: int | None) -> _OperandPage:
-        page = await self._fs_ops.grep(pattern, path, limit=limit)
+    async def _search(self, pattern: str, path: str, limit: int | None, cursor: str | None) -> _OperandPage:
+        page = await self._fs_ops.grep(pattern, path, limit=limit, cursor=cursor)
         lines = [
             f"{item['path']}:{item['line_number']}:{item['match_context']}"
             if item.get("line_number") is not None
             else f"{item['path']}:{item['match_context']}"
             for item in page["items"]
         ]
-        return lines, page["next_cursor"] is not None
+        return lines, page["next_cursor"]
 
 
 class _FindCommand:
@@ -369,9 +379,9 @@ class _FindCommand:
         cwd = ctx.cwd
         predicates = {"name": values["-name"]} if "-name" in values else {}
 
-        async def find(operand: str, limit: int | None) -> _OperandPage:
-            page = await self._fs_ops.find(resolve_path(cwd, operand), limit=limit, **predicates)
-            return [item["path"] for item in page["items"]], page["next_cursor"] is not None
+        async def find(operand: str, limit: int | None, cursor: str | None) -> _OperandPage:
+            page = await self._fs_ops.find(resolve_path(cwd, operand), limit=limit, cursor=cursor, **predicates)
+            return [item["path"] for item in page["items"]], page["next_cursor"]
 
         return await _paged_operands(
             "find", operands or [cwd], find, self._ceiling, self._fs_ops.diagnostics, empty_exit=0

@@ -469,6 +469,19 @@ async def test_truncation_kept_when_a_later_operand_times_out(env, monkeypatch):
 
 @skip_no_just_bash
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["ls /p /q", "grep needle /p /q", "find /p /q"])
+async def test_bash_output_without_a_ceiling_reads_every_page(env, monkeypatch, command):
+    """With no max_result_items, each operand's results are written across all its pages, with no notice."""
+    monkeypatch.setattr(env[0]._config, "page_size", 1)
+    await _write(env, ["/p/a.txt", "/p/b.txt", "/q/c.txt"])
+
+    result = await _run(env, command, max_result_items=None)
+
+    assert (len(result.output.splitlines()), result.stderr, result.output_truncated) == (3, "", False)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
 async def test_bash_ls_file_operands_share_the_ceiling(env):
     """Each file operand of `ls` is one result under the command's ceiling."""
     await _write(env, ["/p/a.txt", "/p/b.txt"])
