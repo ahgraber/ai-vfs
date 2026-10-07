@@ -70,6 +70,26 @@ async def test_delete_keeps_identity_and_path(vfs_instance):
 
 
 @pytest.mark.asyncio
+async def test_delete_of_a_path_with_no_file_raises_not_found(vfs_instance):
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
+
+    with pytest.raises(NotFoundError):
+        await vfs_instance.delete(namespace.id, "/nothing.md", principal_id=principal.id)
+
+
+@pytest.mark.asyncio
+async def test_history_of_a_deleted_file_is_its_complete_history(vfs_instance):
+    """VersionHistoryQuery: a deleted file still owns its path, so versions returns its history, tombstone first."""
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
+    await vfs_instance.write(namespace.id, "/x.md", b"content", principal_id=principal.id)
+    await vfs_instance.delete(namespace.id, "/x.md", principal_id=principal.id)
+
+    history = (await vfs_instance.versions(namespace.id, "/x.md", principal_id=principal.id)).items
+
+    assert [(version.version_number, version.is_tombstone) for version in history] == [(2, True), (1, False)]
+
+
+@pytest.mark.asyncio
 async def test_copy_creates_new_identity(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     for index in range(1, 4):

@@ -10,6 +10,7 @@ from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
 from tests.store_builders import create_file, make_version
+from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
 from vfs.gc import GarbageCollector, evaluate_tier_retention
@@ -860,6 +861,25 @@ class TestTierEvaluator:
         assert [v.version_number for v in collected] == [1, 2, 3]
 
         await store.close()
+
+    @pytest.mark.asyncio
+    async def test_iter_versions_for_gc_skips_tombstones(self, vfs_instance):
+        """TierBasedRetention: the GC enumerator yields a deleted file's content versions, not its tombstone."""
+        ns, _, agent = await admin_and_agent(
+            vfs_instance,
+            {"read", "write", "delete"},
+            namespace_name="gc-tombstone",
+            admin_name="gc-tombstone-admin",
+            agent_name="gc-tombstone-agent",
+        )
+        await vfs_instance.write(ns.id, "/f.py", b"v1", principal_id=agent.id)
+        await vfs_instance.write(ns.id, "/f.py", b"v2", principal_id=agent.id)
+        await vfs_instance.delete(ns.id, "/f.py", principal_id=agent.id)
+        file_meta = await vfs_instance._meta.get_file(ns.id, "/f.py")
+
+        collected = [v async for v in vfs_instance._meta.iter_versions_for_gc(ns.id, file_meta.id)]
+
+        assert [(v.version_number, v.is_tombstone) for v in collected] == [(1, False), (2, False)]
 
     @pytest.mark.asyncio
     async def test_iter_versions_for_gc_reads_history_in_bounded_pages(self, make_stores, monkeypatch):

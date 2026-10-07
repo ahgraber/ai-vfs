@@ -152,6 +152,18 @@ class TestBudgetExceededOnOverflow:
         with pytest.raises(OperationBudgetExceededError):
             await fs_ops.pwd()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verb", ["cd", "write"])
+    async def test_cd_and_write_each_charge_one_operation(self, env, verb):
+        """`cd` and `write` each count one operation, so the second call over a budget of one raises."""
+        _vfs, session, _ns, _agent = env
+        fs_ops = fs_operations_for(session, ResourceLimits(max_operations=1))
+        call = {"cd": lambda: fs_ops.cd("/"), "write": lambda: fs_ops.write("/budget.txt", b"x")}[verb]
+
+        await call()
+        with pytest.raises(OperationBudgetExceededError):
+            await call()
+
 
 class TestCounterFreshPerExecution:
     """FsOperationsRateLimiting/CounterFreshPerExecution."""
@@ -1065,6 +1077,25 @@ async def test_grep_file_operand(env):
         [("/p/a.txt", 4)],
     ]
     assert pages[0]["items"][1]["match_context"] == "needle 2"
+
+
+@pytest.mark.asyncio
+async def test_grep_hidden_file_operand_looks_missing(vfs_no_audit):
+    """InvisiblePruning: grep of a file the principal may not read answers as grep of a missing path does."""
+    ns, admin, reader = await admin_and_reader(
+        vfs_no_audit,
+        {"/": {"read"}, "/secret/": set()},
+        namespace_name="grep-hidden",
+        admin_name="grep-hidden-admin",
+        reader_name="grep-hidden-reader",
+    )
+    await vfs_no_audit.write(ns.id, "/secret/plan.py", b"needle\n", principal_id=admin.id)
+    fs_ops = fs_operations_for(Session(vfs_no_audit, ns.id, reader.id), ResourceLimits())
+
+    hidden = await fs_ops.grep("needle", "/secret/plan.py")
+    missing = await fs_ops.grep("needle", "/secret/nothing.py")
+
+    assert hidden == missing == {"items": [], "next_cursor": None, "truncated_by": None}
 
 
 @pytest.mark.asyncio

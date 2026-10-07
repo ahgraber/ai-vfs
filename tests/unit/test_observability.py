@@ -760,6 +760,17 @@ def _search_type(name):
     return SearchType[name]
 
 
+@pytest.mark.asyncio
+async def test_write_records_blob_size(otel_vfs_instance):
+    """OTelMetrics: a write that stores new content records its size on the blob size histogram."""
+    ns, agent = await _agent_with(otel_vfs_instance, "blobsize", {"read", "write"})
+
+    with patch.object(blob_histogram, "record") as recorded:
+        await otel_vfs_instance.write(ns.id, "/a.py", b"hello", principal_id=agent.id)
+
+    assert [c.args for c in recorded.call_args_list] == [(5,)]
+
+
 class TestOperationMetric:
     """OperationCountMetric: each traced operation records its metric once on success, never on failure."""
 

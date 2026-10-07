@@ -30,3 +30,4 @@ Audit the commits after the unified-paging audit (`0e86283`) through the end of 
 - [x] good tests audit
 - [x] Test `tests/unit/test_write_failure_paths.py::test_compare_and_swap_copy_does_not_retry_a_collision` — a copy with `expected_version` re-raises a version collision on its first attempt.
 - [x] Move the fence and collision handling of `write`, `copy`, and `rollback` into one retry helper that each operation's attempt runs through; `VFS._publish` stays the single publish path.
+- [x] Test `tests/unit/test_file_identity.py::test_delete_of_a_path_with_no_file_raises_not_found` — a `delete` of a path no file holds raises `NotFoundError` (`OptimisticConcurrency`).
