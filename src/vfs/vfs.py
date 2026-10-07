@@ -222,16 +222,37 @@ _T = TypeVar("_T")
 _LISTING_REFUSED = "Directory listing exceeded max_result_items; list a subdirectory or narrow the path"
 
 
+async def _run_until_timeout(
+    run: Awaitable[ExecutionResult], timeout: float, diagnostics: RunDiagnostics
+) -> ExecutionResult:
+    """Await ``run`` within ``timeout``; a run that recorded a VFS failure before timing out raises that failure.
+
+    A recorded failure ended the run's VFS work, but commands that make no VFS call keep
+    running until the script ends, so the timeout can fire after the failure.
+    """
+    try:
+        return await asyncio.wait_for(run, timeout=timeout)
+    except TimeoutError:
+        if diagnostics.failure is None:
+            raise
+        raise diagnostics.failure from None
+
+
 def _apply_run_diagnostics(
     result: ExecutionResult, diagnostics: RunDiagnostics, provider: ExecutionProvider
 ) -> ExecutionResult:
-    """Return ``result`` with the run's truncation flag, failing a bash run whose listing was refused.
+    """Return ``result`` with the run's truncation flag and a failed run's stderr, failing a refused bash listing.
+
+    A failed run with no stderr of its own gets the stderr it wrote before the failure, or the
+    truncation notices it recorded when its timeout cancelled it.
 
     A bash command can catch the FS-port's listing refusal (``du`` does) and still exit 0,
     which would turn a refused listing into a partial result that looks complete.  A
     Python run keeps the ordinary contract: code that catches the error handled it.
     """
     result = replace(result, output_truncated=result.output_truncated or diagnostics.output_truncated)
+    if not result.success and not result.stderr:
+        result = replace(result, stderr=diagnostics.stderr or "".join(diagnostics.notices))
     if (
         diagnostics.listing_refused
         and (result.success or result.error_type == "nonzero_exit")
@@ -1464,9 +1485,8 @@ class VFS:
         # the invocation and its inner operations form one trace.
         with self._op("execute", _op_attrs(namespace_id, cwd, principal_id)):
             try:
-                result = await asyncio.wait_for(
-                    provider.execute(code, fs_ops, fs_port, effective_limits),
-                    timeout=effective_timeout,
+                result = await _run_until_timeout(
+                    provider.execute(code, fs_ops, fs_port, effective_limits), effective_timeout, diagnostics
                 )
             except asyncio.TimeoutError:
                 result = ExecutionResult(success=False, error_type="timeout", error_message="Execution timed out")

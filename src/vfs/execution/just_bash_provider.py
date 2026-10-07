@@ -29,10 +29,12 @@ registry rather than merging, so the full builtin set is rebuilt via
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+import functools
+from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, Protocol, TypeVar
 
 from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
+from just_bash.interpreter.errors import ExitError
 
 from vfs.errors import (
     ConflictError,
@@ -40,6 +42,7 @@ from vfs.errors import (
     NotFoundError,
     PermissionDeniedError,
     UnsupportedOperationError,
+    VFSError,
 )
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 from vfs.search._regex import RegexCompileError, compile_line_regex
@@ -52,22 +55,64 @@ if TYPE_CHECKING:
     from vfs.protocols.fs_port import FsPort
 
 
+class _RunScoped(Protocol):
+    """A sandbox entry point that reports to one run's diagnostics."""
+
+    _diagnostics: RunDiagnostics
+
+
+_S = TypeVar("_S", bound=_RunScoped)
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _ends_run_on_vfs_error(
+    method: Callable[Concatenate[_S, _P], Awaitable[_R]],
+) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
+    """Wrap a sandbox entry point so a VFS error ends the run and keeps the run's output.
+
+    The first VFS error is recorded on the run's diagnostics and raised as just-bash's
+    ``ExitError``, which carries the shell's stdout and stderr out of ``Bash.exec``; the
+    provider then re-raises the recorded error.  ``ExitError`` ends only a pipeline stage, a
+    subshell, or a command substitution, so once a failure is recorded every later call
+    refuses at once: no VFS work runs after a failure.
+    """
+
+    @functools.wraps(method)
+    async def call(self: _S, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        diagnostics = self._diagnostics
+        if diagnostics.failure is not None:
+            raise ExitError(1)
+        try:
+            return await method(self, *args, **kwargs)
+        except VFSError as exc:
+            diagnostics.failure = exc
+            raise ExitError(1) from exc
+
+    return call
+
+
 class _JustBashFs:
     """just-bash ``IFileSystem`` implemented over the session-backed FS-port."""
 
-    def __init__(self, fs_port: FsPort) -> None:
+    def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
         self._fs = fs_port
+        self._diagnostics = diagnostics
 
+    @_ends_run_on_vfs_error
     async def read_file(self, path: str, encoding: str = "utf-8") -> str:
         return (await self._fs.read(path)).decode(encoding)
 
+    @_ends_run_on_vfs_error
     async def read_file_bytes(self, path: str) -> bytes:
         return await self._fs.read(path)
 
+    @_ends_run_on_vfs_error
     async def write_file(self, path: str, content: str | bytes, encoding: str = "utf-8") -> None:
         data = content.encode(encoding) if isinstance(content, str) else content
         await self._fs.write(path, data)
 
+    @_ends_run_on_vfs_error
     async def append_file(self, path: str, content: str | bytes) -> None:
         data = content.encode("utf-8") if isinstance(content, str) else content
         try:
@@ -76,31 +121,38 @@ class _JustBashFs:
             existing = b""
         await self._fs.write(path, existing + data)
 
+    @_ends_run_on_vfs_error
     async def exists(self, path: str) -> bool:
         return await self._fs.exists(path)
 
+    @_ends_run_on_vfs_error
     async def is_file(self, path: str) -> bool:
         try:
             return not (await self._fs.stat(path)).is_dir
         except NotFoundError:
             return False
 
+    @_ends_run_on_vfs_error
     async def is_directory(self, path: str) -> bool:
         try:
             return (await self._fs.stat(path)).is_dir
         except NotFoundError:
             return False
 
+    @_ends_run_on_vfs_error
     async def readdir(self, path: str) -> list[str]:
         children = await self._fs.list(path)
         return [child.rstrip("/").rsplit("/", 1)[-1] for child in children]
 
+    @_ends_run_on_vfs_error
     async def mkdir(self, path: str, recursive: bool = False) -> None:  # noqa: ARG002
         await self._fs.mkdir(path)
 
+    @_ends_run_on_vfs_error
     async def rm(self, path: str, recursive: bool = False, force: bool = False) -> None:  # noqa: ARG002
         await self._fs.delete(path)
 
+    @_ends_run_on_vfs_error
     async def stat(self, path: str) -> FsStat:
         st = await self._fs.stat(path)
         return FsStat(is_file=not st.is_dir, is_directory=st.is_dir, size=st.size, mode=0o644)
@@ -113,15 +165,19 @@ class _JustBashFs:
 
     # --- operations above the floor (no VFS equivalent) -----------------------
 
+    @_ends_run_on_vfs_error
     async def chmod(self, path: str, mode: int) -> None:
         raise UnsupportedOperationError("chmod has no VFS equivalent.")
 
+    @_ends_run_on_vfs_error
     async def symlink(self, target: str, link_path: str) -> None:
         raise UnsupportedOperationError("symlink has no VFS equivalent.")
 
+    @_ends_run_on_vfs_error
     async def readlink(self, path: str) -> str:
         raise UnsupportedOperationError("readlink has no VFS equivalent.")
 
+    @_ends_run_on_vfs_error
     async def utimes(self, path: str, atime: float, mtime: float) -> None:
         raise UnsupportedOperationError("utimes has no VFS equivalent.")
 
@@ -275,9 +331,11 @@ class _LsCommand:
 
     def __init__(self, fs_ops: FsOperations, fs_port: FsPort, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
+        self._diagnostics = fs_ops.diagnostics
         self._fs_port = fs_port
         self._ceiling = max_result_items
 
+    @_ends_run_on_vfs_error
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("ls", args, supported=("-l",), no_ops=("-1", "-a", "-A"))
         if isinstance(parsed, ExecResult):
@@ -322,8 +380,10 @@ class _GrepCommand:
 
     def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
+        self._diagnostics = fs_ops.diagnostics
         self._ceiling = max_result_items
 
+    @_ends_run_on_vfs_error
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("grep", args, supported=("-r", "-R"), no_ops=("-n", "-H", "-E"))
         if isinstance(parsed, ExecResult):
@@ -369,8 +429,10 @@ class _FindCommand:
 
     def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
+        self._diagnostics = fs_ops.diagnostics
         self._ceiling = max_result_items
 
+    @_ends_run_on_vfs_error
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("find", args, valued=("-name",), combined=False)
         if isinstance(parsed, ExecResult):
@@ -393,8 +455,10 @@ class _GlobCommand:
 
     def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
+        self._diagnostics = fs_ops.diagnostics
         self._ceiling = max_result_items
 
+    @_ends_run_on_vfs_error
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("glob", args)
         if isinstance(parsed, ExecResult):
@@ -415,13 +479,15 @@ class _MvCommand:
 
     Relative operands resolve against the shell's current directory (``cd`` included). A
     refused move (missing source, occupied or reserved destination, lost race) is a
-    non-zero exit with a message, as in POSIX ``mv``; a permission denial propagates so
+    non-zero exit with a message, as in POSIX ``mv``; a permission denial ends the run, and
     ``vfs.execute`` reports it as a structured ``permission_denied``.
     """
 
-    def __init__(self, fs_port: FsPort) -> None:
+    def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
         self._fs = fs_port
+        self._diagnostics = diagnostics
 
+    @_ends_run_on_vfs_error
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         replace = "-f" in args
         unsupported = [arg for arg in args if arg.startswith("-") and arg != "-f"]
@@ -463,9 +529,11 @@ class JustBashExecutionProvider:
         ``grep``, and ``find``, and to cap ``grep`` over piped input, which never reaches
         the FS-port.  just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
         with their library defaults as an independent guard against runaway scripts.
+        Raises the first VFS error that ended the run, with ``RunDiagnostics.stderr`` set to
+        the stderr the run wrote before it.
         """
         cwd = getattr(fs_port, "cwd", "/")
-        adapter = _JustBashFs(fs_port)
+        adapter = _JustBashFs(fs_port, fs_ops.diagnostics)
 
         # commands= replaces the builtin registry, so rebuild it and override on top.
         registry = create_command_registry()
@@ -473,13 +541,17 @@ class JustBashExecutionProvider:
         registry["grep"] = _GrepCommand(fs_ops, resource_limits.max_result_items)
         registry["find"] = _FindCommand(fs_ops, resource_limits.max_result_items)
         registry["glob"] = _GlobCommand(fs_ops, resource_limits.max_result_items)
-        registry["mv"] = _MvCommand(fs_port)
+        registry["mv"] = _MvCommand(fs_port, fs_ops.diagnostics)
 
         shell = Bash(fs=adapter, cwd=cwd, commands=registry)
-        # A VFS error raised inside the FS-port adapter (e.g. PermissionDeniedError)
-        # propagates out of ``shell.exec`` so ``vfs.execute``'s translation table owns it.
+        # A VFS error ends the run as an ``ExitError`` (see ``_ends_run_on_vfs_error``), so
+        # ``shell.exec`` returns the run's output; the recorded error is re-raised below for
+        # ``vfs.execute``'s translation table.
         result = await shell.exec(code)
         stderr = _with_lost_notices(result.stderr, fs_ops.diagnostics.notices)
+        if fs_ops.diagnostics.failure is not None:
+            fs_ops.diagnostics.stderr = stderr
+            raise fs_ops.diagnostics.failure
         if result.exit_code == 0:
             return ExecutionResult(success=True, output=result.stdout, stderr=stderr)
         # Non-zero exit: the script ran but signalled failure. Surface the exit code

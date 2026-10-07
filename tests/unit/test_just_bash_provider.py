@@ -23,7 +23,7 @@ import pytest
 import pytest_asyncio
 
 from vfs.config import VFSConfig
-from vfs.errors import VFSError
+from vfs.errors import NotFoundError, VFSError
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 
 HAS_JUST_BASH = importlib.util.find_spec("just_bash") is not None
@@ -478,6 +478,95 @@ async def test_bash_output_without_a_ceiling_reads_every_page(env, monkeypatch, 
     result = await _run(env, command, max_result_items=None)
 
     assert (len(result.output.splitlines()), result.stderr, result.output_truncated) == (3, "", False)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_failed_run_keeps_the_stderr_written_before_the_failure(env):
+    """ExecutionProtocol: a run that fails on the operation budget returns the stderr it wrote, notices included."""
+    await _write(env, ["/p/a.txt", "/p/b.txt"])
+
+    result = await _run(env, "echo early >&2; grep needle /p; grep needle /p", max_result_items=1, max_operations=1)
+
+    assert (result.success, result.error_type) == (False, "budget_exceeded")
+    assert result.stderr == "early\ngrep: output truncated after 1 results; narrow the pattern or path\n"
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_timed_out_run_keeps_its_truncation_notices(env, monkeypatch):
+    """ExecutionProtocol: a run that times out returns the truncation notices it wrote."""
+    from vfs.session import Session
+
+    search = Session.search
+
+    async def stalled_for_q(self, query, **kwargs):
+        if kwargs["scope"].startswith("/q/"):
+            await asyncio.sleep(30)
+        return await search(self, query, **kwargs)
+
+    monkeypatch.setattr(Session, "search", stalled_for_q)
+    await _write(env, ["/p/a.txt", "/p/b.txt", "/q/c.txt"])
+
+    result = await _run(env, "grep needle /p; grep needle /q", max_result_items=1, timeout_seconds=0.5)
+
+    assert (result.error_type, result.stderr) == (
+        "timeout",
+        "grep: output truncated after 1 results; narrow the pattern or path\n",
+    )
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failing", ["cat /secret/plan.txt | wc -l", "(cat /secret/plan.txt)", "echo $(cat /secret/plan.txt)"]
+)
+async def test_failure_inside_a_pipeline_or_subshell_stops_later_writes(vfs_no_audit, failing):
+    """A VFS error that a pipeline stage or subshell would contain still fails the run and blocks later VFS work."""
+    from tests.vfs_world import admin_and_reader
+
+    ns, admin, agent = await admin_and_reader(
+        vfs_no_audit,
+        {"/": {"read", "write", "execute"}, "/secret/": set()},
+        namespace_name="contained",
+        admin_name="contained-admin",
+        reader_name="contained-agent",
+    )
+    await vfs_no_audit.write(ns.id, "/secret/plan.txt", b"x\n", principal_id=admin.id)
+
+    result = await vfs_no_audit.execute(
+        f"echo early >&2; {failing}; echo data > /later.txt",
+        ns.id,
+        principal_id=agent.id,
+        provider_name="just-bash",
+        resource_limits=ResourceLimits(),
+    )
+
+    assert (result.success, result.error_type) == (False, "permission_denied")
+    assert result.stderr.startswith("early\n")
+    with pytest.raises(NotFoundError):
+        await vfs_no_audit.stat(ns.id, "/later.txt", principal_id=admin.id)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_run_that_failed_before_its_timeout_reports_the_failure(env):
+    """A VFS error recorded inside a subshell is the run's result even when a later command runs past the timeout."""
+    result = await _run(env, "(cat /missing.txt); sleep 1", timeout_seconds=0.3)
+
+    assert (result.success, result.error_type) == (False, "not_found")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["chmod 644 /p/a.txt", "ln -s /p/a.txt /p/link"])
+async def test_unsupported_operation_keeps_the_run_stderr(env, command):
+    """An operation with no VFS equivalent fails the run and keeps the stderr written before it."""
+    await _write(env, ["/p/a.txt"])
+
+    result = await _run(env, f"echo early >&2; {command}")
+
+    assert (result.success, result.stderr) == (False, "early\n")
 
 
 @skip_no_just_bash

@@ -29,6 +29,7 @@ from vfs.errors import (
     OperationBudgetExceededError,
     PermissionDeniedError,
     ResourceLimitExceededError,
+    VFSError,
 )
 from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
@@ -77,11 +78,16 @@ class RunDiagnostics:
     ``listing_refused`` is set when the FS-port refused a directory listing for exceeding
     ``max_result_items``; ``vfs.execute`` fails a just-bash run that set it even if a
     command caught the refusal.
+    ``failure`` holds the first VFS error that ended a just-bash run, and ``stderr`` what the
+    run had written to standard error by then; ``vfs.execute`` reports the failure with that
+    ``stderr``.
     """
 
     output_truncated: bool = False
     listing_refused: bool = False
     notices: list[str] = field(default_factory=list)
+    failure: VFSError | None = None
+    stderr: str = ""
 
 
 @dataclass
