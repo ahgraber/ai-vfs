@@ -129,3 +129,9 @@ Ratified with the user on 2026-10-03, after implementation:
 - `versions` of a path no file owns raises `NotFoundError`, including a cursor replayed after its file moved away (decided with the user on 2026-10-03; see `design.md` `VersionsOfMissingPathNotFound`).
 - A search scope names a directory: scope `/src` searches `/src/` for every search type, and a scope that names a file the caller may read raises `ValueError` (decided with the user on 2026-10-04; see `design.md` `SearchScopeIsADirectory`).
 - The `vfs.search.candidates` metric is removed: nothing reads it, and its unit differs by search type (decided with the user on 2026-10-05; see `design.md` `SearchCandidatesMetricDropped`).
+
+Ratified with the user on 2026-10-06, after verification:
+
+- A GLOB pattern matches the whole path relative to the scope, segment by segment, with `**` matching zero or more segments (see `design.md` `GlobWholePathMatch`).
+- The sandbox `glob` is one of the builtins the `max_result_items` ceiling and its truncation notice govern (see `design.md` `BashListingBuiltins`).
+- A search page may examine at most one internal batch past its look-ahead, whose size depends only on the page limit (see `design.md` `SearchPageBatchOvershoot`).

@@ -26,7 +26,7 @@ A `delete` SHALL act on the file that holds the path at each attempt, and SHALL 
 
 - **GIVEN** a file at version 2
 - **WHEN** a principal writes with expected_version=1
-- **THEN** a ConflictError is raised with expected=1, actual=2
+- **THEN** a ConflictError is raised and no version is created
 
 #### Scenario: ConcurrentWriteSuccess
 

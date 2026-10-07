@@ -154,6 +154,20 @@ Internal batches trade only round trips, so they share the same value instead of
 - Separate sizes for code (1,000) and for agents (100): rejected by the user; one size is one rule to explain.
 - A GLOB and FIND batch floor of 256: rejected; it saves round trips only on sparse matches, and a second number costs more to explain than the queries cost to run.
 
+### Decision: SearchPageBatchOvershoot
+
+**Chosen:** A search page MAY examine at most one internal batch past its look-ahead result.
+The batch size depends only on the page limit, never on the size of the scope: GLOB and FIND read `max(limit + 1, DEFAULT_PAGE_SIZE)` files per batch, and native REGEX fetches `_REGEX_CANDIDATE_BATCH` stored texts per batch (`SizeConstants`).
+
+**Rationale:** Decided with the user on 2026-10-06, after verification found the `SearchResultPaging` work bound ("up to the first result after the page") stricter than the batched reads `SizeConstants` chose.
+The property `work-bound-search` needs is a page cost that does not grow with the scope, and a bounded overshoot keeps it.
+Stating the bound without the numbers keeps the batch sizes tunable, and lets each backend pick its own.
+
+**Alternatives considered:**
+
+- Read one candidate at a time so a page stops exactly at its look-ahead: rejected; one store query per candidate.
+- Write the sizes into the spec: rejected; they would become contract and stop being tunable.
+
 ### Decision: ChildEntries
 
 **Chosen:** `list_children` items are `FileMeta | DirectoryEntry`, where `DirectoryEntry` is a frozen model with `path` (ending in `/`) and a `name` property.
@@ -315,7 +329,9 @@ A native listing returns a plain list and cannot carry a truncation flag, so the
 All four share one option parser, `_parse_options(args, supported, no_ops, valued)`, which expands combined short flags (`-la`), consumes the values of valued options (`find -name PATTERN`), and returns an exit-2 `ExecResult` naming the first unsupported option and the supported list.
 `_LsCommand` calls `fs_ops.ls` and prints one name per line (`-l`: `<d|-> <size> <name>`), dot-named files included.
 When the first page is empty, it calls `stat` on the path: a visible file prints its path; a `NotFoundError` prints `ls: cannot access '<path>': No such file or directory` and exits 2.
-`ls`, `grep`, and `find` each make one call (no cursor loop); when `next_cursor` is not `None` they write `<verb>: output truncated after <n> results; narrow the pattern or path` to stderr, set the run's `output_truncated`, and keep their normal exit status.
+`ls`, `grep`, `find`, and `glob` share one `max_result_items` ceiling per command across their path operands, and read each operand page by page, following its cursor, until it ends or the ceiling is filled.
+Past the ceiling they write one `<verb>: output truncated after <n> results; narrow the pattern or path` line to stderr, set the run's `output_truncated`, and keep their normal exit status.
+A truncation already found is recorded before an error or a timeout from a later operand ends the run, so the failed run still sets `output_truncated`.
 
 **Rationale:** Approved by the user (2026-09-25).
 The builtin `ls` cannot show implicit directories or report truncation; a replacement matches how `grep` and `find` already work.

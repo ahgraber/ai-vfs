@@ -35,6 +35,16 @@ With `expected_version`, `DestinationExistsError` reaches the caller as before.
 
 - **Rationale:** creating a file is the version-0 case of the same race the requirement covers; last-writer-wins callers expect both writes to succeed.
 
+### ConflictErrorNamesNoVersions
+
+The `ConcurrentWriteConflict` scenario asserts that a `ConflictError` is raised and that no version is created.
+The baseline scenario also said the error carries `expected=1, actual=2`; `ConflictError` has no such fields, and no backend's message names both numbers.
+
+- **Rationale:** decided with the user on 2026-10-06, after verification.
+  Nothing reads the two numbers, and adding fields to every raise site is not this change's scope.
+  The baseline wording is a baseline error, listed separately at sync.
+- **Alternative considered:** add `expected` and `actual` attributes to `ConflictError`: rejected; no caller needs them.
+
 ### RollbackChecksFileIdentity
 
 A rollback retry raises `ConflictError` when the path holds a different file than the first attempt read; a delete retry acts on whatever file holds the path.

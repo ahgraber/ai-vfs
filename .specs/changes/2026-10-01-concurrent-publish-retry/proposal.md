@@ -42,3 +42,9 @@ Give `rollback` and `delete` the bounded read-compute-put loop that `write` and 
 Each retry re-reads the file and numbers the new version on top of the racing writer's version.
 `rollback` checks that the path still holds the same file before it restores; `delete` acts on whatever file holds the path, as `rm` does.
 Every publish passes the version number it read as the compare-and-swap value the store already supports for `expected_version`; when the caller did not ask for compare-and-swap, a mismatch makes the VFS re-read and retry within the same budget.
+
+## Resolved Questions
+
+- A publish makes its version current only while the file is still at the version the writer read, and retries within the same budget when another version became current first (decided with the user on 2026-10-02, recorded as decision 4 of `2026-10-02-operation-journal`; see `design.md` `PublishOnObservedHead`).
+- When two writers without `expected_version` both find a path free and create it, both succeed: the second retries and publishes the next version of the file the first created (decided with the user on 2026-10-06; see `design.md` `CreateRaceRetries`).
+- `ConcurrentWriteConflict` asserts only that a `ConflictError` is raised and no version is created (decided with the user on 2026-10-06; see `design.md` `ConflictErrorNamesNoVersions`).

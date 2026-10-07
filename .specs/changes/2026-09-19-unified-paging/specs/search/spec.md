@@ -54,6 +54,7 @@ Results SHALL be ordered by search type:
 
 Work bound: a search SHALL NOT enumerate the scope in the application, and SHALL NOT read the current version or stored text of a file that is not a candidate for the page.
 The files or candidates a page examines SHALL be those from the cursor position up to the first result after the page (the look-ahead that decides whether more results follow), or to the end of the scope when none follows; a sparse query can therefore examine the rest of its scope to prove a page is the last.
+A page MAY also examine at most one internal batch past the look-ahead; the batch size depends only on the page limit, never on the size of the scope.
 Two costs are outside this bound and grow with the scope: the freshness check of `ColdIndexFailsLoud`, and the ranking of FULLTEXT candidates by the store.
 GLOB and FIND SHALL serve every page from metadata alone, on every store.
 REGEX and FULLTEXT SHALL meet the work bound on a store that exposes `NativeTextSearch`.
