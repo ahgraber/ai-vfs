@@ -28,25 +28,37 @@ This change gives every collection operation one page shape, one vocabulary, one
 
 As a builder embedding agents into a product, I want every collection-returning operation to take the same two paging arguments and return the same page shape, so that an agent (and a type checker) learns paging once and a cursor handed to the wrong operation is refused with an error that names what it was minted for.
 
+Ladders to `NORTH-STAR.md` principle 3, "A filesystem interface, driven by code": code that composes operations learns one page shape.
+
 ### Story: work-bound-search
 
 As a builder, I want `grep` and `search` over a namespace of 10^5–10^6 files to cost in proportion to the page and the query's selectivity, not the scope, so that agents can search an enterprise corpus without a per-query full scan.
+
+Ladders to `NORTH-STAR.md` principle 4, "Portable and embeddable": one contract holds from local development to enterprise-scale backends.
 
 ### Story: posix-order-expectations
 
 As a builder running code-mode agents, I want `ls`, `find`, and `grep` over the VFS to order their output the way the POSIX verbs do, so that an agent's shell habits (`| head`, `| sort`, narrowing the path) work without relearning.
 
+Ladders to `NORTH-STAR.md` principle 3, "A filesystem interface, driven by code": agents keep their shell habits.
+
 ### Story: bounded-sandbox-output
 
 As an operator, I want sandbox verbs to return a bounded number of items by default and to say when and why they truncated, so that a broad `ls` or `grep` does not flood an agent's context window and the agent knows to narrow or continue.
+
+Ladders to `NORTH-STAR.md` principle 3, "A filesystem interface, driven by code": the sandbox shell verbs stay usable inside an agent's context.
 
 ### Story: metrics-mean-one-thing
 
 As an operator, I want each metric the library emits to measure one defined quantity, whatever operation or search type produced it, so that a dashboard compares like with like and does not report a page's work wrongly.
 
+Ladders to `NORTH-STAR.md` principle 4, "Portable and embeddable": an operator runs the library on enterprise backends and reads its metrics.
+
 ### Story: stream-when-you-mean-all
 
 As a builder, I want an iterate-all form of every collection operation in the SDK, so that code that wants the whole result streams it without writing a cursor loop, the way `grep -r` streams until it is done.
+
+Ladders to `NORTH-STAR.md` principle 3, "A filesystem interface, driven by code": code streams a whole result without a cursor loop.
 
 ## Scope
 
