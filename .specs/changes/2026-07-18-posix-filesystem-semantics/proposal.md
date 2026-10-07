@@ -256,8 +256,9 @@ Notes:
 - Any change here touches data schemas/contracts → migration plan + artifact version bump per governance; Q5 drafts the plan for Decision 1.
 - Scope against real need: rename landed in `2026-09-19-scale-hardening`; `mkdir`/`rmdir` are decided; symlinks and stored modes may not justify a slice.
 - The error hierarchy (deferred here by the user on 2026-10-06): should `NotFoundError` and `PermissionDeniedError` also subclass Python's `FileNotFoundError` and `PermissionError`?
-  Today they derive only from `VFSError`, so just-bash builtins, which catch the Python errors, cannot recognize them: `cat /missing; echo after` fails the whole run as `not_found` instead of exiting 1 and continuing as POSIX `cat` does.
-  Subclassing would make per-file errors ordinary command failures in both sandboxes, a change to the sandboxes' error contract, and lets library callers write `except FileNotFoundError`.
+  Today they derive only from `VFSError`.
+  The just-bash adapter already translates them into the Python errors, so `cat /missing; echo after` exits 1 and continues (`2026-09-19-unified-paging`, `BashFileErrorsFailTheCommand`); the open question is the public classes.
+  Subclassing would let library callers write `except FileNotFoundError`.
   Removing such a parent class later breaks callers that rely on it.
 - The sandbox error mapping (deferred here by the user on 2026-10-07): an operation with no VFS equivalent (`chmod`, `symlink`, `readlink`, `utimes`) raises `UnsupportedOperationError`, which `vfs.execute` has no row for, so the run reports `error_type="internal_error"` and logs an unexpected error.
   POSIX answers these with a per-command failure (`chmod: ...: Operation not supported`, exit 1); decide the mapping together with the error hierarchy.

@@ -360,6 +360,8 @@ The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether t
 When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
 `mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
 Filesystem operations with no VFS equivalent SHALL raise unsupported, consistent with the FS-port.
+A file operation on a path that does not exist, or that the principal may not access, SHALL fail only the command that made it, as in bash: the command writes its error message to stderr and exits non-zero, and the script continues.
+Every other VFS error SHALL end the run, and `vfs.execute` SHALL report it with its `VfsExecuteErrorTranslation` `error_type`.
 When a script runs to completion but exits non-zero, the provider SHALL return `ExecutionResult(success=False, error_type="nonzero_exit")` carrying the script's stderr in `error_message` (and stdout in `output`), so a failing command is not reported as a success.
 
 Serves: bounded-sandbox-output, posix-order-expectations
@@ -387,7 +389,13 @@ Serves: bounded-sandbox-output, posix-order-expectations
 
 - **GIVEN** the principal lacks read permission on a path
 - **WHEN** sandboxed bash runs `cat` on that path
-- **THEN** the read is denied; the bash provider does not bypass access control
+- **THEN** `cat` writes `cat: <path>: Permission denied` to stderr and exits 1, the file's content is not produced, and the script continues; the bash provider does not bypass access control
+
+#### Scenario: MissingFileFailsOnlyItsCommand
+
+- **GIVEN** no file exists at `/p/missing.txt`
+- **WHEN** sandboxed bash runs `stat /p/missing.txt || echo gone`
+- **THEN** the run succeeds with `gone` on stdout and `stat: cannot stat '/p/missing.txt': No such file or directory` on stderr
 
 #### Scenario: BashNonZeroExitReportsFailure
 

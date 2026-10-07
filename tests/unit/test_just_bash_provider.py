@@ -208,8 +208,8 @@ class TestBashRespectsPermissions:
                 cwd="/pub/",
             )
 
-        assert result.success is False
-        assert result.error_type == "permission_denied"
+        assert (result.success, result.error_type) == (False, "nonzero_exit")
+        assert result.stderr == "cat: /secret/file.txt: Permission denied\n"
         msg = result.error_message or ""
         # No host path or raw traceback leaks into the sandbox-visible message.
         assert "/Users" not in msg
@@ -315,6 +315,30 @@ class TestBashMove:
         assert "exit=1" in (result.output or "")
         assert "mv:" in (result.stderr or "")
         assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
+
+    @skip_no_just_bash
+    @pytest.mark.asyncio
+    async def test_mv_out_of_an_unwritable_path_fails_only_the_command(self, vfs_no_audit):
+        """A move the principal may not make fails the ``mv`` command, as in bash; the script goes on."""
+        from tests.vfs_world import admin_and_reader
+
+        ns, admin, agent = await admin_and_reader(
+            vfs_no_audit,
+            {"/": {"read", "write", "execute"}, "/locked/": {"read"}},
+            namespace_name="mv-locked",
+            admin_name="mv-locked-admin",
+            reader_name="mv-locked-agent",
+        )
+        await vfs_no_audit.write(ns.id, "/locked/a.txt", b"kept\n", principal_id=admin.id)
+
+        result = await _run((vfs_no_audit, ns, admin, agent), "mv /locked/a.txt /b.txt || echo refused")
+
+        assert (result.success, result.output, result.stderr) == (
+            True,
+            "refused\n",
+            "mv: cannot move '/locked/a.txt' to '/b.txt': Permission denied\n",
+        )
+        assert await vfs_no_audit.read(ns.id, "/locked/a.txt", principal_id=admin.id) == b"kept\n"
 
 
 # ---------------------------------------------------------------------------
@@ -518,43 +542,29 @@ async def test_timed_out_run_keeps_its_truncation_notices(env, monkeypatch):
 
 @skip_no_just_bash
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failing", ["cat /secret/plan.txt | wc -l", "(cat /secret/plan.txt)", "echo $(cat /secret/plan.txt)"]
-)
-async def test_failure_inside_a_pipeline_or_subshell_stops_later_writes(vfs_no_audit, failing):
+@pytest.mark.parametrize("failing", ["cat /p/big.txt | wc -l", "(cat /p/big.txt)", "echo $(cat /p/big.txt)"])
+async def test_failure_inside_a_pipeline_or_subshell_stops_later_writes(env, failing):
     """A VFS error that a pipeline stage or subshell would contain still fails the run and blocks later VFS work."""
-    from tests.vfs_world import admin_and_reader
+    vfs, ns, _admin, agent = env
+    await _write(env, ["/p/big.txt"], b"0123456789\n")
 
-    ns, admin, agent = await admin_and_reader(
-        vfs_no_audit,
-        {"/": {"read", "write", "execute"}, "/secret/": set()},
-        namespace_name="contained",
-        admin_name="contained-admin",
-        reader_name="contained-agent",
-    )
-    await vfs_no_audit.write(ns.id, "/secret/plan.txt", b"x\n", principal_id=admin.id)
+    result = await _run(env, f"echo early >&2; {failing}; echo data > /later.txt", max_read_bytes=5)
 
-    result = await vfs_no_audit.execute(
-        f"echo early >&2; {failing}; echo data > /later.txt",
-        ns.id,
-        principal_id=agent.id,
-        provider_name="just-bash",
-        resource_limits=ResourceLimits(),
-    )
-
-    assert (result.success, result.error_type) == (False, "permission_denied")
+    assert (result.success, result.error_type) == (False, "budget_exceeded")
     assert result.stderr.startswith("early\n")
     with pytest.raises(NotFoundError):
-        await vfs_no_audit.stat(ns.id, "/later.txt", principal_id=admin.id)
+        await vfs.stat(ns.id, "/later.txt", principal_id=agent.id)
 
 
 @skip_no_just_bash
 @pytest.mark.asyncio
 async def test_run_that_failed_before_its_timeout_reports_the_failure(env):
     """A VFS error recorded inside a subshell is the run's result even when a later command runs past the timeout."""
-    result = await _run(env, "(cat /missing.txt); sleep 1", timeout_seconds=0.3)
+    await _write(env, ["/p/big.txt"], b"0123456789\n")
 
-    assert (result.success, result.error_type) == (False, "not_found")
+    result = await _run(env, "(cat /p/big.txt); sleep 1", max_read_bytes=5, timeout_seconds=0.3)
+
+    assert (result.success, result.error_type) == (False, "budget_exceeded")
 
 
 @skip_no_just_bash
@@ -567,6 +577,48 @@ async def test_unsupported_operation_keeps_the_run_stderr(env, command):
     result = await _run(env, f"echo early >&2; {command}")
 
     assert (result.success, result.stderr) == (False, "early\n")
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("cat /p/missing.txt", "cat: /p/missing.txt: No such file or directory\n"),
+        ("stat /p/missing.txt", "stat: cannot stat '/p/missing.txt': No such file or directory\n"),
+        # just-bash's rg skips a missing operand without a message and exits 1.
+        ("rg needle /p/missing.txt", ""),
+    ],
+)
+async def test_missing_file_fails_only_its_command(env, command, message):
+    """A missing file fails the command that read it, as in bash; the script goes on."""
+    result = await _run(env, f"{command} || echo gone")
+
+    assert (result.success, result.output, result.stderr) == (True, "gone\n", message)
+
+
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_unreadable_file_fails_only_its_command(vfs_no_audit):
+    """A file the principal may not read fails the command that read it, as in bash; the script goes on."""
+    from tests.vfs_world import admin_and_reader
+
+    ns, admin, agent = await admin_and_reader(
+        vfs_no_audit,
+        {"/": {"read", "write", "execute"}, "/secret/": set()},
+        namespace_name="unreadable",
+        admin_name="unreadable-admin",
+        reader_name="unreadable-agent",
+    )
+    await vfs_no_audit.write(ns.id, "/secret/plan.txt", b"top secret\n", principal_id=admin.id)
+
+    result = await _run((vfs_no_audit, ns, admin, agent), "cat /secret/plan.txt || echo denied")
+
+    assert (result.success, result.output, result.stderr) == (
+        True,
+        "denied\n",
+        "cat: /secret/plan.txt: Permission denied\n",
+    )
 
 
 @skip_no_just_bash

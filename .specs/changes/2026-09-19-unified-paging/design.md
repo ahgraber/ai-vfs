@@ -407,7 +407,26 @@ Recording the error keeps the structured `error_type` that callers branch on.
 **Alternatives considered:**
 
 - Return only the recorded truncation notices for every failed run: rejected; it drops the rest of the run's diagnostics, which the `stderr` clause requires.
-- Raise POSIX `FileNotFoundError`/`PermissionError` so builtins report per-file errors and continue: deferred to `2026-07-18-posix-filesystem-semantics`; it changes the error contract of both sandboxes.
+- Raise POSIX `FileNotFoundError`/`PermissionError` so builtins report per-file errors and continue: chosen for per-file errors in `BashFileErrorsFailTheCommand`; the public error hierarchy stays deferred to `2026-07-18-posix-filesystem-semantics`.
+
+### Decision: BashFileErrorsFailTheCommand
+
+**Chosen:** The just-bash filesystem adapter raises Python's `FileNotFoundError("No such file or directory")` for a VFS `NotFoundError` and `PermissionError("Permission denied")` for a VFS `PermissionDeniedError`.
+The just-bash builtins catch these errors, write a POSIX message such as `cat: /p/x.txt: No such file or directory`, and exit 1; the script continues, and nothing is recorded on the run's diagnostics.
+The provider's own `mv` reports a permission denial the same way, as `mv: cannot move '<src>' to '<dst>': Permission denied`.
+Every other VFS error (budget, size limit, search index) still ends the run through `FailedRunKeepsItsOutput`.
+
+**Known limitation (upstream, just-bash 0.2.1):** just-bash's `rg` skips a missing operand without a message and exits 1, where ripgrep prints `No such file or directory`.
+
+**Rationale:** Decided with the user on 2026-10-07, after verification found that `FailedRunKeepsItsOutput` ended the run on errors that `stat` and `rg` used to catch, so `stat f || echo gone` stopped recovering.
+A per-file error is the script's to handle, as it is in bash; a run-level error is the caller's.
+The messages name the path the script used and carry no namespace ID or principal.
+
+**Alternatives considered:**
+
+- Subclass `NotFoundError` and `PermissionDeniedError` from the Python errors: deferred to `2026-07-18-posix-filesystem-semantics`; it changes the public error hierarchy for library callers too.
+- Exempt only the builtins that catch a broad `Exception`: rejected; builtins would then answer the same error in different ways.
+- Revert `FailedRunKeepsItsOutput`: rejected; a failed run would lose its `stderr` again.
 
 ### Decision: SearchCandidatesMetricDropped
 

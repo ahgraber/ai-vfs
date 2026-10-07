@@ -92,6 +92,29 @@ def _ends_run_on_vfs_error(
     return call
 
 
+def _posix_file_errors(
+    method: Callable[Concatenate[_S, _P], Awaitable[_R]],
+) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
+    """Wrap a file-system call so a missing path or a permission denial fails only the command that used it.
+
+    just-bash builtins catch Python's ``FileNotFoundError`` and ``PermissionError`` and turn
+    them into a POSIX message and exit status 1, as bash does; the run goes on.  Every other
+    VFS error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
+    ``_ends_run_on_vfs_error``, which would otherwise end the run on these errors first.
+    """
+
+    @functools.wraps(method)
+    async def call(self: _S, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return await method(self, *args, **kwargs)
+        except NotFoundError:
+            raise FileNotFoundError("No such file or directory") from None
+        except PermissionDeniedError:
+            raise PermissionError("Permission denied") from None
+
+    return call
+
+
 class _JustBashFs:
     """just-bash ``IFileSystem`` implemented over the session-backed FS-port."""
 
@@ -100,19 +123,23 @@ class _JustBashFs:
         self._diagnostics = diagnostics
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def read_file(self, path: str, encoding: str = "utf-8") -> str:
         return (await self._fs.read(path)).decode(encoding)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def read_file_bytes(self, path: str) -> bytes:
         return await self._fs.read(path)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def write_file(self, path: str, content: str | bytes, encoding: str = "utf-8") -> None:
         data = content.encode(encoding) if isinstance(content, str) else content
         await self._fs.write(path, data)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def append_file(self, path: str, content: str | bytes) -> None:
         data = content.encode("utf-8") if isinstance(content, str) else content
         try:
@@ -122,10 +149,12 @@ class _JustBashFs:
         await self._fs.write(path, existing + data)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def exists(self, path: str) -> bool:
         return await self._fs.exists(path)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def is_file(self, path: str) -> bool:
         try:
             return not (await self._fs.stat(path)).is_dir
@@ -133,6 +162,7 @@ class _JustBashFs:
             return False
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def is_directory(self, path: str) -> bool:
         try:
             return (await self._fs.stat(path)).is_dir
@@ -140,19 +170,23 @@ class _JustBashFs:
             return False
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def readdir(self, path: str) -> list[str]:
         children = await self._fs.list(path)
         return [child.rstrip("/").rsplit("/", 1)[-1] for child in children]
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def mkdir(self, path: str, recursive: bool = False) -> None:  # noqa: ARG002
         await self._fs.mkdir(path)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def rm(self, path: str, recursive: bool = False, force: bool = False) -> None:  # noqa: ARG002
         await self._fs.delete(path)
 
     @_ends_run_on_vfs_error
+    @_posix_file_errors
     async def stat(self, path: str) -> FsStat:
         st = await self._fs.stat(path)
         return FsStat(is_file=not st.is_dir, is_directory=st.is_dir, size=st.size, mode=0o644)
@@ -478,9 +512,8 @@ class _MvCommand:
     """Rename through the governed FS-port, with ``-f`` enabling replacement.
 
     Relative operands resolve against the shell's current directory (``cd`` included). A
-    refused move (missing source, occupied or reserved destination, lost race) is a
-    non-zero exit with a message, as in POSIX ``mv``; a permission denial ends the run, and
-    ``vfs.execute`` reports it as a structured ``permission_denied``.
+    refused move (missing source, occupied or reserved destination, lost race, permission
+    denial) is a non-zero exit with a message, as in POSIX ``mv``.
     """
 
     def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
@@ -501,6 +534,9 @@ class _MvCommand:
             await self._fs.move(resolve_path(cwd, positional[0]), resolve_path(cwd, positional[1]), replace=replace)
         except (DestinationExistsError, NotFoundError, ConflictError, ValueError) as exc:
             return ExecResult(stderr=f"mv: {exc}\n", exit_code=1)
+        except PermissionDeniedError:
+            message = f"mv: cannot move '{positional[0]}' to '{positional[1]}': Permission denied\n"
+            return ExecResult(stderr=message, exit_code=1)
         return ExecResult(exit_code=0)
 
 
