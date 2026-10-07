@@ -469,7 +469,7 @@ async def test_truncation_kept_when_a_later_operand_times_out(env, monkeypatch):
 
 @skip_no_just_bash
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["ls /p /q", "grep needle /p /q", "find /p /q"])
+@pytest.mark.parametrize("command", ["ls /p /q", "grep needle /p /q", "find /p /q", "glob '**/*.txt'"])
 async def test_bash_output_without_a_ceiling_reads_every_page(env, monkeypatch, command):
     """With no max_result_items, each operand's results are written across all its pages, with no notice."""
     monkeypatch.setattr(env[0]._config, "page_size", 1)

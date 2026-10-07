@@ -391,8 +391,9 @@ class _FindCommand:
 class _GlobCommand:
     """Adds a ``glob`` command routing to the VFS search index (parity with Monty)."""
 
-    def __init__(self, fs_ops: FsOperations) -> None:
+    def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
+        self._ceiling = max_result_items
 
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         parsed = _parse_options("glob", args)
@@ -401,9 +402,12 @@ class _GlobCommand:
         _flags, _values, operands = parsed
         if not operands:
             return ExecResult(stderr="glob: missing pattern\n", exit_code=2)
-        page = await self._fs_ops.glob(operands[0], path=ctx.cwd)
-        lines = [item["path"] for item in page["items"]]
-        return _listing_output("glob", lines, page["next_cursor"] is not None, self._fs_ops.diagnostics, empty_exit=1)
+
+        async def glob(pattern: str, limit: int | None, cursor: str | None) -> _OperandPage:
+            page = await self._fs_ops.glob(pattern, path=ctx.cwd, limit=limit, cursor=cursor)
+            return [item["path"] for item in page["items"]], page["next_cursor"]
+
+        return await _paged_operands("glob", operands[:1], glob, self._ceiling, self._fs_ops.diagnostics, empty_exit=1)
 
 
 class _MvCommand:
@@ -468,7 +472,7 @@ class JustBashExecutionProvider:
         registry["ls"] = _LsCommand(fs_ops, fs_port, resource_limits.max_result_items)
         registry["grep"] = _GrepCommand(fs_ops, resource_limits.max_result_items)
         registry["find"] = _FindCommand(fs_ops, resource_limits.max_result_items)
-        registry["glob"] = _GlobCommand(fs_ops)
+        registry["glob"] = _GlobCommand(fs_ops, resource_limits.max_result_items)
         registry["mv"] = _MvCommand(fs_port)
 
         shell = Bash(fs=adapter, cwd=cwd, commands=registry)
