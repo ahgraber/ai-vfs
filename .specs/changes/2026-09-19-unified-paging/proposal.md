@@ -147,3 +147,6 @@ Ratified with the user on 2026-10-06, after verification:
 - A GLOB pattern matches the whole path relative to the scope, segment by segment, with `**` matching zero or more segments (see `design.md` `GlobWholePathMatch`).
 - The sandbox `glob` is one of the builtins the `max_result_items` ceiling and its truncation notice govern (see `design.md` `BashListingBuiltins`).
 - A search page may examine at most one internal batch past its look-ahead, whose size depends only on the page limit (see `design.md` `SearchPageBatchOvershoot`).
+- A failed sandbox run keeps the `stderr` it wrote before the failure; a run its timeout cancels keeps only its truncation notices (see `design.md` `FailedRunKeepsItsOutput`).
+- A run that a VFS error ended reports that error even when its timeout fires afterward, and the unsupported operations keep the run's `stderr` (decided with the user on 2026-10-07, after a code review; see `design.md` `FailedRunKeepsItsOutput`).
+- Text that the sandbox shell discards before it reaches the run's standard error is not part of `stderr`; just-bash discards it for command substitutions and non-final pipeline stages (decided with the user on 2026-10-07; see `design.md` `FailedRunKeepsItsOutput`, known limitation).

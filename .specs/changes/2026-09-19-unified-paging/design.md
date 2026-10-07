@@ -386,6 +386,29 @@ Monty runs keep an ordinary Python contract: code that catches the listing error
 - A non-zero truncation exit status: rejected; the last command of a pipeline hides it, and `set -e` scripts would stop on an ordinary broad `grep`.
 - Put the notice on stdout: rejected; it corrupts counts and data.
 
+### Decision: FailedRunKeepsItsOutput
+
+**Chosen:** A VFS error that ends a just-bash run is recorded on the run's `RunDiagnostics` and raised as just-bash's `ExitError`.
+`ExitError` carries the shell's stdout and stderr out of `Bash.exec`; the provider then re-raises the recorded error, and `vfs.execute` reports it with its usual `error_type` and the `stderr` the run wrote.
+`ExitError` ends only a pipeline stage, a subshell, or a command substitution, so once a failure is recorded every later VFS call in the run refuses at once, and no VFS work runs after a failure.
+A run that its timeout cancels returns the truncation notices it recorded, because the cancellation discards the shell's collected output.
+A recorded failure stops the run's VFS work but not its other commands (`echo`, `sleep`), which run until the script ends; when the timeout fires after a recorded failure, `vfs.execute` reports the recorded failure.
+The unsupported operations (`chmod`, `symlink`, `readlink`, `utimes`) go through the same path, so their runs keep their `stderr` too.
+
+**Known limitation (upstream, just-bash 0.2.1):** just-bash discards the standard error of a command substitution (`interpreter/expansion.py`, which returns only the substitution's stdout) and of every pipeline stage but the last (`interpreter/interpreter.py` `execute_pipeline`, unless the stage uses `|&`), whether or not the run fails.
+That text never reaches the provider, so `stderr` omits it; `_with_lost_notices` restores the truncation notices lost this way.
+No upstream issue reports it as of 2026-10-07 (repository `dbreunig/just-bash-py`; 0.2.1 is the latest release).
+
+**Rationale:** Decided with the user on 2026-10-06, after verification found that a failed run returned an empty `stderr`.
+The just-bash shell keeps output only for its own control-flow exceptions; a foreign exception that escapes a command drops what the shell had collected.
+Recording the error keeps the structured `error_type` that callers branch on.
+`ExitError` is imported from `just_bash.interpreter.errors`, an internal module of the pinned just-bash release; an upgrade that moves it breaks the import, not the behavior.
+
+**Alternatives considered:**
+
+- Return only the recorded truncation notices for every failed run: rejected; it drops the rest of the run's diagnostics, which the `stderr` clause requires.
+- Raise POSIX `FileNotFoundError`/`PermissionError` so builtins report per-file errors and continue: deferred to `2026-07-18-posix-filesystem-semantics`; it changes the error contract of both sandboxes.
+
 ### Decision: SearchCandidatesMetricDropped
 
 **Chosen:** The `vfs.search.candidates` metric is removed; search records no work metric.
