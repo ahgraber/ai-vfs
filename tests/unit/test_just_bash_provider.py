@@ -569,14 +569,20 @@ async def test_run_that_failed_before_its_timeout_reports_the_failure(env):
 
 @skip_no_just_bash
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["chmod 644 /p/a.txt", "ln -s /p/a.txt /p/link"])
-async def test_unsupported_operation_keeps_the_run_stderr(env, command):
-    """An operation with no VFS equivalent fails the run and keeps the stderr written before it."""
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("chmod 644 /p/a.txt", "chmod: changing permissions of '/p/a.txt': Operation not supported\n"),
+        ("ln -s /p/a.txt /p/link", "ln: failed to create link: Operation not supported\n"),
+    ],
+)
+async def test_unsupported_operation_fails_only_its_command(env, command, message):
+    """An operation with no VFS equivalent fails its command with a message; the stderr before it is kept."""
     await _write(env, ["/p/a.txt"])
 
     result = await _run(env, f"echo early >&2; {command}")
 
-    assert (result.success, result.stderr) == (False, "early\n")
+    assert (result.success, result.error_type, result.stderr) == (False, "nonzero_exit", f"early\n{message}")
 
 
 @skip_no_just_bash

@@ -30,6 +30,7 @@ from pydantic_monty import AbstractOS, MontyFileHandle, StatResult
 from pydantic_monty.os_access import path_from_arg
 
 from vfs.errors import NotFoundError, VFSError
+from vfs.execution.sandbox_errors import sandbox_view
 
 if TYPE_CHECKING:
     from vfs.protocols.fs_port import FsPort
@@ -54,14 +55,15 @@ class MontyVfsOS(AbstractOS):
         """Drive an async FS-port coroutine to completion from a worker thread.
 
         Captures the first VFS error so the provider can re-raise it with its
-        identity intact after Monty downcasts the exception.
+        identity intact after Monty downcasts the exception; the script sees its
+        :func:`sandbox_view`.
         """
         try:
             return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
         except VFSError as exc:
             if not self._error_sink:
                 self._error_sink.append(exc)
-            raise
+            raise sandbox_view(exc) from None
 
     @staticmethod
     def _path(arg: PurePosixPath | MontyFileHandle) -> str:

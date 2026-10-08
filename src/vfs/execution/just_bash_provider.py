@@ -8,14 +8,20 @@ Architecture
   passing through to the session-backed FS-port — so every bash file operation
   (``cat``, redirection, pipes) enforces the principal's permissions and is
   audited, and the host filesystem is never exposed. Operations with no VFS
-  equivalent (``chmod``/``symlink``/``readlink``/``utimes``) raise unsupported.
+  equivalent (``chmod``/``symlink``/``link``/``readlink``/``utimes``) fail their
+  command with ``Operation not supported``.
+- Every builtin runs inside :class:`_ContainedCommand`, so a denied path or an
+  unsupported operation fails only the command that met it, as a missing path does,
+  even where the builtin itself catches only ``FileNotFoundError``.
 - ``grep``/``find``/``glob`` are overridden via ``commands=`` so they route to
   the VFS search index (``session.search``, reached through the shared
   ``FsOperations`` callables) instead of brute-force file enumeration — parity
   with the Monty search verbs, including the operation budget and the
   cold-index/``ReindexRequiredError`` propagation.  ``ls`` is overridden the same
   way to list child directories in name order.  ``mv`` is overridden to rename through
-  the governed FS-port, with ``-f`` enabling replacement.
+  the governed FS-port, with ``-f`` enabling replacement.  ``touch`` is overridden to
+  create a missing file and leave an existing one unchanged, because the VFS derives a
+  file's modification time from its versions and has no time to set.
 - ``ls``, ``grep``, ``find``, and ``glob`` write at most ``max_result_items`` results
   per command, shared across all their path operands.  Past it they write one
   truncation notice to stderr and set the run's ``output_truncated``.  They refuse
@@ -29,6 +35,7 @@ registry rather than merging, so the full builtin set is rebuilt via
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import errno
 import functools
 from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, Protocol, TypeVar
 
@@ -41,9 +48,9 @@ from vfs.errors import (
     DestinationExistsError,
     NotFoundError,
     PermissionDeniedError,
-    UnsupportedOperationError,
     VFSError,
 )
+from vfs.execution.sandbox_errors import sandbox_view
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.session import resolve_path
@@ -92,14 +99,39 @@ def _ends_run_on_vfs_error(
     return call
 
 
+class _SandboxDeniedError(PermissionError):
+    """A path the principal may not access, raised into just-bash as ``Permission denied``.
+
+    It is deliberately not a ``FileNotFoundError``: just-bash reads that error as an absent
+    file, and some of its sites then write (``>>``, ``tee -a``), which would replace a file
+    the principal may write but not read.
+    """
+
+    def __init__(self, path: str) -> None:
+        super().__init__(errno.EACCES, "Permission denied", path)
+
+    def __str__(self) -> str:
+        return "Permission denied"
+
+
+class _SandboxUnsupportedError(OSError):
+    """A filesystem operation with no VFS equivalent, raised into just-bash as ``Operation not supported``."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(errno.EOPNOTSUPP, "Operation not supported", path)
+
+    def __str__(self) -> str:
+        return "Operation not supported"
+
+
 def _posix_file_errors(
     method: Callable[Concatenate[_S, _P], Awaitable[_R]],
 ) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
     """Wrap a file-system call so a missing path or a permission denial fails only the command that used it.
 
-    just-bash builtins catch Python's ``FileNotFoundError`` and ``PermissionError`` and turn
-    them into a POSIX message and exit status 1, as bash does; the run goes on.  Every other
-    VFS error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
+    A missing path becomes ``FileNotFoundError`` and a denied one :class:`_SandboxDeniedError`; a
+    builtin that does not catch the denial leaves it to :class:`_ContainedCommand`.  Every other VFS
+    error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
     ``_ends_run_on_vfs_error``, which would otherwise end the run on these errors first.
     """
 
@@ -110,7 +142,7 @@ def _posix_file_errors(
         except NotFoundError:
             raise FileNotFoundError("No such file or directory") from None
         except PermissionDeniedError:
-            raise PermissionError("Permission denied") from None
+            raise _SandboxDeniedError(str(args[0])) from None
 
     return call
 
@@ -191,6 +223,22 @@ class _JustBashFs:
         st = await self._fs.stat(path)
         return FsStat(is_file=not st.is_dir, is_directory=st.is_dir, size=st.size, mode=0o644)
 
+    async def lstat(self, path: str) -> FsStat:
+        # The VFS has no symbolic links, so every path is its own target.
+        return await self.stat(path)
+
+    async def cp(self, src: str, dest: str, recursive: bool = False) -> None:
+        """Copy content as POSIX ``cp`` does: write each source file's bytes to its destination.
+
+        With ``recursive``, copy a directory's files under ``dest``.  Each step goes through
+        this adapter's own methods, so an error names the path that step used.
+        """
+        if not (recursive and await self.is_directory(src)):
+            await self.write_file(dest, await self.read_file_bytes(src))
+            return
+        for name in await self.readdir(src):
+            await self.cp(f"{src.rstrip('/')}/{name}", f"{dest.rstrip('/')}/{name}", recursive=True)
+
     def resolve_path(self, base: str, path: str) -> str:
         return resolve_path(base, path)
 
@@ -199,21 +247,20 @@ class _JustBashFs:
 
     # --- operations above the floor (no VFS equivalent) -----------------------
 
-    @_ends_run_on_vfs_error
     async def chmod(self, path: str, mode: int) -> None:
-        raise UnsupportedOperationError("chmod has no VFS equivalent.")
+        raise _SandboxUnsupportedError(path)
 
-    @_ends_run_on_vfs_error
     async def symlink(self, target: str, link_path: str) -> None:
-        raise UnsupportedOperationError("symlink has no VFS equivalent.")
+        raise _SandboxUnsupportedError(link_path)
 
-    @_ends_run_on_vfs_error
+    async def link(self, existing_path: str, new_path: str) -> None:
+        raise _SandboxUnsupportedError(new_path)
+
     async def readlink(self, path: str) -> str:
-        raise UnsupportedOperationError("readlink has no VFS equivalent.")
+        raise _SandboxUnsupportedError(path)
 
-    @_ends_run_on_vfs_error
     async def utimes(self, path: str, atime: float, mtime: float) -> None:
-        raise UnsupportedOperationError("utimes has no VFS equivalent.")
+        raise _SandboxUnsupportedError(path)
 
 
 _TRUNCATION_NOTICE = "{verb}: output truncated after {count} results; narrow the pattern or path\n"
@@ -358,6 +405,60 @@ async def _paged_operands(
     listing = _listing_output(verb, shown, truncated, diagnostics, empty_exit=empty_exit)
     exit_code = max(error_exits, default=0 if found else empty_exit)
     return ExecResult(stdout=listing.stdout, stderr="".join(errors) + listing.stderr, exit_code=exit_code)
+
+
+class _ContainedCommand:
+    """Run one builtin so a per-file error it does not catch fails only that command.
+
+    Many just-bash builtins catch only ``FileNotFoundError``; a denied path or an
+    unsupported operation escaping one would otherwise end the run.  The message has
+    the form ``<command>: <path>: <reason>`` and the command exits 1.  A builtin that
+    stops at the error loses the output of its later operands; one that catches the
+    error itself (``cat``) goes on to them, as bash does.
+    """
+
+    def __init__(self, name: str, command: Any) -> None:
+        self.name = name
+        self._command = command
+
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+        try:
+            return await self._command.execute(args, ctx)
+        except (_SandboxDeniedError, _SandboxUnsupportedError) as exc:
+            return ExecResult(stderr=f"{self.name}: {exc.filename}: {exc.strerror}\n", exit_code=1)
+
+
+class _TouchCommand:
+    """Replaces bash ``touch``: create each missing file empty and leave an existing file unchanged.
+
+    The VFS derives a file's modification time from its versions, so there is no time to
+    set: ``-d``, ``-t``, and ``-r`` are refused, and ``-a``/``-m`` are accepted as no-ops.
+    """
+
+    def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
+        self._fs = fs_port
+        self._diagnostics = diagnostics
+
+    @_ends_run_on_vfs_error
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+        parsed = _parse_options("touch", args, supported=("-c",), no_ops=("-a", "-m"))
+        if isinstance(parsed, ExecResult):
+            return parsed
+        flags, _values, operands = parsed
+        if not operands:
+            return ExecResult(stderr="touch: missing file operand\n", exit_code=1)
+        errors: list[str] = []
+        for operand in operands:
+            path = resolve_path(ctx.cwd, operand)
+            try:
+                try:
+                    await self._fs.stat(path)
+                except NotFoundError:
+                    if "-c" not in flags:
+                        await self._fs.write(path, b"")
+            except PermissionDeniedError:
+                errors.append(f"touch: cannot touch '{operand}': Permission denied\n")
+        return ExecResult(stderr="".join(errors), exit_code=1 if errors else 0)
 
 
 class _LsCommand:
@@ -532,10 +633,12 @@ class _MvCommand:
         cwd = ctx.cwd
         try:
             await self._fs.move(resolve_path(cwd, positional[0]), resolve_path(cwd, positional[1]), replace=replace)
-        except (DestinationExistsError, NotFoundError, ConflictError, ValueError) as exc:
+        except ValueError as exc:
             return ExecResult(stderr=f"mv: {exc}\n", exit_code=1)
-        except PermissionDeniedError:
-            message = f"mv: cannot move '{positional[0]}' to '{positional[1]}': Permission denied\n"
+        except NotFoundError:
+            return ExecResult(stderr=f"mv: cannot stat '{positional[0]}': No such file or directory\n", exit_code=1)
+        except (DestinationExistsError, ConflictError, PermissionDeniedError) as exc:
+            message = f"mv: cannot move '{positional[0]}' to '{positional[1]}': {sandbox_view(exc)}\n"
             return ExecResult(stderr=message, exit_code=1)
         return ExecResult(exit_code=0)
 
@@ -566,7 +669,9 @@ class JustBashExecutionProvider:
         the FS-port.  just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
         with their library defaults as an independent guard against runaway scripts.
         Raises the first VFS error that ended the run, with ``RunDiagnostics.stderr`` set to
-        the stderr the run wrote before it.
+        the stderr the run wrote before it; a denied input redirect or append target raises
+        ``PermissionDeniedError``, with ``RunDiagnostics.stderr`` holding only the denial and the
+        truncation notices.
         """
         cwd = getattr(fs_port, "cwd", "/")
         adapter = _JustBashFs(fs_port, fs_ops.diagnostics)
@@ -578,12 +683,21 @@ class JustBashExecutionProvider:
         registry["find"] = _FindCommand(fs_ops, resource_limits.max_result_items)
         registry["glob"] = _GlobCommand(fs_ops, resource_limits.max_result_items)
         registry["mv"] = _MvCommand(fs_port, fs_ops.diagnostics)
+        registry["touch"] = _TouchCommand(fs_port, fs_ops.diagnostics)
+        contained = {name: _ContainedCommand(name, command) for name, command in registry.items()}
 
-        shell = Bash(fs=adapter, cwd=cwd, commands=registry)
+        shell = Bash(fs=adapter, cwd=cwd, commands=contained)
         # A VFS error ends the run as an ``ExitError`` (see ``_ends_run_on_vfs_error``), so
         # ``shell.exec`` returns the run's output; the recorded error is re-raised below for
         # ``vfs.execute``'s translation table.
-        result = await shell.exec(code)
+        try:
+            result = await shell.exec(code)
+        except _SandboxDeniedError as exc:
+            # just-bash reads an input redirect (``< file``) and an append target (``>> file``)
+            # outside any command, so a denial there escapes the shell with its output lost.
+            message = f"bash: {exc.filename}: Permission denied\n"
+            fs_ops.diagnostics.stderr = _with_lost_notices(message, fs_ops.diagnostics.notices)
+            raise PermissionDeniedError(f"Access denied to {exc.filename}") from None
         stderr = _with_lost_notices(result.stderr, fs_ops.diagnostics.notices)
         if fs_ops.diagnostics.failure is not None:
             fs_ops.diagnostics.stderr = stderr

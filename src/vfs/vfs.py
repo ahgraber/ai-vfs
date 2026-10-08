@@ -34,6 +34,7 @@ from vfs.errors import (
     ReindexRequiredError,
     ResourceLimitExceededError,
     SearchTypeUnsupportedError,
+    UnsupportedOperationError,
     VersionCollisionError,
 )
 from vfs.execution import registry
@@ -1545,6 +1546,18 @@ class VFS:
                     success=False,
                     error_type="search_unavailable",
                     error_message="Search index unavailable",
+                )
+            except UnsupportedOperationError:
+                result = ExecutionResult(
+                    success=False,
+                    error_type="unsupported",
+                    error_message="Operation not supported by the VFS",
+                )
+            except SearchTypeUnsupportedError:
+                result = ExecutionResult(
+                    success=False,
+                    error_type="unsupported",
+                    error_message="Search type not supported by this backend",
                 )
             except Exception:  # noqa: BLE001
                 _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)

@@ -260,8 +260,8 @@ Notes:
   The just-bash adapter already translates them into the Python errors, so `cat /missing; echo after` exits 1 and continues (`2026-09-19-unified-paging`, `BashFileErrorsFailTheCommand`); the open question is the public classes.
   Subclassing would let library callers write `except FileNotFoundError`.
   Removing such a parent class later breaks callers that rely on it.
-- The sandbox error mapping (deferred here by the user on 2026-10-07): an operation with no VFS equivalent (`chmod`, `symlink`, `readlink`, `utimes`) raises `UnsupportedOperationError`, which `vfs.execute` has no row for, so the run reports `error_type="internal_error"` and logs an unexpected error.
-  POSIX answers these with a per-command failure (`chmod: ...: Operation not supported`, exit 1); decide the mapping together with the error hierarchy.
+- The sandbox error mapping: in the bash sandbox an operation with no VFS equivalent now fails only its command with `Operation not supported` (`2026-09-19-unified-paging`, `BashFileErrorsFailTheCommand`).
+  `UnsupportedOperationError` reaching `vfs.execute` from elsewhere (a Monty script) reports `error_type="unsupported"` (`2026-09-19-unified-paging`, `UnsupportedErrorType`).
 - Upstream to track: just-bash issue #9 and its fix PR #11 (`dbreunig/just-bash-py`, both open as of 2026-10-07) report that commands catch only `FileNotFoundError`, `IsADirectoryError`, and `PermissionError`, so any other backend exception escapes `Bash.exec`.
   PR #11 adds one `except OSError` at the command boundary; if it lands, subclassing the VFS errors from `OSError` types would make every per-file VFS error an ordinary command failure.
 

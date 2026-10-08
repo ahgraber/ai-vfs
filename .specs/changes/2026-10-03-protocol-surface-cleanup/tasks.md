@@ -227,6 +227,10 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences observability `OTelSpansOnAllOperations` ("the invocation and its inner operations form one trace").
 - [ ] 6.18 Move the `Session` construction, `session.cd(cwd)`, and the `FsOperations` and FS-port construction inside the `vfs.execute` span, before the error-mapping `try` (design `ExecuteSessionSetupInsideExecuteSpan`).
 - [ ] 6.19 Run the carried-over execution evidence and record the result: `tests/unit/test_execution_protocol.py`, `tests/unit/test_execute.py`, `tests/unit/test_fs_ops.py`, `tests/unit/test_fs_port.py`, `tests/unit/test_monty_provider.py`, `tests/unit/test_monty_mount.py`, `tests/unit/test_just_bash_provider.py`, `tests/unit/test_execution_registry.py`.
+- [ ] 6.20 Test: `tests/unit/test_just_bash_builtins.py::test_mkdir_in_a_denied_directory_fails_only_its_command` — `mkdir /denied/d; echo after` writes `mkdir: cannot create directory '/denied/d': Permission denied`, exits 1, and prints `after`; the same call through `FsPort.mkdir` raises `PermissionDeniedError`.
+  Carried over from `2026-09-19-unified-paging` (decided with the user on 2026-10-07): `mkdir` succeeds silently on a path the principal may not write, because directories are implicit; the check needs `VFS.require_permission` (task 4.7).
+  Needs a spec sentence in this change's execution delta and a change to `FsPortContract` / `FsPortMkdirIsNoOp` (rung 2: the user decided the behavior; record the design decision here).
+- [ ] 6.21 Make `SessionFsPort.mkdir` check the `write` grant through `VFS.require_permission` before it counts the operation.
 
 ## 7. Versioning
 

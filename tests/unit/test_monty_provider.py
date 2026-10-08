@@ -354,6 +354,35 @@ class TestVfsErrorPropagation:
         assert "/Users" not in msg
         assert "Traceback" not in msg
 
+    @skip_no_monty
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("read", "message"),
+        [
+            ("await cat('/secret/file.txt')", "Permission denied"),
+            ("Path('/secret/file.txt').read_text()", "Permission denied"),
+            ("await cat('/workspace/missing.txt')", "No such file or directory"),
+        ],
+        ids=["verb-denied", "native-denied", "verb-missing"],
+    )
+    async def test_caught_vfs_error_names_no_principal_or_namespace(self, env, read, message):
+        """A script that catches a VFS error sees a fixed message, not the principal or namespace id."""
+        vfs, ns, admin, agent = env
+        await vfs.write(ns.id, "/secret/file.txt", b"top secret", principal_id=agent.id)
+        restricted = await vfs.create_principal("restricted")
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=restricted.id,
+            namespace_id=ns.id,
+            path_prefix="/workspace/",
+            operations={"execute", "read"},
+        )
+        code = f"from pathlib import Path\ntry:\n    r = {read}\nexcept Exception as e:\n    r = str(e)\nr"
+
+        result = await vfs.execute(code, ns.id, principal_id=restricted.id, provider_name="monty", cwd="/workspace/")
+
+        assert (result.success, result.output) == (True, message)
+
 
 # ---------------------------------------------------------------------------
 # write() from sandbox returns marshalable dict

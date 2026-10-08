@@ -22,6 +22,7 @@ tier, whether it supports async execution, and whether it enforces the in-sandbo
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
 When the run's timeout cancels it, `stderr` SHALL carry the truncation notices the run wrote and MAY omit the rest of its standard error.
 A run's `error_type` SHALL name the first error that ended it.
+A VFS error that a sandbox script observes SHALL name neither the principal nor the namespace.
 `output_truncated` SHALL be `True` if and only if a command in the run delivered fewer results than existed because of `max_result_items` without a cursor to continue (the just-bash `ls`/`grep`/`find`/`glob` builtins), so a caller learns of truncation even when a pipeline or a zero exit status hides it.
 `ExecutionCapabilities` SHALL be a frozen dataclass with fields `supports_async: bool`, `language: str`, `tier: str`, and `enforces_memory_limit: bool` (default `False`).
 `enforces_memory_limit` reports whether the provider honours `max_memory_bytes` inside the sandbox; the remaining limits are enforced uniformly regardless of provider, so memory is the only provider-variable guarantee callers must feature-detect.
@@ -359,9 +360,12 @@ Unlike GNU `grep`, which refuses a directory operand without `-r`, `grep` SHALL 
 The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether the run succeeded or failed.
 When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
 `mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
-Filesystem operations with no VFS equivalent SHALL raise unsupported, consistent with the FS-port.
-A file operation on a path that does not exist, or that the principal may not access, SHALL fail only the command that made it, as in bash: the command writes its error message to stderr and exits non-zero, and the script continues.
+A file operation on a path that does not exist, or that the principal may not access, or that has no VFS equivalent, SHALL fail only the command that made it, as in bash: the command writes its error message to stderr (`No such file or directory`, `Permission denied`, `Operation not supported`) and exits non-zero, and the script continues.
 Every other VFS error SHALL end the run, and `vfs.execute` SHALL report it with its `VfsExecuteErrorTranslation` `error_type`.
+Where the provider cannot contain a per-file failure to one command, the run SHALL end with that error's `error_type`, never `"internal_error"`, and its `stderr` SHALL carry the error and the truncation notices and MAY omit the rest of its standard error.
+The error a command reports SHALL distinguish a denied path from a missing one.
+Every builtin SHALL perform its POSIX behavior on VFS files, or fail only its command with `Operation not supported`, except where this requirement states a deviation.
+`touch` SHALL create each missing file empty and leave an existing file unchanged; it SHALL refuse `-d`, `-t`, and `-r`, because the VFS derives a file's modification time from its versions.
 When a script runs to completion but exits non-zero, the provider SHALL return `ExecutionResult(success=False, error_type="nonzero_exit")` carrying the script's stderr in `error_message` (and stdout in `output`), so a failing command is not reported as a success.
 
 Serves: bounded-sandbox-output, posix-order-expectations
@@ -396,6 +400,36 @@ Serves: bounded-sandbox-output, posix-order-expectations
 - **GIVEN** no file exists at `/p/missing.txt`
 - **WHEN** sandboxed bash runs `stat /p/missing.txt || echo gone`
 - **THEN** the run succeeds with `gone` on stdout and `stat: cannot stat '/p/missing.txt': No such file or directory` on stderr
+
+#### Scenario: EveryBuiltinFailsOnlyItsCommand
+
+- **GIVEN** a file the principal may not read, and a path with no file
+- **WHEN** sandboxed bash runs any builtin that takes a file operand on either path, followed by `echo after`
+- **THEN** the builtin fails or succeeds on its own, `after` is printed, the run succeeds, and no output names the principal, the namespace, or the file's content; for example `wc /secret/plan.txt` writes `wc: /secret/plan.txt: Permission denied` and exits 1
+
+#### Scenario: DeniedInputRedirectEndsTheRun
+
+- **GIVEN** a file the principal may not read
+- **WHEN** sandboxed bash runs `cat < /secret/plan.txt; echo after`
+- **THEN** the run fails with `error_type="permission_denied"` and `stderr` holding `bash: /secret/plan.txt: Permission denied`
+
+#### Scenario: AppendNeverReplacesAnUnreadableFile
+
+- **GIVEN** a file the principal may write but not read
+- **WHEN** sandboxed bash runs `echo x >> <file>`, `echo x | tee -a <file>`, or `touch <file>`
+- **THEN** the file's content is unchanged
+
+#### Scenario: UnsupportedOperationFailsOnlyItsCommand
+
+- **GIVEN** a readable file `/p/a.txt`
+- **WHEN** sandboxed bash runs `chmod 644 /p/a.txt; echo after`
+- **THEN** `chmod` writes `chmod: changing permissions of '/p/a.txt': Operation not supported` and exits 1, and `after` is printed
+
+#### Scenario: TouchCreatesOnlyMissingFiles
+
+- **GIVEN** an existing file `/p/a.txt` and no file at `/p/new.txt`
+- **WHEN** sandboxed bash runs `touch /p/a.txt /p/new.txt`
+- **THEN** `/p/new.txt` exists and is empty, `/p/a.txt` has no new version, and the command exits 0
 
 #### Scenario: BashNonZeroExitReportsFailure
 
@@ -492,3 +526,87 @@ Serves: bounded-sandbox-output, posix-order-expectations
 - **GIVEN** files `/w/sub/a.txt` and `/sub/decoy.txt`
 - **WHEN** sandboxed bash runs `cd /w && ls sub && grep PATTERN sub && find sub && glob 'sub/*'`
 - **THEN** every command addresses `/w/sub/` and none addresses `/sub/`
+
+### Requirement: VfsExecuteErrorTranslation
+
+> Previously: `UnsupportedOperationError` and `SearchTypeUnsupportedError` had no row and reported `"internal_error"`, and the `DestinationExistsError` row that `vfs.execute` already applied was not listed.
+
+`vfs.execute` SHALL translate exceptions raised after provider dispatch begins into a structured
+`ExecutionResult(success=False, error_type=...)` per the following table; no raw traceback, host
+path, or adapter-internal detail SHALL appear in `error_message`.
+
+| Source                         | `error_type`           |
+| ------------------------------ | ---------------------- |
+| `asyncio.TimeoutError`         | `"timeout"`            |
+| `PermissionDeniedError`        | `"permission_denied"`  |
+| `NotFoundError`                | `"not_found"`          |
+| `ConflictError`                | `"conflict"`           |
+| `VersionCollisionError`        | `"conflict"`           |
+| `OperationBudgetExceededError` | `"budget_exceeded"`    |
+| `ResourceLimitExceededError`   | `"budget_exceeded"`    |
+| `ReadBudgetExceededError`      | `"search_unavailable"` |
+| `ReindexRequiredError`         | `"search_unavailable"` |
+| `IndexUnavailableError`        | `"search_unavailable"` |
+| `DestinationExistsError`       | `"destination_exists"` |
+| `UnsupportedOperationError`    | `"unsupported"`        |
+| `SearchTypeUnsupportedError`   | `"unsupported"`        |
+| Unexpected `Exception`         | `"internal_error"`     |
+
+Every VFS error class SHALL have a row, so a VFS error never reports `"internal_error"`.
+
+A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a
+VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to
+completion but exits non-zero.
+
+`vfs.execute` wraps provider dispatch in `asyncio.wait_for(..., timeout=resource_limits.timeout_seconds)`;
+on expiry the provider task is cancelled and `ExecutionResult(success=False, error_type="timeout")` is returned.
+
+#### Scenario: PermissionErrorTranslated
+
+- **GIVEN** a shell operation inside the sandbox raises `PermissionDeniedError` for an unauthorized path
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="permission_denied")` is returned; `error_message` does not contain any host path
+
+#### Scenario: NotFoundErrorTranslated
+
+- **GIVEN** a shell operation raises `NotFoundError`
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="not_found")` is returned
+
+#### Scenario: BudgetExceededTranslated
+
+- **GIVEN** the sandbox exhausts its `max_operations` budget
+- **WHEN** `OperationBudgetExceededError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="budget_exceeded")` is returned
+
+#### Scenario: ResourceLimitExceededTranslated
+
+- **GIVEN** a sandbox native read/write that exceeds `max_read_bytes`/`max_write_bytes`
+- **WHEN** `ResourceLimitExceededError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="budget_exceeded")` is returned
+
+#### Scenario: SearchUnavailableTranslated
+
+- **GIVEN** `grep` surfaces `ReindexRequiredError` and it propagates to `vfs.execute`
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="search_unavailable")` is returned
+
+#### Scenario: TimeoutReturnsStructuredResult
+
+- **GIVEN** a sandbox that exceeds the outer `asyncio.wait_for` timeout
+- **WHEN** `vfs.execute` catches `asyncio.TimeoutError`
+- **THEN** `ExecutionResult(success=False, error_type="timeout")` is returned and the provider task is cancelled
+
+#### Scenario: UnexpectedExceptionSanitized
+
+- **GIVEN** an unexpected exception (not a known VFS error) is raised inside the sandbox
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="internal_error")` is returned; `error_message` contains no traceback or host path
+
+#### Scenario: UnsupportedTranslated
+
+- **GIVEN** a sandbox operation raises `UnsupportedOperationError`, or a search raises `SearchTypeUnsupportedError`
+- **WHEN** it propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="unsupported")` is returned
+
+Serves: bounded-sandbox-output

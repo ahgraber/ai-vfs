@@ -33,6 +33,7 @@ import pytest_asyncio
 from vfs.config import VFSConfig
 from vfs.errors import (
     ConflictError,
+    DestinationExistsError,
     IndexUnavailableError,
     NotFoundError,
     OperationBudgetExceededError,
@@ -40,7 +41,10 @@ from vfs.errors import (
     ReadBudgetExceededError,
     ReindexRequiredError,
     ResourceLimitExceededError,
+    SearchTypeUnsupportedError,
+    UnsupportedOperationError,
     VersionCollisionError,
+    VFSError,
 )
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 from vfs.session import Session
@@ -527,8 +531,21 @@ _TRANSLATION_TABLE = [
     (ReadBudgetExceededError("MARKER_readbgt"), "search_unavailable"),
     (ReindexRequiredError("MARKER_reindex"), "search_unavailable"),
     (IndexUnavailableError("MARKER_idxdown"), "search_unavailable"),
+    (DestinationExistsError("MARKER_destination"), "destination_exists"),
+    (UnsupportedOperationError("MARKER_unsupported"), "unsupported"),
+    (SearchTypeUnsupportedError("MARKER_searchtype"), "unsupported"),
     (RuntimeError("MARKER_unexpected"), "internal_error"),
 ]
+
+
+def _vfs_error_classes(base: type[VFSError] = VFSError) -> set[type[VFSError]]:
+    return {sub for direct in base.__subclasses__() for sub in {direct, *_vfs_error_classes(direct)}}
+
+
+def test_every_vfs_error_class_has_a_translation_row():
+    """VfsExecuteErrorTranslation: a VFS error class without a row would report ``internal_error``."""
+    rows = {type(exc) for exc, _expected in _TRANSLATION_TABLE}
+    assert _vfs_error_classes() <= rows
 
 
 class TestErrorTranslationTable:

@@ -411,22 +411,82 @@ Recording the error keeps the structured `error_type` that callers branch on.
 
 ### Decision: BashFileErrorsFailTheCommand
 
-**Chosen:** The just-bash filesystem adapter raises Python's `FileNotFoundError("No such file or directory")` for a VFS `NotFoundError` and `PermissionError("Permission denied")` for a VFS `PermissionDeniedError`.
-The just-bash builtins catch these errors, write a POSIX message such as `cat: /p/x.txt: No such file or directory`, and exit 1; the script continues, and nothing is recorded on the run's diagnostics.
-The provider's own `mv` reports a permission denial the same way, as `mv: cannot move '<src>' to '<dst>': Permission denied`.
+**Chosen:** Per-file errors are contained at the command boundary.
+The just-bash filesystem adapter raises `FileNotFoundError("No such file or directory")` for a VFS `NotFoundError`, a private `PermissionError` subclass for a VFS `PermissionDeniedError`, and a private `OSError` (`Operation not supported`) for an operation with no VFS equivalent (`chmod`, `symlink`, `link`, `readlink`, `utimes`).
+The provider wraps every registered builtin; a denial or an unsupported operation that the builtin does not catch becomes `<command>: <path>: <reason>` on stderr and exit 1, and the script continues.
+A builtin that catches the error itself writes its own message (`cat: <path>: Permission denied`, GNU's `chmod: changing permissions of '<path>': Operation not supported`).
+The just-bash interpreter reads an input redirection and an append target outside any command, so a denial there escapes the shell with its output lost; the provider reports it as `PermissionDeniedError`, with `stderr` holding `bash: <path>: Permission denied` and the truncation notices.
 Every other VFS error (budget, size limit, search index) still ends the run through `FailedRunKeepsItsOutput`.
+The provider's own `mv` and `touch` write fixed messages, because the VFS messages name the namespace.
 
-**Known limitation (upstream, just-bash 0.2.1):** just-bash's `rg` skips a missing operand without a message and exits 1, where ripgrep prints `No such file or directory`.
+A denial is deliberately not a `FileNotFoundError`.
+The just-bash interpreter and builtins read that error as an absent file, and some of them then write: the `>>` redirect reads the file, treats `FileNotFoundError` as empty content, and writes the empty content plus the new text (`interpreter.py`), and `tee -a` and `touch` do the same.
+For a principal that may write a path but not read it, a denial reported as "missing" would replace the file; a test that makes the denial a `FileNotFoundError` fails on `>>` and `tee -a`.
 
-**Rationale:** Decided with the user on 2026-10-07, after verification found that `FailedRunKeepsItsOutput` ended the run on errors that `stat` and `rg` used to catch, so `stat f || echo gone` stopped recovering.
+**Known limitations (upstream, just-bash 0.2.1):**
+
+- A builtin that stops at a denied operand loses the output of its later operands (`wc a /secret/x b` prints only the denial), where bash goes on; upstream PR #11 has the same per-command granularity.
+  Builtins that catch the error themselves (`cat`) go on, as bash does.
+- `rg` skips a missing operand without a message and exits 1, where ripgrep prints `No such file or directory`.
+- `cp` words a failed write as `cp: cannot copy '<src>': <reason>`, naming the source, where GNU `cp` prints `cannot create regular file '<dest>'`; just-bash's `cp` catches every `OSError` from the copy and writes that text itself.
+- `echo data > /secret/x.txt` is refused, but just-bash runs `echo` before it opens the target, so `data` reaches stdout; bash opens the target first and never runs the command.
+  Only the script's own text appears.
+- A compound command's input redirection (`while read l; do ...; done < file`) reads empty input, silently, when the file is missing or denied, because just-bash catches every exception there.
+
+**Rationale:** Decided with the user on 2026-10-07, in two steps: verification found that `FailedRunKeepsItsOutput` ended the run on errors that `stat` and `rg` used to catch; a second verification found that a denied file ended the run as `internal_error` in about 30 builtins (`head`, `tail`, `wc`, `sort`, ...) and in `cat <`, because those catch only `FileNotFoundError`.
 A per-file error is the script's to handle, as it is in bash; a run-level error is the caller's.
-The messages name the path the script used and carry no namespace ID or principal.
+Containment at the command boundary covers every builtin, including builtins a just-bash upgrade adds, and matches the message format of upstream PR #11, so the wrapper can be removed when that lands.
+The tests run every registered builtin on a missing file and on a denied file, and fail when an upgrade adds a builtin without a case.
 
 **Alternatives considered:**
 
-- Subclass `NotFoundError` and `PermissionDeniedError` from the Python errors: deferred to `2026-07-18-posix-filesystem-semantics`; it changes the public error hierarchy for library callers too.
-- Exempt only the builtins that catch a broad `Exception`: rejected; builtins would then answer the same error in different ways.
+- Report a denial as `FileNotFoundError`, alone or through a class that subclasses both Python errors: rejected; every builtin would contain it, but the `>>`, `tee -a`, and `touch` sites would replace a write-only file, and the agent could not tell a missing file from one it may not read.
+- Add `PermissionError` and `FileNotFoundError` rows to the `vfs.execute` translation table: rejected; a denied file would end the run in some builtins and not others, and the run's output would be lost.
+- Make the denial also an `ExitError`, so a denied redirect keeps its output: rejected; `[ -f denied ]` handles the error inside the interpreter, outside any wrapper, so a recorded failure would end runs that handled it.
+- Patch or vendor just-bash: rejected; a fork to maintain for a gap the wrapper closes.
+- Subclass the public `NotFoundError` and `PermissionDeniedError` from the Python errors: deferred to `2026-07-18-posix-filesystem-semantics`; it changes the public error hierarchy for library callers.
 - Revert `FailedRunKeepsItsOutput`: rejected; a failed run would lose its `stderr` again.
+
+### Decision: SandboxTouchAndCopy
+
+**Chosen:** The provider replaces `touch`: it creates each missing file empty, leaves an existing file unchanged, accepts `-c`, `-a`, and `-m`, and refuses `-d`, `-t`, and `-r`.
+The adapter implements `cp` as a content copy (read, then write a new file; `-r` walks the directory) and `lstat` as `stat`.
+
+**Rationale:** Decided with the user on 2026-10-07, after a test audit found that `touch` and `cp` ended every run as `internal_error`: just-bash's `touch` calls `utimes`, which the VFS cannot honor, and the adapter had no `cp`, `link`, or `lstat`.
+The VFS derives a file's modification time from its versions, so there is no time to set; leaving an existing file unchanged avoids a new identical version on every `touch`.
+POSIX `cp` copies content; the copy charges the read and the write against the run's budget like any other access.
+
+**Alternatives considered:**
+
+- Support `utimes` with a stored modification time: rejected; a new metadata field and migration, and a time that could contradict the version history.
+- Report `touch` as unsupported: rejected; just-bash's `touch` creates the file before calling `utimes`, so `touch new` would create the file and then exit 1.
+- Write an identical version so `touch` updates the time: rejected; it adds a version per `touch`.
+
+### Decision: SandboxErrorsNameNoIdentity
+
+**Chosen:** A VFS error that crosses into a sandbox script carries a fixed message (`Permission denied`, `No such file or directory`, `Destination already exists`, `Conflict; re-read and retry`) instead of its own, which names the namespace and, for a denial, the principal.
+One table in `vfs.execution.sandbox_errors` holds these messages; the bash `mv` override and the Monty provider both use it.
+The Monty provider raises this view into the sandbox and keeps the original error for `vfs.execute`; it recognizes the script's terminating error by the view's message.
+
+**Rationale:** Decided with the user on 2026-10-07, after the decision review found that a Monty script catching a denied read saw `Principal '<id>' lacks 'read' on <namespace>:<path>`, and the test audit's identity check found that the bash `mv` override printed the namespace the same way.
+The script already knows the path it used; the identities are host-side detail.
+
+**Alternatives considered:**
+
+- Remove the identities from the VFS error messages themselves: rejected; library callers and operator logs use them.
+
+### Decision: UnsupportedErrorType
+
+**Chosen:** `vfs.execute` translates `UnsupportedOperationError` and `SearchTypeUnsupportedError` to `error_type="unsupported"`, and the spec lists the `DestinationExistsError` row that `vfs.execute` already applied.
+A test fails when a VFS error class has no row.
+
+**Rationale:** Decided with the user on 2026-10-07.
+A class without a row reported `"internal_error"`, which tells the caller that ai-vfs failed and writes a stack trace to the operator log, for a script's own mistake (a Monty `os.symlink`, a search type the backend does not offer).
+
+**Alternatives considered:**
+
+- Map them to an existing label (`"not_found"`, `"permission_denied"`): rejected; a caller would retry or ask for a grant that cannot help.
+- Defer to `2026-07-18-posix-filesystem-semantics` with the error hierarchy: rejected; the label is independent of how the classes inherit.
 
 ### Decision: SearchCandidatesMetricDropped
 

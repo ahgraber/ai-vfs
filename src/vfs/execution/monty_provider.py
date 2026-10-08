@@ -102,6 +102,7 @@ class MontyExecutionProvider:
         to ``ExecutionResult(success=False, error_type="provider_error", ...)``.
         """
         from vfs.execution.monty_os import MontyVfsOS
+        from vfs.execution.sandbox_errors import sandbox_view
         from vfs.protocols.execution import ExecutionResult
 
         # Shared sentinel: first VFS error raised by any fs_ops callable OR by the
@@ -117,7 +118,8 @@ class MontyExecutionProvider:
                 except VFSError as exc:
                     if not _vfs_error:
                         _vfs_error.append(exc)
-                    raise  # let Monty see the failure; we re-raise the original after
+                    # Monty sees the sandbox view; the original is re-raised after the run.
+                    raise sandbox_view(exc) from None
 
             return _wrapped
 
@@ -154,9 +156,11 @@ class MontyExecutionProvider:
                 # 1. Identity — same object (unlikely given Monty's downcast, but handled).
                 # 2. Type name — pydantic-monty downcasts custom exceptions to their
                 #    nearest built-in; the class name is stable even after downcast.
-                # 3. Message — string representation matches.
+                # 3. Message — string representation matches the sandbox view the script saw.
                 corresponds = (
-                    inner is captured or type(inner).__name__ == type(captured).__name__ or str(inner) == str(captured)
+                    inner is captured
+                    or type(inner).__name__ == type(captured).__name__
+                    or str(inner) == str(sandbox_view(captured))
                 )
                 if corresponds:
                     raise captured from exc
