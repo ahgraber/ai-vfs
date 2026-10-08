@@ -205,6 +205,19 @@ class TestFsPortContract:
             await port.read("/etc/hosts")
 
 
+# One call per ``FsPort`` method against ``/a.txt``; ``test_every_port_method_has_a_budget_case`` keeps it complete.
+_PORT_CALLS = {
+    "read": lambda port: port.read("/a.txt"),
+    "write": lambda port: port.write("/b.txt", b"x"),
+    "list": lambda port: port.list("/"),
+    "stat": lambda port: port.stat("/a.txt"),
+    "exists": lambda port: port.exists("/a.txt"),
+    "delete": lambda port: port.delete("/a.txt"),
+    "move": lambda port: port.move("/a.txt", "/moved.txt"),
+    "mkdir": lambda port: port.mkdir("/d"),
+}
+
+
 class TestFsPortResourceGovernance:
     """The native mount enforces ResourceLimits: read/write size caps and the shared budget.
 
@@ -243,6 +256,26 @@ class TestFsPortResourceGovernance:
         await fs_ops.cat("/a.txt")  # op 2 (via a verb)
         with pytest.raises(OperationBudgetExceededError):
             await port.read("/a.txt")  # op 3 — over the shared budget
+
+    def test_every_port_method_has_a_budget_case(self):
+        from vfs.protocols.fs_port import FsPort
+
+        methods = {name for name in vars(FsPort) if not name.startswith("_")}
+        assert methods == _PORT_CALLS.keys()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", sorted(_PORT_CALLS))
+    async def test_each_port_method_charges_the_shared_budget(self, env, method):
+        """FsPortEnforcesResourceLimits: every port method spends one operation of the shared budget."""
+        vfs_no_audit, ns, _, agent, _ = env
+        session = Session(vfs_no_audit, ns.id, agent.id)
+        await SessionFsPort(session).write("/a.txt", b"hi")
+        counter = OperationCounter(1)
+        port = SessionFsPort(session, ResourceLimits(max_operations=1), counter)
+
+        await _PORT_CALLS[method](port)
+        with pytest.raises(OperationBudgetExceededError):
+            counter.check_and_increment()
 
     @pytest.mark.asyncio
     async def test_no_limits_means_no_enforcement(self, env):

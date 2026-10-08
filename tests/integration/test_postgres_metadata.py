@@ -1391,3 +1391,28 @@ async def test_get_current_versions(pg_store):
 @pytest.mark.asyncio
 async def test_list_reclaimable_versions_bounds_a_page_within_one_long_history(pg_store):
     await store_collection_contract.check_list_reclaimable_versions_bounds_a_page_within_one_long_history(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_get_version_latest(pg_store):
+    await store_collection_contract.check_get_version_latest(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_list_dir_excludes_deleted(pg_store):
+    await store_collection_contract.check_list_dir_excludes_deleted(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(pg_store):
+    await store_collection_contract.check_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_restore_from_trash_refuses_a_source_moved_concurrently(pg_store):
+    await store_collection_contract.check_restore_from_trash_refuses_a_source_moved_concurrently(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch):
+    await store_collection_contract.check_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch)

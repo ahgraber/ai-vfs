@@ -304,6 +304,25 @@ async def test_store_pruned_search_matches_per_path_check(vfs_instance, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native", "search_types"),
+    [
+        (True, [SearchType.GLOB, SearchType.REGEX, SearchType.FULLTEXT]),
+        (False, [SearchType.GLOB, SearchType.REGEX]),
+    ],
+    ids=["with-native-search", "without-native-search"],
+)
+async def test_scope_is_a_directory(vfs_instance, monkeypatch, native, search_types):
+    """UnslashedScopeIsADirectory and ScopeNamingReadableFileRefused on SQLite, with and without ``NativeTextSearch``."""
+    if not native:
+        monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
+    elif vfs_instance._meta.native_text_search() is None:
+        pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
+
+    await access_search_contract.check_scope_is_a_directory(vfs_instance, search_types)
+
+
+@pytest.mark.asyncio
 async def test_child_prefixes_follow_visibility(vfs_instance):
     """ChildPrefixesFollowVisibility: a child directory lists only when it holds a visible descendant."""
     namespace, admin, reader = await admin_and_reader(

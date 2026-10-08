@@ -733,17 +733,18 @@ class TestTierEvaluator:
         assert first_id in retained
 
     def test_tiers_cascade_newest_first(self):
-        """TiersCascadeNewestFirst: 4-band policy with versions spanning 60 days.
+        """TiersCascadeNewestFirst: each band keeps exactly its rule's survivors.
 
-        Verifies that versions are partitioned into the correct age bands:
-        <24h → all kept; 24h–7d → sampled hourly; 7d–30d → sampled daily; 30d–365d → sampled weekly.
+        Each sampled band holds two versions in one window (the older survives) and one
+        version alone in another window; two versions lie past the last tier, where only
+        the first version survives.
         """
         from datetime import timedelta, timezone
 
         from vfs.gc import evaluate_tier_retention
         from vfs.models import RetentionPolicy, RetentionTier
 
-        now = datetime(2024, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 3, 1, 0, 0, 0, tzinfo=timezone.utc)
         policy = RetentionPolicy(
             max_recent_versions=0,
             tiers=[
@@ -755,53 +756,35 @@ class TestTierEvaluator:
             keep_first_version=True,
             keep_current_version=True,
         )
+        ages = {
+            "past-last-tier-first": timedelta(days=500),
+            "past-last-tier": timedelta(days=400),
+            "weekly-alone": timedelta(weeks=40, days=2),
+            "weekly-older": timedelta(weeks=6, days=5),
+            "weekly-newer": timedelta(weeks=6, days=1),
+            "daily-alone": timedelta(days=20, hours=5),
+            "daily-older": timedelta(days=10, hours=20),
+            "daily-newer": timedelta(days=10, hours=2),
+            "hourly-alone": timedelta(hours=50, minutes=30),
+            "hourly-older": timedelta(hours=30, minutes=40),
+            "hourly-newer": timedelta(hours=30, minutes=10),
+            "recent-older": timedelta(hours=2),
+            "recent-current": timedelta(hours=1),
+        }
+        versions = {
+            label: _tier_version("ns", "/f", number, now - age)
+            for number, (label, age) in enumerate(ages.items(), start=1)
+        }
+        current_version_id = versions["recent-current"].id
 
-        # One version per 6 hours over 60 days = 240 versions.
-        versions = []
-        n = 240
-        for i in range(n):
-            age = timedelta(hours=6 * i)
-            created = now - age
-            versions.append(_tier_version("ns", "/f", n - i, created))  # newest = v240
+        reclaimable = evaluate_tier_retention(list(versions.values()), policy, now, current_version_id)
 
-        current_version_id = max(versions, key=lambda v: v.version_number).id
-        reclaimable = evaluate_tier_retention(versions, policy, now, current_version_id)
-        retained = {v.id for v in versions} - reclaimable
-
-        # Band <24h (age 0–24h): 4 versions (i=0..3), all kept.
-        band_lt24h = [v for v in versions if (now - v.created_at) < timedelta(hours=24)]
-        assert all(v.id in retained for v in band_lt24h), "all <24h versions must be retained"
-
-        # Band 24h–7d: sampled hourly → at most one per hourly window.
-        band_24h_7d = [v for v in versions if timedelta(hours=24) <= (now - v.created_at) < timedelta(days=7)]
-        # With 6h-spaced versions in a 1h window there is at most 1 version per window anyway,
-        # so ALL of them are window survivors and must be retained.
-        assert all(v.id in retained for v in band_24h_7d), (
-            "all 24h–7d versions must be retained (each in its own hourly window)"
-        )
-
-        # Band 7d–30d: sampled daily → 1 per day.
-        band_7d_30d = [v for v in versions if timedelta(days=7) <= (now - v.created_at) < timedelta(days=30)]
-        kept_7d_30d = [v for v in band_7d_30d if v.id in retained]
-        # With 6h spacing, at most 4 versions per day; we keep 1 per day → kept_7d_30d ≤ band_7d_30d.
-        assert len(kept_7d_30d) <= len(band_7d_30d)
-        # At most 1 retained per daily window.
-        from collections import Counter
-
-        day_counts = Counter(int((now - v.created_at).total_seconds() / 86400) for v in kept_7d_30d)
-        assert max(day_counts.values()) == 1, "at most one version per daily window"
-
-        # Band 30d–365d (60 days): sampled weekly; versions from day 30 to day 60.
-        band_30d_365d = [v for v in versions if timedelta(days=30) <= (now - v.created_at) < timedelta(days=365)]
-        kept_30d_365d = [v for v in band_30d_365d if v.id in retained]
-        assert len(kept_30d_365d) <= len(band_30d_365d)
-        week_secs = timedelta(weeks=1).total_seconds()
-        week_counts = Counter(int((now - v.created_at).total_seconds() / week_secs) for v in kept_30d_365d)
-        assert all(c == 1 for c in week_counts.values()), "at most one version per weekly window"
-
-        # Versions beyond 365d: none in this dataset; just confirm no KeyError.
-        beyond = [v for v in versions if (now - v.created_at) >= timedelta(days=365)]
-        assert len(beyond) == 0
+        assert {label for label, version in versions.items() if version.id in reclaimable} == {
+            "past-last-tier",
+            "weekly-newer",
+            "daily-newer",
+            "hourly-newer",
+        }
 
     def test_first_within_window_is_deterministic(self):
         """FirstWithinWindowIsDeterministic: survivor is min(created_at) regardless of input order."""

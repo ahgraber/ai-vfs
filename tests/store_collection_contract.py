@@ -526,3 +526,53 @@ async def check_sql_read_leaves_no_open_transaction(store: Any) -> None:
 
     assert await store.get_file(NS, "/a.py") is not None
     assert store._db.in_transaction() is False
+
+
+async def check_child_listing_issues_one_statement_per_page(vfs: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ChildrenPaged, ChildListingDoesNotScanSubtree: 250 children in pages of 100, one SQL statement each.
+
+    Takes an initialized ``VFS`` over a SQL metadata store; counts the statements each
+    ``list_children`` store call sends to the engine.
+    """
+    import sqlalchemy as sa
+    from tests.bulk_seed import seed_files
+    from tests.paging_properties import page_all
+    from tests.vfs_world import self_admin
+
+    namespace, principal = await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="children-admin", namespace_name="children-paged"
+    )
+    paths = [f"/p/f{i:03}.txt" for i in range(150)] + [f"/p/d{i:03}/deep/x.txt" for i in range(100)]
+    await seed_files(vfs._meta, namespace.id, dict.fromkeys(paths, "h"), indexed=False)
+    statements_per_call: list[int] = []
+    inside_call = False
+    original = vfs._meta.list_children
+
+    def record(*_args):
+        if inside_call:
+            statements_per_call[-1] += 1
+
+    async def spy(*args, **kwargs):
+        nonlocal inside_call
+        statements_per_call.append(0)
+        inside_call = True
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            inside_call = False
+
+    monkeypatch.setattr(vfs._meta, "list_children", spy)
+    engine = vfs._meta._engine.sync_engine
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        pages, _ = await page_all(
+            lambda **kw: vfs.list_children(namespace.id, "/p/", principal_id=principal.id, **kw), 100
+        )
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)
+
+    assert [len(page.items) for page in pages] == [100, 100, 50]
+    assert [item.path for page in pages for item in page.items] == (
+        [f"/p/d{i:03}/" for i in range(100)] + [f"/p/f{i:03}.txt" for i in range(150)]
+    )
+    assert statements_per_call == [1] * len(pages)

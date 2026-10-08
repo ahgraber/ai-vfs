@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 import pytest
-import sqlalchemy as sa
-from tests import paging_properties
+from tests import paging_properties, store_collection_contract
 from tests.bulk_seed import seed_files
 from tests.paging_properties import cursor_key
 from tests.vfs_world import admin_and_reader, self_admin
@@ -665,45 +664,8 @@ async def test_cursor_does_not_disclose_hidden_path(vfs_instance, monkeypatch, o
 
 @pytest.mark.asyncio
 async def test_list_children_paged(vfs_instance, monkeypatch):
-    """ChildrenPaged, ChildListingDoesNotScanSubtree: 250 children in pages of 100, one SQL statement each."""
-    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _seed_files(
-        vfs_instance,
-        namespace,
-        [f"/p/f{i:03}.txt" for i in range(150)] + [f"/p/d{i:03}/deep/x.txt" for i in range(100)],
-    )
-    statements_per_call: list[int] = []
-    inside_call = False
-    original = vfs_instance._meta.list_children
-
-    def record(*_args):
-        if inside_call:
-            statements_per_call[-1] += 1
-
-    async def spy(*args, **kwargs):
-        nonlocal inside_call
-        statements_per_call.append(0)
-        inside_call = True
-        try:
-            return await original(*args, **kwargs)
-        finally:
-            inside_call = False
-
-    monkeypatch.setattr(vfs_instance._meta, "list_children", spy)
-    engine = vfs_instance._meta._engine.sync_engine
-    sa.event.listen(engine, "before_cursor_execute", record)
-    try:
-        pages, _ = await paging_properties.page_all(
-            lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), 100
-        )
-    finally:
-        sa.event.remove(engine, "before_cursor_execute", record)
-
-    assert [len(page.items) for page in pages] == [100, 100, 50]
-    assert [item.path for page in pages for item in page.items] == (
-        [f"/p/d{i:03}/" for i in range(100)] + [f"/p/f{i:03}.txt" for i in range(150)]
-    )
-    assert statements_per_call == [1] * len(pages)
+    """ChildrenPaged, ChildListingDoesNotScanSubtree on SQLite."""
+    await store_collection_contract.check_child_listing_issues_one_statement_per_page(vfs_instance, monkeypatch)
 
 
 @pytest.mark.asyncio
