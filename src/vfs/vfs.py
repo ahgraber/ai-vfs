@@ -596,8 +596,8 @@ class VFS:
                 limit=page_limit,
                 read_rules=rules,
             )
-            next_cursor = encode_cursor("list", bind, [result[-1].path]) if has_more else None
-            return Page(items=result, next_cursor=next_cursor)
+        next_cursor = encode_cursor("list", bind, [result[-1].path]) if has_more else None
+        return Page(items=result, next_cursor=next_cursor)
 
     async def list_children(
         self,

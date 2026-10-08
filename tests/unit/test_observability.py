@@ -771,6 +771,17 @@ async def test_write_records_blob_size(otel_vfs_instance):
     assert [c.args for c in recorded.call_args_list] == [(5,)]
 
 
+# One call per paged operation, each with more than one result so it encodes a next cursor.
+_PAGED_CALLS = {
+    "list": lambda vfs, ns, who: vfs.list(ns, "/", principal_id=who, limit=1),
+    "list_children": lambda vfs, ns, who: vfs.list_children(ns, "/", principal_id=who, limit=1),
+    "versions": lambda vfs, ns, who: vfs.versions(ns, "/a.py", principal_id=who, limit=1),
+    "search": lambda vfs, ns, who: vfs.search(
+        ns, "*.py", scope="/", search_type=_search_type("GLOB"), principal_id=who, limit=1
+    ),
+}
+
+
 class TestOperationMetric:
     """OperationCountMetric: each traced operation records its metric once on success, never on failure."""
 
@@ -827,25 +838,35 @@ class TestOperationMetric:
             await vfs.run_gc()
         assert [c.args for c in counted.call_args_list] == [(1, {"vfs.operation": "gc"})]
 
+    def test_every_paged_operation_is_covered(self):
+        """``_PAGED_CALLS`` names every operation ``vfs.py`` encodes a cursor for."""
+        import ast
+        import inspect
+
+        import vfs.vfs as vfs_module
+
+        encoded = {
+            node.args[0].value
+            for node in ast.walk(ast.parse(inspect.getsource(vfs_module)))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "encode_cursor"
+        }
+        assert encoded == _PAGED_CALLS.keys()
+
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("operation", ["search", "versions"])
+    @pytest.mark.parametrize("operation", sorted(_PAGED_CALLS))
     async def test_metric_recorded_before_the_cursor_is_encoded(self, otel_vfs_instance, operation, monkeypatch):
-        """``search`` and ``versions`` record the operation before they encode the next cursor."""
+        """Every paged operation records itself before it encodes the next cursor."""
         vfs = otel_vfs_instance
         ns, agent = await self._world(vfs)
         await vfs.write(ns.id, "/b.py", b"b", principal_id=agent.id)
+        await vfs.write(ns.id, "/a.py", b"a2", principal_id=agent.id)
 
         def fail_encode(*args, **kwargs):
             raise RuntimeError("encode failed")
 
         monkeypatch.setattr("vfs.vfs.encode_cursor", fail_encode)
         with patch.object(op_counter, "add") as counted, pytest.raises(RuntimeError, match="encode failed"):
-            if operation == "search":
-                await vfs.search(
-                    ns.id, "*.py", scope="/", search_type=_search_type("GLOB"), principal_id=agent.id, limit=1
-                )
-            else:
-                await vfs.versions(ns.id, "/a.py", principal_id=agent.id, limit=1)
+            await _PAGED_CALLS[operation](vfs, ns.id, agent.id)
         assert _counted_operations(counted) == [operation]
 
 

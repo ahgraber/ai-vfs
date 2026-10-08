@@ -42,3 +42,4 @@ Tests live in `tests/unit/test_observability.py` unless named otherwise.
 ## 5. Verification
 
 - [x] Run the full suite (`uv run pytest -n auto`), the integration legs, and `prek` on changed files; compare suite time with the pre-change baseline (37.7 s before, 39.8 s after; 1297 passed, 5 skipped; integration 236 passed).
+- [x] Record the `list` metric before encoding its cursor, as `list_children`, `versions`, and `search` do (the 2026-10-07 test audit): `tests/unit/test_observability.py::TestOperationMetric::test_metric_recorded_before_the_cursor_is_encoded` over every operation `vfs.py` encodes a cursor for.
