@@ -103,7 +103,8 @@ The Session SHALL provide a `pwd()` operation that returns the current `cwd` str
 
 ### Requirement: SessionProxiesVFS
 
-The Session SHALL expose the same file operations as VFS (`read`, `write`, `delete`, `stat`, `list`, `search`, `versions`, `rollback`, `copy`, `move`, `execute`), each resolving path arguments through `cwd` before delegating to the underlying VFS instance.
+The Session SHALL expose the same file operations as VFS (`read`, `write`, `delete`, `stat`, `list`, `list_children`, `search`, `versions`, `rollback`, `copy`, `move`, `execute`), each resolving path arguments through `cwd` before delegating to the underlying VFS instance.
+The collection operations (`list`, `list_children`, `search`, `versions`) SHALL return the VFS's `Page` unchanged (file-operations `CollectionPaging`).
 `session.execute(code, ...)` SHALL resolve the caller's namespace and principal from the session context and delegate to `vfs.execute` with the session's current `cwd` as the `cwd` argument.
 The `execute` permission check is performed inside `vfs.execute`, not on the `Session`; the `FsOperations` instance is constructed inside `vfs.execute`, not on the `Session`.
 
@@ -124,6 +125,12 @@ The `execute` permission check is performed inside `vfs.execute`, not on the `Se
 - **GIVEN** a `Session` constructed with `namespace_id` and `principal_id`
 - **WHEN** `session.execute(code, provider_name="monty", ...)` is called
 - **THEN** `vfs.execute(code, namespace_id=session.namespace_id, principal_id=session.principal_id, cwd=session.cwd, ...)` is invoked
+
+#### Scenario: SessionCollectionsReturnPage
+
+- **GIVEN** a `Session` over a namespace with files and version history
+- **WHEN** `list`, `list_children`, `search`, and `versions` are called through the session, with and without `limit`
+- **THEN** each returns a `Page` with `items`, `next_cursor`, and `truncated_by`
 
 ### Requirement: SessionSearch
 
@@ -146,23 +153,36 @@ The package SHALL expose `Session` and `resolve_path` as top-level imports from 
 - **WHEN** a caller executes `from vfs import Session, resolve_path`
 - **THEN** the import succeeds and both names are present in `vfs.__all__`
 
-### Requirement: SessionListAll
+### Requirement: IterateAll
 
-`Session.list_all(path_prefix, recursive=False)` SHALL return every entry under `path_prefix` (resolved through `cwd`) that the principal may read, by following `list` cursors until the last page.
-It SHALL return the same entries, in the same path order, as concatenating every page of `list` over the same scope, each exactly once, whatever the configured page size.
-Its work is proportional to the scope, not to one page; callers that can act on a page SHALL use `list`.
+`VFS` and `Session` SHALL provide `iter_list`, `iter_children`, `iter_search`, and `iter_versions`, each an asynchronous iterator over the items of the corresponding operation (`list`, `list_children`, `search`, `versions`) with the same arguments other than `limit` and `cursor`.
+Each iterator SHALL yield the items that paging the operation from its first page to its last page returns, in the same order, and SHALL stop after the last page.
+Each iterator SHALL fetch a page only when the consumer asks for an item beyond the pages already fetched, so a consumer that stops early causes no further page requests.
+The iterators SHALL take no total cap; a consumer bounds the result by stopping.
 
-#### Scenario: ListAllSpansPages
+#### Scenario: IterListSpansPages
 
 - **GIVEN** five readable files under `/data/` and a list page size of 2
-- **WHEN** a principal calls `session.list_all("/data/", recursive=True)`
-- **THEN** all five files are returned once each, in path order
+- **WHEN** a principal consumes `session.iter_list("/data/", recursive=True)`
+- **THEN** all five files are yielded once each, in path order
 
-#### Scenario: ListAllExcludesUnreadable
+#### Scenario: IterListExcludesUnreadable
 
 - **GIVEN** files under `/data/public/` and `/data/secret/`, and a principal with read permission only on `/data/public/`
-- **WHEN** the principal calls `session.list_all("/data/", recursive=True)`
-- **THEN** only the `/data/public/` files are returned
+- **WHEN** the principal consumes `session.iter_list("/data/", recursive=True)`
+- **THEN** only the `/data/public/` files are yielded
+
+#### Scenario: IterStopsEarly
+
+- **GIVEN** 1,000 readable files under `/data/` and a list page size of 100
+- **WHEN** a principal consumes 5 items of `iter_list("/data/", recursive=True)` and stops
+- **THEN** exactly one page was requested
+
+#### Scenario: IterMatchesPagedResults
+
+- **GIVEN** a corpus that is not written during the test
+- **WHEN** a principal consumes `iter_children`, `iter_search` for each search type, and `iter_versions`, and separately pages the corresponding operations to their last pages
+- **THEN** each iterator yields exactly the concatenation of the corresponding pages, in order
 
 ## Technical Notes
 

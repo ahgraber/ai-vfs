@@ -363,8 +363,13 @@ Ratified by the user (2026-10-03) after implementation, including the divergence
 
 **Chosen:** `DefaultSearchProvider` matches a GLOB pattern against the path relative to the scope segment by segment: `fnmatch.fnmatchcase` per segment, and `**` matches zero or more segments.
 
-**Rationale:** `PurePosixPath.match` anchors at the right, so the provider rejected every nested path for a pattern without `**`, which also rejected `tests/*.py`.
-`PurePosixPath.full_match` does whole-path matching but needs Python 3.13, and the project supports 3.11.
+**Rationale:** Ratified with the user on 2026-10-06, after the code was found to reject a pattern that names a directory.
+A GLOB pattern addresses a path the way a shell glob does, so each segment of the pattern matches one segment of the path.
+
+**Alternatives considered:**
+
+- `PurePosixPath.match`: rejected; it anchors at the right, so the provider rejected every nested path for a pattern without `**`, which also rejected `tests/*.py`.
+- `PurePosixPath.full_match`: rejected; it does whole-path matching but needs Python 3.13, and the project supports 3.11.
 
 ### Decision: ExecutionDiagnostics
 

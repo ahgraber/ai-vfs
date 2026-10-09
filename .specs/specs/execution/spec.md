@@ -16,19 +16,25 @@ session-backed filesystem a provider mounts as the sandbox's native filesystem),
 tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 `reset()` SHALL return `None` and perform any provider-level state reset.
 
-`ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, and `error_message: str | None`.
+`ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
+`stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
+When the run's timeout cancels it, `stderr` SHALL carry the truncation notices the run wrote and MAY omit the rest of its standard error.
+A run's `error_type` SHALL name the first error that ended it.
+A VFS error that a sandbox script observes SHALL name neither the principal nor the namespace.
+`output_truncated` SHALL be `True` if and only if a command in the run delivered fewer results than existed because of `max_result_items` without a cursor to continue (the just-bash `ls`/`grep`/`find`/`glob` builtins), so a caller learns of truncation even when a pipeline or a zero exit status hides it.
 `ExecutionCapabilities` SHALL be a frozen dataclass with fields `supports_async: bool`, `language: str`, `tier: str`, and `enforces_memory_limit: bool` (default `False`).
 `enforces_memory_limit` reports whether the provider honours `max_memory_bytes` inside the sandbox; the remaining limits are enforced uniformly regardless of provider, so memory is the only provider-variable guarantee callers must feature-detect.
-`ResourceLimits` SHALL be a dataclass with fields `timeout_seconds: float`, `max_memory_bytes: int | None`, `max_operations: int`, `max_read_bytes: int | None`, `max_write_bytes: int | None`, and `max_result_items: int | None`, with defaults `timeout_seconds=30.0` and `max_operations=1000`.
+`ResourceLimits` SHALL be a dataclass with fields `timeout_seconds: float`, `max_memory_bytes: int | None`, `max_operations: int`, `max_read_bytes: int | None`, `max_write_bytes: int | None`, and `max_result_items: int | None`, with defaults `timeout_seconds=30.0`, `max_operations=1000`, and `max_result_items=100`.
 `max_read_bytes` caps the content size returned by a single direct read (`cat`/`head`/`tail` or a native-mount read), and `max_write_bytes` caps the payload accepted by a single write (both the injected `write` verb and a native-mount write); an oversized read/write is refused (a structured error for the injected verbs, or `ResourceLimitExceededError` for the native-mount surface) rather than causing a host OOM.
-`max_result_items` caps the number of items returned by `grep`/`find`/`ls`; truncation is flagged on the result object.
+`max_result_items` caps the items one call returns from the injected `ls`/`grep`/`find`/`glob` verbs, the output of the just-bash `ls`/`grep`/`find`/`glob` builtins, and a directory listing through the FS-port; `None` removes the cap.
+A capped result SHALL say so: the injected verbs through `next_cursor` and `truncated_by`, the just-bash builtins through a stderr line and `ExecutionResult.output_truncated`, and the FS-port listing by refusing the call.
 The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount via a single shared counter, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
 
 #### Scenario: ExecutionResultFields
 
 - **GIVEN** `ExecutionResult(success=True, output=42)` is constructed
 - **WHEN** the fields are inspected
-- **THEN** `success` is `True`, `output` is `42`, `error_type` is `None`, and `error_message` is `None`
+- **THEN** `success` is `True`, `output` is `42`, `error_type` is `None`, `error_message` is `None`, `stderr` is `""`, and `output_truncated` is `False`
 
 #### Scenario: ExecutionResultFailureFields
 
@@ -40,7 +46,7 @@ The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_byte
 
 - **GIVEN** `ResourceLimits()` is constructed with no arguments
 - **WHEN** the fields are inspected
-- **THEN** `timeout_seconds` is `30.0` and `max_operations` is `1000`
+- **THEN** `timeout_seconds` is `30.0`, `max_operations` is `1000`, and `max_result_items` is `100`
 
 #### Scenario: CapabilitiesExposeMemoryEnforcement
 
@@ -48,9 +54,23 @@ The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_byte
 - **WHEN** `capabilities()` is inspected on each
 - **THEN** `enforces_memory_limit` is `True` for the capping provider and `False` for the non-capping one
 
+#### Scenario: TimedOutRunKeepsItsTruncationNotices
+
+- **GIVEN** a just-bash script whose first `grep` truncates at `max_result_items` and whose next command runs past the timeout
+- **WHEN** the timeout cancels the run
+- **THEN** the result has `error_type="timeout"` and `stderr` holding the `grep` truncation notice
+
+#### Scenario: FailureBeforeTheTimeoutIsReported
+
+- **GIVEN** a sandbox command that a VFS error ended (`max_read_bytes` exceeded inside a subshell), followed by a command that runs past the timeout
+- **WHEN** the timeout fires
+- **THEN** the result reports the VFS error's `error_type` (`"budget_exceeded"`), not `"timeout"`
+
 ### Requirement: FsPortContract
 
 The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir` as a no-op over implicit directories.
+`list(path)` SHALL return the immediate children of `path` that the principal may see — the files directly under it and its child directory prefixes (file-operations `ListDirectoryChildren`) — in the same name order.
+When constructed with a `ResourceLimits` whose `max_result_items` is set, the FS-port SHALL refuse a `list` whose directory holds more children than `max_result_items` with `ResourceLimitExceededError` naming the limit, rather than return part of the directory.
 `move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
 Every FS-port operation SHALL route through the bound `Session`, so the principal's permissions are enforced and state-changing operations are audited exactly as for direct VFS calls.
 The FS-port SHALL NOT expose the host operating system's filesystem.
@@ -101,6 +121,18 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 - **WHEN** `move("/a.md", "/b.md")` is called without `replace`
 - **THEN** `DestinationExistsError` is raised and both files are unchanged
 
+#### Scenario: FsPortListIncludesChildDirectories
+
+- **GIVEN** files `/p/b.txt`, `/p/a/x.txt`, and `/p/c/d/y.txt`
+- **WHEN** `list("/p")` is called on an FS-port
+- **THEN** it returns `/p/a/`, `/p/b.txt`, and `/p/c/` in that order
+
+#### Scenario: FsPortListOverCeilingRefused
+
+- **GIVEN** an FS-port constructed with `ResourceLimits(max_result_items=3)` and a directory with four children
+- **WHEN** `list` is called on that directory
+- **THEN** `ResourceLimitExceededError` naming `max_result_items` is raised, and a `list` of a directory with three children succeeds
+
 ### Requirement: FsOperationsFactory
 
 The system SHALL provide an `FsOperations` dataclass whose fields are async callables corresponding to the ten shell wrappers (`cd`, `pwd`, `cat`, `head`, `tail`, `ls`, `grep`, `find`, `glob`, `write`) plus internal fields (`read`, `stat`, `delete`) for use within the execution layer.
@@ -134,23 +166,29 @@ The counter SHALL be scoped to a single `FsOperations` instance; separate calls 
 
 The `FsOperations` shell wrappers SHALL implement the following dispatch:
 
-- `grep(pattern, path, recursive=True)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning structured match dicts; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
-  When `recursive=False`, results are post-filtered to depth-1 files only (files whose path has no additional `/` segment after the resolved scope); the underlying `session.search` always scans recursively.
-- `find(path, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
-- `glob(pattern)` → `session.search` with `search_type=GLOB`.
+- `grep(pattern, path, *, recursive=True, limit=None, cursor=None)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
+  When `recursive=False`, only matches in files directly under the resolved scope are returned, and every page still meets `CollectionPaging` (no empty page that is not the last).
+  When `path` names a visible file, only that file's lines are matched, in line order, and the matches page per `CollectionPaging` like any other result.
+- `find(path, *, limit=None, cursor=None, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
+- `glob(pattern, *, path=None, limit=None, cursor=None)` → `session.search` with `search_type=GLOB` over `path`, or over the current directory when `path` is `None`.
 - `cat(path)` → `session.read(path)` decoded as strict UTF-8; undecodable content yields a structured error.
   Returns `{"lines": [...], "error": None}`; content split on `\n` only (`\r` kept in line content); trailing-newline presence preserved.
   A path beginning with `//` is accepted as a canonical absolute path by the POSIX path resolver and is permission-checked like any other absolute path.
   Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; the size check is performed via `stat` before the blob is fetched when `max_read_bytes` is set.
 - `head(path, n)` / `tail(path, n)` → same UTF-8 decode and line model as `cat`, returning the sliced lines as `{"lines": [...], "error": None}`.
-- `ls(path)` → `session.list(path)` mapped to a list of dicts with fields `name`, `path`, `is_dir` (synthesized for implicit directory prefixes via an internal recursive scan), `version_number`, and `updated_at`.
-  `size` is included only when `ls(path, long=True)` is called, which performs a batched `VersionMeta` lookup (`size` lives on `VersionMeta`, not `FileMeta`).
-  Result count is capped by `resource_limits.max_result_items` with a truncation flag when exceeded.
-- `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int}` (a plain marshalable dict, not the raw `VersionMeta` model).
+- `ls(path, *, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
+  `size` is included only when `long=True`, which performs a batched `VersionMeta` lookup for the files on the page (`size` lives on `VersionMeta`, not `FileMeta`).
+- `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int, "error": None}` (a plain marshalable dict, not the raw `VersionMeta` model).
+  A payload over `resource_limits.max_write_bytes` writes nothing and returns `{"version_number": None, "size": 0, "error": {"code": "oversized_write", "message": ...}}`.
 
-**Budget independence:** `grep` and `find` each count as ONE operation against `ResourceLimits.max_operations`.
+`ls`, `grep`, `find`, and `glob` SHALL return a plain marshalable page dict `{"items": [...], "next_cursor": str | None, "truncated_by": str | None}` with the meaning of file-operations `CollectionPaging`.
+Each call SHALL return at most `min(limit, resource_limits.max_result_items)` items, where an absent `limit` counts as `max_result_items`.
+When `max_result_items` reduced the page below the caller's `limit`, `truncated_by` SHALL be `"max_result_items"`.
+A `next_cursor` passed back to the same verb with the same arguments SHALL continue from where the previous page ended.
+
+**Budget independence:** `ls`, `grep`, `find`, and `glob` each count as ONE operation against `ResourceLimits.max_operations` per call, including a call that continues from a cursor.
 Their internal blob I/O is governed exclusively by the search layer's own `SearchLimits` budget; it does not draw from `max_read_bytes`.
-`max_read_bytes` governs only direct content reads (`cat`/`head`/`tail`), not search-internal reads.
+`max_read_bytes` governs only direct content reads (`cat`/`head`/`tail`, and `grep` of a file operand, which reads the whole file), not search-internal reads.
 
 #### Scenario: GrepDispatchesToSearch
 
@@ -178,15 +216,15 @@ Their internal blob I/O is governed exclusively by the search layer's own `Searc
 
 #### Scenario: LsStructuredOutput
 
-- **GIVEN** a directory with known entries
+- **GIVEN** a directory with known files and one child directory
 - **WHEN** `ls(path)` is called
-- **THEN** each entry is a dict containing `name`, `path`, `is_dir`, `version_number`, and `updated_at`; `size` is absent
+- **THEN** each item is a dict containing `name`, `path`, `is_dir`, `version_number`, and `updated_at`; `size` is absent; the child directory appears with `is_dir` true; items are in name order
 
 #### Scenario: LsLongIncludesSize
 
 - **GIVEN** a directory with known entries
 - **WHEN** `ls(path, long=True)` is called
-- **THEN** each entry additionally contains `size` (from a batched `VersionMeta` lookup)
+- **THEN** each file item additionally contains `size` (from a batched `VersionMeta` lookup)
 
 #### Scenario: HeadTailSlice
 
@@ -207,6 +245,42 @@ Their internal blob I/O is governed exclusively by the search layer's own `Searc
 - **GIVEN** a file whose content is not valid UTF-8
 - **WHEN** `cat(path)` is called
 - **THEN** a structured error is returned
+
+#### Scenario: VerbPageClampedByCeiling
+
+- **GIVEN** `ResourceLimits(max_result_items=50)` and 120 files that `find` selects
+- **WHEN** `find(path, limit=100)` is called, and separately `find(path)` with no `limit`
+- **THEN** each returns 50 items and a non-`None` `next_cursor`; the first has `truncated_by="max_result_items"`, the second has `truncated_by` `None`
+
+#### Scenario: VerbCursorContinues
+
+- **GIVEN** `ResourceLimits(max_result_items=50)` and 120 matches for a `grep` pattern
+- **WHEN** `grep` is called, then called again with each returned `next_cursor` until it is `None`
+- **THEN** three calls return all 120 matches exactly once, and each call is charged one operation against `max_operations`
+
+#### Scenario: NonRecursiveGrepPages
+
+- **GIVEN** 30 matching files directly under `/src/` and 300 matching files deeper under `/src/`, and `max_result_items=10`
+- **WHEN** `grep(pattern, "/src/", recursive=False)` is called and paged to its end
+- **THEN** exactly the matches in the 30 direct files are returned, and every page except the last holds 10 items
+
+#### Scenario: LsPagesChildren
+
+- **GIVEN** 250 children under `/p/` and `max_result_items=100`
+- **WHEN** `ls("/p/")` is called and paged with `next_cursor`
+- **THEN** three calls return 100, 100, and 50 items in name order, each child exactly once
+
+#### Scenario: GrepFileOperand
+
+- **GIVEN** files `/p/a.txt` and `/p/a.txt.bak` that both hold matching lines
+- **WHEN** `grep(pattern, "/p/a.txt")` is called
+- **THEN** only the matching lines of `/p/a.txt` are returned, in line order
+
+#### Scenario: GlobInPath
+
+- **GIVEN** the current directory is `/`, and files `/proj/a.py` and `/b.py`
+- **WHEN** `glob("*.py", path="/proj/")` is called
+- **THEN** only `/proj/a.py` is returned
 
 ### Requirement: VfsExecutePermission
 
@@ -264,7 +338,12 @@ path, or adapter-internal detail SHALL appear in `error_message`.
 | `ReadBudgetExceededError`      | `"search_unavailable"` |
 | `ReindexRequiredError`         | `"search_unavailable"` |
 | `IndexUnavailableError`        | `"search_unavailable"` |
+| `DestinationExistsError`       | `"destination_exists"` |
+| `UnsupportedOperationError`    | `"unsupported"`        |
+| `SearchTypeUnsupportedError`   | `"unsupported"`        |
 | Unexpected `Exception`         | `"internal_error"`     |
+
+Every VFS error class SHALL have a row, so a VFS error never reports `"internal_error"`.
 
 A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a
 VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to
@@ -314,6 +393,12 @@ on expiry the provider task is cancelled and `ExecutionResult(success=False, err
 - **GIVEN** an unexpected exception (not a known VFS error) is raised inside the sandbox
 - **WHEN** `vfs.execute` catches it
 - **THEN** `ExecutionResult(success=False, error_type="internal_error")` is returned; `error_message` contains no traceback or host path
+
+#### Scenario: UnsupportedTranslated
+
+- **GIVEN** a sandbox operation raises `UnsupportedOperationError`, or a search raises `SearchTypeUnsupportedError`
+- **WHEN** it propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="unsupported")` is returned
 
 ### Requirement: MontyProviderIntegration
 
@@ -366,6 +451,8 @@ Monty-internal errors (sandbox timeout, memory limit, syntax error) SHALL be map
 
 The system SHALL mount the FS-port into the Monty sandbox so that the sandboxed code's native filesystem operations (`open`, `pathlib.Path`, `os` path calls) resolve to FS-port operations on the governed VFS.
 The mount SHALL be an interpreter-level virtual filesystem — a proxy into the VFS — and SHALL NOT attach or expose any host operating-system filesystem to the sandbox.
+Every native directory listing the sandbox interpreter exposes SHALL return the files and child directories the FS-port `list` returns, and SHALL fail when that `list` is refused for exceeding `max_result_items`.
+The pinned interpreter exposes one listing call, `Path.iterdir`; it provides no `os.listdir`, `os.scandir`, `os.walk`, `Path.glob`, `Path.rglob`, or `glob` module.
 Every rename verb the sandbox exposes SHALL resolve to `FsPort.move` without `replace`, so a sandboxed rename never displaces an occupant.
 The sandbox interpreter exposes one rename verb, `Path.rename`; it provides neither `Path.replace` nor `os.rename` / `os.replace`, so sandboxed code has no replacing form.
 The replacing form is reachable through `FsPort.move(replace=True)` and the just-bash `mv -f` builtin (`JustBashProvider`).
@@ -424,12 +511,49 @@ A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `Not
 - **THEN** the call fails and both files are unchanged — the replacing form is not silently
   accepted, and no occupant is displaced
 
+#### Scenario: NativeIterdirShowsSubdirectories
+
+- **GIVEN** files `/p/b.txt` and `/p/a/x.txt`
+- **WHEN** sandboxed code calls `list(Path("/p").iterdir())`
+- **THEN** the result names the child directory `a` and the file `b.txt`
+
+#### Scenario: NativeIterdirOverCeilingFails
+
+- **GIVEN** `ResourceLimits(max_result_items=3)` and a directory with four children
+- **WHEN** sandboxed code calls `Path.iterdir` on that directory
+- **THEN** the call fails, and the structured result reaching `vfs.execute` carries the resource-limit `error_type`
+
 ### Requirement: JustBashProvider
 
 The system SHALL provide a just-bash execution provider that runs bash over the governed VFS by injecting an FS-port-backed filesystem, so that bash builtins (`cat`, `ls`, pipes, redirection) operate on VFS files with the principal's permissions enforced.
 The provider SHALL replace the `grep`, `find`, and `glob` builtins so they resolve to the VFS search index — parity with the Monty search verbs — rather than brute-force file enumeration.
+The provider SHALL replace the `ls` builtin so it resolves to the injected `ls` verb: it lists files, dot-named files included, and child directories in name order, and `ls -l` adds sizes.
+`ls` of a path that is neither a visible file nor a prefix with a visible entry beneath it SHALL write `ls: cannot access '<path>': No such file or directory` to stderr and exit 2; `ls` of a visible file SHALL print that file.
+The `ls`, `grep`, `find`, and `glob` builtins SHALL write at most `max_result_items` results to stdout; when more results exist, each SHALL write exactly one stderr line of the form `<verb>: output truncated after <n> results; narrow the pattern or path`, SHALL set `ExecutionResult.output_truncated`, and SHALL exit with the status it would have had without truncation.
+These builtins SHALL accept no paging flags.
+The replaced builtins SHALL accept only these options, alone or combined as short flags, and each option listed as a no-op SHALL NOT change the output:
+
+| Builtin | Supported       | Accepted as no-ops |
+| ------- | --------------- | ------------------ |
+| `ls`    | `-l`            | `-1`, `-a`, `-A`   |
+| `grep`  | `-r`, `-R`      | `-n`, `-H`, `-E`   |
+| `find`  | `-name PATTERN` | none               |
+| `glob`  | none            | none               |
+
+Any other option SHALL make the builtin write `<verb>: unsupported option <option>; supported: <list>` to stderr and exit 2 without running the operation.
+An argument `--` SHALL end the options, so every later argument is an operand.
+`grep`, `find`, and `ls` SHALL process each path operand in turn, and relative operands and the `glob` scope SHALL resolve against the shell's current directory, including after a `cd` in the script.
+`grep PATTERN` with no path operand SHALL match the lines of its standard input (none when nothing was piped), printing each matching line and exiting 1 when none matches, as GNU `grep` does; with `-r` or `-R` and no path operand it SHALL search the current directory.
+Unlike GNU `grep`, which refuses a directory operand without `-r`, `grep` SHALL search a directory operand recursively whether or not `-r` is given, because agents address directories directly; POSIX leaves directory operands undefined.
+The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether the run succeeded or failed.
+When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
 `mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
-Filesystem operations with no VFS equivalent SHALL raise unsupported, consistent with the FS-port.
+A file operation on a path that does not exist, or that the principal may not access, or that has no VFS equivalent, SHALL fail only the command that made it, as in bash: the command writes its error message to stderr (`No such file or directory`, `Permission denied`, `Operation not supported`) and exits non-zero, and the script continues.
+Every other VFS error SHALL end the run, and `vfs.execute` SHALL report it with its `VfsExecuteErrorTranslation` `error_type`.
+Where the provider cannot contain a per-file failure to one command, the run SHALL end with that error's `error_type`, never `"internal_error"`, and its `stderr` SHALL carry the error and the truncation notices and MAY omit the rest of its standard error.
+The error a command reports SHALL distinguish a denied path from a missing one.
+Every builtin SHALL perform its POSIX behavior on VFS files, or fail only its command with `Operation not supported`, except where this requirement states a deviation.
+`touch` SHALL create each missing file empty and leave an existing file unchanged; it SHALL refuse `-d`, `-t`, and `-r`, because the VFS derives a file's modification time from its versions.
 When a script runs to completion but exits non-zero, the provider SHALL return `ExecutionResult(success=False, error_type="nonzero_exit")` carrying the script's stderr in `error_message` (and stdout in `output`), so a failing command is not reported as a success.
 
 #### Scenario: BashCatReadsVfsFile
@@ -455,7 +579,43 @@ When a script runs to completion but exits non-zero, the provider SHALL return `
 
 - **GIVEN** the principal lacks read permission on a path
 - **WHEN** sandboxed bash runs `cat` on that path
-- **THEN** the read is denied; the bash provider does not bypass access control
+- **THEN** `cat` writes `cat: <path>: Permission denied` to stderr and exits 1, the file's content is not produced, and the script continues; the bash provider does not bypass access control
+
+#### Scenario: MissingFileFailsOnlyItsCommand
+
+- **GIVEN** no file exists at `/p/missing.txt`
+- **WHEN** sandboxed bash runs `stat /p/missing.txt || echo gone`
+- **THEN** the run succeeds with `gone` on stdout and `stat: cannot stat '/p/missing.txt': No such file or directory` on stderr
+
+#### Scenario: EveryBuiltinFailsOnlyItsCommand
+
+- **GIVEN** a file the principal may not read, and a path with no file
+- **WHEN** sandboxed bash runs any builtin that takes a file operand on either path, followed by `echo after`
+- **THEN** the builtin fails or succeeds on its own, `after` is printed, the run succeeds, and no output names the principal, the namespace, or the file's content; for example `wc /secret/plan.txt` writes `wc: /secret/plan.txt: Permission denied` and exits 1
+
+#### Scenario: DeniedInputRedirectEndsTheRun
+
+- **GIVEN** a file the principal may not read
+- **WHEN** sandboxed bash runs `cat < /secret/plan.txt; echo after`
+- **THEN** the run fails with `error_type="permission_denied"` and `stderr` holding `bash: /secret/plan.txt: Permission denied`
+
+#### Scenario: AppendNeverReplacesAnUnreadableFile
+
+- **GIVEN** a file the principal may write but not read
+- **WHEN** sandboxed bash runs `echo x >> <file>`, `echo x | tee -a <file>`, or `touch <file>`, followed by `echo after`
+- **THEN** the command writes `Permission denied` and fails, `after` is printed, the run succeeds, and the file's content is unchanged
+
+#### Scenario: UnsupportedOperationFailsOnlyItsCommand
+
+- **GIVEN** a readable file `/p/a.txt`
+- **WHEN** sandboxed bash runs `chmod 644 /p/a.txt; echo after`
+- **THEN** `chmod` writes `chmod: changing permissions of '/p/a.txt': Operation not supported` and exits 1, and `after` is printed
+
+#### Scenario: TouchCreatesOnlyMissingFiles
+
+- **GIVEN** an existing file `/p/a.txt` and no file at `/p/new.txt`
+- **WHEN** sandboxed bash runs `touch /p/a.txt /p/new.txt`
+- **THEN** `/p/new.txt` exists and is empty, `/p/a.txt` has no new version, and the command exits 0
 
 #### Scenario: BashNonZeroExitReportsFailure
 
@@ -474,6 +634,84 @@ When a script runs to completion but exits non-zero, the provider SHALL return `
 - **GIVEN** live VFS files at `/a.md` (three versions) and `/b.md`
 - **WHEN** sandboxed bash runs `mv -f /a.md /b.md`
 - **THEN** `/b.md` is the file formerly at `/a.md` with its three versions, and the former `/b.md` is live at its trash path `/.trash/<id>/b.md`
+
+#### Scenario: BashLsShowsSubdirectoriesInNameOrder
+
+- **GIVEN** files `/p/b.txt`, `/p/a.txt`, and `/p/a/x.txt`
+- **WHEN** sandboxed bash runs `ls /p`
+- **THEN** stdout lists `a`, `a.txt`, and `b.txt` in that order
+
+#### Scenario: BashOutputTruncationNamed
+
+- **GIVEN** `max_result_items=10` and more than 10 results for each of `ls /p`, `grep PATTERN /p`, `find /p`, and `glob '**/*'`
+- **WHEN** sandboxed bash runs each command
+- **THEN** each writes 10 results to stdout and exactly one stderr line `<verb>: output truncated after 10 results; narrow the pattern or path`, and `grep`, `find`, and `glob` exit 0
+
+#### Scenario: BashOutputUntruncatedHasNoNotice
+
+- **GIVEN** `max_result_items=10` and 10 results for `grep PATTERN /p`
+- **WHEN** sandboxed bash runs the command
+- **THEN** it writes 10 results and nothing to stderr, and `ExecutionResult.output_truncated` is `False`
+
+#### Scenario: TruncationSurvivesPipeline
+
+- **GIVEN** `max_result_items=10` and 25 matches for `grep PATTERN /p`
+- **WHEN** `vfs.execute` runs `grep PATTERN /p | wc -l` with the just-bash provider
+- **THEN** the result has `success=True`, `output` holding `10`, `output_truncated=True`, and `stderr` holding the `grep` truncation notice
+
+#### Scenario: SwallowedListingRefusalFailsRun
+
+- **GIVEN** `max_result_items=3` and a directory `/big/` with four children
+- **WHEN** `vfs.execute` runs `du /big` with the just-bash provider
+- **THEN** the result has `success=False` and `error_type="budget_exceeded"`
+
+#### Scenario: UnsupportedOptionRejected
+
+- **GIVEN** files that `grep -i foo /p`, `grep -l foo /p`, `find /p -type d`, and `ls -R /p` would address
+- **WHEN** sandboxed bash runs each command
+- **THEN** each exits 2 with `<verb>: unsupported option <option>; supported: <list>` on stderr and writes nothing to stdout
+
+#### Scenario: NoOpOptionsAccepted
+
+- **GIVEN** files under `/p/`, including `/p/.env`
+- **WHEN** sandboxed bash runs `ls -la /p`, `ls -1A /p`, and `grep -rnE PATTERN /p`
+- **THEN** each succeeds; the `ls` output includes `.env` and matches `ls -l /p` and `ls /p` respectively, and the `grep` output matches `grep PATTERN /p`
+
+#### Scenario: LsMissingPath
+
+- **GIVEN** no file at `/nope` and no visible entry beneath `/nope/`, and a directory `/secret/` whose only files the principal may not read
+- **WHEN** sandboxed bash runs `ls /nope` and `ls /secret`
+- **THEN** each exits 2 with `ls: cannot access '<path>': No such file or directory` on stderr
+
+#### Scenario: LsOfFilePrintsFile
+
+- **GIVEN** a visible file `/p/a.txt`
+- **WHEN** sandboxed bash runs `ls /p/a.txt`
+- **THEN** stdout lists `/p/a.txt` and the exit status is 0
+
+#### Scenario: GrepFiltersPipedInput
+
+- **GIVEN** a file `/p/a.txt` holding the lines `alpha`, `needle one`, and `needle two`
+- **WHEN** sandboxed bash runs `cat /p/a.txt | grep needle`
+- **THEN** stdout is `needle one` and `needle two`, one per line, and the exit status is 0
+
+#### Scenario: GrepWithoutPathReadsInput
+
+- **GIVEN** a matching file `/w/a.txt` and a shell whose current directory is `/w/`
+- **WHEN** sandboxed bash runs `grep needle` with nothing piped, then `grep -r needle`
+- **THEN** the first writes nothing and exits 1, and the second writes the match in `/w/a.txt`
+
+#### Scenario: GrepAndFindEachOperand
+
+- **GIVEN** matching files under `/a/` and `/b/`
+- **WHEN** sandboxed bash runs `grep PATTERN /a /b` and `find /a /b`
+- **THEN** each command writes the results for `/a` followed by the results for `/b`
+
+#### Scenario: RelativeOperandsFollowShellCwd
+
+- **GIVEN** files `/w/sub/a.txt` and `/sub/decoy.txt`
+- **WHEN** sandboxed bash runs `cd /w && ls sub && grep PATTERN sub && find sub && glob 'sub/*'`
+- **THEN** every command addresses `/w/sub/` and none addresses `/sub/`
 
 ### Requirement: ExecutionProviderRegistry
 

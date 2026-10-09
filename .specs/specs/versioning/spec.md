@@ -39,8 +39,9 @@ references the target version's blob, not by mutating existing records.
 
 ### Requirement: VersionHistoryQuery
 
-The system SHALL return version history newest-first with configurable limit and cursor-based pagination.
+The system SHALL return version history newest-first, paged per file-operations `CollectionPaging`.
 The history returned for a path SHALL be the complete history of the file that currently owns that path, including versions created while the file was at earlier paths.
+When no file owns the path, `versions` SHALL raise `NotFoundError`, as `stat` and `read` do; this includes a cursor replayed after its file moved away, whose history is then under the file's new path.
 
 #### Scenario: ListVersionsNewestFirst
 
@@ -53,6 +54,24 @@ The history returned for a path SHALL be the complete history of the file that c
 - **GIVEN** a file with versions 1 through 4 written at `/a.md`, then moved to `/b.md`, then written once more
 - **WHEN** a principal queries versions of `/b.md`
 - **THEN** versions 5 through 1 are returned, and version 5 is the write made after the move
+
+#### Scenario: HistoryPagedToEnd
+
+- **GIVEN** a file with 5 versions
+- **WHEN** a principal queries versions with limit=3 and then passes `next_cursor`
+- **THEN** the first page holds versions 5, 4, 3 with a non-`None` `next_cursor`, and the second page holds versions 2, 1 with `next_cursor` `None`
+
+#### Scenario: VersionsOfMissingPathNotFound
+
+- **GIVEN** a path that no file owns
+- **WHEN** a principal who may read the path queries its versions
+- **THEN** `NotFoundError` is raised
+
+#### Scenario: VersionsCursorAfterMoveNotFound
+
+- **GIVEN** a `next_cursor` from the first page of the history of `/a.md`, after which the file moves to `/b.md`
+- **WHEN** the cursor is passed to `versions` of `/a.md`
+- **THEN** `NotFoundError` is raised, and the file's history is returned by `versions` of `/b.md`
 
 ### Requirement: RetentionPolicy
 
@@ -137,8 +156,8 @@ Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-Non
 > default policy uses only `max_recent_versions`. A backend that implements only the simple
 > retention path is conformant; tier evaluation is additive.
 
-The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file_path) -> AsyncIterator[VersionMeta]`, a coarse enumerator returning a file's versions in deterministic order (`created_at`, then `version_number`).
-Existing `list_reclaimable_versions(policy, namespace_id)` is retained for the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`); tier-aware reclamation consumes `iter_versions_for_gc`.
+The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file_id, *, after=None) -> AsyncIterator[VersionMeta]`, a coarse enumerator yielding a file's non-tombstone versions after `after` in deterministic order (`created_at`, then `version_number`).
+`list_reclaimable_versions(policy, namespace_id=None, *, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
 
 > **Cross-adapter conformance (conditional).** The pure tier evaluator is the single source
 > of truth; an adapter is conformant when, given the same version set, it yields the
@@ -151,6 +170,12 @@ Existing `list_reclaimable_versions(policy, namespace_id)` is retained for the s
 >
 > **Deferred:** Per-namespace `Namespace.retention_policy` overrides are not yet wired
 > (no `get_namespace` on `MetadataStore`); config-level policy applies uniformly to all namespaces.
+
+#### Scenario: ReclaimableVersionsPagedToEnd
+
+- **GIVEN** a file with versions 1 through 9 and a policy that keeps the two newest versions and the first version
+- **WHEN** `list_reclaimable_versions` is called with `limit=3`, and again with each returned cursor until the cursor is `None`
+- **THEN** each page holds at most 3 versions, versions 2 through 7 each appear exactly once, and the last page's cursor is `None`
 
 #### Scenario: HourlyTierKeepsOnePerHour
 

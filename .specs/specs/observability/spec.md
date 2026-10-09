@@ -48,8 +48,7 @@ The `vfs.execute` span SHALL be the parent of the spans created by the file oper
 
 ### Requirement: OTelMetrics
 
-The system SHOULD emit OTel metrics: operation count (by operation, namespace),
-operation duration histogram, blob size histogram, and search candidate count.
+The system SHOULD emit OTel metrics: operation count (by operation, namespace), operation duration histogram, and blob size histogram.
 
 #### Scenario: OperationCountMetric
 

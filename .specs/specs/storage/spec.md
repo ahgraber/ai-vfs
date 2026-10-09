@@ -12,7 +12,9 @@ The shipped exemplar adapters are SQLite, Postgres, and MongoDB; each round-trip
 Every file SHALL have a stable identity (`File.id`) that does not change when the file's path changes.
 Version records SHALL be keyed by the owning file's identity; the file's path is a mutable attribute of the file record.
 Within a namespace, at most one file — live or tombstoned — SHALL own a given path at a time.
-`list_dir` SHALL accept a page bound and an opaque cursor, SHALL return entries in a stable path order, and SHALL report whether more entries follow the page.
+Every collection query in the protocol — the recursive and non-recursive file listing, the immediate-children listing, the version history of a file, the files a GLOB or FIND search selects, and the visible occurrences of a set of content hashes — SHALL accept a page bound and an opaque position, SHALL return entries in a stable order from that position, and SHALL report whether more entries follow the page.
+When the caller supplies a principal's read rules, each such query SHALL return only entries visible under those rules (access-control `InvisiblePruning`), and the page bound SHALL count visible entries, so pruning never shortens a page that is not the last.
+Every adapter in both families SHALL answer these queries; none is an optional capability.
 An adapter whose schema is managed by migrations rather than created at startup SHALL refuse to start unless the schema is at the revision the installed package requires — including a database that was never migrated — with an error naming the found and required revisions and the migration command; its startup SHALL NOT create or alter schema.
 The installed package SHALL ship those migrations and a migration command that upgrades the configured metadata database to the required revision, reading the database from the store's own configuration; the command SHALL refuse, without changing the schema, a database that holds the store's tables but records no migration revision.
 
@@ -69,6 +71,24 @@ The installed package SHALL ship those migrations and a migration command that u
 - **GIVEN** 250 live files under `/data/` and a page bound of 100
 - **WHEN** `list_dir` is called three times, each passing the cursor from the previous page
 - **THEN** the pages contain 100, 100, and 50 entries in ascending path order with no duplicates or gaps, and only the last page reports that no more entries follow
+
+#### Scenario: ListVersionsPaged
+
+- **GIVEN** a file with 120 versions on each of the SQLite, Postgres, and MongoDB stores, and a page bound of 50
+- **WHEN** the version history is read three times, each passing the position from the previous page
+- **THEN** the pages hold versions 120–71, 70–21, and 20–1, and only the last page reports that no more entries follow
+
+#### Scenario: PageBoundCountsVisibleEntries
+
+- **GIVEN** 300 files under `/data/` of which every second file is under a prefix the principal may not read, and a page bound of 100
+- **WHEN** the file listing is paged with the principal's read rules on each store
+- **THEN** every page except the last holds exactly 100 visible entries, and no page holds a hidden entry
+
+#### Scenario: SearchSelectionPagedOnEveryFamily
+
+- **GIVEN** 250 files matching a GLOB pattern on the SQLite, Postgres, and MongoDB stores, and a page bound of 100
+- **WHEN** the files the pattern selects are paged
+- **THEN** each store returns 100, 100, and 50 entries in ascending path order, and only the last page reports that no more entries follow
 
 ### Requirement: BlobStoreProtocol
 
@@ -341,6 +361,11 @@ Both representations SHALL be **non-stemming** (language-neutral) and derived fr
 The word-token representation SHALL impose no minimum token length, so sub-trigram terms (e.g. `s3`) are matchable in FULLTEXT.
 Introducing or rebuilding the word representation SHALL NOT change `params_hash` (the stored `raw_text` is tokenizer-independent and `params_hash` is shared with the trigram representation); see versioning `DerivedIndexRebuild`.
 
+The capability SHALL return REGEX candidates — the content the trigram representation admits for the query — in a stable content order starting at a given position (inclusive), a bounded batch at a time.
+The capability SHALL return FULLTEXT candidates ranked by the store, in a stable order of descending rank starting at a given position (inclusive), under a page bound.
+The stored text returned for one batch or page SHALL be bounded by that batch or page, not by the number of candidates the query admits.
+Ranking MAY examine every content that matches the FULLTEXT terms, on each page; the store SHALL NOT keep ranking state between pages.
+
 `index_text` SHALL run in the same transaction as the version write on these stores and SHALL populate every derived representation for the content.
 A text artifact SHALL be reclaimed only when its `content_hash` is reclaimable per the `BlobReferenceRegistry` (no retained version references it and no in-progress write holds it) or when its `params_hash` belongs to a retired index profile; reclamation SHALL be derived at GC time, not from an eager reference count, and SHALL remove the content from all derived representations.
 Reclamation of a content hash — the reference check, the text-artifact deletion, and the blob deletion — SHALL be mutually exclusive with any write that publishes a version referencing that hash, on every replica that shares the store: a write that publishes before reclamation begins keeps its text and blob; a write that begins after reclamation has taken the hash re-registers and re-stores it.
@@ -394,6 +419,18 @@ The stored text SHALL be treated as content at the same confidentiality level as
 - **GIVEN** a MongoMetadataStore
 - **WHEN** `native_text_search()` is called
 - **THEN** it returns `None`
+
+#### Scenario: RegexCandidatesBatchedInStableOrder
+
+- **GIVEN** 1,000 indexed contents that a REGEX literal admits, on SQLite and on Postgres, and a batch bound of 100
+- **WHEN** candidates are read batch by batch, each batch starting at the last content of the previous batch
+- **THEN** every admitted content is returned, consecutive batches share only that boundary content, and no batch returns more than 100 text records
+
+#### Scenario: FulltextCandidatesPagedInRankOrder
+
+- **GIVEN** 300 indexed contents that match a FULLTEXT ANY query, on SQLite and on Postgres, and a page bound of 100
+- **WHEN** candidates are read page by page, each page starting at the last candidate of the previous page
+- **THEN** every matching content is returned, consecutive pages share only that boundary candidate, every candidate on a page ranks at or above every candidate on the next page, and no page returns more than 100 text records
 
 ### Requirement: BlobReferenceRegistry
 

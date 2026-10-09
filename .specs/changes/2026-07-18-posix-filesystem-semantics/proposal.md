@@ -159,7 +159,7 @@ A recursive delete is also new VFS surface: `vfs.delete` is per file (`vfs.py:77
 - Search enumerates files (`metadata.py:111-127`); directories have no content and never match.
   No change.
 - `ChildrenNameTieFileFirst` becomes impossible.
-  It lives in the unified-paging delta (`.specs/changes/2026-09-19-unified-paging/specs/file-operations/spec.md:146-150`; evidence `tests/unit/test_pagination.py:730-744`, `tests/store_collection_contract.py:237`), not yet in the baseline (`file-operations/spec.md:459-477`).
+  It lives in the baseline (`.specs/specs/file-operations/spec.md`, requirement `ListDirectoryChildren`, synced from `2026-09-19-unified-paging`; evidence `tests/unit/test_pagination.py::test_children_name_tie_file_first` and the store contract's `check_list_children_order`).
   Decided: this change retires the scenario and the "file first on a tie" sentence and adds two scenarios in their place: writing `/p/x/y` while `/p/x` is a file is refused (`ENOTDIR`), and writing `/p/x` while `/p/x/` is a directory is refused (`EISDIR`).
   Both need new error classes, mapped by `vfs.execute`'s translation table and by both mounts.
   Coordinate with the unified-paging sync so the edit lands wherever the scenario is at the time.
