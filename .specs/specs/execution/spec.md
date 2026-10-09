@@ -135,13 +135,20 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 
 ### Requirement: FsOperationsFactory
 
-The system SHALL provide an `FsOperations` dataclass whose fields are async callables corresponding to the ten shell wrappers (`cd`, `pwd`, `cat`, `head`, `tail`, `ls`, `grep`, `find`, `glob`, `write`) plus internal fields (`read`, `stat`, `delete`) for use within the execution layer.
+The system SHALL provide an `FsOperations` dataclass whose callable fields are exactly the ten shell wrappers (`cd`, `pwd`, `cat`, `head`, `tail`, `ls`, `grep`, `find`, `glob`, `write`).
+Whole-file `read`, `stat`, and `delete` for sandboxed code SHALL go through the FS-port, which `vfs.execute` binds to the same operation counter and read size limit.
 The system SHALL provide a `fs_operations_for(session, resource_limits)` factory that constructs all wrappers bound to the session, wires the shared `OperationCounter`, and returns an `FsOperations` instance.
 All shell wrappers except `pwd` and `cd` SHALL resolve relative paths through `session.cwd` before invoking the underlying VFS operation.
 
 Each invocation of any shell wrapper SHALL increment a shared `OperationCounter`.
 When the counter reaches `resource_limits.max_operations`, the next call SHALL raise `OperationBudgetExceededError` before invoking the underlying VFS operation.
 The counter SHALL be scoped to a single `FsOperations` instance; separate calls to `fs_operations_for` produce independent counters.
+
+#### Scenario: OnlyShellVerbs
+
+- **GIVEN** the `FsOperations` dataclass
+- **WHEN** its callable fields are listed
+- **THEN** they are exactly the ten shell wrappers, each counted against the operation budget
 
 #### Scenario: RelativePathResolved
 
