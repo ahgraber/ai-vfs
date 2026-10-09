@@ -58,6 +58,18 @@ Serves: bounded-sandbox-output
 - **WHEN** `capabilities()` is inspected on each
 - **THEN** `enforces_memory_limit` is `True` for the capping provider and `False` for the non-capping one
 
+#### Scenario: TimedOutRunKeepsItsTruncationNotices
+
+- **GIVEN** a just-bash script whose first `grep` truncates at `max_result_items` and whose next command runs past the timeout
+- **WHEN** the timeout cancels the run
+- **THEN** the result has `error_type="timeout"` and `stderr` holding the `grep` truncation notice
+
+#### Scenario: FailureBeforeTheTimeoutIsReported
+
+- **GIVEN** a sandbox command that a VFS error ended (`max_read_bytes` exceeded inside a subshell), followed by a command that runs past the timeout
+- **WHEN** the timeout fires
+- **THEN** the result reports the VFS error's `error_type` (`"budget_exceeded"`), not `"timeout"`
+
 ### Requirement: FsPortContract
 
 > Previously: `list` returned only the files directly under a path, omitted child directories, and had no ceiling.
@@ -416,8 +428,8 @@ Serves: bounded-sandbox-output, posix-order-expectations
 #### Scenario: AppendNeverReplacesAnUnreadableFile
 
 - **GIVEN** a file the principal may write but not read
-- **WHEN** sandboxed bash runs `echo x >> <file>`, `echo x | tee -a <file>`, or `touch <file>`
-- **THEN** the file's content is unchanged
+- **WHEN** sandboxed bash runs `echo x >> <file>`, `echo x | tee -a <file>`, or `touch <file>`, followed by `echo after`
+- **THEN** the command writes `Permission denied` and fails, `after` is printed, the run succeeds, and the file's content is unchanged
 
 #### Scenario: UnsupportedOperationFailsOnlyItsCommand
 

@@ -669,7 +669,7 @@ class JustBashExecutionProvider:
         the FS-port.  just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
         with their library defaults as an independent guard against runaway scripts.
         Raises the first VFS error that ended the run, with ``RunDiagnostics.stderr`` set to
-        the stderr the run wrote before it; a denied input redirect or append target raises
+        the stderr the run wrote before it; a denied input redirect raises
         ``PermissionDeniedError``, with ``RunDiagnostics.stderr`` holding only the denial and the
         truncation notices.
         """
@@ -693,8 +693,8 @@ class JustBashExecutionProvider:
         try:
             result = await shell.exec(code)
         except _SandboxDeniedError as exc:
-            # just-bash reads an input redirect (``< file``) and an append target (``>> file``)
-            # outside any command, so a denial there escapes the shell with its output lost.
+            # just-bash reads an input redirect (``< file``) outside any command, so a denial
+            # there escapes the shell with its output lost.
             message = f"bash: {exc.filename}: Permission denied\n"
             fs_ops.diagnostics.stderr = _with_lost_notices(message, fs_ops.diagnostics.notices)
             raise PermissionDeniedError(f"Access denied to {exc.filename}") from None

@@ -266,3 +266,5 @@ Most span scenarios of this change are evidenced test-first in the group that pr
 - [ ] 9.8 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
 - [ ] 9.9 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes, including the deletions listed in design `TestsRemovedWithTheirBehavior`.
 - [ ] 9.10 Run `sdd-verify` for this change.
+- [ ] 9.11 Record the four commits that landed this change's surface before it was applied, so `sdd-verify` can attribute them (decided with the user on 2026-10-09): `927bfb6` (remove the unused hard delete and the unread search-entry field), `1334e4b` (keyword-only VFS and Session arguments), `279bfe6` (remove `get_search_meta_batch` from the metadata store protocol), and `6cfaf17` (`cd` into a trash directory that holds an entry the principal may read).
+  For each, mark the tasks it already satisfies and add the spec sentence it needs to this change's deltas.

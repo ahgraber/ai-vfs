@@ -225,11 +225,13 @@ async def test_run_level_error_inside_a_builtin_still_ends_the_run(world):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("script", ["echo x >> /out/log.txt", "echo x | tee -a /out/log.txt", "touch /out/log.txt"])
 async def test_appending_to_an_unreadable_file_keeps_its_content(world, script):
-    """AppendNeverReplacesAnUnreadableFile: an append or a touch never replaces a write-only file."""
+    """AppendNeverReplacesAnUnreadableFile: an append or a touch fails only itself and keeps a write-only file."""
     vfs, ns, admin, _reader = world
 
-    await _run(world, script)
+    result = await _run(world, f"{script}; echo after")
 
+    assert (result.success, result.output.endswith("after\n")) == (True, True)
+    assert "Permission denied" in result.stderr
     assert await vfs.read(ns.id, "/out/log.txt", principal_id=admin.id) == b"kept\n"
 
 

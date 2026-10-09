@@ -415,7 +415,8 @@ Recording the error keeps the structured `error_type` that callers branch on.
 The just-bash filesystem adapter raises `FileNotFoundError("No such file or directory")` for a VFS `NotFoundError`, a private `PermissionError` subclass for a VFS `PermissionDeniedError`, and a private `OSError` (`Operation not supported`) for an operation with no VFS equivalent (`chmod`, `symlink`, `link`, `readlink`, `utimes`).
 The provider wraps every registered builtin; a denial or an unsupported operation that the builtin does not catch becomes `<command>: <path>: <reason>` on stderr and exit 1, and the script continues.
 A builtin that catches the error itself writes its own message (`cat: <path>: Permission denied`, GNU's `chmod: changing permissions of '<path>': Operation not supported`).
-The just-bash interpreter reads an input redirection and an append target outside any command, so a denial there escapes the shell with its output lost; the provider reports it as `PermissionDeniedError`, with `stderr` holding `bash: <path>: Permission denied` and the truncation notices.
+The just-bash interpreter reads an input redirection outside any command, so a denial there escapes the shell with its output lost; the provider reports it as `PermissionDeniedError`, with `stderr` holding `bash: <path>: Permission denied` and the truncation notices.
+A denied append target (`>> file`) does not end the run: just-bash's output-redirection handling catches the error, writes `bash: <path>: Permission denied`, and fails only that command (corrected with the user on 2026-10-09, after verification found that the spec's run-ending clause for `>>` did not match the code).
 Every other VFS error (budget, size limit, search index) still ends the run through `FailedRunKeepsItsOutput`.
 The provider's own `mv` and `touch` write fixed messages, because the VFS messages name the namespace.
 
@@ -429,7 +430,7 @@ For a principal that may write a path but not read it, a denial reported as "mis
   Builtins that catch the error themselves (`cat`) go on, as bash does.
 - `rg` skips a missing operand without a message and exits 1, where ripgrep prints `No such file or directory`.
 - `cp` words a failed write as `cp: cannot copy '<src>': <reason>`, naming the source, where GNU `cp` prints `cannot create regular file '<dest>'`; just-bash's `cp` catches every `OSError` from the copy and writes that text itself.
-- `echo data > /secret/x.txt` is refused, but just-bash runs `echo` before it opens the target, so `data` reaches stdout; bash opens the target first and never runs the command.
+- `echo data > /secret/x.txt` is refused, and so is the same append with `>>`, but just-bash runs `echo` before it opens the target, so `data` reaches stdout; bash opens the target first and never runs the command.
   Only the script's own text appears.
 - A compound command's input redirection (`while read l; do ...; done < file`) reads empty input, silently, when the file is missing or denied, because just-bash catches every exception there.
 

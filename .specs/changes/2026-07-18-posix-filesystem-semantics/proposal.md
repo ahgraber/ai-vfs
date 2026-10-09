@@ -262,6 +262,8 @@ Notes:
   Removing such a parent class later breaks callers that rely on it.
 - The sandbox error mapping: in the bash sandbox an operation with no VFS equivalent now fails only its command with `Operation not supported` (`2026-09-19-unified-paging`, `BashFileErrorsFailTheCommand`).
   `UnsupportedOperationError` reaching `vfs.execute` from elsewhere (a Monty script) reports `error_type="unsupported"` (`2026-09-19-unified-paging`, `UnsupportedErrorType`).
+- Task carried over (decided with the user on 2026-10-09): re-parent the `Serves:` backlink of execution `VfsExecuteErrorTranslation`.
+  `2026-09-19-unified-paging` tagged it `Serves: bounded-sandbox-output`, a weak fit kept for now; when this change defines its stories, point the requirement at the story that covers how sandbox errors reach callers.
 - Upstream to track: just-bash issue #9 and its fix PR #11 (`dbreunig/just-bash-py`, both open as of 2026-10-07) report that commands catch only `FileNotFoundError`, `IsADirectoryError`, and `PermissionError`, so any other backend exception escapes `Bash.exec`.
   PR #11 adds one `except OSError` at the command boundary; if it lands, subclassing the VFS errors from `OSError` types would make every per-file VFS error an ordinary command failure.
 

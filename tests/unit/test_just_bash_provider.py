@@ -519,7 +519,7 @@ async def test_failed_run_keeps_the_stderr_written_before_the_failure(env):
 @skip_no_just_bash
 @pytest.mark.asyncio
 async def test_timed_out_run_keeps_its_truncation_notices(env, monkeypatch):
-    """ExecutionProtocol: a run that times out returns the truncation notices it wrote."""
+    """TimedOutRunKeepsItsTruncationNotices: a run that times out returns the truncation notices it wrote."""
     from vfs.session import Session
 
     search = Session.search
@@ -559,7 +559,7 @@ async def test_failure_inside_a_pipeline_or_subshell_stops_later_writes(env, fai
 @skip_no_just_bash
 @pytest.mark.asyncio
 async def test_run_that_failed_before_its_timeout_reports_the_failure(env):
-    """A VFS error recorded inside a subshell is the run's result even when a later command runs past the timeout."""
+    """FailureBeforeTheTimeoutIsReported: a VFS error recorded in a subshell outranks a later timeout."""
     await _write(env, ["/p/big.txt"], b"0123456789\n")
 
     result = await _run(env, "(cat /p/big.txt); sleep 1", max_read_bytes=5, timeout_seconds=0.3)
