@@ -6,21 +6,31 @@
 
 ### Requirement: OTelSpansOnAllOperations
 
-The system SHALL create an OTel span for every VFS operation (read, write, delete, stat, list, search, versions, rollback, copy, move, execute).
-Spans SHALL carry attributes: namespace_id, path, principal_id.
+The system SHALL create an OTel span for every VFS operation (read, write, delete, stat, list, list_children, search, versions, rollback, copy, move, execute) and for every maintenance run (gc, reindex).
+Operation spans SHALL carry the attributes vfs.namespace, vfs.path, and vfs.principal_id.
+A gc span SHALL carry vfs.namespace when the run is limited to one namespace; a reindex span SHALL carry vfs.namespace and vfs.path (the reindexed scope).
 The `vfs.execute` span SHALL be the parent of the spans created by the file operations the executed code performs, so the invocation and its inner operations form one trace.
+Each call an operation makes to the metadata store, the blob store, or a search provider while its span is open SHALL create a child span of that span, named `metadata.<method>`, `blob.<method>`, or `search.<method>`, so that every backend produces the same trace shape.
+A maintenance run SHALL create no child spans, so that a run over many files stays one span.
+A store or provider call made outside any operation or maintenance span SHALL create no span.
 
 #### Scenario: WriteSpanAttributes
 
 - **GIVEN** OTel is configured
 - **WHEN** a write operation completes
-- **THEN** a span named "vfs.write" exists with attributes vfs.path, vfs.namespace_id, vfs.version_number, vfs.content_hash, vfs.blob_size_bytes
+- **THEN** a span named "vfs.write" exists with attributes vfs.path, vfs.namespace, vfs.principal_id, vfs.version_number, vfs.content_hash, vfs.blob_size_bytes
 
 #### Scenario: ChildSpans
 
 - **GIVEN** a write operation executes
-- **WHEN** sub-operations occur (metadata.get_file, blob.put, search.index)
+- **WHEN** sub-operations occur (metadata.get_file, blob.put, and the search indexing call)
 - **THEN** each sub-operation is a child span of the vfs.write span
+
+#### Scenario: ChildSpansSameOnEveryBackend
+
+- **GIVEN** OTel is configured and the metadata store is SQLite, PostgreSQL, or MongoDB
+- **WHEN** a write operation completes
+- **THEN** a child span named "metadata.get_file" and a child span named "blob.put" exist under the "vfs.write" span
 
 #### Scenario: CopySpan
 
@@ -34,6 +44,36 @@ The `vfs.execute` span SHALL be the parent of the spans created by the file oper
 - **WHEN** a move operation completes
 - **THEN** a span named "vfs.move" exists carrying vfs.namespace, vfs.path, and vfs.principal_id attributes
 
+#### Scenario: ListChildrenSpan
+
+- **GIVEN** OTel is configured
+- **WHEN** a list_children call returns a page
+- **THEN** a span named "vfs.list_children" exists carrying vfs.namespace, vfs.path (the listed directory), and vfs.principal_id attributes
+
+#### Scenario: WriteIsOneTrace
+
+- **GIVEN** OTel is configured and no parent span is active
+- **WHEN** a write operation completes
+- **THEN** every span it created, the permission check's store calls included, belongs to one trace whose only root is "vfs.write"
+
+#### Scenario: CallsOutsideOperationsUntraced
+
+- **GIVEN** OTel is configured
+- **WHEN** a namespace and a principal are created
+- **THEN** no span is created
+
+#### Scenario: GcRunSpan
+
+- **GIVEN** OTel is configured
+- **WHEN** a gc run limited to namespace N completes
+- **THEN** a span named "vfs.gc" exists carrying vfs.namespace = N, and it has no child spans
+
+#### Scenario: ReindexSpan
+
+- **GIVEN** OTel is configured
+- **WHEN** a reindex of scope /docs/ in namespace N completes
+- **THEN** a span named "vfs.reindex" exists carrying vfs.namespace = N and vfs.path = "/docs/", and it has no child spans
+
 #### Scenario: ExecuteSpan
 
 - **GIVEN** OTel is configured and the principal has execute permission on cwd
@@ -45,6 +85,12 @@ The `vfs.execute` span SHALL be the parent of the spans created by the file oper
 - **GIVEN** OTel is configured and executed code performs a write
 - **WHEN** the execution completes
 - **THEN** the inner "vfs.write" span is a descendant of the "vfs.execute" span (same trace)
+
+#### Scenario: ExecuteListingSpan
+
+- **GIVEN** OTel is configured and executed bash code runs `ls /docs/`
+- **WHEN** the execution completes
+- **THEN** a "vfs.list_children" span is a descendant of the "vfs.execute" span
 
 ### Requirement: OTelMetrics
 
@@ -79,9 +125,10 @@ Spans SHALL be no-ops; no errors SHALL occur.
 
 ### Requirement: AuditLogStateChanges
 
-The system SHALL append an audit event to the metadata store for every state-changing operation: write, delete, rollback, permission change, GC run, copy, move, and execute.
+The system SHALL append an audit event to the metadata store for every state-changing operation: write, delete, rollback, permission change, GC run, copy, move, execute, and namespace creation.
 A move SHALL produce exactly one audit event recording the operation as a single unit: for each file moved, its identity, source path, and destination path; and for each occupant displaced, its identity, its former path, and its trash path.
 An execute SHALL produce exactly one audit event recording the invocation as a unit — the principal, the cwd, the provider, and the outcome (success or failure) — distinct from and in addition to the per-operation audit events of any state-changing file operations the executed code performs.
+A namespace creation SHALL produce exactly one audit event in the new namespace, attributed to the creating principal and carrying the namespace's display name.
 
 #### Scenario: WriteAudited
 
@@ -136,6 +183,18 @@ An execute SHALL produce exactly one audit event recording the invocation as a u
 - **GIVEN** audit_log_enabled=True and executed code performs a write
 - **WHEN** the execution completes
 - **THEN** both the per-operation write AuditEvent (operation="write") and the invocation-level AuditEvent (operation="execute") are persisted, each as its own event
+
+#### Scenario: NamespaceCreationAudited
+
+- **GIVEN** audit_log_enabled=True
+- **WHEN** principal P creates a namespace with display name "team-a"
+- **THEN** exactly one AuditEvent is persisted with operation="create_namespace", namespace_id = the new namespace's id, principal_id = P, and detail containing display_name "team-a"
+
+#### Scenario: RefusedNamespaceCreationNotAudited
+
+- **GIVEN** audit_log_enabled=True and a namespace named "team-a" exists
+- **WHEN** a principal tries to create another namespace named "team-a"
+- **THEN** the call raises ConflictError and no audit event is persisted for it
 
 ### Requirement: AuditLogAppendOnly
 
