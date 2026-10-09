@@ -593,3 +593,19 @@ decode cursor ─► stragglers? ─yes─► ReindexRequiredError
 - `NativeTextSearchCapability` is modified to name the candidate queries in place of `search_text`; occurrence expansion moves to the VFS over `visible_occurrences`.
 - `MontyNativeFilesystemMount` promises `Path.iterdir` only, matching the pinned interpreter.
 - An external review (Codex `gpt-6-astra`, `._scratch/astra-review-unified-paging.md`, 2026-09-25) found the shared-content FULLTEXT skip, the non-recursive freshness gap, the brute-force look-ahead conflict, the lost stderr, the swallowed `du` refusal, the missing `os.listdir`, and the silently ignored options; each is resolved above.
+
+## Baseline Errors
+
+Each entry is baseline text that was wrong before this change began: the code already behaved as the delta says.
+The delta carries the corrected text; sync lists these fixes apart from the change's own edits (recorded with the user on 2026-10-09).
+
+- execution `ShellOperationsLayer`, the injected `write` verb: the baseline says it returns `{"version_number": int, "size": int}`.
+  The verb also returns `"error": None`, and refuses a payload over `max_write_bytes` with `{"version_number": None, "size": 0, "error": {"code": "oversized_write", ...}}`, as the baseline's own `ExecutionProtocol` promises ("a structured error for the injected verbs").
+- execution `ShellOperationsLayer`, the verb signatures: the baseline shows `grep(pattern, path, recursive=True)`, `ls(path)`, and `glob(pattern)` with positional options.
+  The options after `path` were already keyword-only for `ls` and `grep`, and `find` takes keyword predicates only; the `limit` and `cursor` options this change adds follow the same rule (`SandboxPageDict`).
+- file-operations `ListDirectoryChildren`: the baseline says a page costs "one metadata query".
+  `list_children` has always read the principal's permission rules in a second query, whose cost does not depend on the subtree, and the baseline's own scenario says "exactly one metadata listing query".
+  The delta says "one metadata listing query"; the story's property, that a listing never scans the subtree, is unchanged.
+- versioning `TierBasedRetention`: the baseline gives `iter_versions_for_gc(namespace_id, file_path)` returning a file's versions.
+  The store protocol has always been `iter_versions_for_gc(namespace_id, file_id, *, after=None)`, and it yields only versions that are not tombstones.
+- execution `VfsExecuteErrorTranslation`: the table has no `DestinationExistsError` row, though `vfs.execute` has always reported it as `"destination_exists"`; `UnsupportedErrorType` records the correction.
