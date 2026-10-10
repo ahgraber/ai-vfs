@@ -302,7 +302,7 @@ class TestFullTextMatchMode:
 
     def _make_request(self, **kwargs):
         from vfs.models import SearchType
-        from vfs.protocols.search import SearchRequest
+        from vfs.search._types import SearchRequest
         from vfs.search.reader import ContentReader
 
         reader = ContentReader(entries=[], blob=None, max_reads=0)

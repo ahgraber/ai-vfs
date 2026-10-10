@@ -1,23 +1,12 @@
-"""SearchProvider protocol and supporting request/response types."""
+"""Search types callers pass to ``VFS.search`` and the optional native text search capability."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
-from vfs.models import (
-    FileMeta,
-    FullTextMatchMode,
-    Permission,
-    SearchArtifact,
-    SearchResult,
-    SearchType,
-    VersionMeta,
-)
-
-if TYPE_CHECKING:
-    from vfs.search.reader import ContentReader
+from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, VersionMeta
 
 
 @dataclass(frozen=True)
@@ -25,7 +14,7 @@ class FindPredicates:
     """Typed predicates for FIND searches; all fields optional, combined conjunctively.
 
     ``type`` accepts ``"file"`` (live, non-tombstone), ``"tombstone"``, or ``None``
-    (any).  Conjunctive matching logic is applied by the search provider.
+    (any).  The VFS's built-in search applies them.
     """
 
     name: str | None = None
@@ -34,59 +23,6 @@ class FindPredicates:
     mtime_after: datetime | None = None
     mtime_before: datetime | None = None
     type: str | None = None
-
-
-@dataclass(frozen=True)
-class SearchMetaEntry:
-    """Snapshot of one visible file version for a single search request.
-
-    Carries the information the search provider and the guarded reader need:
-    ``content_hash`` for blob retrieval by immutable hash; ``size`` and
-    ``updated_at`` for predicate evaluation.
-    """
-
-    version_id: str
-    path: str
-    content_hash: str
-    size: int
-    updated_at: datetime
-    version_number: int
-    is_deleted: bool = False
-
-
-@dataclass(frozen=True)
-class SearchLimits:
-    """Operational limits for a single search request."""
-
-    max_content_reads: int = 10
-
-
-@dataclass
-class SearchRequest:
-    """Bundled inputs for a :class:`SearchProvider` search call.
-
-    ``search_metas`` holds the current-version entries of one batch of visible files in
-    scope, in path order; the VFS never hands a provider the whole scope in one call.
-    ``read_content`` is the :class:`~vfs.search.reader.ContentReader` for those entries: it
-    resolves each path to its enumerated ``content_hash`` and enforces the read budget.
-    """
-
-    query: str
-    scope: str
-    search_type: SearchType
-    search_metas: list[SearchMetaEntry]
-    read_content: ContentReader  # type: ignore[type-arg]
-    limits: SearchLimits = field(default_factory=SearchLimits)
-    find_predicates: FindPredicates | None = None
-    # Applies only to FULLTEXT searches; ignored for GLOB, FIND, and REGEX.
-    match_mode: FullTextMatchMode = FullTextMatchMode.ALL
-
-
-@dataclass
-class SearchResponse:
-    """Result of a :class:`SearchProvider` search call."""
-
-    results: list[SearchResult] = field(default_factory=list)
 
 
 @runtime_checkable
@@ -151,6 +87,7 @@ class NativeTextSearch(Protocol):
     async def index_text(
         self,
         version_id: str,
+        *,
         content_hash: str,
         params_hash: str,
         text: str,
@@ -168,9 +105,9 @@ class NativeTextSearch(Protocol):
     async def regex_candidates(
         self,
         namespace_id: str,
+        *,
         scope: str,
         literal: str | None,
-        *,
         read_rules: list[Permission] | None = None,
         parent_path: str | None = None,
         start_at: str | None = None,
@@ -189,10 +126,10 @@ class NativeTextSearch(Protocol):
     async def fulltext_candidates(
         self,
         namespace_id: str,
+        *,
         scope: str,
         query: str,
         mode: FullTextMatchMode,
-        *,
         read_rules: list[Permission] | None = None,
         parent_path: str | None = None,
         start_at: tuple[float, str] | None = None,
@@ -210,9 +147,9 @@ class NativeTextSearch(Protocol):
     async def visible_occurrences(
         self,
         namespace_id: str,
+        *,
         scope: str,
         content_hashes: list[str],
-        *,
         parent_path: str | None = None,
         read_rules: list[Permission] | None = None,
         after: tuple[str, str] | None = None,
@@ -230,8 +167,8 @@ class NativeTextSearch(Protocol):
     async def count_search_stragglers(
         self,
         namespace_id: str,
-        scope: str,
         *,
+        scope: str,
         read_rules: list[Permission],
         accepted_params_hashes: set[str],
         parent_path: str | None = None,
@@ -248,6 +185,7 @@ class NativeTextSearch(Protocol):
 
     async def delete_text_artifacts(
         self,
+        *,
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:
@@ -256,33 +194,4 @@ class NativeTextSearch(Protocol):
         Called by the GC sweep: ``content_hashes`` are hashes with no remaining version
         references; ``retired_params_hashes`` are profiles whose params have changed.
         """
-        ...
-
-
-@runtime_checkable
-class SearchProvider(Protocol):
-    """Pluggable search backend."""
-
-    async def index(self, path: str, content: bytes, metadata: FileMeta) -> SearchArtifact | None:
-        """Index content and metadata for a file version.
-
-        Returns a :class:`~vfs.models.SearchArtifact` when the provider produced an
-        index artifact (e.g. native full-text search), or ``None`` when the provider
-        performs no indexing (the default provider).
-        """
-        ...
-
-    async def search(self, request: SearchRequest) -> SearchResponse:
-        """Execute a search query and return a :class:`SearchResponse`.
-
-        ``request.search_metas`` is one path-ordered batch of visible files; return results
-        for those files only.
-        ``request.read_content`` provides content for providers that verify matches against
-        file content (brute-force REGEX).
-        Metadata-only providers (glob, find) never call ``read_content``.
-        """
-        ...
-
-    def capabilities(self) -> set[SearchType]:
-        """Return the set of search types this provider supports."""
         ...

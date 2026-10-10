@@ -57,6 +57,11 @@ In build-dependency order.
 
 ## Resolved Questions
 
+- **Execution error table** (decided with the user on 2026-10-09).
+  `RetryableTransactionError` gets its own row in `VfsExecuteErrorTranslation`, mapped to `"conflict"` like its parent `ConflictError`, so every VFS error class keeps a row.
+- **Retrying a failed transaction outside `move`** (decided with the user on 2026-10-09).
+  `write`, `copy`, `rollback`, and `delete` do not retry `RetryableTransactionError`; it reaches the caller on the first failure.
+  Only `move` retries it (`MoveRetriesRetryableTransactionError`); no story asks for more.
 - **Search provider seam.**
   Removed.
   A native index answers candidate queries over a whole scope without a file list, so it cannot satisfy `SearchProvider`, which filters a batch of files the caller lists; the default provider becomes internal to the search package.

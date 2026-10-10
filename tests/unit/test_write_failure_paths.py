@@ -1,4 +1,4 @@
-"""How write and copy handle version collisions, and how write fails when a search provider breaks its contract."""
+"""How write and copy handle version collisions and failed transactions."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 from tests.vfs_world import self_admin
 
 from vfs import vfs as vfs_module
-from vfs.errors import NotFoundError, RetryableTransactionError, VersionCollisionError
+from vfs.errors import RetryableTransactionError, VersionCollisionError
 
 
 async def _bootstrap(vfs):
@@ -55,19 +55,6 @@ async def test_write_retries_a_collision_then_raises_it(vfs_instance, monkeypatc
         await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
 
     assert put_version.await_count == vfs_module._MAX_PUBLISH_ATTEMPTS
-
-
-@pytest.mark.asyncio
-async def test_write_rejects_a_provider_that_returns_the_wrong_type(vfs_instance, monkeypatch):
-    """A search provider whose index() returns neither SearchArtifact nor None fails the write with TypeError."""
-    namespace, principal = await _bootstrap(vfs_instance)
-    monkeypatch.setattr(vfs_instance._search, "index", AsyncMock(return_value={"raw": "dict"}))
-
-    with pytest.raises(TypeError, match=r"DefaultSearchProvider.*returned 'dict'"):
-        await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
-
-    with pytest.raises(NotFoundError):
-        await vfs_instance.stat(namespace.id, "/file.txt", principal_id=principal.id)
 
 
 @pytest.mark.asyncio

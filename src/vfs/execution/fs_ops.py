@@ -34,9 +34,9 @@ from vfs.errors import (
 from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
+from vfs.search._builtin import find_entry_matches
 from vfs.search._pipeline import search_entry
 from vfs.search._regex import RegexCompileError, compile_line_regex
-from vfs.search.default import find_entry_matches
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:

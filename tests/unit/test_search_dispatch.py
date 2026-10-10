@@ -1,9 +1,9 @@
 """Tests for NativeTextSearch capability routing and find_predicates matching.
 
 Covers:
-  PluggableSearchProviders/NativeCapabilityServesRegex
-  PluggableSearchProviders/GlobFindAlwaysAvailable
-  PluggableSearchProviders/MongoRegexDeferred
+  SearchDispatchByCapability/NativeCapabilityServesRegex
+  SearchDispatchByCapability/GlobFindAlwaysAvailable
+  SearchDispatchByCapability/MongoRegexDeferred
   FindSearchPredicates/FindByNamePatternUnchanged
   FindSearchPredicates/FindBySizeRange
   FindSearchPredicates/FindByModifiedTime
@@ -12,11 +12,11 @@ Covers:
 
 Dispatch tests (NativeCapabilityServesRegex, GlobFindAlwaysAvailable,
 MongoRegexDeferred) go through the full VFS backed by a SQLite file in tmp_path.
-Find-predicates tests exercise DefaultSearchProvider directly.
+Find-predicates tests exercise the built-in search directly.
 
 Dispatch rule: absent a native capability (``native_text_search()`` returns None, as
 for MongoDB), fulltext raises SearchTypeUnsupportedError and regex falls back to the
-DefaultSearchProvider brute-force path (guarded reader, succeeds within budget).
+built-in brute-force search (guarded reader, succeeds within budget).
 """
 
 from __future__ import annotations
@@ -36,13 +36,9 @@ from tests.vfs_world import admin_and_agent, admin_and_reader, self_admin
 from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
-from vfs.protocols.search import (
-    FindPredicates,
-    NativeTextSearch,
-    SearchMetaEntry,
-    SearchRequest,
-)
-from vfs.search.default import DefaultSearchProvider
+from vfs.protocols.search import FindPredicates, NativeTextSearch
+from vfs.search._builtin import BuiltinSearch
+from vfs.search._types import SearchMetaEntry, SearchRequest
 from vfs.search.reader import ContentReader
 from vfs.vfs import VFS
 
@@ -139,7 +135,7 @@ async def _agent_with_read_write(vfs: VFS) -> tuple:
 
 
 # ---------------------------------------------------------------------------
-# PluggableSearchProviders/NativeCapabilityServesRegex
+# SearchDispatchByCapability/NativeCapabilityServesRegex
 # ---------------------------------------------------------------------------
 
 
@@ -244,7 +240,7 @@ class TestNativeCapabilityServesRegex:
 
 
 # ---------------------------------------------------------------------------
-# PluggableSearchProviders/GlobFindAlwaysAvailable
+# SearchDispatchByCapability/GlobFindAlwaysAvailable
 # ---------------------------------------------------------------------------
 
 
@@ -317,8 +313,7 @@ class TestMatchModeIgnoredForNonFulltext:
     For GLOB, FIND, and REGEX, passing ``match_mode=ANY`` must raise no error and return
     exactly the same results as the same search with no ``match_mode`` argument (the
     default ``ALL``).  This covers the non-FULLTEXT ignore path of the dispatch contract:
-    neither the DefaultSearchProvider GLOB/FIND/REGEX paths nor the native regex path read
-    the field.
+    neither the built-in GLOB/FIND/REGEX search nor the native regex path reads the field.
     """
 
     @pytest.mark.asyncio
@@ -352,7 +347,7 @@ class TestMatchModeIgnoredForNonFulltext:
 
 
 # ---------------------------------------------------------------------------
-# PluggableSearchProviders/MongoRegexDeferred
+# SearchDispatchByCapability/MongoRegexDeferred
 # ---------------------------------------------------------------------------
 
 
@@ -360,7 +355,7 @@ class TestMongoRegexDeferred:
     """Tests encoding the dispatch rule as implemented for a store with no native capability.
 
     Dispatch rule: absent native capability, fulltext → SearchTypeUnsupportedError;
-    regex → DefaultSearchProvider brute-force (guarded reader).
+    regex → the built-in brute-force search (guarded reader).
     """
 
     @pytest.mark.asyncio
@@ -376,8 +371,23 @@ class TestMongoRegexDeferred:
         # Simulate a no-NativeTextSearch backend (e.g. MongoDB).
         vfs_no_audit._meta.native_text_search = lambda: None
 
-        with pytest.raises(SearchTypeUnsupportedError, match="fulltext"):
+        with pytest.raises(SearchTypeUnsupportedError, match="fulltext") as raised:
             await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
+
+        # FulltextUnsupportedWithoutNativeCapability: the message names the capability, not a backend.
+        assert "NativeTextSearch" in str(raised.value)
+        assert not [
+            name
+            for name in (
+                "MongoMetadataStore",
+                "SQLiteMetadataStore",
+                "PostgresMetadataStore",
+                "SQLite",
+                "PostgreSQL",
+                "MongoDB",
+            )
+            if name in str(raised.value)
+        ]
 
     @pytest.mark.asyncio
     async def test_regex_without_capability_uses_brute_force(self, vfs_no_audit):
@@ -401,12 +411,15 @@ class TestMongoRegexDeferred:
     async def test_semantic_always_rejected(self, vfs_no_audit):
         """SEMANTIC search is rejected regardless of native capability."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        with pytest.raises(ValueError, match="semantic"):
+        with pytest.raises(ValueError, match="semantic") as raised:
             await vfs_no_audit.search(ns.id, "meaning", scope="/", search_type=SearchType.SEMANTIC, principal_id=p.id)
+
+        # UnknownCapabilityRejected: the message names the search types the VFS serves.
+        assert all(name in str(raised.value) for name in ("find", "fulltext", "glob", "regex"))
 
 
 # ---------------------------------------------------------------------------
-# FindSearchPredicates tests — DefaultSearchProvider level
+# FindSearchPredicates tests — the built-in search level
 # ---------------------------------------------------------------------------
 
 
@@ -414,7 +427,7 @@ class TestFindByNamePatternUnchanged:
     @pytest.mark.asyncio
     async def test_name_query_unchanged(self):
         """FindByNamePatternUnchanged: name-pattern find behaves as a plain name match."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -433,7 +446,7 @@ class TestFindByNamePatternUnchanged:
     @pytest.mark.asyncio
     async def test_find_predicates_name_matches_same_as_query(self):
         """FindByNamePatternUnchanged: find_predicates.name gives same results as query."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -456,7 +469,7 @@ class TestFindBySizeRange:
     @pytest.mark.asyncio
     async def test_size_range_filters_entries(self):
         """FindBySizeRange: only entries within [size_min, size_max] are returned."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/small.txt", size=100),
             _entry("/medium.txt", size=5_000),
@@ -476,7 +489,7 @@ class TestFindBySizeRange:
     @pytest.mark.asyncio
     async def test_size_min_only(self):
         """size_min alone excludes entries below the threshold."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
         req = SearchRequest(
             query="*",
@@ -492,7 +505,7 @@ class TestFindBySizeRange:
     @pytest.mark.asyncio
     async def test_size_max_only(self):
         """size_max alone excludes entries above the threshold."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
         req = SearchRequest(
             query="*",
@@ -508,7 +521,7 @@ class TestFindBySizeRange:
     @pytest.mark.asyncio
     async def test_size_min_boundary_is_inclusive(self):
         """Entries at the exact size_min boundary: ≥ is inclusive (min ≤ size ≤ max)."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [_entry("/a.txt", size=1_000), _entry("/b.txt", size=999)]
         req = SearchRequest(
             query="*",
@@ -528,7 +541,7 @@ class TestFindByModifiedTime:
     async def test_mtime_after_filters_old_entries(self):
         """FindByModifiedTime: mtime_after returns only entries modified after the threshold."""
         now = utc_now()
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
             _entry("/yesterday.txt", updated_at=now - timedelta(days=1)),
@@ -551,7 +564,7 @@ class TestFindByModifiedTime:
     async def test_mtime_before_filters_recent_entries(self):
         """mtime_before returns only entries modified before the threshold."""
         now = utc_now()
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
             _entry("/old.txt", updated_at=now - timedelta(days=7)),
@@ -573,7 +586,7 @@ class TestFindByType:
     @pytest.mark.asyncio
     async def test_type_file_excludes_tombstones(self):
         """FindByType: type='file' returns only non-deleted entries."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
@@ -592,7 +605,7 @@ class TestFindByType:
     @pytest.mark.asyncio
     async def test_type_tombstone_excludes_live_entries(self):
         """FindByType: type='tombstone' returns only deleted entries."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
@@ -611,7 +624,7 @@ class TestFindByType:
     @pytest.mark.asyncio
     async def test_type_none_returns_all(self):
         """FindByType: type=None (default) includes both live and deleted entries."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
@@ -632,7 +645,7 @@ class TestFindConjunctivePredicates:
     @pytest.mark.asyncio
     async def test_name_and_size_max(self):
         """FindConjunctivePredicates: name pattern AND size_max applied conjunctively."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         now = utc_now()
         entries = [
             _entry("/src/a.py", size=500, updated_at=now - timedelta(minutes=10)),
@@ -656,7 +669,7 @@ class TestFindConjunctivePredicates:
     @pytest.mark.asyncio
     async def test_all_predicates_must_match(self):
         """All set predicates must match; one failing predicate excludes the entry."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         now = utc_now()
         entries = [
             # matches name and size but not mtime
@@ -680,7 +693,7 @@ class TestFindConjunctivePredicates:
     @pytest.mark.asyncio
     async def test_no_predicates_returns_all(self):
         """find_predicates=None is a name query only."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -727,18 +740,19 @@ async def test_glob_and_find_page_in_path_order(vfs_no_audit, monkeypatch, nativ
 
 @pytest.mark.asyncio
 async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
-    """GlobPageWorkBounded, ProviderNeverReceivesWholeScope: a 10-result page examines a bounded batch."""
+    """GlobPageWorkBounded: a 10-result page reads a bounded batch of files from the store."""
     monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
     await seed_files(vfs_no_audit._meta, ns.id, {f"/data/f{i:05}.py": "h" for i in range(10_000)}, indexed=False)
     batch_sizes = []
-    provider_search = vfs_no_audit._search.search
+    list_search_files = vfs_no_audit._meta.list_search_files
 
-    async def record_batch(request):
-        batch_sizes.append(len(request.search_metas))
-        return await provider_search(request)
+    async def record_batch(*args, **kwargs):
+        rows, has_more = await list_search_files(*args, **kwargs)
+        batch_sizes.append(len(rows))
+        return rows, has_more
 
-    monkeypatch.setattr(vfs_no_audit._search, "search", record_batch)
+    monkeypatch.setattr(vfs_no_audit._meta, "list_search_files", record_batch)
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
 
     page = await vfs_no_audit.search(
@@ -1004,3 +1018,63 @@ async def test_argument_errors_precede_the_file_scope_refusal(vfs_no_audit, monk
     monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     with pytest.raises(SearchTypeUnsupportedError):
         await vfs_no_audit.search(ns.id, "x", scope="/src/a.py", search_type=SearchType.FULLTEXT, principal_id=p.id)
+
+
+def test_builtin_search_is_not_a_public_seam():
+    """SearchDispatchByCapability: the built-in search is internal; no setting or argument selects one."""
+    import importlib
+
+    from vfs.config import VFSConfig
+    import vfs.protocols.search as search_protocols
+
+    assert not hasattr(search_protocols, "SearchProvider")
+    with pytest.raises(ImportError):
+        importlib.import_module("vfs.search.default")
+    assert not [name for name in inspect.signature(VFS.search).parameters if "provider" in name]
+    assert "search_providers" not in VFSConfig.model_fields
+
+
+@pytest.mark.asyncio
+async def test_store_without_capability_needs_no_native_operations(tmp_path, monkeypatch):
+    """StoreWithoutCapabilityNeedsNoNativeOperations: GLOB, FIND, and REGEX page to the end over a protocol-only store."""
+    import blake3
+    from tests.protocol_only_stores import ProtocolOnlyBlobStore, ProtocolOnlyMetadataStore
+
+    from vfs.config import VFSConfig
+
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
+            blob_cache_enabled=False,
+            otel_enabled=False,
+            page_size=2,
+        )
+    )
+    vfs._meta = ProtocolOnlyMetadataStore(tmp_path / "meta.db")
+    vfs._blob = ProtocolOnlyBlobStore(tmp_path / "blobs")
+    await vfs.initialize()
+    try:
+        ns, _, p = await _agent_with_read_write(vfs)
+        contents = {f"/src/f{i}.py": f"needle {i}\n".encode() for i in range(5)}
+        for path, content in contents.items():
+            await vfs.write(ns.id, path, content, principal_id=p.id)
+        blob_reads = count_blob_reads(vfs, monkeypatch)
+
+        for search_type, query in ((SearchType.GLOB, "*.py"), (SearchType.FIND, "*.py"), (SearchType.REGEX, "needle")):
+            found, pages, cursor = [], 0, None
+            while True:
+                page = await vfs.search(
+                    ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id, cursor=cursor
+                )
+                found += [result.path for result in page.items]
+                pages += 1
+                cursor = page.next_cursor
+                if cursor is None:
+                    break
+            assert (sorted(found), pages > 1) == (sorted(contents), True), search_type
+
+        hashes = {blake3.blake3(content).hexdigest() for content in contents.values()}
+        assert set(blob_reads) == hashes, "the REGEX search read every file through the guarded reader"
+    finally:
+        await vfs.close()

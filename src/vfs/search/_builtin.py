@@ -1,4 +1,4 @@
-"""Default search provider: glob, find, and regex."""
+"""The VFS's built-in search: glob, find, and brute-force regex over a batch of files."""
 
 from __future__ import annotations
 
@@ -6,9 +6,10 @@ import fnmatch
 import functools
 from pathlib import PurePosixPath
 
-from vfs.models import FileMeta, SearchArtifact, SearchResult, SearchType
-from vfs.protocols.search import FindPredicates, SearchMetaEntry, SearchRequest, SearchResponse
+from vfs.models import SearchResult, SearchType
+from vfs.protocols.search import FindPredicates
 from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search._types import SearchMetaEntry, SearchRequest, SearchResponse
 
 
 def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
@@ -53,23 +54,13 @@ def find_entry_matches(entry: SearchMetaEntry, query: str, find_predicates: Find
     return all(checks)
 
 
-class DefaultSearchProvider:
-    """Built-in search provider supporting glob, find, and regex patterns.
+class BuiltinSearch:
+    """Glob, find, and regex over one batch of files the pipeline selected.
 
     Glob and find are metadata-only (no blob reads).
     Regex fetches content on demand via ``request.read_content``; budget and
     scope enforcement are the reader's responsibility.
-
-    ``index`` returns ``None`` — this provider produces no search artifacts.
     """
-
-    def capabilities(self) -> set[SearchType]:
-        """Return the set of search types this provider supports."""
-        return {SearchType.GLOB, SearchType.FIND, SearchType.REGEX}
-
-    async def index(self, path: str, content: bytes, metadata: FileMeta) -> SearchArtifact | None:
-        """Return None; the default provider produces no search artifacts."""
-        return None
 
     async def search(self, request: SearchRequest) -> SearchResponse:
         """Search entries using glob, find, or regex strategy."""

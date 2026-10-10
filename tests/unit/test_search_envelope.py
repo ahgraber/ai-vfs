@@ -1,8 +1,7 @@
-"""Tests for SearchArtifact envelope and DefaultSearchProvider protocol migration.
+"""Tests for the SearchArtifact envelope and the search manifest a version publishes.
 
 Covers: SearchArtifactEnvelope/* (usability, round-trip, external record),
-        SearchProviderProtocol/* (DefaultProvider migrated, index returns None),
-        SearchMetadataExtensible/ManifestReferencesExternalTextRecord.
+        SearchMetadataExtensible/ManifestReferencesExternalTextRecord and EmptySearchMetaByDefault.
 """
 
 from __future__ import annotations
@@ -13,14 +12,7 @@ from typing import Any
 import pytest
 from tests.store_builders import utc_now
 
-from vfs.models import FileMeta, SearchArtifact, SearchType
-from vfs.protocols.search import (
-    SearchMetaEntry,
-    SearchRequest,
-    SearchResponse,
-)
-from vfs.search.default import DefaultSearchProvider
-from vfs.search.reader import ContentReader
+from vfs.models import SearchArtifact
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -49,24 +41,6 @@ def _artifact(
         artifact_ref=artifact_ref,
         error_code=error_code,
         error_message=error_message,
-    )
-
-
-class _NullBlob:
-    """Blob store stub that returns empty bytes for every hash."""
-
-    async def get(self, ch: str) -> bytes:
-        return b""
-
-
-def _entry(path: str) -> SearchMetaEntry:
-    return SearchMetaEntry(
-        version_id=f"ver-{path}",
-        path=path,
-        content_hash="00",
-        size=0,
-        updated_at=utc_now(),
-        version_number=1,
     )
 
 
@@ -236,58 +210,49 @@ class TestSearchArtifactRoundTrip:
         assert restored.status == "ready"
 
 
-# ---------------------------------------------------------------------------
-# DefaultSearchProvider protocol migration (SearchProviderProtocol/*)
-# ---------------------------------------------------------------------------
+async def _no_capability_vfs(vfs, monkeypatch):
+    """Return ``(namespace, principal)`` on ``vfs`` with its store's native search capability removed."""
+    from tests.vfs_world import self_admin
+
+    monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
+    return await self_admin(vfs, {"read", "write"}, admin_name="manifest-admin", namespace_name="manifest-ns")
 
 
-class TestDefaultProviderProtocol:
-    @pytest.mark.asyncio
-    async def test_index_returns_none(self):
-        """IndexReturnsArtifactOrNone: DefaultSearchProvider.index() returns None."""
-        provider = DefaultSearchProvider()
-        now = utc_now()
-        meta = FileMeta(
-            namespace_id="ns",
-            path="/a.py",
-            current_version_id="v1",
-            current_version_number=1,
-            created_at=now,
-            updated_at=now,
-        )
-        result = await provider.index("/a.py", b"content", meta)
-        assert result is None
+@pytest.mark.asyncio
+async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
+    """EmptySearchMetaByDefault (write): without NativeTextSearch the written version's manifest is empty."""
+    ns, p = await _no_capability_vfs(vfs_no_audit, monkeypatch)
+    version = await vfs_no_audit.write(ns.id, "/a.txt", b"text", principal_id=p.id)
+    stored = await vfs_no_audit._meta.get_version(version.file_id)
+    assert (version.search_meta, stored.search_meta) == ({}, {})
 
-    @pytest.mark.asyncio
-    async def test_glob_search_via_request_returns_response(self):
-        """DefaultProviderMigratedToRequest: glob uses SearchRequest; result is SearchResponse."""
-        provider = DefaultSearchProvider()
-        entries = [_entry("/src/a.py"), _entry("/src/b.txt")]
-        reader = ContentReader(entries=entries, blob=_NullBlob(), max_reads=0)
-        req = SearchRequest(
-            query="*.py",
-            scope="/src/",
-            search_type=SearchType.GLOB,
-            search_metas=entries,
-            read_content=reader,
-        )
-        resp = await provider.search(req)
-        assert isinstance(resp, SearchResponse)
-        assert {r.path for r in resp.results} == {"/src/a.py"}
 
-    @pytest.mark.asyncio
-    async def test_find_search_via_request_returns_response(self):
-        """DefaultProviderMigratedToRequest: find uses SearchRequest; result is SearchResponse."""
-        provider = DefaultSearchProvider()
-        entries = [_entry("/a.py"), _entry("/b.txt")]
-        reader = ContentReader(entries=entries, blob=_NullBlob(), max_reads=0)
-        req = SearchRequest(
-            query="*.py",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=reader,
-        )
-        resp = await provider.search(req)
-        assert isinstance(resp, SearchResponse)
-        assert {r.path for r in resp.results} == {"/a.py"}
+@pytest.mark.asyncio
+async def test_copy_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
+    """EmptySearchMetaByDefault (copy): a source manifest written while the capability existed is not copied."""
+    from tests.store_probes import set_search_meta
+
+    ns, p = await _no_capability_vfs(vfs_no_audit, monkeypatch)
+    source = await vfs_no_audit.write(ns.id, "/a.txt", b"text", principal_id=p.id)
+    await set_search_meta(vfs_no_audit._meta, source.id, {"vfs.sqlite_fts5": {"status": "ready"}})
+
+    copied = await vfs_no_audit.copy(ns.id, "/a.txt", "/b.txt", principal_id=p.id)
+
+    assert copied.search_meta == {}
+    assert (await vfs_no_audit._meta.get_version(copied.file_id)).search_meta == {}
+
+
+@pytest.mark.asyncio
+async def test_rollback_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
+    """EmptySearchMetaByDefault (rollback): the target version's manifest is not copied forward."""
+    from tests.store_probes import set_search_meta
+
+    ns, p = await _no_capability_vfs(vfs_no_audit, monkeypatch)
+    target = await vfs_no_audit.write(ns.id, "/a.txt", b"one", principal_id=p.id)
+    await vfs_no_audit.write(ns.id, "/a.txt", b"two", principal_id=p.id)
+    await set_search_meta(vfs_no_audit._meta, target.id, {"vfs.sqlite_fts5": {"status": "ready"}})
+
+    restored = await vfs_no_audit.rollback(ns.id, "/a.txt", 1, principal_id=p.id)
+
+    assert restored.search_meta == {}
+    assert (await vfs_no_audit._meta.get_version(restored.file_id)).search_meta == {}

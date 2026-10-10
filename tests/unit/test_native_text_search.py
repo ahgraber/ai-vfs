@@ -129,8 +129,8 @@ class TestNativeTextSearchStorage:
         # Index the same content twice (different version IDs, same content_hash).
         v1 = str(ULID())
         v2 = str(ULID())
-        await nts.index_text(v1, content_hash, nts.params_hash, "hello world")
-        await nts.index_text(v2, content_hash, nts.params_hash, "hello world")
+        await nts.index_text(v1, content_hash=content_hash, params_hash=nts.params_hash, text="hello world")
+        await nts.index_text(v2, content_hash=content_hash, params_hash=nts.params_hash, text="hello world")
 
         rows = await nts_store._execute_fetchall(
             "SELECT COUNT(*) FROM search_text_artifacts WHERE content_hash=? AND provider_key=?",
@@ -149,7 +149,9 @@ class TestNativeTextSearchStorage:
         # Wrap in a transaction that we force to roll back.
         with pytest.raises(RuntimeError):
             async with nts_store.transaction():
-                await nts.index_text(version_id, content_hash, nts.params_hash, "rolled back content")
+                await nts.index_text(
+                    version_id, content_hash=content_hash, params_hash=nts.params_hash, text="rolled back content"
+                )
                 # Also write a version row to verify both are rolled back together.
                 v = make_version("ns", file_meta.id, 1, content_hash)
                 await nts_store.put_version(v)
@@ -179,7 +181,9 @@ class TestNativeTextSearchStorage:
         # Write blob and index text.
         await nts_store.touch_blob(content_hash)
         await blob_store.put(content_hash, content)
-        await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
+        await nts.index_text(
+            str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
+        )
 
         # Write and immediately remove the only version reference.
         file_meta = await create_file(nts_store, "ns", "/orphan.txt")
@@ -220,7 +224,9 @@ class TestNativeTextSearchStorage:
         content = b"keep me alive"
         content_hash = _blake3.blake3(content).hexdigest()
         await blob_store.put(content_hash, content)
-        await nts.index_text(str(ULID()), content_hash, nts.params_hash, content.decode())
+        await nts.index_text(
+            str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
+        )
 
         # A live (non-tombstone) version references the content at check time.
         file_meta = await create_file(nts_store, "ns", "/live.txt")
@@ -478,7 +484,7 @@ class TestNativeTextSearchCapability:
 
         Each SearchResult from a REGEX search must have line_number (1-based) and
         match_context (stripped matching line text) populated — fields verified against
-        the DefaultSearchProvider brute-force baseline.
+        the built-in brute-force baseline.
         """
         ns, agent = await _setup_vfs(vfs_nts)
         content = b"line one\n# TODO: something important\nline three\n"
@@ -498,7 +504,7 @@ class TestNativeTextSearchCapability:
     async def test_regex_multiple_matching_lines(self, vfs_nts):
         """GrepMatchesContent multi-line: each matching line produces one SearchResult.
 
-        Verified against the DefaultSearchProvider brute-force baseline: one result per
+        Verified against the built-in brute-force baseline: one result per
         matching line, in document order.
         """
         ns, agent = await _setup_vfs(vfs_nts)
@@ -785,7 +791,9 @@ class TestNativeTextSearchCapability:
 
         async def count(principal_id: str, scope: str) -> int:
             rules = await vfs_nts._meta.get_permissions(principal_id, ns.id)
-            return await nts.count_search_stragglers(ns.id, scope, read_rules=rules, accepted_params_hashes=accepted)
+            return await nts.count_search_stragglers(
+                ns.id, scope=scope, read_rules=rules, accepted_params_hashes=accepted
+            )
 
         assert await count(reader.id, "/") == 1
         assert await count(reader.id, "/pub/") == 1
@@ -1092,7 +1100,7 @@ class TestDerivedIndexRebuild:
             await store.close()
             pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
         ch = _hash("hello s3 bucket")
-        await nts.index_text(str(ULID()), ch, nts.params_hash, "hello s3 bucket")
+        await nts.index_text(str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="hello s3 bucket")
         async with store._operation():
             await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",

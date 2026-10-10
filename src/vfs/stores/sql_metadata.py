@@ -141,9 +141,9 @@ class BaseSqlNativeTextSearch:
     async def visible_occurrences(
         self,
         namespace_id: str,
+        *,
         scope: str,
         content_hashes: list[str],
-        *,
         parent_path: str | None = None,
         read_rules: list[Permission] | None = None,
         after: tuple[str, str] | None = None,
@@ -181,8 +181,8 @@ class BaseSqlNativeTextSearch:
     async def count_search_stragglers(
         self,
         namespace_id: str,
-        scope: str,
         *,
+        scope: str,
         read_rules: list[Permission],
         accepted_params_hashes: set[str],
         parent_path: str | None = None,

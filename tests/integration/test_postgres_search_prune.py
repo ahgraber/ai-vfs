@@ -21,7 +21,7 @@ from tests.native_search_harness import NAMESPACE, native_search
 from ulid import ULID
 
 from vfs.models import SearchType
-from vfs.protocols.search import SearchMetaEntry, SearchRequest
+from vfs.search._types import SearchMetaEntry, SearchRequest
 from vfs.stores.schema import files, search_text_artifacts, versions
 
 _FILLER_ROWS = 10_000
@@ -180,8 +180,12 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
     old_profile, new_profile = nts.params_hash, "profile-v2"
     await pg_store.set_index_profile(nts.provider_key, new_profile, {old_profile, new_profile})
     content_hash = _hash("migrating content")
-    await nts.index_text(str(ULID()), content_hash, old_profile, "needle from the old extractor")
-    await nts.index_text(str(ULID()), content_hash, new_profile, "needle from the new extractor")
+    await nts.index_text(
+        str(ULID()), content_hash=content_hash, params_hash=old_profile, text="needle from the old extractor"
+    )
+    await nts.index_text(
+        str(ULID()), content_hash=content_hash, params_hash=new_profile, text="needle from the new extractor"
+    )
     entry = SearchMetaEntry(
         version_id=str(ULID()),
         path="/migrating.txt",

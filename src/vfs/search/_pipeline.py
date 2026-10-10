@@ -1,4 +1,4 @@
-"""The search pipeline behind ``VFS.search``: one page of results from the stores and the provider."""
+"""The search pipeline behind ``VFS.search``: one page of results from the stores and the built-in search."""
 
 from __future__ import annotations
 
@@ -14,16 +14,11 @@ from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchResult, Se
 from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
-from vfs.protocols.search import (
-    FindPredicates,
-    NativeTextSearch,
-    SearchLimits,
-    SearchMetaEntry,
-    SearchProvider,
-    SearchRequest,
-)
+from vfs.protocols.search import FindPredicates, NativeTextSearch
+from vfs.search._builtin import BuiltinSearch
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search._types import SearchLimits, SearchMetaEntry, SearchRequest
 from vfs.search.reader import ContentReader
 
 #: Content candidates a native REGEX page verifies per store query.  Each candidate carries its
@@ -145,7 +140,7 @@ class SearchRun:
 
 
 def search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
-    """Return the provider-facing entry for one visible file and its current version."""
+    """Return the built-in search's entry for one visible file and its current version."""
     return SearchMetaEntry(
         version_id=version.id,
         path=file.path,
@@ -190,15 +185,15 @@ def search_bind(
 
 
 class SearchPipeline:
-    """Fill a :class:`SearchRun` from the metadata store, the blob store, and the search provider.
+    """Fill a :class:`SearchRun` from the metadata store, the blob store, and the built-in search.
 
-    Holds only the three store references, so a caller builds one per search.
+    Holds only the store references, so a caller builds one per search.
     """
 
-    def __init__(self, meta: MetadataStore, blob: BlobStore, provider: SearchProvider) -> None:
+    def __init__(self, meta: MetadataStore, blob: BlobStore) -> None:
         self._meta = meta
         self._blob = blob
-        self._search = provider
+        self._search = BuiltinSearch()
 
     async def dispatch(self, nts: Any, run: SearchRun) -> None:
         """Fill ``run`` through the path its search type and the store's capability select."""
@@ -249,7 +244,6 @@ class SearchPipeline:
             search_type=run.search_type,
             search_metas=entries,
             read_content=reader,
-            limits=SearchLimits(),
             find_predicates=run.find_predicates,
             match_mode=run.match_mode,
         )
@@ -343,8 +337,8 @@ class SearchPipeline:
                 run,
                 nts.regex_candidates(
                     run.namespace_id,
-                    run.scope,
-                    literal,
+                    scope=run.scope,
+                    literal=literal,
                     read_rules=run.read_rules,
                     parent_path=run.parent_path,
                     start_at=start_at,
@@ -400,9 +394,9 @@ class SearchPipeline:
                 run,
                 nts.fulltext_candidates(
                     run.namespace_id,
-                    run.scope,
-                    run.query,
-                    run.match_mode,
+                    scope=run.scope,
+                    query=run.query,
+                    mode=run.match_mode,
                     read_rules=run.read_rules,
                     parent_path=run.parent_path,
                     start_at=start_at,
@@ -464,8 +458,8 @@ class SearchPipeline:
         while not run.full:
             rows, has_more = await nts.visible_occurrences(
                 run.namespace_id,
-                run.scope,
-                [content_hash],
+                scope=run.scope,
+                content_hashes=[content_hash],
                 parent_path=run.parent_path,
                 read_rules=run.read_rules,
                 after=after,
@@ -506,7 +500,7 @@ class SearchPipeline:
         """
         straggler_count = await nts.count_search_stragglers(
             run.namespace_id,
-            run.scope,
+            scope=run.scope,
             read_rules=run.read_rules,
             accepted_params_hashes=run.accepted_params_hashes,
             parent_path=run.parent_path,

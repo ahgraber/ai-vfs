@@ -99,6 +99,20 @@ Because `transaction()` and `lock_files_for_update` both run inside `_operation(
 - Translate SQLite `SQLITE_BUSY`: the SQLite store uses one pooled connection per process, so in-process writers serialize; a cross-process `SQLITE_BUSY` after `busy_timeout` is a timeout, not a conflict a retry resolves.
   Revisit if a multi-process SQLite deployment is supported.
 
+### Decision: RetryableTransactionErrorInExecuteTable
+
+**Chosen:** `VfsExecuteErrorTranslation` lists `RetryableTransactionError` with `error_type` `"conflict"`.
+`vfs.execute` needs no code change: its `ConflictError` handler already catches the subclass.
+Publishing operations other than `move` do not retry the error; `VFS._publish` passes it to the caller unchanged.
+
+**Rationale:** The requirement says every VFS error class has a row, and this change adds a class.
+A retry in the publish loop would answer no story; the user kept retries to `move` (proposal, Resolved Questions).
+
+**Alternatives considered:**
+
+- Leave the row out and rely on the subclass: the table would contradict its own "every class has a row" rule.
+- Retry the error in the publish loop of `write`, `copy`, `rollback`, and `delete`: behavior no story asks for.
+
 ### Decision: KeywordOnlyStoreSignatures
 
 **Chosen:** Apply the keyword-only rule that `VFS` and `Session` follow to `MetadataStore` and `BlobStore`.
@@ -147,7 +161,6 @@ Treating source/destination pairs as identity keeps the store consistent with th
 
 - Make the destination of each pair keyword-only (literal reading of "exchangeable with an adjacent argument"): it contradicts the `VFS.move`/`VFS.copy` precedent; the user kept source/destination pairs positional.
 - Reorder `check_permission` to `(namespace_id, path, *, principal_id, operation)` to match `VFS.require_permission`: more churn (38 call sites) for no added safety at the store level, where permission rows are keyed by principal first.
-- Extend the rule to `NativeTextSearch.index_text` (four `str` arguments): 48 test call sites, and the search delta does not require it; listed as an open item.
 
 ### Decision: RemovedSettingsFailLoud
 
@@ -187,6 +200,7 @@ One mapping keeps the journal's precedent and this change's two names in one pla
 `SearchRequest`, `SearchResponse`, `SearchMetaEntry`, and `SearchLimits` move to `vfs/search/_types.py`; `vfs/search/reader.py` and `_pipeline.py` import from there.
 `vfs/protocols/search.py` keeps `FindPredicates` (part of the public `search` signature) and `NativeTextSearch`.
 `vfs/search/default.py` is deleted.
+`SearchRequest` loses `limits`, which nothing reads; it keeps `match_mode`, which the built-in search ignores, because the native search test harness and the `FulltextMatchModeDefaultIsAll` tests build requests with it.
 `SearchPipeline(meta, blob)` constructs its own `BuiltinSearch`; `VFS` no longer holds `self._search`.
 Deleted with the seam: `VFS._provider_search_meta` (writes use `{}` as the base manifest), `IndexMaintenance._index_with_provider`, the provider parameter of `IndexMaintenance`, and `instrument_calls(self._search, "search", SearchProvider)`.
 `_SEARCH_TYPES` stays as the dispatch table.
@@ -393,6 +407,7 @@ Span tests for new operations are written in the group that adds the operation, 
 
 - `tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres `update_search_meta` round-trip test.
 - `tests/unit/test_default_search.py::test_conforms_to_protocol`, `test_capabilities`, `test_index_returns_none`.
+- `tests/unit/test_search_envelope.py::TestDefaultProviderProtocol` (`test_index_returns_none`, and the two tests of the provider request and response shape): they test `SearchProviderProtocol`; `tests/unit/test_builtin_search.py` keeps the glob and find behavior.
 - `tests/unit/test_write_failure_paths.py::test_write_rejects_a_provider_that_returns_the_wrong_type`.
 - `tests/integration/test_vfs_file_operations.py::test_write_updates_search_meta` (provider artifact on write).
 - `tests/unit/test_cold_index_reindex.py` test that patches `vfs._search.index` to make reindex store a provider artifact (around line 310).

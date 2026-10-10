@@ -1,17 +1,17 @@
-"""Guarded ContentReader for search providers that read file content."""
+"""Guarded ContentReader for the built-in brute-force regex search."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from vfs.errors import PermissionDeniedError, ReadBudgetExceededError
-from vfs.protocols.search import SearchMetaEntry
+from vfs.search._types import SearchMetaEntry
 
 
 class ContentReader:
     r"""Content reader bound to a permission-pruned set of enumerated file versions.
 
-    A search provider receives one bound to the files it may read.  Its contract:
+    The built-in search receives one bound to the files it may read.  Its contract:
 
     - Resolves ``path`` to the **enumerated version's** ``content_hash`` (never
       latest-by-path), so concurrent writes do not affect in-flight verification.

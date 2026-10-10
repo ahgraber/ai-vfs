@@ -75,14 +75,9 @@ from vfs.paging import Page, decode_cursor, encode_cursor
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.execution import ExecutionProvider, ExecutionResult, ResourceLimits
 from vfs.protocols.metadata import MetadataStore
-from vfs.protocols.search import (
-    FindPredicates,
-    NativeTextSearch,
-    SearchProvider,
-)
+from vfs.protocols.search import FindPredicates, NativeTextSearch
 from vfs.search._indexing import IndexMaintenance, decode_for_index
 from vfs.search._pipeline import SearchPipeline, SearchRun, search_bind, validated_search_start
-from vfs.search.default import DefaultSearchProvider
 from vfs.session import Session
 from vfs.stores.cached_blob import CachedBlobStore
 from vfs.stores.local_blob import LocalFSBlobStore
@@ -300,13 +295,11 @@ class VFS:
         self._config = config or VFSConfig()
         self._meta = self._resolve_metadata_store()
         self._blob = self._resolve_blob_store()
-        self._search = DefaultSearchProvider()
-        # Store and provider calls made inside an operation get child spans; the native
-        # text search capability exists only after initialize(), which instruments it.
+        # Store calls made inside an operation get child spans; the native text search
+        # capability exists only after initialize(), which instruments it.
         if self._config.otel_enabled:
             instrument_calls(self._meta, "metadata", MetadataStore)
             instrument_calls(self._blob, "blob", BlobStore)
-            instrument_calls(self._search, "search", SearchProvider)
 
     def _resolve_metadata_store(self):
         uri = self._config.metadata_store_uri
@@ -543,8 +536,8 @@ class VFS:
 
     @property
     def _indexing(self) -> IndexMaintenance:
-        """Native text index maintenance over this instance's stores and search provider."""
-        return IndexMaintenance(self._meta, self._blob, self._search)
+        """Native text index maintenance over this instance's stores."""
+        return IndexMaintenance(self._meta, self._blob)
 
     # --- stat / list ---
 
@@ -628,24 +621,6 @@ class VFS:
 
     # --- write ---
 
-    async def _provider_search_meta(self, path: str, content: bytes, file_meta: FileMeta) -> dict:
-        """Return the search provider's artifact for ``content`` as ``search_meta``, or ``{}``.
-
-        ``SearchProvider.index()`` is an external boundary: a return other than
-        ``SearchArtifact`` or ``None`` raises ``TypeError`` here, not an ``AttributeError``
-        deeper in the write.
-        """
-        artifact = await self._search.index(path, content, file_meta)
-        if artifact is None:
-            return {}
-        if not isinstance(artifact, SearchArtifact):
-            raise TypeError(
-                f"SearchProvider.index() must return SearchArtifact | None; "
-                f"{type(self._search).__name__!r} returned {type(artifact).__name__!r}. "
-                "Update the provider to return SearchArtifact or None."
-            )
-        return {artifact.provider_key: artifact.to_dict()}
-
     async def write(
         self,
         namespace_id: str,
@@ -675,7 +650,6 @@ class VFS:
 
             existing = await self._meta.get_file(namespace_id, path)
             file_meta = existing or _new_file_meta(namespace_id, path)
-            base_search_meta = await self._provider_search_meta(path, content, file_meta)
 
             # Native text search: decode content once (content is immutable across retries).
             nts = self._meta.native_text_search()
@@ -710,13 +684,15 @@ class VFS:
                 # so a rollback leaves no orphan text artifact, file row, or version row.
                 async with self._meta.transaction():
                     await self._retouch_blob_or_raise(content_hash)
-                    version_search_meta = base_search_meta
+                    version_search_meta: dict = {}
                     if nts is not None:
                         if nts_text is not None:
-                            nts_artifact = await nts.index_text(version_id, content_hash, nts_params_hash, nts_text)
-                            version_search_meta = {**base_search_meta, nts.provider_key: nts_artifact.to_dict()}
+                            nts_artifact = await nts.index_text(
+                                version_id, content_hash=content_hash, params_hash=nts_params_hash, text=nts_text
+                            )
+                            version_search_meta = {nts.provider_key: nts_artifact.to_dict()}
                         else:
-                            version_search_meta = {**base_search_meta, nts.provider_key: nts_unsupported.to_dict()}
+                            version_search_meta = {nts.provider_key: nts_unsupported.to_dict()}
                     version = VersionMeta(
                         id=version_id,
                         file_id=file_meta.id,
@@ -1237,13 +1213,12 @@ class VFS:
 
         Dispatch
         --------
-        - ``GLOB`` / ``FIND``: :class:`~vfs.search.default.DefaultSearchProvider` over
-          metadata, with no blob reads.
+        - ``GLOB`` / ``FIND``: the built-in search over metadata, with no blob reads.
         - ``REGEX`` / ``FULLTEXT``: the store's ``NativeTextSearch`` capability when present;
           every page first checks that the files it covers are freshly indexed and raises
           :class:`~vfs.errors.ReindexRequiredError` otherwise.
         - Without the capability, ``REGEX`` reads files in path order through the guarded
-          reader, at most ``SearchLimits.max_content_reads`` per page, and ``FULLTEXT``
+          reader, at most ``SearchLimits().max_content_reads`` per page, and ``FULLTEXT``
           raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
         require_canonical(scope)
@@ -1289,7 +1264,7 @@ class VFS:
                 limit=page_limit,
                 start=start,
             )
-            await SearchPipeline(self._meta, self._blob, self._search).dispatch(nts, run)
+            await SearchPipeline(self._meta, self._blob).dispatch(nts, run)
         items, next_key = run.page()
         next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)
@@ -1321,7 +1296,8 @@ class VFS:
         """
         if search_type not in _SEARCH_TYPES:
             raise ValueError(
-                f"No search provider supports {search_type.value!r}. Available: {sorted(t.value for t in _SEARCH_TYPES)}"
+                f"search type {search_type.value!r} is not supported; "
+                f"supported types: {sorted(t.value for t in _SEARCH_TYPES)}"
             )
         # Bound FULLTEXT ANY's per-term SQL growth before any backend query is built.
         if search_type == SearchType.FULLTEXT:
@@ -1334,9 +1310,7 @@ class VFS:
         nts = self._meta.native_text_search() if search_type in (SearchType.REGEX, SearchType.FULLTEXT) else None
         if search_type == SearchType.FULLTEXT and nts is None:
             raise SearchTypeUnsupportedError(
-                f"fulltext search requires the NativeTextSearch capability; "
-                f"the active metadata store ({type(self._meta).__name__}) does not "
-                f"expose it. Use a SQLite or PostgreSQL store for fulltext support."
+                "fulltext search requires the NativeTextSearch capability, which the active metadata store does not expose"
             )
         return nts
 
@@ -1588,8 +1562,7 @@ class VFS:
 
         With the store's ``NativeTextSearch`` capability, each file's text artifact and
         ``search_meta`` update commit together, and binary (non-UTF-8) files receive an
-        ``unsupported`` artifact.  Without it, the search provider indexes each file; the
-        default provider indexes nothing, so the count is then 0.
+        ``unsupported`` artifact.  Without it there is no index to repair, and the count is 0.
         """
         require_canonical(scope)
         with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):

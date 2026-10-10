@@ -13,7 +13,7 @@ from vfs.models import FileMeta, SearchArtifact, VersionMeta
 from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
-from vfs.protocols.search import NativeTextSearch, SearchProvider
+from vfs.protocols.search import NativeTextSearch
 
 _log = logging.getLogger(__name__)
 
@@ -71,10 +71,9 @@ def _stored_artifact(version: VersionMeta, provider_key: str) -> SearchArtifact 
 class IndexMaintenance:
     """Derives and rebuilds native text artifacts and manages the native index profile."""
 
-    def __init__(self, meta: MetadataStore, blob: BlobStore, provider: SearchProvider) -> None:
+    def __init__(self, meta: MetadataStore, blob: BlobStore) -> None:
         self._meta = meta
         self._blob = blob
-        self._provider = provider
 
     async def serving_params_hash(self, nts: NativeTextSearch) -> str:
         """Return the params hash new artifacts use: the stored profile's, else the store default."""
@@ -84,12 +83,14 @@ class IndexMaintenance:
     async def propagate_search_meta(self, source: VersionMeta, new_version_id: str, path: str) -> dict:
         """Copy an accepted manifest or derive the native artifact under the serving profile.
 
-        ``path`` is where the new version publishes; it names the file in the warning for
-        content that is not valid UTF-8.
+        Without the capability the manifest is empty: an artifact the source kept from when
+        the store had the capability is not copied, since nothing can serve it.  ``path`` is
+        where the new version publishes; it names the file in the warning for content that is
+        not valid UTF-8.
         """
         nts = self._meta.native_text_search()
         if nts is None:
-            return source.search_meta
+            return {}
         accepted = await nts.accepted_params_hashes()
         artifact = _stored_artifact(source, nts.provider_key)
         if artifact is not None and artifact.content_hash == source.content_hash and artifact.params_hash in accepted:
@@ -105,7 +106,9 @@ class IndexMaintenance:
             content_hash=source.content_hash,
         )
         if text is not None:
-            derived = await nts.index_text(new_version_id, source.content_hash, serving, text)
+            derived = await nts.index_text(
+                new_version_id, content_hash=source.content_hash, params_hash=serving, text=text
+            )
         return {**source.search_meta, nts.provider_key: derived.to_dict()}
 
     async def reindex(self, namespace_id: str, provider_name: str, scope: str) -> int:
@@ -115,7 +118,9 @@ class IndexMaintenance:
         it finished.
         """
         nts = self._meta.native_text_search()
-        serving = await self.serving_params_hash(nts) if nts is not None else None
+        if nts is None:
+            return 0
+        serving = await self.serving_params_hash(nts)
         # A saved position is only valid for the profile it was indexing toward: after the
         # serving profile changes, files before it may be stale again.
         cursor_key = f"{namespace_id}:{scope}:{provider_name}:{serving}"
@@ -140,13 +145,11 @@ class IndexMaintenance:
                 await self._meta.clear_reindex_cursor(cursor_key)
                 return count
 
-    async def _reindex_file(self, file: FileMeta, nts: NativeTextSearch | None, serving: str | None) -> bool:
+    async def _reindex_file(self, file: FileMeta, nts: NativeTextSearch, serving: str) -> bool:
         """Reindex the file's current version; return whether its search metadata was updated."""
         version = await self._meta.get_version(file.id)
         if version is None or version.is_tombstone:
             return False
-        if nts is None:
-            return await self._index_with_provider(file, version)
         # Reindex converges on the serving profile: an artifact under an accepted previous
         # profile still serves searches, but reindex rewrites it so the old profile can retire.
         artifact = _stored_artifact(version, nts.provider_key)
@@ -168,17 +171,10 @@ class IndexMaintenance:
             await self._meta.update_search_artifact(version.id, nts.provider_key, unsupported)
         else:
             async with self._meta.transaction():
-                artifact = await nts.index_text(version.id, version.content_hash, serving, text)
+                artifact = await nts.index_text(
+                    version.id, content_hash=version.content_hash, params_hash=serving, text=text
+                )
                 await self._meta.update_search_artifact(version.id, nts.provider_key, artifact)
-        return True
-
-    async def _index_with_provider(self, file: FileMeta, version: VersionMeta) -> bool:
-        """Store the search provider's artifact for the version; return whether it produced one."""
-        content = await self._blob.get(version.content_hash)
-        artifact = await self._provider.index(file.path, content, file)
-        if artifact is None:
-            return False
-        await self._meta.update_search_artifact(version.id, artifact.provider_key, artifact)
         return True
 
     async def migrate_profile(self, provider_key: str, new_params_hash: str) -> None:
@@ -194,7 +190,7 @@ class IndexMaintenance:
         if params_hash == serving:
             raise ValueError("cannot retire the serving index profile")
         await self._meta.set_index_profile(provider_key, serving, accepted - {params_hash})
-        await nts.delete_text_artifacts([], [params_hash])
+        await nts.delete_text_artifacts(content_hashes=[], retired_params_hashes=[params_hash])
 
     async def _require_profile(self, provider_key: str) -> tuple[NativeTextSearch, str, set[str]]:
         """Return the native capability with its serving and accepted params hashes.
@@ -203,7 +199,7 @@ class IndexMaintenance:
         """
         nts = self._meta.native_text_search()
         if nts is None or nts.provider_key != provider_key:
-            raise ValueError(f"native search provider is unavailable: {provider_key}")
+            raise ValueError(f"the NativeTextSearch capability for {provider_key} is not available")
         profile = await self._meta.get_index_profile(provider_key)
         serving, accepted = (nts.params_hash, set()) if profile is None else profile
         return nts, serving, accepted

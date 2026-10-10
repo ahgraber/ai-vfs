@@ -223,7 +223,7 @@ class MetadataStore(Protocol):
         ``pg_trgm``) return the capability object; stores without it return ``None``
         (MongoDB, and SQLite when FTS5 trigram support is unavailable).
 
-        Returning ``None`` means regex search falls back to the ``DefaultSearchProvider``
+        Returning ``None`` means regex search falls back to the VFS's built-in
         brute-force path, which reads content within a budget and raises
         ``ReadBudgetExceededError`` only when the budget runs out before any match, and
         fulltext search is rejected with :class:`~vfs.errors.SearchTypeUnsupportedError`.

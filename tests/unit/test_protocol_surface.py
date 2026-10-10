@@ -173,3 +173,49 @@ def test_protocol_keyword_only_parameters():
         "delete": "content_hash",
         "exists": "content_hash",
     }
+
+
+_NATIVE_SEARCH_SHAPES = {
+    "index_text": "version_id, *, content_hash, params_hash, text",
+    "regex_candidates": "namespace_id, *, scope, literal, read_rules, parent_path, start_at, batch",
+    "fulltext_candidates": "namespace_id, *, scope, query, mode, read_rules, parent_path, start_at, limit",
+    "visible_occurrences": "namespace_id, *, scope, content_hashes, parent_path, read_rules, after, limit",
+    "count_search_stragglers": "namespace_id, *, scope, read_rules, accepted_params_hashes, parent_path",
+    "delete_text_artifacts": "*, content_hashes, retired_params_hashes",
+}
+
+
+@pytest.mark.parametrize(
+    "capability",
+    [
+        NativeTextSearch,
+        ("vfs.stores.sqlite_metadata", "_SQLiteNativeTextSearch"),
+        ("vfs.stores.postgres_metadata", "_PostgresNativeTextSearch"),
+    ],
+    ids=["protocol", "sqlite", "postgres"],
+)
+def test_native_text_search_keyword_only_parameters(capability):
+    """NativeTextSearchCapability: only the leading identity argument of each operation is positional."""
+    if isinstance(capability, tuple):
+        try:
+            capability = getattr(importlib.import_module(capability[0]), capability[1])
+        except ImportError as exc:
+            pytest.skip(f"{capability[0]} needs an extra that is not installed: {exc}")
+    assert {name: _shape(getattr(capability, name)) for name in _NATIVE_SEARCH_SHAPES} == _NATIVE_SEARCH_SHAPES
+
+
+@pytest.mark.asyncio
+async def test_index_text_refuses_positional_arguments(tmp_path):
+    """Four ``str`` arguments by position could index text under the wrong key; the call raises instead."""
+    from vfs.stores.sqlite_metadata import SQLiteMetadataStore
+
+    store = SQLiteMetadataStore(str(tmp_path / "meta.db"))
+    await store.initialize()
+    try:
+        nts = store.native_text_search()
+        if nts is None:
+            pytest.skip("FTS5 trigram tokenizer not available")
+        with pytest.raises(TypeError):
+            await nts.index_text("version", "content-hash", nts.params_hash, "text")
+    finally:
+        await store.close()

@@ -13,9 +13,9 @@ from typing import Any
 from tests.store_builders import create_file, make_version
 
 from vfs.models import SearchResult, SearchType
-from vfs.protocols.search import SearchRequest, SearchResponse
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search._types import SearchRequest, SearchResponse
 
 NAMESPACE = "ns1"
 
@@ -49,7 +49,7 @@ async def native_search(target: Any, request: SearchRequest, *, create_files: bo
     results: list[SearchResult] = []
     if request.search_type == SearchType.FULLTEXT:
         candidates = await nts.fulltext_candidates(
-            NAMESPACE, request.scope, request.query, request.match_mode, limit=_ALL
+            NAMESPACE, scope=request.scope, query=request.query, mode=request.match_mode, limit=_ALL
         )
         for content_hash, score in candidates:
             for entry in paths_by_hash.get(content_hash, []):
@@ -59,7 +59,9 @@ async def native_search(target: Any, request: SearchRequest, *, create_files: bo
         compiled = compile_line_regex(request.query)
     except RegexCompileError:
         return SearchResponse()
-    candidates = await nts.regex_candidates(NAMESPACE, request.scope, mandatory_literal(request.query), batch=_ALL)
+    candidates = await nts.regex_candidates(
+        NAMESPACE, scope=request.scope, literal=mandatory_literal(request.query), batch=_ALL
+    )
     for content_hash, text in candidates:
         for entry in paths_by_hash.get(content_hash, []):
             for number, line in enumerate(text.splitlines(), start=1):

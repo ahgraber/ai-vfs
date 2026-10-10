@@ -11,7 +11,7 @@ import pytest
 from tests.store_builders import utc_now
 
 from vfs.errors import PermissionDeniedError, ReadBudgetExceededError
-from vfs.protocols.search import SearchMetaEntry
+from vfs.search._types import SearchMetaEntry
 from vfs.search.reader import ContentReader
 
 # ---------------------------------------------------------------------------

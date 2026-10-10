@@ -892,14 +892,28 @@ class TestWriteSpan:
 
     @pytest.mark.asyncio
     async def test_write_child_spans(self, otel_vfs_instance):
-        """ChildSpans: metadata, blob, and search indexing calls are children of vfs.write."""
+        """ChildSpans: metadata, blob, and native index calls are children of vfs.write; there is no provider span."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "writechildren", {"read", "write"})
         with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
         [write_span] = spans_named(exporter, "vfs.write")
         children = {s.name for s in children_of(exporter, write_span)}
-        assert {"metadata.get_file", "blob.put", "search.index", "search.index_text"} <= children, children
+        assert {"metadata.get_file", "blob.put", "search.index_text"} <= children, children
+        assert not spans_named(exporter, "search.index")
+
+    @pytest.mark.asyncio
+    async def test_write_without_capability_has_no_search_span(self, otel_vfs_instance, monkeypatch):
+        """WriteWithoutCapabilityHasNoSearchSpan: without NativeTextSearch no child of vfs.write is a search span."""
+        vfs = otel_vfs_instance
+        monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
+        ns, agent = await _agent_with(vfs, "nocapability", {"read", "write"})
+        with captured_spans() as exporter:
+            await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+        [write_span] = spans_named(exporter, "vfs.write")
+        children = {s.name for s in children_of(exporter, write_span)}
+        assert "blob.put" in children
+        assert not [name for name in children if name.startswith("search.")]
 
     @pytest.mark.asyncio
     async def test_write_is_one_trace_with_one_root(self, otel_vfs_instance):

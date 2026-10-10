@@ -70,9 +70,10 @@ class TestVFSSearch:
 
     @pytest.mark.asyncio
     async def test_unknown_capability_rejected(self, vfs_instance):
-        """Requesting a search type no provider supports raises ValueError."""
+        """UnknownCapabilityRejected: a search type the VFS does not serve raises ValueError naming those it does."""
         ns, admin, p = await _agent_with_read_write(vfs_instance)
-        with pytest.raises(ValueError, match="semantic"):
+        with pytest.raises(ValueError, match="semantic") as raised:
             await vfs_instance.search(
                 ns.id, "meaning of life", scope="/", search_type=SearchType.SEMANTIC, principal_id=p.id
             )
+        assert all(name in str(raised.value) for name in ("find", "fulltext", "glob", "regex"))

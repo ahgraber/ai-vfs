@@ -763,3 +763,40 @@ async def test_rename_conflict_in_transaction_not_retryable(mongo_store):
 @pytest.mark.asyncio
 async def test_get_version_number_is_keyword_only(mongo_store):
     await store_collection_contract.check_get_version_number_is_keyword_only(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_fulltext_unsupported_names_capability(tmp_path):
+    """FulltextUnsupportedWithoutNativeCapability on a real MongoDB store: the error names the capability only."""
+    from tests.vfs_world import admin_and_agent
+
+    from vfs.config import VFSConfig
+    from vfs.errors import SearchTypeUnsupportedError
+    from vfs.models import SearchType
+    from vfs.vfs import VFS
+
+    async with mongo_database("fulltext_unsupported") as uri:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            ns, _, agent = await admin_and_agent(vfs, {"read", "write"})
+            with pytest.raises(SearchTypeUnsupportedError) as raised:
+                await vfs.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
+        finally:
+            await vfs.close()
+
+    assert "NativeTextSearch" in str(raised.value)
+    assert not [
+        name
+        for name in (
+            "MongoMetadataStore",
+            "SQLiteMetadataStore",
+            "PostgresMetadataStore",
+            "SQLite",
+            "PostgreSQL",
+            "MongoDB",
+        )
+        if name in str(raised.value)
+    ]

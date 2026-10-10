@@ -364,7 +364,7 @@ class GarbageCollector:
                     async with self._meta.transaction():
                         if not await self._meta.verify_and_renew_reclaim(content_hash, owner=owner, ttl=claim_ttl):
                             continue
-                        await nts.delete_text_artifacts([content_hash], [])
+                        await nts.delete_text_artifacts(content_hashes=[content_hash], retired_params_hashes=[])
                 if await self._meta.delete_blob_row_if_owner(content_hash, owner=owner):
                     count += 1
             after = candidates[-1]

@@ -1,4 +1,4 @@
-"""Tests for DefaultSearchProvider over the SearchRequest API."""
+"""Tests for BuiltinSearch over the SearchRequest API."""
 
 from __future__ import annotations
 
@@ -13,37 +13,20 @@ from tests.store_probes import count_blob_reads
 from tests.vfs_world import self_admin
 
 from vfs.errors import ReadBudgetExceededError
-from vfs.models import FileMeta, SearchResult, SearchType
-from vfs.protocols.search import (
-    SearchMetaEntry,
-    SearchProvider,
-    SearchRequest,
-)
-from vfs.search.default import DefaultSearchProvider
+from vfs.models import SearchResult, SearchType
+from vfs.search._builtin import BuiltinSearch
+from vfs.search._types import SearchMetaEntry, SearchRequest
 from vfs.search.reader import ContentReader
 
 
 @pytest.fixture
 def provider():
-    return DefaultSearchProvider()
+    return BuiltinSearch()
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _file_meta(path: str) -> FileMeta:
-    """FileMeta for index() tests."""
-    now = datetime.now(timezone.utc)
-    return FileMeta(
-        namespace_id="ns1",
-        path=path,
-        current_version_id="v1",
-        current_version_number=1,
-        created_at=now,
-        updated_at=now,
-    )
 
 
 class _MockBlob:
@@ -97,32 +80,6 @@ def _reader_for(
 def _noop_reader(entries: list[SearchMetaEntry]) -> ContentReader:
     """Reader that raises immediately on any read attempt (safe for metadata-only tests)."""
     return ContentReader(entries=entries, blob=_MockBlob({}), max_reads=0)
-
-
-# ---------------------------------------------------------------------------
-# Protocol conformance
-# ---------------------------------------------------------------------------
-
-
-class TestProtocol:
-    def test_conforms_to_protocol(self, provider):
-        assert isinstance(provider, SearchProvider)
-
-    def test_capabilities(self, provider):
-        assert provider.capabilities() == {SearchType.GLOB, SearchType.FIND, SearchType.REGEX}
-
-
-# ---------------------------------------------------------------------------
-# Index
-# ---------------------------------------------------------------------------
-
-
-class TestIndex:
-    @pytest.mark.asyncio
-    async def test_index_returns_none(self, provider):
-        """DefaultSearchProvider.index() returns None — it produces no search artifacts."""
-        result = await provider.index("/a.py", b"content", _file_meta("/a.py"))
-        assert result is None
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +445,7 @@ class TestGlobProperties:
     @pytest.mark.asyncio
     async def test_non_recursive_never_returns_nested(self, paths: list[str]):
         """Non-recursive glob *.X must never return files with / in the relative path."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = _entries_only(paths)
         req = SearchRequest(
             query="*",
@@ -507,7 +464,7 @@ class TestGlobProperties:
     @pytest.mark.asyncio
     async def test_recursive_is_superset_of_non_recursive(self, paths: list[str]):
         """**/* must return at least everything * returns for the same scope."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = _entries_only(paths)
         reader = _noop_reader(entries)
         non_rec_req = SearchRequest(
@@ -535,7 +492,7 @@ class TestGlobProperties:
     @pytest.mark.asyncio
     async def test_scope_containment(self, paths: list[str]):
         """All results must start with the scope prefix."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = _entries_only(paths)
         scope = "/src/"
         req = SearchRequest(
@@ -556,7 +513,7 @@ class TestFindProperties:
     @pytest.mark.asyncio
     async def test_scope_containment(self, paths: list[str]):
         """Find results must be within scope."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         entries = _entries_only(paths)
         scope = "/src/"
         req = SearchRequest(
@@ -583,7 +540,7 @@ class TestRegexProperties:
     @pytest.mark.asyncio
     async def test_line_numbers_are_valid(self, lines: list[str]):
         """Every returned line_number must be in [1, num_lines]."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         content = "\n".join(lines).encode()
         entries, reader = _reader_for({"/f.txt": content})
         req = SearchRequest(
@@ -610,7 +567,7 @@ class TestRegexProperties:
     @pytest.mark.asyncio
     async def test_match_context_contains_pattern(self, lines: list[str]):
         """Every match_context must actually contain the searched literal."""
-        provider = DefaultSearchProvider()
+        provider = BuiltinSearch()
         content = "\n".join(lines).encode()
         entries, reader = _reader_for({"/f.txt": content})
         req = SearchRequest(

@@ -368,3 +368,88 @@ Serves: settings-mean-what-they-say
 - **GIVEN** both execution extras are installed and `VFSConfig` is constructed with its defaults
 - **WHEN** `vfs.execute` runs one call with `provider_name="monty"` and a second with `provider_name="just-bash"`
 - **THEN** each call runs on the provider it names, and the execute audit event of each call names that provider
+
+### Requirement: VfsExecuteErrorTranslation
+
+> Previously: the table had no row for `RetryableTransactionError`, which storage `MetadataTransactions` adds.
+
+`vfs.execute` SHALL translate exceptions raised after provider dispatch begins into a structured
+`ExecutionResult(success=False, error_type=...)` per the following table; no raw traceback, host
+path, or adapter-internal detail SHALL appear in `error_message`.
+
+| Source                         | `error_type`           |
+| ------------------------------ | ---------------------- |
+| `asyncio.TimeoutError`         | `"timeout"`            |
+| `PermissionDeniedError`        | `"permission_denied"`  |
+| `NotFoundError`                | `"not_found"`          |
+| `ConflictError`                | `"conflict"`           |
+| `RetryableTransactionError`    | `"conflict"`           |
+| `VersionCollisionError`        | `"conflict"`           |
+| `OperationBudgetExceededError` | `"budget_exceeded"`    |
+| `ResourceLimitExceededError`   | `"budget_exceeded"`    |
+| `ReadBudgetExceededError`      | `"search_unavailable"` |
+| `ReindexRequiredError`         | `"search_unavailable"` |
+| `IndexUnavailableError`        | `"search_unavailable"` |
+| `DestinationExistsError`       | `"destination_exists"` |
+| `UnsupportedOperationError`    | `"unsupported"`        |
+| `SearchTypeUnsupportedError`   | `"unsupported"`        |
+| Unexpected `Exception`         | `"internal_error"`     |
+
+Every VFS error class SHALL have a row, so a VFS error never reports `"internal_error"`.
+
+A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a
+VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to
+completion but exits non-zero.
+
+`vfs.execute` wraps provider dispatch in `asyncio.wait_for(..., timeout=resource_limits.timeout_seconds)`;
+on expiry the provider task is cancelled and `ExecutionResult(success=False, error_type="timeout")` is returned.
+
+Serves: backend-works-on-first-run
+
+#### Scenario: PermissionErrorTranslated
+
+- **GIVEN** a shell operation inside the sandbox raises `PermissionDeniedError` for an unauthorized path
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="permission_denied")` is returned; `error_message` does not contain any host path
+
+#### Scenario: NotFoundErrorTranslated
+
+- **GIVEN** a shell operation raises `NotFoundError`
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="not_found")` is returned
+
+#### Scenario: BudgetExceededTranslated
+
+- **GIVEN** the sandbox exhausts its `max_operations` budget
+- **WHEN** `OperationBudgetExceededError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="budget_exceeded")` is returned
+
+#### Scenario: ResourceLimitExceededTranslated
+
+- **GIVEN** a sandbox native read/write that exceeds `max_read_bytes`/`max_write_bytes`
+- **WHEN** `ResourceLimitExceededError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="budget_exceeded")` is returned
+
+#### Scenario: SearchUnavailableTranslated
+
+- **GIVEN** `grep` surfaces `ReindexRequiredError` and it propagates to `vfs.execute`
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="search_unavailable")` is returned
+
+#### Scenario: TimeoutReturnsStructuredResult
+
+- **GIVEN** a sandbox that exceeds the outer `asyncio.wait_for` timeout
+- **WHEN** `vfs.execute` catches `asyncio.TimeoutError`
+- **THEN** `ExecutionResult(success=False, error_type="timeout")` is returned and the provider task is cancelled
+
+#### Scenario: UnexpectedExceptionSanitized
+
+- **GIVEN** an unexpected exception (not a known VFS error) is raised inside the sandbox
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="internal_error")` is returned; `error_message` contains no traceback or host path
+
+#### Scenario: UnsupportedTranslated
+
+- **GIVEN** a sandbox operation raises `UnsupportedOperationError`, or a search raises `SearchTypeUnsupportedError`
+- **WHEN** it propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="unsupported")` is returned

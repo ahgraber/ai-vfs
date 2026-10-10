@@ -82,6 +82,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
     async def index_text(
         self,
         version_id: str,
+        *,
         content_hash: str,
         params_hash: str,
         text: str,
@@ -130,9 +131,9 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
     async def regex_candidates(
         self,
         namespace_id: str,
+        *,
         scope: str,
         literal: str | None,
-        *,
         read_rules: list[Permission] | None = None,
         parent_path: str | None = None,
         start_at: str | None = None,
@@ -177,10 +178,10 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
     async def fulltext_candidates(
         self,
         namespace_id: str,
+        *,
         scope: str,
         query: str,
         mode: FullTextMatchMode,
-        *,
         read_rules: list[Permission] | None = None,
         parent_path: str | None = None,
         start_at: tuple[float, str] | None = None,
@@ -234,6 +235,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
 
     async def delete_text_artifacts(
         self,
+        *,
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:

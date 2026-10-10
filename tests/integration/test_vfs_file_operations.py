@@ -175,45 +175,6 @@ class TestVFSWrite:
         ops = await audit_operations(vfs_instance, ns.id)
         assert "write" in ops
 
-    @pytest.mark.asyncio
-    async def test_write_updates_search_meta(self, vfs_instance):
-        """Search provider returning SearchArtifact should populate version.search_meta."""
-        from datetime import datetime, timezone
-
-        from vfs.models import SearchArtifact
-
-        ns, p, admin = await _setup_ns_principal(vfs_instance)
-
-        class MockSearchProvider:
-            async def index(self, path, content, metadata):
-                return SearchArtifact(
-                    status="ready",
-                    schema_version=1,
-                    provider_key="test_provider",
-                    provider_version="1",
-                    params_hash="test_params",
-                    content_hash="test_hash",
-                    created_at=datetime.now(timezone.utc),
-                    storage="inline",
-                )
-
-            async def search(self, query, scope, search_type, candidates, fetch_content=None):
-                return []
-
-            def capabilities(self):
-                from vfs.models import SearchType
-
-                return {SearchType.GLOB}
-
-        vfs_instance._search = MockSearchProvider()
-        ver = await vfs_instance.write(ns.id, "/a.py", b"content", principal_id=p.id)
-        # search_meta contains the custom provider key alongside any NTS key
-        assert "test_provider" in ver.search_meta
-        assert SearchArtifact.from_dict(ver.search_meta["test_provider"]).status == "ready"
-        # Verify persisted in DB
-        stored = await vfs_instance._meta.get_version(ver.file_id)
-        assert "test_provider" in stored.search_meta
-
 
 # --- read ---
 

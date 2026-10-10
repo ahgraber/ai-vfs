@@ -26,7 +26,7 @@ from tests.vfs_world import admin_and_agent
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
 from vfs.models import SearchArtifact, SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
-from vfs.protocols.search import SearchLimits
+from vfs.search._types import SearchLimits
 from vfs.vfs import VFS
 
 # ---------------------------------------------------------------------------
@@ -306,35 +306,6 @@ async def test_retiring_the_serving_profile_is_refused(vfs_nts):
         await vfs_nts.index_profile_retire(nts.provider_key, params_hash="profile-v2")
 
     assert await vfs_nts._meta.get_index_profile(nts.provider_key) == ("profile-v2", {nts.params_hash})
-
-
-@pytest.mark.asyncio
-async def test_reindex_without_native_search_stores_the_providers_artifacts(vfs_no_audit, monkeypatch):
-    """Without the native capability, reindex stores what the search provider returns and
-    counts only the versions it produced an artifact for."""
-    ns, agent = await _setup_vfs(vfs_no_audit)
-    monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
-    version = await vfs_no_audit.write(ns.id, "/a.txt", b"provider content", principal_id=agent.id)
-    assert await vfs_no_audit.reindex(ns.id) == 0
-    produced = SearchArtifact(
-        status="ready",
-        schema_version=1,
-        provider_key="custom",
-        provider_version="1",
-        params_hash="custom-params",
-        content_hash=version.content_hash,
-        created_at=version.created_at,
-        storage="inline",
-    )
-    index = AsyncMock(return_value=produced)
-    monkeypatch.setattr(vfs_no_audit._search, "index", index)
-
-    count = await vfs_no_audit.reindex(ns.id)
-
-    assert count == 1
-    assert index.await_args.args[:2] == ("/a.txt", b"provider content")
-    stored = await _get_version(vfs_no_audit, ns.id, "/a.txt")
-    assert SearchArtifact.from_dict(stored.search_meta["custom"]) == produced
 
 
 # ---------------------------------------------------------------------------
