@@ -14,7 +14,14 @@ from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchResult, Se
 from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
-from vfs.protocols.search import FindPredicates, SearchLimits, SearchMetaEntry, SearchProvider, SearchRequest
+from vfs.protocols.search import (
+    FindPredicates,
+    NativeTextSearch,
+    SearchLimits,
+    SearchMetaEntry,
+    SearchProvider,
+    SearchRequest,
+)
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
 from vfs.search.reader import ContentReader
@@ -373,7 +380,7 @@ class SearchPipeline:
                 resume_path = run.start[1] if run.start and run.start[0] == content_hash else None
                 if resume_path is not None:
                     await self._reopen_occurrence(run, content_hash, line_results, resume_path)
-                await self._emit_occurrences(run, content_hash, line_results, resume_path=resume_path)
+                await self._emit_occurrences(nts, run, content_hash, line_results, resume_path=resume_path)
                 if run.full:
                     return
             if len(candidates) < _REGEX_CANDIDATE_BATCH:
@@ -417,7 +424,7 @@ class SearchPipeline:
 
                 on_cursor = run.start is not None and (run.start[0], run.start[1]) == (score, content_hash)
                 await self._emit_occurrences(
-                    run, content_hash, ranked_result, resume_path=run.start[2] if on_cursor else None
+                    nts, run, content_hash, ranked_result, resume_path=run.start[2] if on_cursor else None
                 )
                 if run.full:
                     return
@@ -440,6 +447,7 @@ class SearchPipeline:
 
     async def _emit_occurrences(
         self,
+        nts: NativeTextSearch,
         run: SearchRun,
         content_hash: str,
         results_for: Callable[[str, VersionMeta], list[tuple[tuple[Any, ...], SearchResult]]],
@@ -454,7 +462,7 @@ class SearchPipeline:
         """
         after = (content_hash, resume_path) if resume_path is not None else None
         while not run.full:
-            rows, has_more = await self._meta.visible_occurrences(
+            rows, has_more = await nts.visible_occurrences(
                 run.namespace_id,
                 run.scope,
                 [content_hash],
@@ -496,12 +504,11 @@ class SearchPipeline:
         is not recursive) and runs on every page, so a straggler that appears between
         pages fails the next one.
         """
-        straggler_count = await self._meta.count_search_stragglers(
+        straggler_count = await nts.count_search_stragglers(
             run.namespace_id,
             run.scope,
-            run.read_rules,
-            nts.provider_key,
-            run.accepted_params_hashes,
+            read_rules=run.read_rules,
+            accepted_params_hashes=run.accepted_params_hashes,
             parent_path=run.parent_path,
         )
         if straggler_count:

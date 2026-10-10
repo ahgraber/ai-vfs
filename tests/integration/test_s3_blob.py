@@ -164,3 +164,37 @@ async def test_get_missing_raises_not_found(s3_store):
 
     with pytest.raises(NotFoundError):
         await s3_store.get("deadbeef" * 8)
+
+
+@pytest.mark.asyncio
+async def test_vfs_close_closes_cached_s3_store(s3_store, tmp_path):
+    """CacheLayerClosesWrappedStore: closing a VFS over cached S3 closes the cache layer and the S3 store."""
+    from unittest.mock import MagicMock
+
+    from vfs.config import VFSConfig
+    from vfs.stores.cached_blob import CachedBlobStore
+    from vfs.stores.s3_blob import S3BlobStore
+    from vfs.vfs import VFS
+
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+            blob_store_uri=f"s3://{s3_store._bucket}/{s3_store._prefix}",
+            blob_cache_enabled=True,
+            blob_cache_dir=str(tmp_path / "cache"),
+            otel_enabled=False,
+        )
+    )
+    await vfs.initialize()
+    cache_layer = vfs._blob
+    assert isinstance(cache_layer, CachedBlobStore) and isinstance(cache_layer._inner, S3BlobStore)
+    s3 = cache_layer._inner
+    await cache_layer.put("ab" * 32, b"payload")
+    assert s3._client is not None
+    # The disk cache reopens lazily, so its state cannot show a close; count the call instead.
+    cache_layer._cache.close = MagicMock(wraps=cache_layer._cache.close)
+
+    await vfs.close()
+
+    assert s3._client is None and s3._exit_stack is None
+    assert cache_layer._cache.close.call_count == 1

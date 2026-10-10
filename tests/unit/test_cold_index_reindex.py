@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tests import native_candidate_contract
-from tests.store_probes import count_blob_reads
+from tests.store_probes import count_blob_reads, set_search_meta
 from tests.vfs_world import admin_and_agent
 
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
@@ -55,7 +55,7 @@ async def _clear_search_meta(vfs: VFS, ns_id: str, path: str) -> None:
     """Remove all search artifacts from a version's search_meta (simulates un-indexed state)."""
     ver = await _get_version(vfs, ns_id, path)
     if ver:
-        await vfs._meta.update_search_meta(ver.id, {})
+        await set_search_meta(vfs._meta, ver.id, {})
 
 
 @pytest.mark.asyncio
@@ -281,7 +281,7 @@ async def test_malformed_stored_artifact_is_derived_again(vfs_nts, operation):
     source = await vfs_nts.write(ns.id, "/file.txt", b"malformed artifact content", principal_id=agent.id)
     if operation == "rollback":
         await vfs_nts.write(ns.id, "/file.txt", b"other content", principal_id=agent.id)
-    await vfs_nts._meta.update_search_meta(source.id, {nts.provider_key: {"unexpected": "shape"}})
+    await set_search_meta(vfs_nts._meta, source.id, {nts.provider_key: {"unexpected": "shape"}})
 
     if operation == "copy":
         derived = await vfs_nts.copy(ns.id, "/file.txt", "/copied.txt", principal_id=agent.id)
@@ -510,10 +510,14 @@ class TestColdIndexFailsLoud:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
     async def test_metadata_store_error_is_not_an_index_outage(self, vfs_nts, search_type, monkeypatch):
-        """A metadata failure while expanding candidates to paths propagates unchanged."""
+        """A failure of the occurrence query, which reads file metadata, propagates unchanged."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write(ns.id, "/a.txt", b"test content", principal_id=agent.id)
-        monkeypatch.setattr(vfs_nts._meta, "visible_occurrences", AsyncMock(side_effect=RuntimeError("metadata down")))
+        monkeypatch.setattr(
+            vfs_nts._meta.native_text_search(),
+            "visible_occurrences",
+            AsyncMock(side_effect=RuntimeError("metadata down")),
+        )
 
         with pytest.raises(RuntimeError, match="metadata down"):
             await vfs_nts.search(ns.id, "test", scope="/", search_type=search_type, principal_id=agent.id)
@@ -906,7 +910,7 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
 async def test_straggler_between_pages_fails_loud(vfs_nts, search_type):
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type, set_search_meta)
 
 
 @pytest.mark.asyncio

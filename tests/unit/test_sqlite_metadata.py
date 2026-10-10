@@ -98,7 +98,7 @@ class TestFileAndVersionOps:
 
         await sqlite_store.rename_file(file_meta.id, "/before.py", "/after.py")
 
-        fetched = await sqlite_store.get_version(file_meta.id, 1)
+        fetched = await sqlite_store.get_version(file_meta.id, version_number=1)
         assert fetched is not None
         assert fetched.file_id == file_meta.id
 
@@ -331,7 +331,7 @@ class TestFileAndVersionOps:
         v2 = _version("ns1", file_meta.id, 2, content_hash="h2")
         await sqlite_store.put_version(v1, expected_version=None)
         await sqlite_store.put_version(v2, expected_version=1)
-        result = await sqlite_store.get_version(file_meta.id, 1)
+        result = await sqlite_store.get_version(file_meta.id, version_number=1)
         assert result.content_hash == "h1"
 
     @pytest.mark.asyncio
@@ -356,7 +356,7 @@ class TestPermissions:
 
     @pytest.mark.asyncio
     async def test_check_permission_no_rules(self, sqlite_store):
-        result = await sqlite_store.check_permission("p1", "ns1", "/any/path", "read")
+        result = await sqlite_store.check_permission("p1", "ns1", "/any/path", operation="read")
         assert result is False
 
     @pytest.mark.asyncio
@@ -370,7 +370,7 @@ class TestPermissions:
             created_at=utc_now(),
         )
         await sqlite_store.set_permission(perm)
-        assert await sqlite_store.check_permission("p1", "ns1", "/any/path", "read") is True
+        assert await sqlite_store.check_permission("p1", "ns1", "/any/path", operation="read") is True
 
     @pytest.mark.asyncio
     async def test_check_permission_most_specific(self, sqlite_store):
@@ -397,9 +397,9 @@ class TestPermissions:
             )
         )
         # write on /workspace/file.txt → True (matches /workspace/ prefix)
-        assert await sqlite_store.check_permission("p1", "ns1", "/workspace/file.txt", "write") is True
+        assert await sqlite_store.check_permission("p1", "ns1", "/workspace/file.txt", operation="write") is True
         # write on /other/ → False (matches / prefix, which only has read)
-        assert await sqlite_store.check_permission("p1", "ns1", "/other/file.txt", "write") is False
+        assert await sqlite_store.check_permission("p1", "ns1", "/other/file.txt", operation="write") is False
 
     @pytest.mark.asyncio
     async def test_set_and_get_permission(self, sqlite_store):
@@ -412,8 +412,8 @@ class TestPermissions:
             created_at=utc_now(),
         )
         await sqlite_store.set_permission(perm)
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", "read") is True
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", "write") is True
+        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="read") is True
+        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="write") is True
 
     @pytest.mark.asyncio
     async def test_set_permission_replaces_same_scope(self, sqlite_store):
@@ -444,8 +444,8 @@ class TestPermissions:
         )
         assert len(rows) == 1
         # The replacement operations take effect
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", "write") is True
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", "read") is False
+        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="write") is True
+        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="read") is False
 
     @pytest.mark.asyncio
     async def test_namespace_isolation(self, sqlite_store):
@@ -458,8 +458,8 @@ class TestPermissions:
             created_at=utc_now(),
         )
         await sqlite_store.set_permission(perm)
-        assert await sqlite_store.check_permission("p1", "nsA", "/file", "read") is True
-        assert await sqlite_store.check_permission("p1", "nsB", "/file", "read") is False
+        assert await sqlite_store.check_permission("p1", "nsA", "/file", operation="read") is True
+        assert await sqlite_store.check_permission("p1", "nsB", "/file", operation="read") is False
 
 
 class TestAuditSearchNamesGC:
@@ -493,23 +493,14 @@ class TestAuditSearchNamesGC:
         assert not hasattr(sqlite_store, "update_audit_event")
 
     @pytest.mark.asyncio
-    async def test_update_search_meta(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
-        v = _version("ns1", file_meta.id, 1)
-        await sqlite_store.put_version(v, expected_version=None)
-        await sqlite_store.update_search_meta(v.id, {"key": "value"})
-        fetched = await sqlite_store.get_version(file_meta.id, 1)
-        assert fetched.search_meta == {"key": "value"}
-
-    @pytest.mark.asyncio
     async def test_set_and_resolve_name(self, sqlite_store):
-        await sqlite_store.set_name("namespace", "ulid123", "my-workspace")
-        result = await sqlite_store.resolve_name("namespace", "my-workspace")
+        await sqlite_store.set_name("namespace", "ulid123", display_name="my-workspace")
+        result = await sqlite_store.resolve_name("namespace", display_name="my-workspace")
         assert result == "ulid123"
 
     @pytest.mark.asyncio
     async def test_resolve_name_missing(self, sqlite_store):
-        result = await sqlite_store.resolve_name("namespace", "unknown")
+        result = await sqlite_store.resolve_name("namespace", display_name="unknown")
         assert result is None
 
     @pytest.mark.asyncio
@@ -524,7 +515,7 @@ class TestAuditSearchNamesGC:
             ev = None if i == 1 else i - 1
             await sqlite_store.put_version(v, expected_version=ev)
         policy = RetentionPolicy(max_recent_versions=1)
-        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, "ns1", limit=10)
+        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, namespace_id="ns1", limit=10)
         assert cursor is None
         # version 1 kept (keep_first_version=True), version 3 kept (most recent)
         # version 2 is reclaimable
@@ -555,7 +546,7 @@ class TestAuditSearchNamesGC:
             )
         policy = RetentionPolicy(max_recent_versions=0, keep_current_version=keep_current)
 
-        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, "ns1", limit=10)
+        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, namespace_id="ns1", limit=10)
         assert cursor is None
 
         assert sorted(version.version_number for version in reclaimable) == expected
@@ -578,13 +569,13 @@ class TestAuditSearchNamesGC:
 
         first, cursor = await sqlite_store.list_reclaimable_versions(
             RetentionPolicy(max_recent_versions=1),
-            "ns1",
+            namespace_id="ns1",
             after=None,
             limit=2,
         )
         second, final_cursor = await sqlite_store.list_reclaimable_versions(
             RetentionPolicy(max_recent_versions=1),
-            "ns1",
+            namespace_id="ns1",
             after=cursor,
             limit=2,
         )
@@ -832,20 +823,20 @@ class TestBlobRegistryAndCoordination:
 
     @pytest.mark.asyncio
     async def test_gc_lease_refused_while_held_and_acquirable_after_expiry(self, sqlite_store):
-        assert await sqlite_store.acquire_gc_lease("sweep", "worker-a", timedelta(minutes=5)) is True
-        assert await sqlite_store.acquire_gc_lease("sweep", "worker-b", timedelta(minutes=5)) is False
+        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
+        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
 
-        await sqlite_store.release_gc_lease("sweep", "worker-a")
-        assert await sqlite_store.acquire_gc_lease("sweep", "worker-a", timedelta(seconds=-1)) is True
-        assert await sqlite_store.acquire_gc_lease("sweep", "worker-b", timedelta(minutes=5)) is True
+        await sqlite_store.release_gc_lease("sweep", owner="worker-a")
+        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(seconds=-1)) is True
+        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is True
 
     @pytest.mark.asyncio
     async def test_skewed_replica_clock_cannot_take_a_live_lease(self, sqlite_store, monkeypatch):
         """Lease expiry is judged on the database clock, not the caller's."""
-        assert await sqlite_store.acquire_gc_lease("sweep", "worker-a", timedelta(minutes=5)) is True
+        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
         _skew_store_clock(monkeypatch, timedelta(hours=1))
 
-        assert await sqlite_store.acquire_gc_lease("sweep", "worker-b", timedelta(minutes=5)) is False
+        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
 
     @pytest.mark.asyncio
     async def test_skewed_replica_clock_cannot_claim_a_freshly_touched_blob(self, sqlite_store, monkeypatch):
@@ -854,7 +845,7 @@ class TestBlobRegistryAndCoordination:
         _skew_store_clock(monkeypatch, timedelta(days=2))
 
         claimed = await sqlite_store.claim_blob_for_reclaim(
-            "hash", "gc-worker", timedelta(minutes=5), grace=timedelta(hours=24)
+            "hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(hours=24)
         )
         reclaimable = await sqlite_store.list_reclaimable_blobs(timedelta(hours=24), after=None, limit=10)
 
@@ -866,7 +857,7 @@ class TestBlobRegistryAndCoordination:
         """Fence expiry is judged on the database clock."""
         assert await sqlite_store.touch_blob("hash") is True
         assert await sqlite_store.claim_blob_for_reclaim(
-            "hash", "gc-worker", timedelta(minutes=5), grace=timedelta(seconds=-1)
+            "hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
         )
         _skew_store_clock(monkeypatch, timedelta(hours=1))
 
@@ -888,8 +879,8 @@ class TestBlobRegistryAndCoordination:
         assert (
             await sqlite_store.claim_blob_for_reclaim(
                 "hash",
-                "worker",
-                timedelta(seconds=-1),
+                owner="worker",
+                ttl=timedelta(seconds=-1),
                 grace=timedelta(seconds=-1),
             )
             is True
@@ -899,8 +890,8 @@ class TestBlobRegistryAndCoordination:
         assert (
             await sqlite_store.claim_blob_for_reclaim(
                 "hash",
-                "worker",
-                timedelta(minutes=5),
+                owner="worker",
+                ttl=timedelta(minutes=5),
                 grace=timedelta(seconds=-1),
             )
             is True
@@ -957,11 +948,6 @@ async def test_search_files_respect_parent_path(sqlite_store):
 
 
 @pytest.mark.asyncio
-async def test_visible_occurrences_paged(sqlite_store):
-    await store_collection_contract.check_visible_occurrences_paged(sqlite_store)
-
-
-@pytest.mark.asyncio
 async def test_list_children_paged(sqlite_store):
     await store_collection_contract.check_list_children_paged(sqlite_store)
 
@@ -972,25 +958,25 @@ async def test_list_children_order(sqlite_store):
 
 
 @pytest.mark.asyncio
-async def test_count_stragglers_respects_parent_path(sqlite_store):
-    await store_collection_contract.check_count_stragglers_respects_parent_path(sqlite_store)
-
-
-@pytest.mark.asyncio
-async def test_count_stragglers_ignores_hidden_files(sqlite_store):
-    await store_collection_contract.check_count_stragglers_ignores_hidden_files(sqlite_store)
-
-
-@pytest.mark.asyncio
 async def test_search_files_byte_order(sqlite_store):
     await store_collection_contract.check_search_files_byte_order(sqlite_store)
 
 
 @pytest.mark.asyncio
-async def test_visible_occurrences_byte_order(sqlite_store):
-    await store_collection_contract.check_visible_occurrences_byte_order(sqlite_store)
+async def test_get_current_versions(sqlite_store):
+    await store_collection_contract.check_get_current_versions(sqlite_store)
 
 
 @pytest.mark.asyncio
-async def test_get_current_versions(sqlite_store):
-    await store_collection_contract.check_get_current_versions(sqlite_store)
+async def test_artifact_update_keeps_other_provider_keys(sqlite_store):
+    await store_collection_contract.check_artifact_update_keeps_other_provider_keys(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_rename_conflict_in_transaction_not_retryable(sqlite_store):
+    await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_get_version_number_is_keyword_only(sqlite_store):
+    await store_collection_contract.check_get_version_number_is_keyword_only(sqlite_store)

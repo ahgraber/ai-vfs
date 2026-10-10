@@ -443,51 +443,6 @@ class MongoMetadataStore:
             len(docs) > limit
         )
 
-    async def visible_occurrences(
-        self,
-        namespace_id: str,
-        scope: str,
-        content_hashes: list[str],
-        *,
-        parent_path: str | None = None,
-        read_rules: list[Permission] | None = None,
-        after: tuple[str, str] | None = None,
-        limit: int,
-    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
-        """Return live files in ``scope`` whose current version holds one of ``content_hashes``.
-
-        The query starts from the versions that hold the hashes (indexed on ``content_hash``)
-        and keeps those that are their file's current version.
-        """
-        if not content_hashes:
-            return [], False
-        clauses = _search_file_clauses(namespace_id, scope, parent_path, read_rules)
-        clauses.append({"$expr": {"$eq": ["$current_version_id", "$_current.id"]}})
-        clauses.append({"_current.is_tombstone": False})
-        if after is not None:
-            after_hash, after_path = after
-            clauses.append(
-                {
-                    "$or": [
-                        {"_current.content_hash": {"$gt": after_hash}},
-                        {"_current.content_hash": after_hash, "path": {"$gt": after_path}},
-                    ]
-                }
-            )
-        pipeline: list[dict[str, Any]] = [
-            {"$match": {"namespace_id": namespace_id, "content_hash": {"$in": list(content_hashes)}}},
-            {"$lookup": {"from": "files", "localField": "file_id", "foreignField": "id", "as": "_file"}},
-            {"$unwind": "$_file"},
-            {"$replaceRoot": {"newRoot": {"$mergeObjects": ["$_file", {"_current": "$$ROOT"}]}}},
-            {"$match": {"$and": clauses}},
-            {"$sort": {"_current.content_hash": 1, "path": 1}},
-            {"$limit": limit + 1},
-        ]
-        docs = [doc async for doc in self._db.versions.aggregate(pipeline)]
-        return [(self._doc_to_file(doc), self._doc_to_version(doc["_current"])) for doc in docs[:limit]], (
-            len(docs) > limit
-        )
-
     # --- Version operations ---
 
     async def put_version(self, version: VersionMeta, *, expected_version: int | None = None) -> None:
@@ -527,7 +482,7 @@ class MongoMetadataStore:
             await self._db.versions.delete_one({"id": version.id})
             raise ConflictError(f"CAS conflict for file {version.file_id}")
 
-    async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
+    async def get_version(self, file_id: str, *, version_number: int | None = None) -> VersionMeta | None:
         """Return the specified version, or the latest for a stable file identity."""
         query: dict[str, Any] = {"file_id": file_id}
         if version_number is not None:
@@ -583,58 +538,9 @@ class MongoMetadataStore:
         cursor = self._db.files.find(query).sort("id", 1).limit(limit)
         return [self._doc_to_file(doc) async for doc in cursor]
 
-    async def count_search_stragglers(
-        self,
-        namespace_id: str,
-        scope: str,
-        read_rules: list[Permission],
-        provider_key: str,
-        accepted_params_hashes: set[str],
-        *,
-        parent_path: str | None = None,
-    ) -> int:
-        """Count stale current artifacts in the visible scope with one aggregation."""
-        clauses = _search_file_clauses(namespace_id, scope, parent_path, read_rules)
-        pipeline: list[dict[str, Any]] = [
-            {"$match": {"$and": clauses}},
-            {
-                "$lookup": {
-                    "from": "versions",
-                    "localField": "current_version_id",
-                    "foreignField": "id",
-                    "as": "current",
-                }
-            },
-            {"$unwind": "$current"},
-            {
-                "$project": {
-                    "content_hash": "$current.content_hash",
-                    "artifact": {"$getField": {"field": provider_key, "input": "$current.search_meta"}},
-                }
-            },
-            {
-                "$match": {
-                    "$nor": [
-                        {
-                            "$expr": {
-                                "$and": [
-                                    {"$eq": ["$artifact.content_hash", "$content_hash"]},
-                                    {"$in": ["$artifact.params_hash", sorted(accepted_params_hashes)]},
-                                    {"$in": ["$artifact.status", ["ready", "failed", "unsupported"]]},
-                                ]
-                            }
-                        }
-                    ]
-                }
-            },
-            {"$count": "stragglers"},
-        ]
-        result = [doc async for doc in self._db.files.aggregate(pipeline)]
-        return result[0]["stragglers"] if result else 0
-
     # --- Permissions ---
 
-    async def check_permission(self, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
+    async def check_permission(self, principal_id: str, namespace_id: str, path: str, *, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
         return allowed(await self.get_permissions(principal_id, namespace_id), path, operation)
 
@@ -698,10 +604,6 @@ class MongoMetadataStore:
         """
         return None
 
-    async def update_search_meta(self, version_id: str, search_meta: dict) -> None:
-        """Update the search_meta field on a version record."""
-        await self._db.versions.update_one({"id": version_id}, {"$set": {"search_meta": search_meta}})
-
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
         """Merge a single provider artifact into the search_meta manifest."""
         # A dotted $set key overwrites only this provider's entry.
@@ -712,7 +614,7 @@ class MongoMetadataStore:
 
     # --- Name resolution ---
 
-    async def set_name(self, entity_type: str, entity_id: str, display_name: str) -> None:
+    async def set_name(self, entity_type: str, entity_id: str, *, display_name: str) -> None:
         """Register or replace the display name for an entity.
 
         Registering or renaming the same entity updates its display name; a name held by
@@ -729,7 +631,7 @@ class MongoMetadataStore:
                 f"display name {display_name!r} is already in use for entity_type {entity_type!r}"
             ) from exc
 
-    async def resolve_name(self, entity_type: str, display_name: str) -> str | None:
+    async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None if not found."""
         doc = await self._db.names.find_one({"entity_type": entity_type, "display_name": display_name})
         return doc["entity_id"] if doc else None
@@ -739,8 +641,8 @@ class MongoMetadataStore:
     async def list_reclaimable_versions(
         self,
         policy: RetentionPolicy,
-        namespace_id: str | None = None,
         *,
+        namespace_id: str | None = None,
         after: str | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], str | None]:
@@ -940,9 +842,9 @@ class MongoMetadataStore:
     async def claim_blob_for_reclaim(
         self,
         content_hash: str,
+        *,
         owner: str,
         ttl: timedelta,
-        *,
         grace: timedelta,
     ) -> bool:
         """Claim a hash when its touch is outside grace and no live claim exists."""
@@ -956,7 +858,7 @@ class MongoMetadataStore:
         )
         return result.matched_count > 0
 
-    async def verify_and_renew_reclaim(self, content_hash: str, owner: str, ttl: timedelta) -> bool:
+    async def verify_and_renew_reclaim(self, content_hash: str, *, owner: str, ttl: timedelta) -> bool:
         """Renew a still-live reclaim claim owned by ``owner``."""
         result = await self._db.blobs.update_one(
             {
@@ -968,14 +870,14 @@ class MongoMetadataStore:
         )
         return result.matched_count > 0
 
-    async def clear_reclaim(self, content_hash: str, owner: str) -> None:
+    async def clear_reclaim(self, content_hash: str, *, owner: str) -> None:
         """Clear a reclaim claim only when owned by ``owner``."""
         await self._db.blobs.update_one(
             {"content_hash": content_hash, "reclaim_owner": owner},
             {"$set": {"reclaim_owner": None, "reclaim_expires_at": None}},
         )
 
-    async def delete_blob_row_if_owner(self, content_hash: str, owner: str) -> bool:
+    async def delete_blob_row_if_owner(self, content_hash: str, *, owner: str) -> bool:
         """Delete a registry row only while its claim is owned by ``owner``."""
         result = await self._db.blobs.delete_one({"content_hash": content_hash, "reclaim_owner": owner})
         return result.deleted_count > 0
@@ -985,7 +887,7 @@ class MongoMetadataStore:
         cursor = self._db.blobs.find({}, {"content_hash": 1}).sort("content_hash", 1)
         return [doc["content_hash"] async for doc in cursor]
 
-    async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+    async def acquire_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
         """Acquire an absent, expired, or already-owned GC lease."""
         # As in touch_blob, the server-clock expiry check cannot sit in an upsert's filter:
         # take over an expired or owned lease first, then create an absent one.
@@ -1015,7 +917,7 @@ class MongoMetadataStore:
             return False
         return created.upserted_id is not None
 
-    async def renew_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+    async def renew_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
         """Renew an owned, live GC lease."""
         result = await self._db.gc_leases.update_one(
             {"name": name, "owner": owner, "$expr": {"$gt": ["$expires_at", _server_utc_iso()]}},
@@ -1023,7 +925,7 @@ class MongoMetadataStore:
         )
         return result.matched_count > 0
 
-    async def release_gc_lease(self, name: str, owner: str) -> None:
+    async def release_gc_lease(self, name: str, *, owner: str) -> None:
         """Release an owned GC lease."""
         await self._db.gc_leases.delete_one({"name": name, "owner": owner})
 
@@ -1032,7 +934,7 @@ class MongoMetadataStore:
         doc = await self._db.gc_progress.find_one({"name": name})
         return None if doc is None else doc.get("cursor")
 
-    async def set_gc_cursor(self, name: str, cursor: str | None) -> None:
+    async def set_gc_cursor(self, name: str, *, cursor: str | None) -> None:
         """Persist a GC cursor."""
         await self._db.gc_progress.update_one(
             {"name": name},
@@ -1045,7 +947,7 @@ class MongoMetadataStore:
         doc = await self._db.reindex_progress.find_one({"key": key})
         return None if doc is None else doc.get("cursor")
 
-    async def set_reindex_cursor(self, key: str, cursor: str | None) -> None:
+    async def set_reindex_cursor(self, key: str, *, cursor: str | None) -> None:
         """Persist a reindex cursor."""
         await self._db.reindex_progress.update_one(
             {"key": key},

@@ -922,6 +922,13 @@ class TestWriteSpan:
         assert exporter.get_finished_spans() == ()
 
     @pytest.mark.asyncio
+    async def test_close_creates_no_span(self, otel_vfs_instance):
+        """``VFS.close`` is no operation, so the stores' instrumented ``close`` calls create no span."""
+        with captured_spans() as exporter:
+            await otel_vfs_instance.close()
+        assert exporter.get_finished_spans() == ()
+
+    @pytest.mark.asyncio
     async def test_cached_blob_store_child_span(self, tmp_path):
         """ChildSpans through the blob cache wrapper: one blob.put span per write, and reads still work."""
         from vfs.config import VFSConfig
@@ -958,6 +965,23 @@ class TestWriteSpan:
             await vfs.write(ns.id, "/a.txt", b"hello words", principal_id=agent.id)
         [write_span] = spans_named(exporter, "vfs.write")
         assert "search.index_text" in {s.name for s in children_of(exporter, write_span)}
+
+    @pytest.mark.asyncio
+    async def test_native_search_queries_are_search_spans(self, otel_vfs_instance):
+        """Capability calls get ``search.<method>`` spans: the occurrence and straggler queries are search spans."""
+        from vfs.models import SearchType
+
+        vfs = otel_vfs_instance
+        assert vfs._meta.native_text_search() is not None
+        ns, agent = await _agent_with(vfs, "nativespans", {"read", "write"})
+        await vfs.write(ns.id, "/a.txt", b"hello words", principal_id=agent.id)
+        with captured_spans() as exporter:
+            await vfs.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+        [search_span] = spans_named(exporter, "vfs.search")
+        children = {s.name for s in children_of(exporter, search_span)}
+        assert {"search.visible_occurrences", "search.count_search_stragglers"} <= children, children
+        names = {s.name for s in exporter.get_finished_spans()}
+        assert not names & {"metadata.visible_occurrences", "metadata.count_search_stragglers"}
 
     @pytest.mark.asyncio
     async def test_child_spans_keep_store_types(self, otel_vfs_instance):

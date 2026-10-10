@@ -104,7 +104,9 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     paths = [f"{prefixes[i % len(prefixes)]}f{i:04}.md" for i in range(1000)]
     for path in paths:
         await vfs.write(namespace.id, path, _CONTENT, principal_id=admin.id)
-    expected = {path for path in paths if await vfs._meta.check_permission(reader.id, namespace.id, path, "read")}
+    expected = {
+        path for path in paths if await vfs._meta.check_permission(reader.id, namespace.id, path, operation="read")
+    }
     assert any(path.startswith("/secret/shared/") for path in expected)
     assert not any(path.startswith("/secret/f") for path in expected)
     assert any(path.startswith("/pub/deeper/") for path in expected)

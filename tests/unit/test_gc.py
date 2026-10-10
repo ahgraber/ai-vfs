@@ -157,7 +157,7 @@ class TestGarbageCollector:
     @pytest.mark.asyncio
     async def test_gc_skips_when_lease_held(self, make_stores):
         meta, blob = await make_stores()
-        await meta.acquire_gc_lease("gc:*", "other-worker", timedelta(minutes=5))
+        await meta.acquire_gc_lease("gc:*", owner="other-worker", ttl=timedelta(minutes=5))
         gc = GarbageCollector(meta, blob, VFSConfig(audit_log_enabled=False))
 
         async with no_task_leaks(action="raise"):
@@ -291,7 +291,7 @@ class TestGarbageCollector:
 
         async def second_replica_after_the_ttl():
             await asyncio.sleep(1.3)
-            return await meta.acquire_gc_lease("gc:*", "second-replica", timedelta(seconds=1))
+            return await meta.acquire_gc_lease("gc:*", owner="second-replica", ttl=timedelta(seconds=1))
 
         async with no_task_leaks(action="raise"):
             result, second_acquired = await asyncio.gather(gc.run(), second_replica_after_the_ttl())
@@ -409,9 +409,9 @@ class TestGarbageCollector:
             calls.append("blob")
             await original_blob_delete(value)
 
-        async def row_delete(value, owner):
+        async def row_delete(value, *, owner):
             calls.append("row")
-            return await original_row_delete(value, owner)
+            return await original_row_delete(value, owner=owner)
 
         monkeypatch.setattr(blob, "delete", blob_delete)
         monkeypatch.setattr(meta, "delete_blob_row_if_owner", row_delete)
@@ -441,10 +441,10 @@ class TestGarbageCollector:
         )
         original_claim = meta.claim_blob_for_reclaim
 
-        async def interrupt_last(content_hash, owner, ttl, *, grace):
+        async def interrupt_last(content_hash, *, owner, ttl, grace):
             if content_hash == "hash-c":
                 raise RuntimeError("interrupted")
-            return await original_claim(content_hash, owner, ttl, grace=grace)
+            return await original_claim(content_hash, owner=owner, ttl=ttl, grace=grace)
 
         monkeypatch.setattr(meta, "claim_blob_for_reclaim", interrupt_last)
         gc = GarbageCollector(meta, blob, config)
@@ -515,7 +515,7 @@ class TestGarbageCollector:
             def __init__(self):
                 self.batch_sizes = []
 
-            async def list_reclaimable_versions(self, policy, namespace_id, *, after, limit):
+            async def list_reclaimable_versions(self, policy, *, namespace_id, after, limit):
                 if after is not None:
                     return [], None
                 return versions, None
@@ -526,7 +526,7 @@ class TestGarbageCollector:
             async def get_gc_cursor(self, name):
                 return None
 
-            async def set_gc_cursor(self, name, cursor):
+            async def set_gc_cursor(self, name, *, cursor):
                 return None
 
         metadata = FakeMetadata()
@@ -986,11 +986,11 @@ class TestTierEvaluator:
                 read_since_checkpoint += 1
                 yield version
 
-        async def recording_set_cursor(name, cursor):
+        async def recording_set_cursor(name, *, cursor):
             nonlocal read_since_checkpoint, largest_unit
             largest_unit = max(largest_unit, read_since_checkpoint)
             read_since_checkpoint = 0
-            await original_set_cursor(name, cursor)
+            await original_set_cursor(name, cursor=cursor)
 
         monkeypatch.setattr(meta, "iter_versions_for_gc", counting_iter)
         monkeypatch.setattr(meta, "set_gc_cursor", recording_set_cursor)

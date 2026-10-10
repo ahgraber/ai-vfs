@@ -52,11 +52,18 @@ from vfs.vfs import VFS
 
 
 def _stub_nts(real_nts=None) -> MagicMock:
-    """Create a stub NTS with the required async methods; mirrors real_nts key/hash if given."""
+    """Create a stub NTS with the required async methods; mirrors real_nts if given.
+
+    With ``real_nts``, the occurrence query and the straggler count run on it, so a test
+    stubs only the candidate query it checks.
+    """
     stub = MagicMock()
     stub.provider_key = real_nts.provider_key if real_nts is not None else "test"
     stub.params_hash = real_nts.params_hash if real_nts is not None else "test"
     stub.accepted_params_hashes = AsyncMock(return_value={stub.params_hash})
+    if real_nts is not None:
+        stub.visible_occurrences = real_nts.visible_occurrences
+        stub.count_search_stragglers = real_nts.count_search_stragglers
     return stub
 
 

@@ -14,13 +14,14 @@ instead take an initialized ``VFS`` over such a store and drive the scenario thr
 from __future__ import annotations
 
 import random
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from hypothesis import strategies as st
 import pytest
 from tests.bulk_seed import seed_files
 from tests.paging_properties import page_all
-from tests.store_collection_contract import NS, put_file, read_rules
+from tests.store_builders import create_file, make_version
+from tests.store_collection_contract import NS, put_file, read_rules, walk_pages
 from tests.store_probes import count_blob_reads
 from tests.vfs_world import self_admin
 from ulid import ULID
@@ -305,7 +306,7 @@ async def check_page_work_bounded_by_candidates(
     await seed_files(vfs._meta, ns.id, matching, indexed=True)
     candidates_read, occurrences_read = [], []
     candidate_query = "regex_candidates" if search_type == SearchType.REGEX else "fulltext_candidates"
-    original_candidates, original_occurrences = getattr(nts, candidate_query), vfs._meta.visible_occurrences
+    original_candidates, original_occurrences = getattr(nts, candidate_query), nts.visible_occurrences
 
     async def count_candidates(*args, **kwargs):
         rows = await original_candidates(*args, **kwargs)
@@ -319,7 +320,7 @@ async def check_page_work_bounded_by_candidates(
 
     monkeypatch.setattr(nts, candidate_query, count_candidates)
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: nts)
-    monkeypatch.setattr(vfs._meta, "visible_occurrences", count_occurrences)
+    monkeypatch.setattr(nts, "visible_occurrences", count_occurrences)
     blob_reads = count_blob_reads(vfs, monkeypatch)
 
     query = r"xyzzy \d" if search_type == SearchType.REGEX else "xyzzy"
@@ -332,7 +333,9 @@ async def check_page_work_bounded_by_candidates(
     assert sum(occurrences_read) <= 5
 
 
-async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: SearchType) -> None:
+async def check_straggler_between_pages_fails_loud(
+    vfs: VFS, search_type: SearchType, set_search_meta: Callable[[Any, str, dict], Awaitable[None]]
+) -> None:
     """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2 of a native search."""
     ns, admin = await self_admin(
         vfs, {"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
@@ -343,7 +346,7 @@ async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: Search
     assert first.next_cursor is not None
 
     straggler = await vfs._meta.get_file(ns.id, "/f2.txt")
-    await vfs._meta.update_search_meta(straggler.current_version_id, {})
+    await set_search_meta(vfs._meta, straggler.current_version_id, {})
 
     with pytest.raises(ReindexRequiredError):
         await vfs.search(
@@ -355,3 +358,101 @@ async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: Search
             limit=1,
             cursor=first.next_cursor,
         )
+
+
+async def check_visible_occurrences_paged(store: Any) -> None:
+    """VisibleOccurrencesPaged: one content at 250 visible and 50 hidden paths, bound 100 -> 100, 100, 50."""
+    nts = store.native_text_search()
+    visible = [f"/o/{i:03}.txt" for i in range(250)]
+    for path in reversed(visible):
+        await put_file(store, path, content_hash="hv")
+    for i in range(50):
+        await put_file(store, f"/o/hidden/{i:02}.txt", content_hash="hv")
+    await put_file(store, "/o/other.txt", content_hash="hz")
+    rules = read_rules(denied=("/o/hidden/",))
+
+    pages = await walk_pages(
+        lambda **kw: nts.visible_occurrences(NS, scope="/o/", content_hashes=["hv"], read_rules=rules, **kw),
+        lambda item: (item[1].content_hash, item[0].path),
+        100,
+    )
+
+    assert [len(page) for page in pages] == [100, 100, 50]
+    assert [meta.path for page in pages for meta, _ in page] == visible
+
+
+async def check_visible_occurrences_byte_order(store: Any) -> None:
+    """PathOrderIsByteOrder for the occurrences of one content hash, one entry per page."""
+    nts = store.native_text_search()
+    for path in ("/v/a.txt", "/v/B.txt", "/v/_x.txt", "/v/é.txt"):
+        await put_file(store, path, content_hash="hv")
+
+    pages = await walk_pages(
+        lambda **kw: nts.visible_occurrences(NS, scope="/v/", content_hashes=["hv"], **kw),
+        lambda item: (item[1].content_hash, item[0].path),
+        1,
+    )
+
+    assert [meta.path for page in pages for meta, _ in page] == ["/v/B.txt", "/v/_x.txt", "/v/a.txt", "/v/é.txt"]
+
+
+async def check_count_stragglers_respects_parent_path(store: Any) -> None:
+    """A stale descendant is counted only when ``parent_path`` is absent."""
+    nts = store.native_text_search()
+    await put_file(store, "/src/deep/stale.py")
+    rules = read_rules()
+
+    recursive = await nts.count_search_stragglers(NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"})
+    direct = await nts.count_search_stragglers(
+        NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"}, parent_path="/src/"
+    )
+
+    assert recursive == 1
+    assert direct == 0
+
+
+async def check_count_stragglers_ignores_hidden_files(store: Any) -> None:
+    """InvisiblePruning: a stale file the read rules hide is not counted as a straggler."""
+    nts = store.native_text_search()
+    await put_file(store, "/src/secret/stale.py")
+
+    visible = await nts.count_search_stragglers(
+        NS, scope="/src/", read_rules=read_rules(), accepted_params_hashes={"p1"}
+    )
+    hidden = await nts.count_search_stragglers(
+        NS, scope="/src/", read_rules=read_rules(denied=("/src/secret/",)), accepted_params_hashes={"p1"}
+    )
+
+    assert (visible, hidden) == (1, 0)
+
+
+async def check_straggler_count_matches_freshness(store: Any) -> None:
+    """StragglerCountMatchesFreshness: two fresh, one missing, one drifted, one retired profile, one unsupported -> 3."""
+    nts = store.native_text_search()
+
+    async def file_with(path: str, artifact: dict | None) -> None:
+        file_meta = await create_file(store, NS, path)
+        version = make_version(NS, file_meta.id, 1, f"c{path}", size=1)
+        if artifact is not None:
+            version = version.model_copy(update={"search_meta": {nts.provider_key: artifact}})
+        await store.put_version(version)
+
+    def artifact(path: str, *, status: str = "ready", content_hash: str | None = None, params_hash: str = "") -> dict:
+        return {
+            "status": status,
+            "content_hash": content_hash or f"c{path}",
+            "params_hash": params_hash or nts.params_hash,
+        }
+
+    await file_with("/f/fresh1.txt", artifact("/f/fresh1.txt"))
+    await file_with("/f/fresh2.txt", artifact("/f/fresh2.txt"))
+    await file_with("/f/missing.txt", None)
+    await file_with("/f/drifted.txt", artifact("/f/drifted.txt", content_hash="c-older-content"))
+    await file_with("/f/retired.txt", artifact("/f/retired.txt", params_hash="retired-profile"))
+    await file_with("/f/binary.bin", artifact("/f/binary.bin", status="unsupported"))
+
+    count = await nts.count_search_stragglers(
+        NS, scope="/f/", read_rules=read_rules(), accepted_params_hashes={nts.params_hash}
+    )
+
+    assert count == 3

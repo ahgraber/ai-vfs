@@ -268,42 +268,42 @@ class TestSegmentAwarePermissions:
     async def test_prefix_without_slash_does_not_match_longer_sibling(self, sqlite_store):
         """Grant on /work must NOT cover /workspace/file."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", "read")
+        result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", operation="read")
         assert result is False
 
     @pytest.mark.asyncio
     async def test_prefix_without_slash_matches_exact(self, sqlite_store):
         """Grant on /work covers /work exactly (single-file grant)."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/work", "read")
+        result = await sqlite_store.check_permission("p1", "ns", "/work", operation="read")
         assert result is True
 
     @pytest.mark.asyncio
     async def test_prefix_without_slash_matches_child(self, sqlite_store):
         """Grant on /work covers /work/file.txt."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/work/file.txt", "read")
+        result = await sqlite_store.check_permission("p1", "ns", "/work/file.txt", operation="read")
         assert result is True
 
     @pytest.mark.asyncio
     async def test_prefix_with_slash_matches_child(self, sqlite_store):
         """Grant on /workspace/ covers /workspace/file.txt."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/workspace/", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", "read")
+        result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", operation="read")
         assert result is True
 
     @pytest.mark.asyncio
     async def test_prefix_with_slash_does_not_match_sibling(self, sqlite_store):
         """Grant on /workspace/ does NOT cover /workspacex/file.txt."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/workspace/", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/workspacex/file.txt", "read")
+        result = await sqlite_store.check_permission("p1", "ns", "/workspacex/file.txt", operation="read")
         assert result is False
 
     @pytest.mark.asyncio
     async def test_root_grant_covers_everything(self, sqlite_store):
         """Grant on / covers any absolute path."""
         await sqlite_store.set_permission(_perm("ns", "p1", "/", {"read"}))
-        assert await sqlite_store.check_permission("p1", "ns", "/any/path/here", "read") is True
+        assert await sqlite_store.check_permission("p1", "ns", "/any/path/here", operation="read") is True
 
     @pytest.mark.asyncio
     async def test_store_check_permission_safe_for_canonical_paths(self, sqlite_store):
@@ -316,7 +316,7 @@ class TestSegmentAwarePermissions:
         """
         await sqlite_store.set_permission(_perm("ns", "p1", "/other/", {"read"}, pid="p1a"))
         # Canonical path outside the grant prefix must be rejected.
-        result = await sqlite_store.check_permission("p1", "ns", "/public/secret", "read")
+        result = await sqlite_store.check_permission("p1", "ns", "/public/secret", operation="read")
         assert result is False
 
     @pytest.mark.asyncio

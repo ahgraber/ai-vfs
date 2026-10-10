@@ -83,7 +83,7 @@ async def test_round_trip_subdocuments(mongo_store):
     assert file_meta.path == "/src/a.py"
     assert file_meta.current_version_number == 1
 
-    fetched_version = await mongo_store.get_version(created.id, 1)
+    fetched_version = await mongo_store.get_version(created.id, version_number=1)
     assert fetched_version is not None
     assert fetched_version == version
     assert fetched_version.search_meta == search_meta
@@ -122,9 +122,9 @@ async def test_round_trip_subdocuments(mongo_store):
         created_at=now,
     )
     await mongo_store.set_permission(permission)
-    assert await mongo_store.check_permission("principal1", "ns1", "/src/a.py", "read") is True
-    assert await mongo_store.check_permission("principal1", "ns1", "/src/a.py", "write") is True
-    assert await mongo_store.check_permission("principal1", "ns1", "/src/a.py", "delete") is False
+    assert await mongo_store.check_permission("principal1", "ns1", "/src/a.py", operation="read") is True
+    assert await mongo_store.check_permission("principal1", "ns1", "/src/a.py", operation="write") is True
+    assert await mongo_store.check_permission("principal1", "ns1", "/src/a.py", operation="delete") is False
 
 
 @pytest.mark.asyncio
@@ -300,11 +300,11 @@ async def test_check_permission_most_specific_prefix_wins(mongo_store):
     )
 
     # Under /src/: the longer (most-specific) prefix wins, so write is allowed.
-    assert await mongo_store.check_permission("p1", "ns1", "/src/file.py", "write") is True
-    assert await mongo_store.check_permission("p1", "ns1", "/src/file.py", "read") is True
+    assert await mongo_store.check_permission("p1", "ns1", "/src/file.py", operation="write") is True
+    assert await mongo_store.check_permission("p1", "ns1", "/src/file.py", operation="read") is True
     # Outside /src/: only the broad "/" rule (read-only) matches, so write is denied.
-    assert await mongo_store.check_permission("p1", "ns1", "/other/file.py", "write") is False
-    assert await mongo_store.check_permission("p1", "ns1", "/other/file.py", "read") is True
+    assert await mongo_store.check_permission("p1", "ns1", "/other/file.py", operation="write") is False
+    assert await mongo_store.check_permission("p1", "ns1", "/other/file.py", operation="read") is True
 
 
 @pytest.mark.asyncio
@@ -321,7 +321,7 @@ async def test_list_reclaimable_versions(mongo_store):
         )
 
     policy = RetentionPolicy(max_recent_versions=1, keep_first_version=True)
-    reclaimable, cursor = await mongo_store.list_reclaimable_versions(policy, "ns1", limit=10)
+    reclaimable, cursor = await mongo_store.list_reclaimable_versions(policy, namespace_id="ns1", limit=10)
     assert cursor is None
     assert {v.version_number for v in reclaimable} == {2, 3}
 
@@ -343,7 +343,7 @@ async def test_zero_recent_versions_still_keeps_the_current_version(mongo_store,
         )
 
     reclaimable, cursor = await mongo_store.list_reclaimable_versions(
-        RetentionPolicy(max_recent_versions=0), "ns1", limit=10
+        RetentionPolicy(max_recent_versions=0), namespace_id="ns1", limit=10
     )
     assert cursor is None
 
@@ -429,30 +429,35 @@ async def test_fence_blocks_touch_and_claim_respects_grace(mongo_store):
     hash touched inside the grace window cannot be claimed."""
     assert await mongo_store.touch_blob("hash") is True
     assert (
-        await mongo_store.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(hours=1)) is False
+        await mongo_store.claim_blob_for_reclaim(
+            "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(hours=1)
+        )
+        is False
     )
 
-    assert await mongo_store.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(seconds=-1))
+    assert await mongo_store.claim_blob_for_reclaim(
+        "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
+    )
     assert await mongo_store.touch_blob("hash") is False
     assert await mongo_store.retouch_blob_in_txn("hash") is False
 
     # The owner's renewal with a negative ttl stands in for the fence running out.
-    assert await mongo_store.verify_and_renew_reclaim("hash", "gc", timedelta(seconds=-1))
+    assert await mongo_store.verify_and_renew_reclaim("hash", owner="gc", ttl=timedelta(seconds=-1))
     assert await mongo_store.touch_blob("hash") is True
-    assert await mongo_store.verify_and_renew_reclaim("hash", "gc", timedelta(minutes=5)) is False
+    assert await mongo_store.verify_and_renew_reclaim("hash", owner="gc", ttl=timedelta(minutes=5)) is False
     assert await mongo_store.list_reclaimable_blobs(timedelta(hours=1), after=None, limit=10) == []
 
 
 @pytest.mark.asyncio
 async def test_gc_lease_conditional_update(mongo_store):
     """SecondSweepRefusedWhileLeaseHeld and ExpiredLeaseIsAcquirable on the document family."""
-    assert await mongo_store.acquire_gc_lease("gc:*", "replica-a", timedelta(minutes=5)) is True
-    assert await mongo_store.acquire_gc_lease("gc:*", "replica-b", timedelta(minutes=5)) is False
-    assert await mongo_store.renew_gc_lease("gc:*", "replica-a", timedelta(minutes=5)) is True
+    assert await mongo_store.acquire_gc_lease("gc:*", owner="replica-a", ttl=timedelta(minutes=5)) is True
+    assert await mongo_store.acquire_gc_lease("gc:*", owner="replica-b", ttl=timedelta(minutes=5)) is False
+    assert await mongo_store.renew_gc_lease("gc:*", owner="replica-a", ttl=timedelta(minutes=5)) is True
 
-    await mongo_store.release_gc_lease("gc:*", "replica-a")
-    assert await mongo_store.acquire_gc_lease("gc:*", "replica-a", timedelta(seconds=-1)) is True
-    assert await mongo_store.acquire_gc_lease("gc:*", "replica-b", timedelta(minutes=5)) is True
+    await mongo_store.release_gc_lease("gc:*", owner="replica-a")
+    assert await mongo_store.acquire_gc_lease("gc:*", owner="replica-a", ttl=timedelta(seconds=-1)) is True
+    assert await mongo_store.acquire_gc_lease("gc:*", owner="replica-b", ttl=timedelta(minutes=5)) is True
 
 
 @pytest.mark.asyncio
@@ -460,7 +465,7 @@ async def test_skewed_replica_clock_cannot_take_a_live_lease_or_fence(mongo_stor
     """Expiry and grace are judged on the server clock, not the caller's."""
     from vfs.stores import mongo_metadata
 
-    assert await mongo_store.acquire_gc_lease("gc:*", "replica-a", timedelta(minutes=5)) is True
+    assert await mongo_store.acquire_gc_lease("gc:*", owner="replica-a", ttl=timedelta(minutes=5)) is True
     assert await mongo_store.touch_blob("fresh") is True
 
     class _SkewedDatetime(datetime):
@@ -470,9 +475,11 @@ async def test_skewed_replica_clock_cannot_take_a_live_lease_or_fence(mongo_stor
 
     monkeypatch.setattr(mongo_metadata, "datetime", _SkewedDatetime)
 
-    assert await mongo_store.acquire_gc_lease("gc:*", "replica-b", timedelta(minutes=5)) is False
+    assert await mongo_store.acquire_gc_lease("gc:*", owner="replica-b", ttl=timedelta(minutes=5)) is False
     assert (
-        await mongo_store.claim_blob_for_reclaim("fresh", "gc", timedelta(minutes=5), grace=timedelta(hours=24))
+        await mongo_store.claim_blob_for_reclaim(
+            "fresh", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(hours=24)
+        )
         is False
     )
 
@@ -626,9 +633,9 @@ async def test_listing_the_bare_trash_scope_returns_visible_entries(mongo_store)
 
 @pytest.mark.asyncio
 async def test_reindex_cursor_round_trip(mongo_store):
-    await mongo_store.set_reindex_cursor("ns1:/:default:p1", "file-100")
+    await mongo_store.set_reindex_cursor("ns1:/:default:p1", cursor="file-100")
     saved = await mongo_store.get_reindex_cursor("ns1:/:default:p1")
-    await mongo_store.set_reindex_cursor("ns1:/:default:p1", "file-200")
+    await mongo_store.set_reindex_cursor("ns1:/:default:p1", cursor="file-200")
     advanced = await mongo_store.get_reindex_cursor("ns1:/:default:p1")
     await mongo_store.clear_reindex_cursor("ns1:/:default:p1")
 
@@ -653,50 +660,6 @@ async def test_reindex_enumerates_trash_entries_only_for_a_trash_scope(mongo_sto
 @pytest.mark.asyncio
 async def test_restore_from_trash_refuses_a_source_moved_concurrently(mongo_store):
     await store_collection_contract.check_restore_from_trash_refuses_a_source_moved_concurrently(mongo_store)
-
-
-@pytest.mark.asyncio
-async def test_straggler_count_covers_the_visible_scope(mongo_store):
-    """The document-family straggler count: visible, live, in-scope files whose current
-    artifact is absent or not identity-current under an accepted profile."""
-    provider = "provider"
-
-    async def file_with_artifact(path: str, artifact_params_hash: str | None) -> FileMeta:
-        created = await create_file(mongo_store, "ns1", path)
-        version = _version("ns1", created.id, 1, content_hash=f"hash-{path}")
-        if artifact_params_hash is not None:
-            version = version.model_copy(
-                update={
-                    "search_meta": {
-                        provider: {
-                            "status": "ready",
-                            "content_hash": version.content_hash,
-                            "params_hash": artifact_params_hash,
-                        }
-                    }
-                }
-            )
-        await mongo_store.put_version(version, expected_version=None)
-        return created
-
-    await file_with_artifact("/pub/fresh.md", "accepted")
-    await file_with_artifact("/pub/stale.md", "retired")
-    await file_with_artifact("/pub/missing.md", None)
-    await file_with_artifact("/secret/stale.md", "retired")
-    rules = [
-        Permission(
-            id="pub",
-            principal_id="reader",
-            namespace_id="ns1",
-            path_prefix="/pub/",
-            operations={"read"},
-            created_at=utc_now(),
-        )
-    ]
-
-    count = await mongo_store.count_search_stragglers("ns1", "/", rules, provider, {"accepted"})
-
-    assert count == 2
 
 
 @pytest.mark.asyncio
@@ -748,11 +711,6 @@ async def test_search_files_respect_parent_path(mongo_store):
 
 
 @pytest.mark.asyncio
-async def test_visible_occurrences_paged(mongo_store):
-    await store_collection_contract.check_visible_occurrences_paged(mongo_store)
-
-
-@pytest.mark.asyncio
 async def test_list_children_paged(mongo_store):
     await store_collection_contract.check_list_children_paged(mongo_store)
 
@@ -763,25 +721,45 @@ async def test_list_children_order(mongo_store):
 
 
 @pytest.mark.asyncio
-async def test_count_stragglers_respects_parent_path(mongo_store):
-    await store_collection_contract.check_count_stragglers_respects_parent_path(mongo_store)
-
-
-@pytest.mark.asyncio
-async def test_count_stragglers_ignores_hidden_files(mongo_store):
-    await store_collection_contract.check_count_stragglers_ignores_hidden_files(mongo_store)
-
-
-@pytest.mark.asyncio
 async def test_search_files_byte_order(mongo_store):
     await store_collection_contract.check_search_files_byte_order(mongo_store)
 
 
 @pytest.mark.asyncio
-async def test_visible_occurrences_byte_order(mongo_store):
-    await store_collection_contract.check_visible_occurrences_byte_order(mongo_store)
+async def test_get_current_versions(mongo_store):
+    await store_collection_contract.check_get_current_versions(mongo_store)
 
 
 @pytest.mark.asyncio
-async def test_get_current_versions(mongo_store):
-    await store_collection_contract.check_get_current_versions(mongo_store)
+async def test_vfs_close_closes_metadata_store(tmp_path):
+    """StoreClosedWithVfs (MongoDB): the store's ``close()`` ran once and the client is released."""
+    from unittest.mock import AsyncMock
+
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    async with mongo_database("close") as uri:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        store = vfs._meta
+        store.close = AsyncMock(wraps=store.close)
+        await vfs.close()
+    assert store.close.await_count == 1
+    assert store._client is None
+
+
+@pytest.mark.asyncio
+async def test_artifact_update_keeps_other_provider_keys(mongo_store):
+    await store_collection_contract.check_artifact_update_keeps_other_provider_keys(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_rename_conflict_in_transaction_not_retryable(mongo_store):
+    await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_get_version_number_is_keyword_only(mongo_store):
+    await store_collection_contract.check_get_version_number_is_keyword_only(mongo_store)

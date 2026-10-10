@@ -69,3 +69,6 @@ class LocalFSBlobStore:
                 for blob_file in sorted(prefix2.iterdir()):
                     if blob_file.is_file():
                         yield blob_file.name
+
+    async def close(self) -> None:
+        """Do nothing: the store holds no open resource."""

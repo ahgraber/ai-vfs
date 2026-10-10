@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from vfs._paths import dir_prefix, in_trash, parent_key, require_canonical
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import sql_visible_predicate
-from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
+from vfs.errors import ConflictError, DestinationExistsError, RetryableTransactionError, VersionCollisionError
 from vfs.models import (
     AuditEvent,
     DirectoryEntry,
@@ -125,7 +125,7 @@ def _permission_path() -> Any:
 
 
 class BaseSqlNativeTextSearch:
-    """Index-profile reads shared by the SQLite and PostgreSQL native search capabilities."""
+    """The occurrence query, straggler count, and index-profile reads shared by the SQLite and PostgreSQL capabilities."""
 
     provider_key: str
     params_hash: str
@@ -137,6 +137,93 @@ class BaseSqlNativeTextSearch:
         """Return serving and transition profiles from durable metadata."""
         _, accepted = await self._profiles()
         return set(accepted)
+
+    async def visible_occurrences(
+        self,
+        namespace_id: str,
+        scope: str,
+        content_hashes: list[str],
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return live files in ``scope`` whose current version holds one of ``content_hashes``.
+
+        Content hashes are hex digests, so their order is the same under every collation.
+        """
+        if not content_hashes:
+            return [], False
+        predicates = self._store._search_scope_predicates(namespace_id, scope, parent_path, read_rules)
+        predicates.append(versions.c.content_hash.in_(content_hashes))
+        if after is not None:
+            after_hash, after_path = after
+            predicates.append(
+                sa.or_(
+                    versions.c.content_hash > after_hash,
+                    sa.and_(versions.c.content_hash == after_hash, path_order(files.c.path) > after_path),
+                )
+            )
+        statement = (
+            select(files, *_prefixed_version_columns())
+            .join(versions, _current_version_of_file())
+            .where(*predicates)
+            .order_by(versions.c.content_hash, path_order(files.c.path))
+            .limit(limit + 1)
+        )
+        async with self._store._operation():
+            rows = (await self._store._db.execute(statement)).fetchall()
+        return [
+            (self._store._row_to_file(row), self._store._prefixed_row_to_version(row)) for row in rows[:limit]
+        ], len(rows) > limit
+
+    async def count_search_stragglers(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        read_rules: list[Permission],
+        accepted_params_hashes: set[str],
+        parent_path: str | None = None,
+    ) -> int:
+        """Count stale current artifacts in the visible scope with one set-based query."""
+        engine = self._store._engine
+        if engine is None:
+            raise RuntimeError(f"{type(self._store).__name__} is not initialized; call initialize() first")
+        provider_key = self.provider_key
+        if engine.dialect.name == "postgresql":
+            status = sa.func.jsonb_extract_path_text(versions.c.search_meta, provider_key, "status")
+            artifact_hash = sa.func.jsonb_extract_path_text(
+                versions.c.search_meta,
+                provider_key,
+                "content_hash",
+            )
+            params_hash = sa.func.jsonb_extract_path_text(
+                versions.c.search_meta,
+                provider_key,
+                "params_hash",
+            )
+        else:
+            json_path = f'$."{provider_key}"'
+            status = sa.func.json_extract(versions.c.search_meta, json_path + ".status")
+            artifact_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".content_hash")
+            params_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".params_hash")
+        decided = sa.and_(
+            artifact_hash == versions.c.content_hash,
+            params_hash.in_(accepted_params_hashes),
+            status.in_(["ready", "failed", "unsupported"]),
+        )
+        statement = (
+            select(sa.func.count())
+            .select_from(files.join(versions, versions.c.id == files.c.current_version_id))
+            .where(
+                *self._store._search_scope_predicates(namespace_id, scope, parent_path, read_rules),
+                sa.not_(sa.func.coalesce(decided, False)),
+            )
+        )
+        async with self._store._operation():
+            return int(await self._store._db.scalar(statement) or 0)
 
     async def _profiles(self) -> tuple[str, list[str]]:
         """Return ``(serving, accepted)``; accepted is sorted and includes serving.
@@ -216,21 +303,35 @@ class BaseSqlMetadataStore(abc.ABC):
 
     @asynccontextmanager
     async def _operation(self) -> AsyncIterator[None]:
-        """Bind one pooled transaction to the current operation or reuse its task transaction."""
-        binding = _connection_binding.get()
-        current = asyncio.current_task()
-        if binding is not None and binding[0] is current and binding[1] is self:
-            yield
-            return
-        if self._engine is None:
-            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
-        async with self._engine.begin() as conn:
-            token = _connection_binding.set((current, self, conn))
-            try:
+        """Bind one pooled transaction to the current operation or reuse its task transaction.
+
+        Every statement and commit passes through here, so a driver error that
+        :meth:`_is_retryable` accepts becomes ``RetryableTransactionError`` where it occurs:
+        in a statement, in a row lock, or at commit.
+        """
+        try:
+            binding = _connection_binding.get()
+            current = asyncio.current_task()
+            if binding is not None and binding[0] is current and binding[1] is self:
                 yield
-            finally:
-                self._last_connection = conn
-                _connection_binding.reset(token)
+                return
+            if self._engine is None:
+                raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
+            async with self._engine.begin() as conn:
+                token = _connection_binding.set((current, self, conn))
+                try:
+                    yield
+                finally:
+                    self._last_connection = conn
+                    _connection_binding.reset(token)
+        except sa.exc.DBAPIError as exc:
+            if not self._is_retryable(exc):
+                raise
+            raise RetryableTransactionError(f"transaction failed and can be retried: {exc.orig}") from exc
+
+    def _is_retryable(self, exc: sa.exc.DBAPIError) -> bool:
+        """Return whether a new attempt of the whole transaction can resolve ``exc`` (default: never)."""
+        return False
 
     def _upsert(
         self,
@@ -526,46 +627,6 @@ class BaseSqlMetadataStore(abc.ABC):
             rows
         ) > limit
 
-    async def visible_occurrences(
-        self,
-        namespace_id: str,
-        scope: str,
-        content_hashes: list[str],
-        *,
-        parent_path: str | None = None,
-        read_rules: list[Permission] | None = None,
-        after: tuple[str, str] | None = None,
-        limit: int,
-    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
-        """Return live files in ``scope`` whose current version holds one of ``content_hashes``.
-
-        Content hashes are hex digests, so their order is the same under every collation.
-        """
-        if not content_hashes:
-            return [], False
-        predicates = self._search_scope_predicates(namespace_id, scope, parent_path, read_rules)
-        predicates.append(versions.c.content_hash.in_(content_hashes))
-        if after is not None:
-            after_hash, after_path = after
-            predicates.append(
-                sa.or_(
-                    versions.c.content_hash > after_hash,
-                    sa.and_(versions.c.content_hash == after_hash, path_order(files.c.path) > after_path),
-                )
-            )
-        statement = (
-            select(files, *_prefixed_version_columns())
-            .join(versions, _current_version_of_file())
-            .where(*predicates)
-            .order_by(versions.c.content_hash, path_order(files.c.path))
-            .limit(limit + 1)
-        )
-        async with self._operation():
-            rows = (await self._db.execute(statement)).fetchall()
-        return [(self._row_to_file(row), self._prefixed_row_to_version(row)) for row in rows[:limit]], len(
-            rows
-        ) > limit
-
     @staticmethod
     def _search_scope_predicates(
         namespace_id: str,
@@ -693,7 +754,7 @@ class BaseSqlMetadataStore(abc.ABC):
                 f"version_number collision: file {values['file_id']} version {values['version_number']}"
             ) from exc
 
-    async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
+    async def get_version(self, file_id: str, *, version_number: int | None = None) -> VersionMeta | None:
         """Return the specified version, or the latest, for a stable file identity."""
         stmt = (
             select(versions, files.c.path.label("_resolved_path"))
@@ -763,55 +824,9 @@ class BaseSqlMetadataStore(abc.ABC):
             ).fetchall()
         return [self._row_to_file(row) for row in rows]
 
-    async def count_search_stragglers(
-        self,
-        namespace_id: str,
-        scope: str,
-        read_rules: list[Permission],
-        provider_key: str,
-        accepted_params_hashes: set[str],
-        *,
-        parent_path: str | None = None,
-    ) -> int:
-        """Count stale current artifacts in the visible scope with one set-based query."""
-        if self._engine is None:
-            raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
-        if self._engine.dialect.name == "postgresql":
-            status = sa.func.jsonb_extract_path_text(versions.c.search_meta, provider_key, "status")
-            artifact_hash = sa.func.jsonb_extract_path_text(
-                versions.c.search_meta,
-                provider_key,
-                "content_hash",
-            )
-            params_hash = sa.func.jsonb_extract_path_text(
-                versions.c.search_meta,
-                provider_key,
-                "params_hash",
-            )
-        else:
-            json_path = f'$."{provider_key}"'
-            status = sa.func.json_extract(versions.c.search_meta, json_path + ".status")
-            artifact_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".content_hash")
-            params_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".params_hash")
-        decided = sa.and_(
-            artifact_hash == versions.c.content_hash,
-            params_hash.in_(accepted_params_hashes),
-            status.in_(["ready", "failed", "unsupported"]),
-        )
-        statement = (
-            select(sa.func.count())
-            .select_from(files.join(versions, versions.c.id == files.c.current_version_id))
-            .where(
-                *self._search_scope_predicates(namespace_id, scope, parent_path, read_rules),
-                sa.not_(sa.func.coalesce(decided, False)),
-            )
-        )
-        async with self._operation():
-            return int(await self._db.scalar(statement) or 0)
-
     # --- Permissions ---
 
-    async def check_permission(self, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
+    async def check_permission(self, principal_id: str, namespace_id: str, path: str, *, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
         return allowed(await self.get_permissions(principal_id, namespace_id), path, operation)
 
@@ -889,11 +904,6 @@ class BaseSqlMetadataStore(abc.ABC):
 
     # --- Search metadata ---
 
-    async def update_search_meta(self, version_id: str, search_meta: dict) -> None:
-        """Update the search_meta field on a version record."""
-        async with self._operation():
-            await self._db.execute(update(versions).where(versions.c.id == version_id).values(search_meta=search_meta))
-
     def native_text_search(self):
         """Return ``None``; subclasses that provide the capability override this."""
         return None
@@ -911,7 +921,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     # --- Name resolution ---
 
-    async def set_name(self, entity_type: str, entity_id: str, display_name: str) -> None:
+    async def set_name(self, entity_type: str, entity_id: str, *, display_name: str) -> None:
         """Register or replace the display name for an entity.
 
         Registering or renaming the same entity updates its display name; a name held by
@@ -937,7 +947,7 @@ class BaseSqlMetadataStore(abc.ABC):
                     f"display name {display_name!r} is already in use for entity_type {entity_type!r}"
                 ) from exc
 
-    async def resolve_name(self, entity_type: str, display_name: str) -> str | None:
+    async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None if not found."""
         async with self._operation():
             row = (
@@ -955,8 +965,8 @@ class BaseSqlMetadataStore(abc.ABC):
     async def list_reclaimable_versions(
         self,
         policy: RetentionPolicy,
-        namespace_id: str | None = None,
         *,
+        namespace_id: str | None = None,
         after: str | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], str | None]:
@@ -1149,9 +1159,9 @@ class BaseSqlMetadataStore(abc.ABC):
     async def claim_blob_for_reclaim(
         self,
         content_hash: str,
+        *,
         owner: str,
         ttl: timedelta,
-        *,
         grace: timedelta,
     ) -> bool:
         """Claim an old unreferenced blob when no live fence exists."""
@@ -1168,7 +1178,7 @@ class BaseSqlMetadataStore(abc.ABC):
             )
         return result.rowcount > 0
 
-    async def verify_and_renew_reclaim(self, content_hash: str, owner: str, ttl: timedelta) -> bool:
+    async def verify_and_renew_reclaim(self, content_hash: str, *, owner: str, ttl: timedelta) -> bool:
         """Renew a still-live reclaim fence owned by ``owner``."""
         async with self._operation():
             result = await self._db.execute(
@@ -1182,7 +1192,7 @@ class BaseSqlMetadataStore(abc.ABC):
             )
         return result.rowcount > 0
 
-    async def clear_reclaim(self, content_hash: str, owner: str) -> None:
+    async def clear_reclaim(self, content_hash: str, *, owner: str) -> None:
         """Clear a reclaim fence only when it is still owned by ``owner``."""
         async with self._operation():
             await self._db.execute(
@@ -1191,7 +1201,7 @@ class BaseSqlMetadataStore(abc.ABC):
                 .values(reclaim_owner=None, reclaim_expires_at=None)
             )
 
-    async def delete_blob_row_if_owner(self, content_hash: str, owner: str) -> bool:
+    async def delete_blob_row_if_owner(self, content_hash: str, *, owner: str) -> bool:
         """Delete a registry row only while its reclaim fence is owned by ``owner``."""
         async with self._operation():
             result = await self._db.execute(
@@ -1205,7 +1215,7 @@ class BaseSqlMetadataStore(abc.ABC):
             rows = (await self._db.execute(select(blobs.c.content_hash).order_by(blobs.c.content_hash))).fetchall()
         return [row.content_hash for row in rows]
 
-    async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+    async def acquire_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
         """Acquire an absent, expired, or already-owned GC lease."""
         statement = self._dialect_insert(gc_leases).values(
             name=name,
@@ -1221,7 +1231,7 @@ class BaseSqlMetadataStore(abc.ABC):
             result = await self._db.execute(statement)
         return result.rowcount > 0
 
-    async def renew_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+    async def renew_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
         """Renew a GC lease while it remains owned and unexpired."""
         async with self._operation():
             result = await self._db.execute(
@@ -1235,7 +1245,7 @@ class BaseSqlMetadataStore(abc.ABC):
             )
         return result.rowcount > 0
 
-    async def release_gc_lease(self, name: str, owner: str) -> None:
+    async def release_gc_lease(self, name: str, *, owner: str) -> None:
         """Release a GC lease only when it is owned by ``owner``."""
         async with self._operation():
             await self._db.execute(delete(gc_leases).where(gc_leases.c.name == name, gc_leases.c.owner == owner))
@@ -1245,7 +1255,7 @@ class BaseSqlMetadataStore(abc.ABC):
         async with self._operation():
             return await self._db.scalar(select(gc_progress.c.cursor).where(gc_progress.c.name == name))
 
-    async def set_gc_cursor(self, name: str, cursor: str | None) -> None:
+    async def set_gc_cursor(self, name: str, *, cursor: str | None) -> None:
         """Persist a GC cursor."""
         async with self._operation():
             await self._db.execute(
@@ -1262,7 +1272,7 @@ class BaseSqlMetadataStore(abc.ABC):
         async with self._operation():
             return await self._db.scalar(select(reindex_progress.c.cursor).where(reindex_progress.c.key == key))
 
-    async def set_reindex_cursor(self, key: str, cursor: str | None) -> None:
+    async def set_reindex_cursor(self, key: str, *, cursor: str | None) -> None:
         """Persist a reindex cursor."""
         async with self._operation():
             await self._db.execute(

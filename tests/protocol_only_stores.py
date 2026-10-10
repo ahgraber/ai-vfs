@@ -1,0 +1,63 @@
+"""Stores that expose exactly the members of their protocol, for protocol-surface tests.
+
+Each class is built from the protocol's member names and delegates each member, and
+nothing else, to a real store.  It defines no ``__getattr__``, so a VFS call to a member
+the protocol does not declare raises ``AttributeError``.
+"""
+
+from __future__ import annotations
+
+import inspect
+from pathlib import Path
+from typing import Any, get_protocol_members
+
+from vfs.protocols.blob import BlobStore
+from vfs.protocols.metadata import MetadataStore
+from vfs.stores.local_blob import LocalFSBlobStore
+from vfs.stores.sqlite_metadata import SQLiteMetadataStore
+
+
+def _delegate(protocol: type, name: str) -> Any:
+    """Return a method that forwards ``name`` to ``self._inner``, async when the protocol's member is."""
+    if inspect.iscoroutinefunction(getattr(protocol, name)):
+
+        async def forward_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            return await getattr(self._inner, name)(*args, **kwargs)
+
+        return forward_async
+
+    def forward(self: Any, *args: Any, **kwargs: Any) -> Any:
+        return getattr(self._inner, name)(*args, **kwargs)
+
+    return forward
+
+
+async def _counted_close(self: Any) -> None:
+    self.close_calls += 1
+    await self._inner.close()
+
+
+def _protocol_only_class(name: str, protocol: type, overrides: dict[str, Any]) -> type:
+    members = {member: _delegate(protocol, member) for member in get_protocol_members(protocol)}
+    return type(name, (), {**members, **overrides, "close": _counted_close})
+
+
+def _init_metadata(self: Any, db_path: str | Path) -> None:
+    self._inner = SQLiteMetadataStore(str(db_path), pool_size=1)
+    self.close_calls = 0
+
+
+def _init_blob(self: Any, base_path: str | Path) -> None:
+    self._inner = LocalFSBlobStore(base_path)
+    self.close_calls = 0
+
+
+ProtocolOnlyMetadataStore = _protocol_only_class(
+    "ProtocolOnlyMetadataStore",
+    MetadataStore,
+    {"__init__": _init_metadata, "native_text_search": lambda self: None},
+)
+ProtocolOnlyMetadataStore.__doc__ = "A ``MetadataStore`` over SQLite with no ``NativeTextSearch`` and no other member."
+
+ProtocolOnlyBlobStore = _protocol_only_class("ProtocolOnlyBlobStore", BlobStore, {"__init__": _init_blob})
+ProtocolOnlyBlobStore.__doc__ = "A ``BlobStore`` over the local filesystem with no other member."

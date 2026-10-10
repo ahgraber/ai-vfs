@@ -32,6 +32,10 @@ _PG_PROVIDER_KEY: str = "vfs.postgres_fts"
 #: ``tests/unit/test_migrations.py`` fails when a new migration lands without updating it.
 REQUIRED_SCHEMA_REVISION: str = "0006_byte_order_path_indexes"
 
+#: SQLSTATEs of the failures a new attempt of the transaction can resolve: serialization
+#: failure and deadlock.
+_RETRYABLE_SQLSTATES: frozenset[str] = frozenset({"40001", "40P01"})
+
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
 #: The seed string is a fixed identifier, not a description of the FULLTEXT config:
 #: ``params_hash`` keys the tokenizer-independent ``raw_text`` and is shared with the
@@ -295,6 +299,10 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
     @property
     def _dialect_insert(self) -> Callable[..., Any]:
         return postgresql_insert
+
+    def _is_retryable(self, exc: sa.exc.DBAPIError) -> bool:
+        """Return whether ``exc`` is a serialization failure (SQLSTATE 40001) or a deadlock (40P01)."""
+        return getattr(exc.orig, "sqlstate", None) in _RETRYABLE_SQLSTATES
 
     async def initialize(self) -> None:
         """Create the pool and fail closed unless the schema is at ``REQUIRED_SCHEMA_REVISION``.

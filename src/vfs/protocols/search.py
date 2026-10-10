@@ -6,7 +6,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, SearchResult, SearchType
+from vfs.models import (
+    FileMeta,
+    FullTextMatchMode,
+    Permission,
+    SearchArtifact,
+    SearchResult,
+    SearchType,
+    VersionMeta,
+)
 
 if TYPE_CHECKING:
     from vfs.search.reader import ContentReader
@@ -107,7 +115,7 @@ class NativeTextSearch(Protocol):
     ----------------------------
     ``regex_candidates`` and ``fulltext_candidates`` return matching *content*, a bounded
     batch at a time; the VFS expands each content to the visible current versions that hold
-    it (``MetadataStore.visible_occurrences``), one result per occurrence.  Result identity
+    it (:meth:`visible_occurrences`), one result per occurrence.  Result identity
     always comes from the visible version (path, version number); the text record's stored
     fields are never used as result identity.
 
@@ -196,6 +204,45 @@ class NativeTextSearch(Protocol):
         ``start_at`` is an inclusive ``(score, content_hash)`` position in that order.  Scope,
         visibility, and profile rules match :meth:`regex_candidates`.  Ranking may examine
         every matching content on each call.
+        """
+        ...
+
+    async def visible_occurrences(
+        self,
+        namespace_id: str,
+        scope: str,
+        content_hashes: list[str],
+        *,
+        parent_path: str | None = None,
+        read_rules: list[Permission] | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int,
+    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
+        """Return the live files in ``scope`` whose current version has one of ``content_hashes``, and whether more follow.
+
+        Ordered by ``(content_hash, path)``; the key is that pair.  ``after`` is the key of
+        the last item of the previous page.  Scope, ``parent_path``, and trash rules match
+        ``MetadataStore.list_search_files``, and ``read_rules`` prune inside the query, so
+        ``limit`` counts visible entries.
+        """
+        ...
+
+    async def count_search_stragglers(
+        self,
+        namespace_id: str,
+        scope: str,
+        *,
+        read_rules: list[Permission],
+        accepted_params_hashes: set[str],
+        parent_path: str | None = None,
+    ) -> int:
+        """Count visible live files in ``scope`` whose current artifact under this capability is not fresh.
+
+        A file counts when its current version lacks an identity-current artifact under an
+        accepted profile.  The scope and visibility match search enumeration: tombstones are
+        excluded, trash entries are counted only when ``scope`` is in the trash, and a trash
+        entry is visible per its former path.  ``parent_path`` restricts the count to direct
+        children of that directory.
         """
         ...
 

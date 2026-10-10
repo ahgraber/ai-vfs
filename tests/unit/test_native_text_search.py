@@ -30,7 +30,7 @@ import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, paging_properties
 from tests.store_builders import create_file, make_version, utc_now
-from tests.store_probes import count_blob_reads
+from tests.store_probes import count_blob_reads, set_search_meta
 from tests.vfs_world import admin_and_agent
 from ulid import ULID
 
@@ -103,8 +103,9 @@ class TestNativeTextSearchStorage:
                 b"needle",
                 principal_id=principal.id,
             )
-        count = AsyncMock(wraps=vfs_instance._meta.count_search_stragglers)
-        monkeypatch.setattr(vfs_instance._meta, "count_search_stragglers", count)
+        nts = vfs_instance._meta.native_text_search()
+        count = AsyncMock(wraps=nts.count_search_stragglers)
+        monkeypatch.setattr(nts, "count_search_stragglers", count)
 
         results = (
             await vfs_instance.search(
@@ -784,7 +785,7 @@ class TestNativeTextSearchCapability:
 
         async def count(principal_id: str, scope: str) -> int:
             rules = await vfs_nts._meta.get_permissions(principal_id, ns.id)
-            return await vfs_nts._meta.count_search_stragglers(ns.id, scope, rules, nts.provider_key, accepted)
+            return await nts.count_search_stragglers(ns.id, scope, read_rules=rules, accepted_params_hashes=accepted)
 
         assert await count(reader.id, "/") == 1
         assert await count(reader.id, "/pub/") == 1
@@ -1163,7 +1164,7 @@ async def test_undecodable_content_logs_a_warning(vfs_nts, caplog, path):
         await vfs_nts.write(ns.id, "/bin.dat", content, principal_id=agent.id)
     if path == "reindex":
         file = await vfs_nts._meta.get_file(ns.id, "/bin.dat")
-        await vfs_nts._meta.update_search_meta((await vfs_nts._meta.get_version(file.id)).id, {})
+        await set_search_meta(vfs_nts._meta, (await vfs_nts._meta.get_version(file.id)).id, {})
     if path in ("copy", "rollback"):
         await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
         if path == "rollback":
@@ -1349,3 +1350,28 @@ async def test_ranked_results_page_in_rank_order(vfs_nts):
     assert len(pages) == 2
     assert min(result.score for result in pages[0].items) >= max(result.score for result in pages[1].items)
     assert sorted(result.path for page in pages for result in page.items) == [f"/doc-{i}.txt" for i in range(6)]
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_paged(nts_store):
+    await native_candidate_contract.check_visible_occurrences_paged(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_byte_order(nts_store):
+    await native_candidate_contract.check_visible_occurrences_byte_order(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_respects_parent_path(nts_store):
+    await native_candidate_contract.check_count_stragglers_respects_parent_path(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_ignores_hidden_files(nts_store):
+    await native_candidate_contract.check_count_stragglers_ignores_hidden_files(nts_store)
+
+
+@pytest.mark.asyncio
+async def test_straggler_count_matches_freshness(nts_store):
+    await native_candidate_contract.check_straggler_count_matches_freshness(nts_store)

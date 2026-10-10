@@ -25,7 +25,7 @@ async def inner_store():
 async def cached_store(inner_store, tmp_path):
     store = CachedBlobStore(inner_store, str(tmp_path / "cache"), max_size_mb=10)
     yield store
-    store.close()
+    await store.close()
 
 
 class TestCachedBlobStore:
@@ -67,7 +67,7 @@ class TestCachedBlobStore:
             await store.get("hash1")
             # to_thread should have been called for cache.get
             assert mock_to_thread.await_count >= 1
-        store.close()
+        await store.close()
 
     @pytest.mark.asyncio
     async def test_put_idempotent_via_inner_store(self, tmp_path):
@@ -95,7 +95,7 @@ class TestCachedBlobStore:
             hashes = [h async for h in inner.list_hashes()]
             assert hashes == [content_hash]
         finally:
-            store.close()
+            await store.close()
 
     @pytest.mark.asyncio
     async def test_list_hashes_delegates_to_inner(self, tmp_path):
@@ -110,7 +110,7 @@ class TestCachedBlobStore:
             seen = sorted([h async for h in store.list_hashes()])
             assert seen == sorted(["aa" * 32, "bb" * 32, "cc" * 32])
         finally:
-            store.close()
+            await store.close()
 
     @pytest.mark.asyncio
     async def test_lru_eviction_under_size_pressure(self, tmp_path):
@@ -144,4 +144,22 @@ class TestCachedBlobStore:
             in_cache = sum(1 for h in hashes if store._cache.get(h) is not None)
             assert in_cache < len(hashes), f"no eviction observed — all {len(hashes)} hashes still in cache"
         finally:
-            store.close()
+            await store.close()
+
+
+@pytest.mark.asyncio
+async def test_close_closes_wrapped_store_then_cache(tmp_path):
+    """Closing the cache layer closes the wrapped store first, then the disk cache (``BlobStoreProtocol``)."""
+    order: list[str] = []
+    inner = AsyncMock()
+    inner.close = AsyncMock(side_effect=lambda: order.append("inner"))
+    store = CachedBlobStore(inner, str(tmp_path / "cache-close"), max_size_mb=10)
+    real_cache_close = store._cache.close
+
+    def close_cache() -> None:
+        order.append("cache")
+        real_cache_close()
+
+    store._cache.close = close_cache
+    await store.close()
+    assert order == ["inner", "cache"]

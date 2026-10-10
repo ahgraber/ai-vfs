@@ -41,6 +41,7 @@ from vfs.errors import (
     ReadBudgetExceededError,
     ReindexRequiredError,
     ResourceLimitExceededError,
+    RetryableTransactionError,
     SearchTypeUnsupportedError,
     UnsupportedOperationError,
     VersionCollisionError,
@@ -525,6 +526,7 @@ _TRANSLATION_TABLE = [
     (PermissionDeniedError("MARKER_perm /home/user/secret"), "permission_denied"),
     (NotFoundError("MARKER_notfound"), "not_found"),
     (ConflictError("MARKER_cas"), "conflict"),
+    (RetryableTransactionError("MARKER_retryable"), "conflict"),
     (VersionCollisionError("MARKER_collision"), "conflict"),
     (OperationBudgetExceededError("MARKER_opbudget"), "budget_exceeded"),
     (ResourceLimitExceededError("MARKER_reslimit"), "budget_exceeded"),
@@ -706,14 +708,14 @@ class TestExecutePermissionStorable:
             operations={"execute"},
         )
 
-        has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/workspace/", "execute")
+        has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/workspace/", operation="execute")
         assert has_perm is True
 
     @pytest.mark.asyncio
     async def test_execute_permission_not_granted_by_default(self, env):
         """Agent without explicit execute grant is denied."""
         vfs, ns, admin, agent = env
-        has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/", "execute")
+        has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/", operation="execute")
         assert has_perm is False
 
 

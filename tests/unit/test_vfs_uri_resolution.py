@@ -254,21 +254,8 @@ class _RecordingAsyncBlobStub:
         self.closed = True
 
 
-class _RecordingSyncBlobStub:
-    """Fake blob store whose ``close()`` is sync and records that it was called."""
-
-    def __init__(self) -> None:
-        self.closed = False
-
-    def close(self) -> None:
-        self.closed = True
-
-
 class TestVFSCloseDispatches:
-    """``VFS.close()`` must release the inner blob store's resources regardless of
-    whether ``close()`` is sync or async, and whether the store is wrapped in a
-    ``CachedBlobStore``.
-    """
+    """``VFS.close()`` closes the metadata store and the blob store, wrapped in a ``CachedBlobStore`` or not."""
 
     @pytest.mark.asyncio
     async def test_close_awaits_async_inner_close(self, tmp_path):
@@ -286,23 +273,8 @@ class TestVFSCloseDispatches:
         assert fake.closed is True
 
     @pytest.mark.asyncio
-    async def test_close_calls_sync_inner_close(self, tmp_path):
-        config = VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
-            blob_cache_enabled=False,
-            otel_enabled=False,
-        )
-        vfs = VFS(config)
-        fake = _RecordingSyncBlobStub()
-        vfs._blob = fake
-        await vfs.initialize()
-        await vfs.close()
-        assert fake.closed is True
-
-    @pytest.mark.asyncio
     async def test_close_releases_inner_and_cache_when_wrapped(self, tmp_path):
-        from unittest.mock import MagicMock
+        from unittest.mock import AsyncMock
 
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
@@ -315,15 +287,49 @@ class TestVFSCloseDispatches:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         wrapper = CachedBlobStore(fake, str(cache_dir), 16)
-        # Wrap the bound sync close so we can assert it was called exactly once while still
-        # releasing the underlying diskcache resources.
-        original_close = wrapper.close
-        wrapper.close = MagicMock(wraps=original_close)
+        wrapper.close = AsyncMock(wraps=wrapper.close)
         vfs._blob = wrapper
         await vfs.initialize()
         await vfs.close()
         assert fake.closed is True
-        assert wrapper.close.call_count == 1
+        assert wrapper.close.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_vfs_close_closes_metadata_store(self, tmp_path):
+        """StoreClosedWithVfs (SQLite): the store's ``close()`` ran once and the engine is disposed."""
+        from unittest.mock import AsyncMock
+
+        vfs = VFS(
+            VFSConfig(
+                metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
+                blob_store_uri=f"file:///{tmp_path}/blobs/",
+                otel_enabled=False,
+            )
+        )
+        await vfs.initialize()
+        store = vfs._meta
+        store.close = AsyncMock(wraps=store.close)
+        await vfs.close()
+        assert store.close.await_count == 1
+        assert store._engine is None
+
+    @pytest.mark.asyncio
+    async def test_vfs_close_leaves_local_blobs_unchanged(self, tmp_path):
+        """LocalStoreCloseHasNoEffect: closing raises nothing and the blob files stay as written."""
+        vfs = VFS(
+            VFSConfig(
+                metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
+                blob_store_uri=f"file:///{tmp_path}/blobs/",
+                blob_cache_enabled=False,
+                otel_enabled=False,
+            )
+        )
+        await vfs.initialize()
+        await vfs._blob.put("ab" * 32, b"payload")
+        before = {path: path.read_bytes() for path in (tmp_path / "blobs").rglob("*") if path.is_file()}
+        await vfs.close()
+        after = {path: path.read_bytes() for path in (tmp_path / "blobs").rglob("*") if path.is_file()}
+        assert before and after == before
 
 
 @pytest.mark.skipif(

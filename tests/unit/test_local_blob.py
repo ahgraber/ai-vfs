@@ -78,3 +78,11 @@ class TestLocalFSBlobStore:
         async for h in store.list_hashes():
             found.add(h)
         assert found == hashes
+
+    @pytest.mark.asyncio
+    async def test_close_has_no_effect(self, store):
+        """LocalStoreCloseHasNoEffect: ``close()`` raises nothing and leaves the stored blob readable."""
+        content_hash = "cc112233445566778899aabbccddeeff"
+        await store.put(content_hash, b"kept")
+        await store.close()
+        assert await store.get(content_hash) == b"kept"

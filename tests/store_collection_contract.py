@@ -15,7 +15,7 @@ from tests.store_builders import create_file, make_version, utc_now
 from ulid import ULID
 
 from vfs.errors import ConflictError, DestinationExistsError
-from vfs.models import DirectoryEntry, FileMeta, Permission, RetentionPolicy, VersionMeta
+from vfs.models import DirectoryEntry, FileMeta, Permission, RetentionPolicy, SearchArtifact, VersionMeta
 
 NS = "ns1"
 
@@ -51,7 +51,7 @@ def read_rules(*, granted: str = "/", denied: tuple[str, ...] = ()) -> list[Perm
     return rules
 
 
-async def _pages(fetch: Any, key: Any, limit: int) -> list[list[Any]]:
+async def walk_pages(fetch: Any, key: Any, limit: int) -> list[list[Any]]:
     """Follow a store query to its last page; ``key`` maps the last item to the next position."""
     pages: list[list[Any]] = []
     positions: set[Any] = set()
@@ -74,7 +74,9 @@ async def check_list_dir_paged(store: Any) -> None:
     for path in reversed(paths):
         await put_file(store, path)
 
-    pages = await _pages(lambda **kw: store.list_dir(NS, "/data/", recursive=True, **kw), lambda item: item.path, 100)
+    pages = await walk_pages(
+        lambda **kw: store.list_dir(NS, "/data/", recursive=True, **kw), lambda item: item.path, 100
+    )
 
     assert [len(page) for page in pages] == [100, 100, 50]
     assert [item.path for page in pages for item in page] == paths
@@ -103,7 +105,9 @@ async def check_list_versions_paged(store: Any) -> None:
     """ListVersionsPaged: 120 versions, bound 50 -> 120-71, 70-21, 20-1."""
     file_meta = await _file_with_120_versions(store)
 
-    pages = await _pages(lambda **kw: store.list_versions(file_meta.id, **kw), lambda item: item.version_number, 50)
+    pages = await walk_pages(
+        lambda **kw: store.list_versions(file_meta.id, **kw), lambda item: item.version_number, 50
+    )
 
     assert [[item.version_number for item in page] for page in pages] == [
         list(range(120, 70, -1)),
@@ -141,7 +145,7 @@ async def check_page_bound_counts_visible_entries(store: Any) -> None:
             lambda item: item[0].path,
         ),
     ):
-        pages = await _pages(fetch, key, 100)
+        pages = await walk_pages(fetch, key, 100)
         paths = [(item[0] if isinstance(item, tuple) else item).path for page in pages for item in page]
         assert [len(page) for page in pages] == [100, 50], query
         assert not any(path.startswith("/data/h/") for path in paths), query
@@ -160,7 +164,7 @@ async def check_children_page_bound_counts_visible_entries(store: Any) -> None:
         await put_file(store, f"/c/h{i:02}/x.txt")
     rules = read_rules(denied=tuple(f"/c/h{i:02}/" for i in range(15)))
 
-    pages = await _pages(lambda **kw: store.list_children(NS, "/c/", read_rules=rules, **kw), _child_key, 10)
+    pages = await walk_pages(lambda **kw: store.list_children(NS, "/c/", read_rules=rules, **kw), _child_key, 10)
 
     assert [len(page) for page in pages] == [10, 5]
     assert [item.path for page in pages for item in page] == visible
@@ -174,7 +178,7 @@ async def check_search_selection_paged(store: Any) -> None:
     await put_file(store, "/.trash/x/f.py")
     await put_file(store, "/elsewhere.py")
 
-    pages = await _pages(lambda **kw: store.list_search_files(NS, "/s/", **kw), lambda item: item[0].path, 100)
+    pages = await walk_pages(lambda **kw: store.list_search_files(NS, "/s/", **kw), lambda item: item[0].path, 100)
 
     assert [len(page) for page in pages] == [100, 100, 50]
     assert [meta.path for page in pages for meta, _ in page] == paths
@@ -201,29 +205,6 @@ async def check_search_files_respect_parent_path(store: Any) -> None:
     for parent in ("/src/", "/src"):
         items, _ = await store.list_search_files(NS, "/src/", parent_path=parent, limit=10)
         assert [meta.path for meta, _ in items] == ["/src/a.py"]
-
-
-async def check_visible_occurrences_paged(store: Any) -> None:
-    """3 hashes x 40 occurrences, bound 50: (content_hash, path) order, once each, none hidden."""
-    hashes = ["ha", "hb", "hc"]
-    expected = []
-    for content_hash in hashes:
-        for i in range(40):
-            path = f"/o/{content_hash}/{i:02}.txt"
-            await put_file(store, path, content_hash=content_hash)
-            expected.append((content_hash, path))
-        await put_file(store, f"/o/hidden/{content_hash}.txt", content_hash=content_hash)
-    await put_file(store, "/o/other.txt", content_hash="hz")
-    rules = read_rules(denied=("/o/hidden/",))
-
-    pages = await _pages(
-        lambda **kw: store.visible_occurrences(NS, "/o/", hashes, read_rules=rules, **kw),
-        lambda item: (item[1].content_hash, item[0].path),
-        50,
-    )
-
-    assert [len(page) for page in pages] == [50, 50, 20]
-    assert [(version.content_hash, meta.path) for page in pages for meta, version in page] == expected
 
 
 def _child_key(item: FileMeta | DirectoryEntry) -> tuple[str, bool]:
@@ -263,7 +244,7 @@ async def check_list_children_order(store: Any) -> None:
     ]
 
     for limit in (100, 1):
-        pages = await _pages(lambda **kw: store.list_children(NS, "/p/", **kw), _child_key, limit)
+        pages = await walk_pages(lambda **kw: store.list_children(NS, "/p/", **kw), _child_key, limit)
         assert [(type(item).__name__, item.path) for page in pages for item in page] == expected
 
 
@@ -272,23 +253,9 @@ async def check_search_files_byte_order(store: Any) -> None:
     for path in ("/d/a.txt", "/d/B.txt", "/d/_x.txt", "/d/é.txt"):
         await put_file(store, path)
 
-    pages = await _pages(lambda **kw: store.list_search_files(NS, "/d/", **kw), lambda item: item[0].path, 1)
+    pages = await walk_pages(lambda **kw: store.list_search_files(NS, "/d/", **kw), lambda item: item[0].path, 1)
 
     assert [meta.path for page in pages for meta, _ in page] == ["/d/B.txt", "/d/_x.txt", "/d/a.txt", "/d/é.txt"]
-
-
-async def check_visible_occurrences_byte_order(store: Any) -> None:
-    """PathOrderIsByteOrder for the occurrences of one content hash, one entry per page."""
-    for path in ("/v/a.txt", "/v/B.txt", "/v/_x.txt", "/v/é.txt"):
-        await put_file(store, path, content_hash="hv")
-
-    pages = await _pages(
-        lambda **kw: store.visible_occurrences(NS, "/v/", ["hv"], **kw),
-        lambda item: (item[1].content_hash, item[0].path),
-        1,
-    )
-
-    assert [meta.path for page in pages for meta, _ in page] == ["/v/B.txt", "/v/_x.txt", "/v/a.txt", "/v/é.txt"]
 
 
 async def check_list_children_paged(store: Any) -> None:
@@ -298,11 +265,35 @@ async def check_list_children_paged(store: Any) -> None:
     for i in range(100):
         await put_file(store, f"/q/d{i:03}/deep/x.txt")
 
-    pages = await _pages(lambda **kw: store.list_children(NS, "/q/", **kw), _child_key, 100)
+    pages = await walk_pages(lambda **kw: store.list_children(NS, "/q/", **kw), _child_key, 100)
 
     assert [len(page) for page in pages] == [100, 100, 50]
     listed = [item.path for page in pages for item in page]
     assert listed == [f"/q/d{i:03}/" for i in range(100)] + [f"/q/f{i:03}.txt" for i in range(150)]
+
+
+async def check_artifact_update_keeps_other_provider_keys(store: Any) -> None:
+    """ArtifactUpdateKeepsOtherProviderKeys: updating key A leaves the artifact under key B unchanged."""
+    file_meta = await create_file(store, NS, "/art.txt")
+    version = make_version(NS, file_meta.id, 1, "h-art", size=1)
+    artifact_b = {"status": "ready", "content_hash": "h-art", "params_hash": "pb"}
+    version = version.model_copy(update={"search_meta": {"A": {"status": "failed"}, "B": artifact_b}})
+    await store.put_version(version)
+    new_a = SearchArtifact(
+        status="ready",
+        schema_version=1,
+        provider_key="A",
+        provider_version="1",
+        params_hash="pa",
+        content_hash="h-art",
+        created_at=utc_now(),
+        storage="external",
+    )
+
+    await store.update_search_artifact(version.id, "A", new_a)
+
+    stored = await store.get_version(file_meta.id)
+    assert stored.search_meta == {"A": new_a.to_dict(), "B": artifact_b}
 
 
 async def check_get_current_versions(store: Any) -> None:
@@ -335,28 +326,6 @@ async def check_get_current_versions(store: Any) -> None:
     assert await store.get_current_versions(NS, []) == {}
 
 
-async def check_count_stragglers_respects_parent_path(store: Any) -> None:
-    """A stale descendant is counted only when ``parent_path`` is absent."""
-    await put_file(store, "/src/deep/stale.py")
-    rules = read_rules()
-
-    recursive = await store.count_search_stragglers(NS, "/src/", rules, "default", {"p1"})
-    direct = await store.count_search_stragglers(NS, "/src/", rules, "default", {"p1"}, parent_path="/src/")
-
-    assert recursive == 1
-    assert direct == 0
-
-
-async def check_count_stragglers_ignores_hidden_files(store: Any) -> None:
-    """InvisiblePruning: a stale file the read rules hide is not counted as a straggler."""
-    await put_file(store, "/src/secret/stale.py")
-
-    visible = await store.count_search_stragglers(NS, "/src/", read_rules(), "default", {"p1"})
-    hidden = await store.count_search_stragglers(NS, "/src/", read_rules(denied=("/src/secret/",)), "default", {"p1"})
-
-    assert (visible, hidden) == (1, 0)
-
-
 async def check_path_order_is_byte_order(store: Any) -> None:
     """ListDirectoryContents/PathOrderIsByteOrder: paths page in byte (code-point) order.
 
@@ -366,7 +335,7 @@ async def check_path_order_is_byte_order(store: Any) -> None:
         await create_file(store, NS, path)
 
     async def paths_one_per_page(prefix: str) -> list[str]:
-        pages = await _pages(lambda **kw: store.list_dir(NS, prefix, **kw), lambda item: item.path, 1)
+        pages = await walk_pages(lambda **kw: store.list_dir(NS, prefix, **kw), lambda item: item.path, 1)
         return [item.path for page in pages for item in page]
 
     assert await paths_one_per_page("/l/") == ["/l/B.txt", "/l/_x.txt", "/l/a.txt"]
@@ -422,19 +391,19 @@ async def check_get_version_latest(store: Any) -> None:
 async def check_set_name_duplicate_raises_conflict_and_store_stays_usable(store: Any) -> None:
     """A different entity claiming an existing display name raises ConflictError, the store
     stays usable after the rejected write, and same-entity rename still works."""
-    await store.set_name("namespace", "id_A", "shared")
+    await store.set_name("namespace", "id_A", display_name="shared")
 
     with pytest.raises(ConflictError):
-        await store.set_name("namespace", "id_B", "shared")
+        await store.set_name("namespace", "id_B", display_name="shared")
 
     # The original mapping holds, and a fresh, non-conflicting write succeeds.
-    assert await store.resolve_name("namespace", "shared") == "id_A"
-    await store.set_name("namespace", "id_C", "other")
-    assert await store.resolve_name("namespace", "other") == "id_C"
+    assert await store.resolve_name("namespace", display_name="shared") == "id_A"
+    await store.set_name("namespace", "id_C", display_name="other")
+    assert await store.resolve_name("namespace", display_name="other") == "id_C"
 
     # The legitimate same-entity rename still works.
-    await store.set_name("namespace", "id_A", "renamed")
-    assert await store.resolve_name("namespace", "renamed") == "id_A"
+    await store.set_name("namespace", "id_A", display_name="renamed")
+    assert await store.resolve_name("namespace", display_name="renamed") == "id_A"
 
 
 async def check_list_reclaimable_versions_bounds_a_page_within_one_long_history(store: Any) -> None:
@@ -451,7 +420,7 @@ async def check_list_reclaimable_versions_bounds_a_page_within_one_long_history(
     pages = []
     cursor = None
     while True:
-        page, cursor = await store.list_reclaimable_versions(policy, NS, after=cursor, limit=3)
+        page, cursor = await store.list_reclaimable_versions(policy, namespace_id=NS, after=cursor, limit=3)
         pages.append([version.version_number for version in page])
         if cursor is None:
             break
@@ -576,3 +545,28 @@ async def check_child_listing_issues_one_statement_per_page(vfs: Any, monkeypatc
         [f"/p/d{i:03}/" for i in range(100)] + [f"/p/f{i:03}.txt" for i in range(150)]
     )
     assert statements_per_call == [1] * len(pages)
+
+
+async def check_rename_conflict_in_transaction_not_retryable(store: Any) -> None:
+    """OtherFailureNotRetryable: a rename onto an owned path inside a transaction is a destination conflict."""
+    moving = await put_file(store, "/r/a.md")
+    await put_file(store, "/r/b.md")
+
+    with pytest.raises(DestinationExistsError):
+        async with store.transaction():
+            await store.rename_file(moving.id, "/r/a.md", "/r/b.md")
+
+    assert (await store.get_file_by_id(moving.id)).path == "/r/a.md"
+
+
+async def check_get_version_number_is_keyword_only(store: Any) -> None:
+    """OptionalArgumentIsKeywordOnly: a positional version number raises ``TypeError``; the keyword form reads it."""
+    file_meta = await put_file(store, "/kw.md")
+    for number in (2, 3):
+        await store.put_version(make_version(NS, file_meta.id, number, f"h{number}", size=1))
+
+    with pytest.raises(TypeError):
+        await store.get_version(file_meta.id, 2)
+    version = await store.get_version(file_meta.id, version_number=2)
+
+    assert (version.version_number, version.content_hash) == (2, "h2")

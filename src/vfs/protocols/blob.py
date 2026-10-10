@@ -36,3 +36,10 @@ class BlobStore(Protocol):
     def list_hashes(self) -> AsyncIterator[str]:
         """Yield all content hashes present in the store."""
         ...
+
+    async def close(self) -> None:
+        """Release the connections and other resources the store holds; a store that holds none does nothing.
+
+        A store that wraps another blob store closes the wrapped store.
+        """
+        ...

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from tests.store_probes import audit_operations
+from tests.store_probes import audit_operations, set_search_meta
 from tests.vfs_world import admin_and_agent
 
 
@@ -122,8 +122,8 @@ class TestVFSReindex:
         file_b = await vfs_instance._meta.get_file(ns.id, "/b.py")
         ver_a = await vfs_instance._meta.get_version(file_a.id)
         ver_b = await vfs_instance._meta.get_version(file_b.id)
-        await vfs_instance._meta.update_search_meta(ver_a.id, {})
-        await vfs_instance._meta.update_search_meta(ver_b.id, {})
+        await set_search_meta(vfs_instance._meta, ver_a.id, {})
+        await set_search_meta(vfs_instance._meta, ver_b.id, {})
 
         updated = await vfs_instance.reindex(ns.id)
         assert updated == 2

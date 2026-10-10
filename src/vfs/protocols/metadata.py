@@ -29,6 +29,10 @@ class MetadataStore(Protocol):
         """Set up storage backend (create tables, indices, etc.)."""
         ...
 
+    async def close(self) -> None:
+        """Release the connections and other resources the store holds."""
+        ...
+
     # --- File operations ---
 
     async def put_file(self, file_meta: FileMeta) -> None:
@@ -126,24 +130,6 @@ class MetadataStore(Protocol):
         """
         ...
 
-    async def visible_occurrences(
-        self,
-        namespace_id: str,
-        scope: str,
-        content_hashes: list[str],
-        *,
-        parent_path: str | None = None,
-        read_rules: list[Permission] | None = None,
-        after: tuple[str, str] | None = None,
-        limit: int,
-    ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
-        """Return the live files in ``scope`` whose current version has one of ``content_hashes``.
-
-        Ordered by ``(content_hash, path)``; the key is that pair.  Scope, ``parent_path``,
-        and trash rules match :meth:`list_search_files`.
-        """
-        ...
-
     # --- Version operations ---
 
     async def put_version(self, version: VersionMeta, *, expected_version: int | None = None) -> None:
@@ -156,7 +142,7 @@ class MetadataStore(Protocol):
         """
         ...
 
-    async def get_version(self, file_id: str, version_number: int | None = None) -> VersionMeta | None:
+    async def get_version(self, file_id: str, *, version_number: int | None = None) -> VersionMeta | None:
         """Return a version for a stable file identity, or its current (newest) version by default."""
         ...
 
@@ -191,35 +177,13 @@ class MetadataStore(Protocol):
         """Return live files in stable identity order for resumable reindexing.
 
         Trash entries are included exactly when ``scope`` is in the trash, matching the set
-        ``count_search_stragglers`` checks for the same scope.
-        """
-        ...
-
-    async def count_search_stragglers(
-        self,
-        namespace_id: str,
-        scope: str,
-        read_rules: list[Permission],
-        provider_key: str,
-        accepted_params_hashes: set[str],
-        *,
-        parent_path: str | None = None,
-    ) -> int:
-        """Count visible live files in ``scope`` whose current artifact is not fresh.
-
-        ``parent_path`` restricts the count to direct children of that directory, matching
-        :meth:`list_search_files`.
-
-        A file counts when its current version lacks an identity-current artifact under an
-        accepted profile.  The scope and visibility match search enumeration: tombstones are excluded, trash
-        entries only when ``scope`` is outside ``/.trash/``, and a trash entry is visible per
-        its former path.  The count is set-based, with no per-file bind parameters.
+        ``NativeTextSearch.count_search_stragglers`` checks for the same scope.
         """
         ...
 
     # --- Permissions ---
 
-    async def check_permission(self, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
+    async def check_permission(self, principal_id: str, namespace_id: str, path: str, *, operation: str) -> bool:
         """Return True if the principal is allowed to perform operation on path."""
         ...
 
@@ -242,10 +206,6 @@ class MetadataStore(Protocol):
         ...
 
     # --- Search metadata ---
-
-    async def update_search_meta(self, version_id: str, search_meta: dict) -> None:
-        """Replace the whole ``search_meta`` manifest of a version record."""
-        ...
 
     async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
         """Set a single provider artifact in the ``search_meta`` manifest.
@@ -272,14 +232,14 @@ class MetadataStore(Protocol):
 
     # --- Name resolution ---
 
-    async def set_name(self, entity_type: str, entity_id: str, display_name: str) -> None:
+    async def set_name(self, entity_type: str, entity_id: str, *, display_name: str) -> None:
         """Register or update a display name for an entity.
 
         Raises ``ConflictError`` when another entity of the same type holds the name.
         """
         ...
 
-    async def resolve_name(self, entity_type: str, display_name: str) -> str | None:
+    async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None if not found."""
         ...
 
@@ -288,8 +248,8 @@ class MetadataStore(Protocol):
     async def list_reclaimable_versions(
         self,
         policy: RetentionPolicy,
-        namespace_id: str | None = None,
         *,
+        namespace_id: str | None = None,
         after: str | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], str | None]:
@@ -353,23 +313,23 @@ class MetadataStore(Protocol):
     async def claim_blob_for_reclaim(
         self,
         content_hash: str,
+        *,
         owner: str,
         ttl: timedelta,
-        *,
         grace: timedelta,
     ) -> bool:
         """Claim an old unreferenced blob for reclamation."""
         ...
 
-    async def verify_and_renew_reclaim(self, content_hash: str, owner: str, ttl: timedelta) -> bool:
+    async def verify_and_renew_reclaim(self, content_hash: str, *, owner: str, ttl: timedelta) -> bool:
         """Verify and renew a live reclaim fence."""
         ...
 
-    async def clear_reclaim(self, content_hash: str, owner: str) -> None:
+    async def clear_reclaim(self, content_hash: str, *, owner: str) -> None:
         """Clear an owned reclaim fence."""
         ...
 
-    async def delete_blob_row_if_owner(self, content_hash: str, owner: str) -> bool:
+    async def delete_blob_row_if_owner(self, content_hash: str, *, owner: str) -> bool:
         """Delete a blob registry row only while its reclaim fence is owned."""
         ...
 
@@ -377,15 +337,15 @@ class MetadataStore(Protocol):
         """Return every blob-registry hash for consistency repair."""
         ...
 
-    async def acquire_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+    async def acquire_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
         """Acquire an absent, expired, or already-owned GC lease."""
         ...
 
-    async def renew_gc_lease(self, name: str, owner: str, ttl: timedelta) -> bool:
+    async def renew_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
         """Renew an owned, live GC lease."""
         ...
 
-    async def release_gc_lease(self, name: str, owner: str) -> None:
+    async def release_gc_lease(self, name: str, *, owner: str) -> None:
         """Release an owned GC lease."""
         ...
 
@@ -393,7 +353,7 @@ class MetadataStore(Protocol):
         """Return a persisted GC cursor."""
         ...
 
-    async def set_gc_cursor(self, name: str, cursor: str | None) -> None:
+    async def set_gc_cursor(self, name: str, *, cursor: str | None) -> None:
         """Persist a GC cursor."""
         ...
 
@@ -401,7 +361,7 @@ class MetadataStore(Protocol):
         """Return a persisted reindex cursor."""
         ...
 
-    async def set_reindex_cursor(self, key: str, cursor: str | None) -> None:
+    async def set_reindex_cursor(self, key: str, *, cursor: str | None) -> None:
         """Persist a reindex cursor."""
         ...
 

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import importlib
 import importlib.util
-import inspect
 import logging
 import posixpath
 import tempfile
@@ -33,6 +32,7 @@ from vfs.errors import (
     ReadBudgetExceededError,
     ReindexRequiredError,
     ResourceLimitExceededError,
+    RetryableTransactionError,
     SearchTypeUnsupportedError,
     UnsupportedOperationError,
     VersionCollisionError,
@@ -355,19 +355,9 @@ class VFS:
             setproctitle.setproctitle("ai-vfs: service")
 
     async def close(self) -> None:
-        """Close the metadata store and blob stores."""
+        """Close the metadata store, then the blob store."""
         await self._meta.close()
-        inner = self._blob._inner if isinstance(self._blob, CachedBlobStore) else self._blob
-        # The inner store is released before the disk-cache wrapper, so a remote adapter's
-        # connection pool is torn down while the cache wrapper is still intact. Its close()
-        # may be sync, async, or absent (LocalFSBlobStore).
-        closer = getattr(inner, "close", None)
-        if closer is not None:
-            result = closer()
-            if inspect.isawaitable(result):
-                await result
-        if isinstance(self._blob, CachedBlobStore):
-            self._blob.close()
+        await self._blob.close()
 
     async def repair_blob_registry(self) -> dict[str, list[str]]:
         """Report divergence between blob storage and the registry without deleting data."""
@@ -416,11 +406,11 @@ class VFS:
         if path.startswith("/.trash/"):
             entry = await self._meta.get_file(namespace_id, path)
             if entry is None or not await self._meta.check_permission(
-                principal_id, namespace_id, entry.former_path or path, operation
+                principal_id, namespace_id, entry.former_path or path, operation=operation
             ):
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
-        if not await self._meta.check_permission(principal_id, namespace_id, path, operation):
+        if not await self._meta.check_permission(principal_id, namespace_id, path, operation=operation):
             raise PermissionDeniedError(f"Principal {principal_id!r} lacks {operation!r} on {namespace_id}:{path}")
 
     async def _check_subtree_move_perm(self, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
@@ -474,7 +464,8 @@ class VFS:
         version number: a mismatch means another version became current first, or the file is
         gone, and it raises ``VersionCollisionError`` so the caller's retry loop re-reads the
         path.  A stale publish therefore never replaces a newer current version, even when GC
-        has reclaimed the version number it reuses.
+        has reclaimed the version number it reuses.  ``RetryableTransactionError`` from the
+        store reaches the caller unchanged: it reports a failed transaction, not a version race.
         """
         if expected_version is not None:
             await self._meta.put_version(version, expected_version=expected_version)
@@ -482,6 +473,8 @@ class VFS:
         observed_number = observed.current_version_number
         try:
             await self._meta.put_version(version, expected_version=observed_number)
+        except RetryableTransactionError:
+            raise
         except ConflictError as exc:
             raise VersionCollisionError(
                 f"file {version.file_id} is no longer at version {observed_number}; another version became current"
@@ -786,7 +779,7 @@ class VFS:
             file_meta = await self._meta.get_file(namespace_id, path)
             if file_meta is None:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            ver = await self._meta.get_version(file_meta.id, version_number)
+            ver = await self._meta.get_version(file_meta.id, version_number=version_number)
             if ver is None or ver.is_tombstone:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
             data = await self._blob.get(ver.content_hash)
@@ -1154,7 +1147,9 @@ class VFS:
         with self._op("rollback", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "write")
             existing = await self._meta.get_file(namespace_id, path)
-            target = None if existing is None else await self._meta.get_version(existing.id, target_version)
+            target = (
+                None if existing is None else await self._meta.get_version(existing.id, version_number=target_version)
+            )
             if target is None:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
             await self._touch_and_verify_existing_blob(target.content_hash)
@@ -1628,7 +1623,7 @@ class VFS:
         row is written.
         """
         require_canonical(path_prefix)
-        if not await self._meta.check_permission(granter_id, namespace_id, path_prefix, "admin"):
+        if not await self._meta.check_permission(granter_id, namespace_id, path_prefix, operation="admin"):
             raise PermissionDeniedError(
                 f"principal {granter_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"
             )
@@ -1699,7 +1694,7 @@ class VFS:
         # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
         # transactional store the whole block still rolls back atomically.
         async with self._meta.transaction():
-            await self._meta.set_name("namespace", ns.id, display_name)
+            await self._meta.set_name("namespace", ns.id, display_name=display_name)
             await self._meta.put_namespace(ns)
             await audit_namespace_creation(
                 self._meta,
@@ -1723,10 +1718,10 @@ class VFS:
         # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
         # transactional store the whole block still rolls back atomically.
         async with self._meta.transaction():
-            await self._meta.set_name("principal", p.id, display_name)
+            await self._meta.set_name("principal", p.id, display_name=display_name)
             await self._meta.put_principal(p)
         return p
 
     async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None."""
-        return await self._meta.resolve_name(entity_type, display_name)
+        return await self._meta.resolve_name(entity_type, display_name=display_name)

@@ -66,6 +66,13 @@ class CachedBlobStore:
         async for h in self._inner.list_hashes():
             yield h
 
-    def close(self) -> None:
-        """Close and release the diskcache."""
-        self._cache.close()
+    async def close(self) -> None:
+        """Close the wrapped store, then the disk cache.
+
+        The wrapped store goes first, so a remote store's connections are released while
+        the cache is still intact.
+        """
+        try:
+            await self._inner.close()
+        finally:
+            self._cache.close()

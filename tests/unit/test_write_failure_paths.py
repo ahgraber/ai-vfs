@@ -8,7 +8,7 @@ import pytest
 from tests.vfs_world import self_admin
 
 from vfs import vfs as vfs_module
-from vfs.errors import NotFoundError, VersionCollisionError
+from vfs.errors import NotFoundError, RetryableTransactionError, VersionCollisionError
 
 
 async def _bootstrap(vfs):
@@ -68,3 +68,22 @@ async def test_write_rejects_a_provider_that_returns_the_wrong_type(vfs_instance
 
     with pytest.raises(NotFoundError):
         await vfs_instance.stat(namespace.id, "/file.txt", principal_id=principal.id)
+
+
+@pytest.mark.asyncio
+async def test_write_passes_a_retryable_transaction_error_through(vfs_instance, monkeypatch):
+    """MetadataTransactions: a failed transaction during publish is not relabelled as a version race.
+
+    The publish condition turns a ``ConflictError`` into ``VersionCollisionError``; the
+    retry signal is a ``ConflictError`` too, and it must reach the caller as itself.
+    """
+    namespace, principal = await _bootstrap(vfs_instance)
+    await vfs_instance.write(namespace.id, "/file.txt", b"one", principal_id=principal.id)
+    put_version = AsyncMock(side_effect=RetryableTransactionError("serialization failure"))
+    monkeypatch.setattr(vfs_instance._meta, "put_version", put_version)
+
+    with pytest.raises(RetryableTransactionError):
+        await vfs_instance.write(namespace.id, "/file.txt", b"two", principal_id=principal.id)
+
+    assert put_version.await_count == 1
+    assert await vfs_instance.read(namespace.id, "/file.txt", principal_id=principal.id) == b"one"

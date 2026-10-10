@@ -487,3 +487,13 @@ async def test_subtree_move_relocates_exactly_the_files_under_the_source_prefix(
             await vfs.close()
 
     assert {file.path for file in listed} == expected
+
+
+def test_retryable_transaction_error_is_a_conflict_error():
+    """MetadataTransactions: the retry signal is a ``ConflictError`` that callers import from ``vfs``."""
+    import vfs
+    from vfs.errors import RetryableTransactionError
+
+    assert issubclass(RetryableTransactionError, ConflictError)
+    assert vfs.RetryableTransactionError is RetryableTransactionError
+    assert "RetryableTransactionError" in vfs.__all__

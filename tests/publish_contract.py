@@ -83,7 +83,7 @@ async def check_stale_publish_does_not_hide_newer_version(vfs: VFS, operation: s
     stale = await vfs._meta.get_file(ns, "/f.txt")
     for content in (b"v3", b"v4"):
         await vfs.write(ns, "/f.txt", content, principal_id=principal.id)
-    reclaimed = [await vfs._meta.get_version(stale.id, number) for number in (2, 3)]
+    reclaimed = [await vfs._meta.get_version(stale.id, version_number=number) for number in (2, 3)]
     await vfs._meta.delete_versions([version.id for version in reclaimed])
     if operation == "copy":
         await vfs.write(ns, "/src.txt", b"copied", principal_id=principal.id)
@@ -114,7 +114,7 @@ async def check_current_version_moved_before_every_attempt_exhausts(
     stale = await vfs._meta.get_file(ns, "/f.txt")
     for content in (b"v2", b"v3"):
         await vfs.write(ns, "/f.txt", content, principal_id=principal.id)
-    reclaimed = await vfs._meta.get_version(stale.id, 2)
+    reclaimed = await vfs._meta.get_version(stale.id, version_number=2)
     await vfs._meta.delete_versions([reclaimed.id])
     if operation == "copy":
         await vfs.write(ns, "/src.txt", b"copied", principal_id=principal.id)

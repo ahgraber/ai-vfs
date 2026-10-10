@@ -27,6 +27,7 @@ from tests import native_candidate_contract, store_collection_contract
 from tests.integration._postgres import migrated_database
 from tests.native_search_harness import native_search
 from tests.store_builders import create_file, utc_now
+from tests.store_probes import set_search_meta
 from ulid import ULID
 
 from vfs.errors import ConflictError
@@ -120,7 +121,7 @@ async def test_round_trip_jsonb(pg_store):
     assert file_meta.path == "/src/a.py"
     assert file_meta.current_version_number == 1
 
-    fetched_version = await pg_store.get_version(file_meta.id, 1)
+    fetched_version = await pg_store.get_version(file_meta.id, version_number=1)
     assert fetched_version is not None
     assert fetched_version.search_meta == search_meta
 
@@ -158,9 +159,9 @@ async def test_round_trip_jsonb(pg_store):
         created_at=now,
     )
     await pg_store.set_permission(permission)
-    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", "read") is True
-    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", "write") is True
-    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", "delete") is False
+    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", operation="read") is True
+    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", operation="write") is True
+    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", operation="delete") is False
 
 
 @pytest.mark.asyncio
@@ -1006,15 +1007,17 @@ async def test_retouch_fails_under_live_fence_and_succeeds_after_expiry(pg_store
     await collector.initialize()
     try:
         assert await pg_store.touch_blob("hash") is True
-        assert await collector.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(seconds=-1))
+        assert await collector.claim_blob_for_reclaim(
+            "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
+        )
         async with pg_store.transaction():
             assert await pg_store.retouch_blob_in_txn("hash") is False
 
         # The owner's renewal with a negative ttl stands in for the fence running out.
-        assert await collector.verify_and_renew_reclaim("hash", "gc", timedelta(seconds=-1))
+        assert await collector.verify_and_renew_reclaim("hash", owner="gc", ttl=timedelta(seconds=-1))
         async with pg_store.transaction():
             assert await pg_store.retouch_blob_in_txn("hash") is True
-        assert await collector.verify_and_renew_reclaim("hash", "gc", timedelta(minutes=5)) is False
+        assert await collector.verify_and_renew_reclaim("hash", owner="gc", ttl=timedelta(minutes=5)) is False
     finally:
         await collector.close()
 
@@ -1025,7 +1028,9 @@ async def test_fence_survives_gc_transaction_abort(pg_store):
     from datetime import timedelta
 
     assert await pg_store.touch_blob("hash") is True
-    assert await pg_store.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(seconds=-1))
+    assert await pg_store.claim_blob_for_reclaim(
+        "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
+    )
 
     with pytest.raises(RuntimeError, match="abort"):
         async with pg_store.transaction():
@@ -1042,7 +1047,9 @@ async def test_claim_cas_rejects_recently_touched_hash(pg_store):
 
     assert await pg_store.touch_blob("hash") is True
 
-    claimed = await pg_store.claim_blob_for_reclaim("hash", "gc", timedelta(minutes=5), grace=timedelta(hours=1))
+    claimed = await pg_store.claim_blob_for_reclaim(
+        "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(hours=1)
+    )
 
     assert claimed is False
     assert await pg_store.touch_blob("hash") is True
@@ -1188,7 +1195,7 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
             await vfs.reindex(namespace.id)
             await vfs.write(namespace.id, "/straggler.txt", b"shared phrase new", principal_id=admin.id)
             straggler = await vfs._meta.get_file(namespace.id, "/straggler.txt")
-            await vfs._meta.update_search_meta(straggler.current_version_id, {})
+            await set_search_meta(vfs._meta, straggler.current_version_id, {})
             with pytest.raises(ReindexRequiredError, match="reindex"):
                 await vfs.search(
                     namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
@@ -1217,7 +1224,7 @@ async def test_path_order_is_byte_order_under_non_c_locale():
             await store_collection_contract.check_path_order_is_byte_order(store)
             await store_collection_contract.check_list_children_order(store)
             await store_collection_contract.check_search_files_byte_order(store)
-            await store_collection_contract.check_visible_occurrences_byte_order(store)
+            await native_candidate_contract.check_visible_occurrences_byte_order(store)
         finally:
             await store.close()
 
@@ -1266,11 +1273,6 @@ async def test_search_files_respect_parent_path(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_visible_occurrences_paged(pg_store):
-    await store_collection_contract.check_visible_occurrences_paged(pg_store)
-
-
-@pytest.mark.asyncio
 async def test_list_children_paged(pg_store):
     await store_collection_contract.check_list_children_paged(pg_store)
 
@@ -1278,16 +1280,6 @@ async def test_list_children_paged(pg_store):
 @pytest.mark.asyncio
 async def test_list_children_order(pg_store):
     await store_collection_contract.check_list_children_order(pg_store)
-
-
-@pytest.mark.asyncio
-async def test_count_stragglers_respects_parent_path(pg_store):
-    await store_collection_contract.check_count_stragglers_respects_parent_path(pg_store)
-
-
-@pytest.mark.asyncio
-async def test_count_stragglers_ignores_hidden_files(pg_store):
-    await store_collection_contract.check_count_stragglers_ignores_hidden_files(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1380,7 +1372,7 @@ async def test_literal_free_regex_pages_across_candidate_batches(pg_vfs):
 @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
 async def test_straggler_between_pages_fails_loud(pg_vfs, search_type):
     """StragglerBetweenPagesFailsLoud on Postgres."""
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs, search_type)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs, search_type, set_search_meta)
 
 
 @pytest.mark.asyncio
@@ -1416,3 +1408,216 @@ async def test_restore_from_trash_refuses_a_source_moved_concurrently(pg_store):
 @pytest.mark.asyncio
 async def test_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch):
     await store_collection_contract.check_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_vfs_close_closes_metadata_store(worker_dsn, tmp_path):
+    """StoreClosedWithVfs (PostgreSQL): the store's ``close()`` ran once and the engine is disposed."""
+    from unittest.mock import AsyncMock
+
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    vfs = VFS(
+        VFSConfig(metadata_store_uri=worker_dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+    )
+    await vfs.initialize()
+    store = vfs._meta
+    store.close = AsyncMock(wraps=store.close)
+    await vfs.close()
+    assert store.close.await_count == 1
+    assert store._engine is None
+
+
+@pytest.mark.asyncio
+async def test_visible_occurrences_paged(pg_store):
+    await native_candidate_contract.check_visible_occurrences_paged(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_respects_parent_path(pg_store):
+    await native_candidate_contract.check_count_stragglers_respects_parent_path(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_count_stragglers_ignores_hidden_files(pg_store):
+    await native_candidate_contract.check_count_stragglers_ignores_hidden_files(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_straggler_count_matches_freshness(pg_store):
+    await native_candidate_contract.check_straggler_count_matches_freshness(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_artifact_update_keeps_other_provider_keys(pg_store):
+    await store_collection_contract.check_artifact_update_keeps_other_provider_keys(pg_store)
+
+
+async def _cancel(*tasks) -> None:
+    """Cancel ``tasks`` and wait for them, so a timed-out test leaves no open transaction behind."""
+    import asyncio
+
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _isolation(store, level: str) -> None:
+    """Set the isolation level of the transaction ``store`` has bound to the current task."""
+    async with store._operation():
+        await store._db.exec_driver_sql(f"SET TRANSACTION ISOLATION LEVEL {level}")
+
+
+@pytest.mark.asyncio
+async def test_serialization_failure_in_statement_translated(pg_store):
+    """SerializationFailureTranslated (statement): the REPEATABLE READ update that loses raises the protocol error."""
+    import asyncio
+
+    import sqlalchemy as sa
+
+    from vfs.errors import RetryableTransactionError
+
+    file_meta = await create_file(pg_store, "ns1", "/a.md")
+    snapshot_taken, other_committed = asyncio.Event(), asyncio.Event()
+    raised_at_statement = False
+
+    async def stale_writer() -> None:
+        nonlocal raised_at_statement
+        async with pg_store.transaction():
+            await _isolation(pg_store, "REPEATABLE READ")
+            await pg_store.get_file_by_id(file_meta.id)
+            snapshot_taken.set()
+            await other_committed.wait()
+            try:
+                await pg_store.rename_file(file_meta.id, "/a.md", "/c.md")
+            except RetryableTransactionError:
+                raised_at_statement = True
+                raise
+
+    stale = asyncio.create_task(stale_writer())
+    try:
+        async with asyncio.timeout(10):
+            await snapshot_taken.wait()
+            async with pg_store.transaction():
+                await _isolation(pg_store, "REPEATABLE READ")
+                await pg_store.rename_file(file_meta.id, "/a.md", "/b.md")
+            other_committed.set()
+            with pytest.raises(RetryableTransactionError) as raised:
+                await stale
+    finally:
+        await _cancel(stale)
+
+    assert raised_at_statement
+    assert isinstance(raised.value.__cause__, sa.exc.DBAPIError)
+    assert (await pg_store.get_file_by_id(file_meta.id)).path == "/b.md"
+
+
+@pytest.mark.asyncio
+async def test_serialization_failure_at_commit_translated(pg_store):
+    """SerializationFailureTranslated (commit): a SERIALIZABLE write skew fails the second commit."""
+    import asyncio
+
+    import sqlalchemy as sa
+
+    from vfs.errors import RetryableTransactionError
+
+    first = await create_file(pg_store, "ns1", "/x.md")
+    second = await create_file(pg_store, "ns1", "/y.md")
+    both_read, first_wrote, second_wrote, first_committed = (asyncio.Event() for _ in range(4))
+    reads = 0
+
+    async def read_both_then_write(own, own_dst, *, goes_first: bool) -> None:
+        # Each transaction writes the file the other read; neither commits before both wrote,
+        # so every statement succeeds and the conflict surfaces at the second commit.
+        nonlocal reads
+        async with pg_store.transaction():
+            await _isolation(pg_store, "SERIALIZABLE")
+            await pg_store.get_file_by_id(first.id)
+            await pg_store.get_file_by_id(second.id)
+            reads += 1
+            if reads == 2:
+                both_read.set()
+            await both_read.wait()
+            if goes_first:
+                await pg_store.rename_file(own.id, own.path, own_dst)
+                first_wrote.set()
+                await second_wrote.wait()
+            else:
+                await first_wrote.wait()
+                await pg_store.rename_file(own.id, own.path, own_dst)
+                second_wrote.set()
+                await first_committed.wait()
+        if goes_first:
+            first_committed.set()
+
+    winner = asyncio.create_task(read_both_then_write(first, "/x2.md", goes_first=True))
+    loser = asyncio.create_task(read_both_then_write(second, "/y2.md", goes_first=False))
+    try:
+        async with asyncio.timeout(10):
+            await winner
+            with pytest.raises(RetryableTransactionError) as raised:
+                await loser
+    finally:
+        await _cancel(winner, loser)
+
+    assert isinstance(raised.value.__cause__, sa.exc.DBAPIError)
+    assert second_wrote.is_set(), "the failure happened at commit, after every statement succeeded"
+    assert (await pg_store.get_file_by_id(first.id)).path == "/x2.md"
+    assert (await pg_store.get_file_by_id(second.id)).path == "/y.md"
+
+
+@pytest.mark.asyncio
+async def test_deadlock_in_lock_files_for_update_translated(pg_store):
+    """DeadlockTranslated: two transactions lock two files in opposite order; the aborted one raises the protocol error."""
+    import asyncio
+
+    from vfs.errors import RetryableTransactionError
+
+    first = await create_file(pg_store, "ns1", "/p.md")
+    second = await create_file(pg_store, "ns1", "/q.md")
+    both_hold_one = asyncio.Event()
+    holders = 0
+
+    async def lock_in_order(a, b) -> None:
+        nonlocal holders
+        async with pg_store.transaction():
+            await pg_store.lock_files_for_update([a.id])
+            holders += 1
+            if holders == 2:
+                both_hold_one.set()
+            await both_hold_one.wait()
+            await pg_store.lock_files_for_update([b.id])
+
+    async with asyncio.timeout(15):
+        outcomes = await asyncio.gather(
+            lock_in_order(first, second), lock_in_order(second, first), return_exceptions=True
+        )
+
+    failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+    assert len(failures) == 1, outcomes
+    assert isinstance(failures[0], RetryableTransactionError)
+
+
+@pytest.mark.asyncio
+async def test_other_driver_error_not_translated(pg_store):
+    """MetadataTransactions: a driver error other than a serialization failure or deadlock reaches the caller unchanged."""
+    import sqlalchemy as sa
+
+    from vfs.errors import RetryableTransactionError
+
+    with pytest.raises(sa.exc.DBAPIError) as raised:
+        async with pg_store.transaction(), pg_store._operation():
+            await pg_store._db.exec_driver_sql("SELECT * FROM no_such_table")
+
+    assert not isinstance(raised.value, RetryableTransactionError)
+
+
+@pytest.mark.asyncio
+async def test_rename_conflict_in_transaction_not_retryable(pg_store):
+    await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_get_version_number_is_keyword_only(pg_store):
+    await store_collection_contract.check_get_version_number_is_keyword_only(pg_store)

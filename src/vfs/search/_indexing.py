@@ -135,7 +135,7 @@ class IndexMaintenance:
                 if await self._reindex_file(file, nts, serving):
                     count += 1
             cursor = files[-1].id
-            await self._meta.set_reindex_cursor(cursor_key, cursor)
+            await self._meta.set_reindex_cursor(cursor_key, cursor=cursor)
             if len(files) < DEFAULT_PAGE_SIZE:
                 await self._meta.clear_reindex_cursor(cursor_key)
                 return count

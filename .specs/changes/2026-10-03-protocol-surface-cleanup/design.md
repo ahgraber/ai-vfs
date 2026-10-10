@@ -87,6 +87,7 @@ The base hook returns `False`, so SQLite translates nothing.
 MongoDB's `transaction()` is a no-op and raises nothing new.
 Because `transaction()` and `lock_files_for_update` both run inside `_operation()`, a failure in a statement, a row lock, or the commit is translated at the point it occurs, and an outer `_operation()` passes the translated error through.
 `VFS._is_retryable_move_transaction_error` is deleted.
+`VFS._publish` turns a `ConflictError` from `put_version` into `VersionCollisionError`, the publish race; it re-raises `RetryableTransactionError` unchanged first, so a failed transaction is never reported as a race.
 
 **Rationale:** Stores already translate driver errors into protocol errors for version collisions (`MetadataCASSemantics`); retry classification is the same kind of knowledge.
 `_operation()` is the one place every SQL statement and commit passes through, so one translation covers the three write-sites (statement, lock, commit).
@@ -398,6 +399,7 @@ Span tests for new operations are written in the group that adds the operation, 
 - The `reset()` assertions in `tests/unit/test_monty_provider.py` and `tests/unit/test_just_bash_provider.py`.
 - `tests/unit/test_config.py::test_search_providers_default`.
 - `tests/unit/test_vfs_uri_resolution.py::TestVFSCloseDispatches::test_close_calls_sync_inner_close` (a synchronous `close` no longer satisfies `BlobStore`).
+- The MongoDB wrappers of the moved occurrence and straggler checks (`test_visible_occurrences_paged`, `test_visible_occurrences_byte_order`, `test_count_stragglers_respects_parent_path`, `test_count_stragglers_ignores_hidden_files`) and `tests/integration/test_mongo_metadata.py::test_straggler_count_covers_the_visible_scope`: they tested the MongoDB implementations that `NativeOnlyQueriesMoveToCapability` deletes.
 
 `tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` measures batch sizes by patching `vfs._search.search`; it changes to measure the rows `list_search_files` returns, with the same bound.
 

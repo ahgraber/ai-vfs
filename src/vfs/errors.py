@@ -14,6 +14,15 @@ class ConflictError(VFSError):
     """
 
 
+class RetryableTransactionError(ConflictError):
+    """A transaction failed because of a serialization failure or a deadlock.
+
+    A new attempt of the whole transaction can succeed.  Metadata stores raise it in place
+    of the database driver's error, and it is the only error from which a caller decides to
+    retry a transaction.
+    """
+
+
 class DestinationExistsError(VFSError):
     """A path is already owned by another file.
 

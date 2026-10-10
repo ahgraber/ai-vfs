@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
-from pydantic import Field
+import os
+from typing import Any
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from vfs.paging import DEFAULT_PAGE_SIZE
+
+#: Removed settings, each mapped to the reason it was removed.  Passing one, or
+#: setting its ``AIFS_`` environment variable, fails construction: pydantic-settings ignores an
+#: unknown prefixed variable, so a stale deployment would otherwise start with a setting that
+#: does nothing.
+_REMOVED_SETTINGS: dict[str, str] = {
+    "search_providers": "search dispatches by the store's NativeTextSearch capability",
+    "execution_providers": "vfs.execute resolves the provider named on each call",
+}
 
 
 class VFSConfig(BaseSettings):
@@ -29,7 +41,16 @@ class VFSConfig(BaseSettings):
     page_max: int = Field(default=10000, ge=1)
     otel_enabled: bool = True
     audit_log_enabled: bool = True
-    search_providers: list[str] = ["default"]
-    execution_providers: list[str] = []
     default_timeout_seconds: float = 30.0
     default_max_operations: int = 1000
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_removed_settings(cls, data: Any) -> Any:
+        """Raise ``ValueError`` naming a removed setting that is passed or set in the environment."""
+        variables = {name.upper() for name in os.environ}
+        for name, reason in _REMOVED_SETTINGS.items():
+            variable = f"AIFS_{name.upper()}"
+            if (isinstance(data, dict) and name in data) or variable in variables:
+                raise ValueError(f"{name} was removed: {reason}; unset {variable} and pass no {name} argument")
+        return data

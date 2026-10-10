@@ -9,6 +9,7 @@ from vfs.errors import (
     PermissionDeniedError,
     ReadBudgetExceededError,
     ReindexRequiredError,
+    RetryableTransactionError,
     SearchTypeUnsupportedError,
     VersionCollisionError,
     VFSError,
@@ -44,6 +45,7 @@ __all__ = [
     "PermissionDeniedError",
     "ReadBudgetExceededError",
     "ReindexRequiredError",
+    "RetryableTransactionError",
     "SearchTypeUnsupportedError",
     "VersionCollisionError",
 ]
