@@ -8,10 +8,18 @@ from unittest.mock import AsyncMock
 
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 import pytest
+from tests.store_probes import audit_operations
 from tests.vfs_world import self_admin
 
+from vfs import vfs as vfs_module
 from vfs.config import VFSConfig
-from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, PermissionDeniedError
+from vfs.errors import (
+    ConflictError,
+    DestinationExistsError,
+    NotFoundError,
+    PermissionDeniedError,
+    RetryableTransactionError,
+)
 from vfs.vfs import VFS
 
 
@@ -241,52 +249,84 @@ async def test_move_nonexistent_source(vfs_instance):
 
 
 @pytest.mark.asyncio
-async def test_move_retries_serialization_failure(vfs_instance, monkeypatch):
+async def test_untranslated_driver_error_not_retried(vfs_instance, monkeypatch):
+    """UntranslatedDriverErrorNotRetried: an error carrying SQLSTATE 40001 that no store translated runs once."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
-    original_rename = vfs_instance._meta.rename_file
-    attempts = 0
 
     class SerializationError(RuntimeError):
         sqlstate = "40001"
 
-    async def fail_twice_then_rename(file_id, src_path, dst_path):
-        nonlocal attempts
-        attempts += 1
-        if attempts < 3:
-            raise SerializationError
-        await original_rename(file_id, src_path, dst_path)
+    rename = AsyncMock(side_effect=SerializationError("untranslated"))
+    monkeypatch.setattr(vfs_instance._meta, "rename_file", rename)
 
-    monkeypatch.setattr(vfs_instance._meta, "rename_file", fail_twice_then_rename)
+    with pytest.raises(SerializationError):
+        await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
 
-    await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
-
-    assert attempts == 3
-    assert await vfs_instance.read(namespace.id, "/b.md", principal_id=principal.id) == b"source"
+    assert rename.await_count == 1
 
 
 @pytest.mark.asyncio
-async def test_move_stops_after_three_deadlock_failures(vfs_instance, monkeypatch):
+async def test_move_retry_attempts_run_out(vfs_instance, monkeypatch):
+    """MoveRetryAttemptsRunOut: a move that fails retryably every time raises the error after three attempts."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
-    attempts = 0
+    rename = AsyncMock(side_effect=RetryableTransactionError("deadlock"))
+    monkeypatch.setattr(vfs_instance._meta, "rename_file", rename)
 
-    class DeadlockError(RuntimeError):
-        sqlstate = "40P01"
-
-    async def always_deadlock(file_id, src_path, dst_path):
-        nonlocal attempts
-        attempts += 1
-        raise DeadlockError
-
-    monkeypatch.setattr(vfs_instance._meta, "rename_file", always_deadlock)
-
-    with pytest.raises(ConflictError, match="three attempts"):
+    with pytest.raises(RetryableTransactionError):
         await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
 
-    assert attempts == 3
+    assert rename.await_count == vfs_module._MAX_MOVE_TRANSACTION_ATTEMPTS == 3
     assert await vfs_instance.read(namespace.id, "/a.md", principal_id=principal.id) == b"source"
     assert await vfs_instance._meta.get_file(namespace.id, "/b.md") is None
+    assert "move" not in await audit_operations(vfs_instance, namespace.id)
+
+
+@pytest.mark.asyncio
+async def test_third_party_store_gets_move_retry(tmp_path):
+    """ThirdPartyStoreGetsMoveRetry: a store outside the SQL family that raises the protocol error gets the retry."""
+    from tests.protocol_only_stores import ProtocolOnlyBlobStore, ProtocolOnlyMetadataStore
+
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
+            blob_cache_enabled=False,
+            otel_enabled=False,
+        )
+    )
+    store = ProtocolOnlyMetadataStore(tmp_path / "meta.db")
+    vfs._meta = store
+    vfs._blob = ProtocolOnlyBlobStore(tmp_path / "blobs")
+    await vfs.initialize()
+    try:
+        namespace, principal = await _admin_with_read_write_delete(vfs)
+        await vfs.write(namespace.id, "/a.md", b"one", principal_id=principal.id)
+        await vfs.write(namespace.id, "/a.md", b"two", principal_id=principal.id)
+        file_id = (await vfs.stat(namespace.id, "/a.md", principal_id=principal.id)).id
+        real_rename = store.rename_file
+        attempts = 0
+
+        async def fail_first_attempt(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RetryableTransactionError("serialization failure")
+            await real_rename(*args, **kwargs)
+
+        store.rename_file = fail_first_attempt
+
+        await vfs.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+
+        moved = await vfs.stat(namespace.id, "/b.md", principal_id=principal.id)
+        history = (await vfs.versions(namespace.id, "/b.md", principal_id=principal.id)).items
+        assert (attempts, moved.id) == (2, file_id)
+        assert [version.version_number for version in history] == [2, 1]
+        operations = await audit_operations(vfs, namespace.id, store=store._inner)
+        assert operations.count("move") == 1
+    finally:
+        await vfs.close()
 
 
 @pytest.mark.asyncio

@@ -242,6 +242,7 @@ The unknown-type `ValueError` becomes `"search type 'semantic' is not supported;
 `VFS.stat` keeps its permission check and `get_file`, then calls `get_current_versions(namespace_id, [file.id])` and returns `FileStat(**file.model_dump(), size=version.size)`.
 A tombstone version has `size=0`, so a tombstoned file reports 0 without a special case.
 A file row whose current version is absent raises `NotFoundError`, as `read` does.
+The record and the version are separate reads, so a write between them can make them disagree; `stat` and `stat_many` use a version only when it is the record's `current_version_id`, read the path again otherwise, and raise `ConflictError` after `_MAX_PUBLISH_ATTEMPTS` reads.
 `Session.stat` returns the `FileStat` unchanged.
 
 **Rationale:** A subtype keeps every caller that accepts `FileMeta` working.

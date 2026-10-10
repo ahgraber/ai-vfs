@@ -354,3 +354,35 @@ async def test_iter_matches_paged_results(small_page_vfs):
         paged = [item for page in pages for item in page.items]
         assert len(pages) > 2, name
         assert await _collect(iterator) == paged, name
+
+
+async def _session_in_w(vfs) -> Session:
+    """Return an owner's session whose cwd is ``/w/``, over ``/w/a.txt`` (5 bytes) and ``/b.txt``."""
+    namespace, admin, _reader = await admin_and_reader(vfs, {}, namespace_name="session-stat")
+    await vfs.write(namespace.id, "/w/a.txt", b"hello", principal_id=admin.id)
+    await vfs.write(namespace.id, "/b.txt", b"bee", principal_id=admin.id)
+    session = Session(vfs, namespace.id, admin.id)
+    await session.cd("/w/")
+    return session
+
+
+@pytest.mark.asyncio
+async def test_session_stat_reports_size(vfs_no_audit):
+    """SessionStatReportsSize: ``stat`` and ``stat_many`` resolve through cwd and report the current size."""
+    session = await _session_in_w(vfs_no_audit)
+
+    single = await session.stat("a.txt")
+    batched = await session.stat_many(["a.txt"])
+
+    assert (single.path, single.size) == ("/w/a.txt", 5)
+    assert {path: stat.size for path, stat in batched.items()} == {"/w/a.txt": 5}
+
+
+@pytest.mark.asyncio
+async def test_session_stat_many_resolves_paths(vfs_no_audit):
+    """SessionBatchedStatResolvesPaths: the mapping is keyed by the resolved paths."""
+    session = await _session_in_w(vfs_no_audit)
+
+    result = await session.stat_many(["a.txt", "../b.txt"])
+
+    assert set(result) == {"/w/a.txt", "/b.txt"}

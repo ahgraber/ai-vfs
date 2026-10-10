@@ -138,42 +138,47 @@ Each test task names the test as `file::name` and the requirement or scenario it
 
 ## 3. File operations
 
-- [ ] 3.1 Test: `tests/unit/test_stat.py::test_stat_reports_live_file_size` — `size` 1,234, every other field equals the file record, zero blob reads (`count_blob_reads`).
+- [x] 3.1 Test: `tests/unit/test_stat.py::test_stat_reports_live_file_size` — `size` 1,234, every other field equals the file record, zero blob reads (`count_blob_reads`).
   Evidences `StatReportsCurrentSize` / `StatReportsLiveFileSize`.
-- [ ] 3.2 Test: `tests/unit/test_stat.py::test_stat_size_follows_current_version` — 10 after writing version 2, 1,234 after a rollback to version 1.
+- [x] 3.2 Test: `tests/unit/test_stat.py::test_stat_size_follows_current_version` — 10 after writing version 2, 1,234 after a rollback to version 1.
   Evidences `StatReportsCurrentSize` / `StatSizeFollowsCurrentVersion`.
-- [ ] 3.3 Test: `tests/unit/test_stat.py::test_stat_size_unchanged_by_move`.
+- [x] 3.3 Test: `tests/unit/test_stat.py::test_stat_size_unchanged_by_move`.
   Evidences `StatReportsCurrentSize` / `StatSizeUnchangedByMove`.
-- [ ] 3.4 Test: `tests/unit/test_stat.py::test_stat_tombstoned_file_size_zero`.
+- [x] 3.4 Test: `tests/unit/test_stat.py::test_stat_tombstoned_file_size_zero`.
   Evidences `StatReportsCurrentSize` / `StatTombstonedFileSizeZero`.
-- [ ] 3.5 Test: `tests/unit/test_stat.py::test_stat_result_is_a_file_record` — `isinstance(result, FileMeta)` and a function typed for `FileMeta` accepts it.
+- [x] 3.5 Test: `tests/unit/test_stat.py::test_stat_result_is_a_file_record` — `isinstance(result, FileMeta)` and a function typed for `FileMeta` accepts it.
   Evidences `StatReportsCurrentSize` / `StatResultIsAFileRecord`.
-- [ ] 3.6 Test: `tests/unit/test_session.py::test_session_stat_reports_size` — `session.stat("a.txt")` and `session.stat_many(["a.txt"])` with `cwd` `/w/` both report `size` 5 for `/w/a.txt`.
+- [x] 3.6 Test: `tests/unit/test_session.py::test_session_stat_reports_size` — `session.stat("a.txt")` and `session.stat_many(["a.txt"])` with `cwd` `/w/` both report `size` 5 for `/w/a.txt`.
   Evidences session `SessionProxiesVFS` / `SessionStatReportsSize`.
-- [ ] 3.7 Add `FileStat(FileMeta)` with `size: int` to `src/vfs/models.py`; make `VFS.stat` read the size through `get_current_versions` and return `FileStat`; annotate `Session.stat` as returning `FileStat` (design `FileStatSubtypeFromCurrentVersion`).
-- [ ] 3.8 Test: `tests/unit/test_stat.py::test_batched_stat_matches_stat` — three readable files; each entry equals `stat`; zero blob reads.
+- [x] 3.7 Add `FileStat(FileMeta)` with `size: int` to `src/vfs/models.py`; make `VFS.stat` read the size through `get_current_versions` and return `FileStat`; annotate `Session.stat` as returning `FileStat` (design `FileStatSubtypeFromCurrentVersion`).
+- [x] 3.15a Pair each `stat` and `stat_many` record with its own current version: read the path again when they disagree, and raise `ConflictError` after `_MAX_PUBLISH_ATTEMPTS` reads.
+  Tests in `tests/unit/test_stat.py`: `test_stat_pairs_the_record_with_its_own_current_version` (both operations; a write between the two reads) and `test_stat_of_a_file_that_keeps_changing_raises_conflict`.
+  Also `test_batched_stat_reads_rules_once`, `test_batched_stat_refuses_a_non_canonical_path`, `test_batched_stat_collapses_duplicate_paths`, and `tests/integration/test_mongo_metadata.py::test_stat_reports_sizes_on_mongo`.
+  Evidences `StatReportsCurrentSize` ("every other field equals the file record") and `BatchedStat` (consistency write-site).
+- [x] 3.8 Test: `tests/unit/test_stat.py::test_batched_stat_matches_stat` — three readable files; each entry equals `stat`; zero blob reads.
   Evidences `BatchedStat` / `BatchedStatMatchesStat`.
-- [ ] 3.9 Test: `tests/unit/test_stat.py::test_batched_stat_omits_hidden_and_missing` — mapping holds only `/a.md`, and equals the mapping returned when `/secret/b.md` does not exist.
+- [x] 3.9 Test: `tests/unit/test_stat.py::test_batched_stat_omits_hidden_and_missing` — mapping holds only `/a.md`, and equals the mapping returned when `/secret/b.md` does not exist.
   Evidences `BatchedStat` / `BatchedStatOmitsHiddenAndMissing`.
-- [ ] 3.10 Test: `tests/unit/test_stat.py::test_batched_stat_includes_tombstoned_file`.
+- [x] 3.10 Test: `tests/unit/test_stat.py::test_batched_stat_includes_tombstoned_file`.
   Evidences `BatchedStat` / `BatchedStatIncludesTombstonedFile`.
-- [ ] 3.11 Test: `tests/unit/test_stat.py::test_batched_stat_decides_trash_entries_by_former_path` — a displaced entry is in the mapping for a principal with read on its former path and absent for a principal with read on `/.trash/` only, matching `stat` for each.
+- [x] 3.11 Test: `tests/unit/test_stat.py::test_batched_stat_decides_trash_entries_by_former_path` — a displaced entry is in the mapping for a principal with read on its former path and absent for a principal with read on `/.trash/` only, matching `stat` for each.
   Evidences `BatchedStat` ("exactly what `stat` returns"; trash write-site of the permission predicate).
-- [ ] 3.12 Test: `tests/unit/test_stat.py::test_batched_stat_too_many_paths_refused` — with `page_max=100`, 101 paths raise `ValueError` and the store-call probe records no call; 100 paths succeed.
+- [x] 3.12 Test: `tests/unit/test_stat.py::test_batched_stat_too_many_paths_refused` — with `page_max=100`, 101 paths raise `ValueError` and the store-call probe records no call; 100 paths succeed.
   Evidences `BatchedStat` / `BatchedStatTooManyPathsRefused`.
-- [ ] 3.13 Test: `tests/unit/test_session.py::test_session_stat_many_resolves_paths` — `cwd` `/w/`; `stat_many(["a.txt", "../b.txt"])` is keyed by `/w/a.txt` and `/b.txt`.
+- [x] 3.13 Test: `tests/unit/test_session.py::test_session_stat_many_resolves_paths` — `cwd` `/w/`; `stat_many(["a.txt", "../b.txt"])` is keyed by `/w/a.txt` and `/b.txt`.
   Evidences `BatchedStat` / `SessionBatchedStatResolvesPaths`.
-- [ ] 3.14 Test: `tests/unit/test_observability.py::test_stat_many_span` — `stat_many` of `/docs/a.md` and `/docs/sub/b.md` opens one `vfs.stat_many` span with `vfs.namespace`, `vfs.path = "/docs/"`, and `vfs.principal_id`, and its store calls are its child spans.
+- [x] 3.14 Test: `tests/unit/test_observability.py::test_stat_many_span` — `stat_many` of `/docs/a.md` and `/docs/sub/b.md` opens one `vfs.stat_many` span with `vfs.namespace`, `vfs.path = "/docs/"`, and `vfs.principal_id`, and its store calls are its child spans.
   Evidences `BatchedStat` (one VFS operation) and observability `OTelSpansOnAllOperations` / `StatManySpan`.
-- [ ] 3.15 Implement `VFS.stat_many` and `Session.stat_many` (design `BatchedStatPermissionOnce`).
-- [ ] 3.16 Test: `tests/unit/test_move.py::test_third_party_store_gets_move_retry` — a delegating store (not a SQL subclass) whose move transaction raises `RetryableTransactionError` on the first attempt; the move succeeds, F is at `/b.md` with its history, and exactly one move audit event is recorded.
+- [x] 3.15 Implement `VFS.stat_many` and `Session.stat_many` (design `BatchedStatPermissionOnce`).
+- [x] 3.16 Test: `tests/unit/test_move.py::test_third_party_store_gets_move_retry` — a delegating store (not a SQL subclass) whose move transaction raises `RetryableTransactionError` on the first attempt; the move succeeds, F is at `/b.md` with its history, and exactly one move audit event is recorded.
   Evidences `MoveRetriesRetryableTransactionError` / `ThirdPartyStoreGetsMoveRetry`.
-- [ ] 3.17 Test: replace `tests/unit/test_move.py::test_move_stops_after_three_deadlock_failures` with `::test_move_retry_attempts_run_out` — `RetryableTransactionError` on every attempt; the move raises `RetryableTransactionError` after 3 attempts, F stays at `/a.md`, and no move audit event is recorded.
+- [x] 3.17 Test: replace `tests/unit/test_move.py::test_move_stops_after_three_deadlock_failures` with `::test_move_retry_attempts_run_out` — `RetryableTransactionError` on every attempt; the move raises `RetryableTransactionError` after 3 attempts, F stays at `/a.md`, and no move audit event is recorded.
   Evidences `MoveRetriesRetryableTransactionError` / `MoveRetryAttemptsRunOut`.
-- [ ] 3.18 Test: replace `tests/unit/test_move.py::test_move_retries_serialization_failure` with `::test_untranslated_driver_error_not_retried` — an error carrying `sqlstate = "40001"` that is not a `RetryableTransactionError` is attempted once and reaches the caller.
+- [x] 3.18 Test: replace `tests/unit/test_move.py::test_move_retries_serialization_failure` with `::test_untranslated_driver_error_not_retried` — an error carrying `sqlstate = "40001"` that is not a `RetryableTransactionError` is attempted once and reaches the caller.
   Evidences `MoveRetriesRetryableTransactionError` / `UntranslatedDriverErrorNotRetried`.
-- [ ] 3.19 Change the `VFS.move` retry loop to catch `RetryableTransactionError` only and re-raise it on exhaustion; delete `_is_retryable_move_transaction_error`; update the `_MAX_MOVE_TRANSACTION_ATTEMPTS` docstring (design `MoveRetriesOnTypeOnly`).
-- [ ] 3.20 Run the carried-over file-operations evidence and record the result: `tests/unit/test_move.py`, `tests/integration/test_postgres_metadata.py::test_opposite_replace_moves_do_not_deadlock`, `tests/integration/test_vfs_file_operations.py`.
+- [x] 3.19 Change the `VFS.move` retry loop to catch `RetryableTransactionError` only and re-raise it on exhaustion; delete `_is_retryable_move_transaction_error`; update the `_MAX_MOVE_TRANSACTION_ATTEMPTS` docstring (design `MoveRetriesOnTypeOnly`).
+- [x] 3.20 Run the carried-over file-operations evidence and record the result: `tests/unit/test_move.py`, `tests/integration/test_postgres_metadata.py::test_opposite_replace_moves_do_not_deadlock`, `tests/integration/test_vfs_file_operations.py`.
+  Result (2026-10-09): 74 passed, none skipped.
 
 ## 4. Access control
 

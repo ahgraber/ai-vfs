@@ -800,3 +800,34 @@ async def test_fulltext_unsupported_names_capability(tmp_path):
         )
         if name in str(raised.value)
     ]
+
+
+@pytest.mark.asyncio
+async def test_stat_reports_sizes_on_mongo(tmp_path):
+    """StatTombstonedFileSizeZero and BatchedStatIncludesTombstonedFile on a real MongoDB store."""
+    from tests.vfs_world import admin_and_agent
+
+    from vfs.config import VFSConfig
+    from vfs.vfs import VFS
+
+    async with mongo_database("stat_sizes") as uri:
+        vfs = VFS(
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+        )
+        await vfs.initialize()
+        try:
+            ns, _, agent = await admin_and_agent(vfs, {"read", "write", "delete"})
+            await vfs.write(ns.id, "/a.md", b"x" * 1234, principal_id=agent.id)
+            await vfs.write(ns.id, "/gone.md", b"soon gone", principal_id=agent.id)
+            await vfs.delete(ns.id, "/gone.md", principal_id=agent.id)
+
+            single = await vfs.stat(ns.id, "/gone.md", principal_id=agent.id)
+            batched = await vfs.stat_many(ns.id, ["/a.md", "/gone.md"], principal_id=agent.id)
+        finally:
+            await vfs.close()
+
+    assert (single.is_deleted, single.size) == (True, 0)
+    assert {path: (stat.is_deleted, stat.size) for path, stat in batched.items()} == {
+        "/a.md": (False, 1234),
+        "/gone.md": (True, 0),
+    }

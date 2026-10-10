@@ -74,6 +74,15 @@ class FileMeta(BaseModel):
     former_path: str | None = None
 
 
+class FileStat(FileMeta):
+    """A file record and the byte size of its current version's content, as ``stat`` returns it.
+
+    A tombstoned file's current version is its tombstone, so its ``size`` is 0.
+    """
+
+    size: int
+
+
 class DirectoryEntry(BaseModel):
     """A child directory in a ``list_children`` page.
 

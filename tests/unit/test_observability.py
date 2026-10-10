@@ -681,6 +681,23 @@ class TestOperationCoverage:
         assert _counted_operations(counted) == ["list_children"]
 
     @pytest.mark.asyncio
+    async def test_stat_many_span(self, otel_vfs_instance):
+        """StatManySpan: one vfs.stat_many span at the paths' common directory; its store calls are its children."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "statmany", {"read", "write"})
+        await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=agent.id)
+        await vfs.write(ns.id, "/docs/sub/b.md", b"b", principal_id=agent.id)
+        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+            await vfs.stat_many(ns.id, ["/docs/a.md", "/docs/sub/b.md"], principal_id=agent.id)
+        [span] = spans_named(exporter, "vfs.stat_many")
+        assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
+        assert _counted_operations(counted) == ["stat_many"]
+        spans = exporter.get_finished_spans()
+        assert [s.name for s in spans if s.parent is None] == ["vfs.stat_many"]
+        store_spans = [s for s in spans if s.name.startswith(("metadata.", "blob."))]
+        assert store_spans and all(s.parent.span_id == span.context.span_id for s in store_spans)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("limited", [True, False], ids=["one-namespace", "all-namespaces"])
     async def test_gc_run_span(self, otel_vfs_instance, limited):
         """GcRunSpan: a GC run opens vfs.gc, carrying the namespace only when limited to one."""

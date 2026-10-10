@@ -45,6 +45,7 @@ from vfs.models import (
     AuditEvent,
     DirectoryEntry,
     FileMeta,
+    FileStat,
     FullTextMatchMode,
     Namespace,
     Permission,
@@ -152,7 +153,7 @@ rollback) when GC fenced the content hash before publication.
 """
 
 _MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
-"""Maximum relational move attempts after serialization or deadlock failures."""
+"""Attempts, the first included, that a move makes while its transaction fails with ``RetryableTransactionError``."""
 
 _FENCE_WAIT_BUDGET_SECONDS: float = 5.0
 """Total time a writer backs off on a live GC reclaim fence before raising ``ConflictError``."""
@@ -263,29 +264,6 @@ def _child_key(child: FileMeta | DirectoryEntry) -> tuple[str, bool]:
     if isinstance(child, DirectoryEntry):
         return child.name, True
     return posixpath.basename(child.path), False
-
-
-def _is_retryable_move_transaction_error(exc: BaseException) -> bool:
-    """Return whether an exception chain contains a serialization/deadlock SQLSTATE."""
-    pending: list[BaseException] = [exc]
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if getattr(current, "sqlstate", None) in {"40001", "40P01"}:
-            return True
-        if getattr(current, "pgcode", None) in {"40001", "40P01"}:
-            return True
-        for nested in (
-            getattr(current, "orig", None),
-            current.__cause__,
-            current.__context__,
-        ):
-            if isinstance(nested, BaseException):
-                pending.append(nested)
-    return False
 
 
 class VFS:
@@ -541,15 +519,76 @@ class VFS:
 
     # --- stat / list ---
 
-    async def stat(self, namespace_id: str, path: str, *, principal_id: str) -> FileMeta:
-        """Return file metadata. Raises PermissionDeniedError or NotFoundError."""
+    async def _current_stats(
+        self, namespace_id: str, paths: list[str], *, readable: Callable[[str, FileMeta], bool]
+    ) -> dict[str, FileStat]:
+        """Return the record and current size of the file at each path that ``readable`` accepts.
+
+        A record and its current version are separate reads, so a write between them makes
+        them disagree; such a path is read again, at most ``_MAX_PUBLISH_ATTEMPTS`` times in
+        all, and then ``ConflictError`` is raised.  A path with no file, or whose file has no
+        current version (a file a non-transactional store created but did not yet publish),
+        is absent.
+        """
+        result: dict[str, FileStat] = {}
+        pending = list(dict.fromkeys(paths))
+        for _ in range(_MAX_PUBLISH_ATTEMPTS):
+            records: dict[str, FileMeta] = {}
+            for path in pending:
+                meta = await self._meta.get_file(namespace_id, path)
+                if meta is not None and readable(path, meta):
+                    records[path] = meta
+            versions = await self._meta.get_current_versions(namespace_id, [meta.id for meta in records.values()])
+            pending = []
+            for path, meta in records.items():
+                version = versions.get(meta.id)
+                if version is None:
+                    continue
+                if version.id != meta.current_version_id:
+                    pending.append(path)
+                    continue
+                result[path] = FileStat(**meta.model_dump(), size=version.size)
+            if not pending:
+                return result
+        raise ConflictError(f"{namespace_id}:{pending[0]} changed on every attempt to read its current version")
+
+    async def stat(self, namespace_id: str, path: str, *, principal_id: str) -> FileStat:
+        """Return the file record and its current version's size, reading no blob.
+
+        Raises ``PermissionDeniedError``, or ``NotFoundError`` when no file holds ``path`` or
+        its file has no current version yet.  ``ConflictError`` reports a file that kept
+        changing while it was read.
+        """
         require_canonical(path)
         with self._op("stat", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "read")
-            meta = await self._meta.get_file(namespace_id, path)
-            if meta is None:
+            stats = await self._current_stats(namespace_id, [path], readable=lambda _path, _meta: True)
+            if path not in stats:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            return meta
+            return stats[path]
+
+    async def stat_many(self, namespace_id: str, paths: list[str], *, principal_id: str) -> dict[str, FileStat]:
+        """Return ``stat`` of each path the principal may read, keyed by path, as one operation.
+
+        A path that is missing or that the principal may not read is absent, so the result
+        tells the two apart no more than ``list`` does.  More than ``VFSConfig.page_max``
+        paths, or a non-canonical path, raises ``ValueError`` before any storage access.
+        The principal's rules are read once, and the current versions in one batch.
+        """
+        if len(paths) > self._config.page_max:
+            raise ValueError(f"stat_many accepts at most {self._config.page_max} paths, got {len(paths)}")
+        for path in paths:
+            require_canonical(path)
+        common = dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
+        with self._op("stat_many", _op_attrs(namespace_id, common, principal_id)):
+            rules = await self._meta.get_permissions(principal_id, namespace_id)
+
+            def readable(path: str, meta: FileMeta) -> bool:
+                # A trash entry is governed by the path it held before displacement, as in ``_require_perm``.
+                governing = (meta.former_path or path) if path.startswith("/.trash/") else path
+                return allowed(rules, governing, "read")
+
+            return await self._current_stats(namespace_id, paths, readable=readable)
 
     async def list(
         self,
@@ -1048,13 +1087,10 @@ class VFS:
                     )
                     break
                 except Exception as exc:
-                    retryable = _is_retryable_move_transaction_error(exc)
-                    if retryable and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
+                    if isinstance(exc, RetryableTransactionError) and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
                         await asyncio.sleep(0)
                         continue
                     await self._audit_partial_move(namespace_id, principal_id, plan, replace=replace)
-                    if retryable:
-                        raise ConflictError("move transaction failed after three attempts") from exc
                     raise
 
             current_version = await self._meta.get_version(moved[0][0])

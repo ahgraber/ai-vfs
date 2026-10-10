@@ -80,9 +80,12 @@ async def set_search_meta(store: Any, version_id: str, search_meta: dict) -> Non
         await store._db.versions.update_one({"id": version_id}, {"$set": {"search_meta": search_meta}})
 
 
-async def audit_operations(vfs: VFS, namespace_id: str) -> list[str]:
-    """Return the operation name of every audit event recorded in ``namespace_id``."""
-    rows = await vfs._meta._execute_fetchall(
+async def audit_operations(vfs: VFS, namespace_id: str, *, store: Any = None) -> list[str]:
+    """Return the operation name of every audit event recorded in ``namespace_id``.
+
+    ``store`` is the SQL store to read when ``vfs._meta`` wraps one; it defaults to ``vfs._meta``.
+    """
+    rows = await (store or vfs._meta)._execute_fetchall(
         "SELECT operation FROM audit_events WHERE namespace_id=?", (namespace_id,)
     )
     return [row[0] for row in rows]

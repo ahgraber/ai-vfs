@@ -10,7 +10,7 @@ from vfs.models import FullTextMatchMode
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType, VersionMeta
+    from vfs.models import DirectoryEntry, FileMeta, FileStat, SearchResult, SearchType, VersionMeta
     from vfs.paging import Page
     from vfs.protocols.execution import ExecutionResult, ResourceLimits
     from vfs.protocols.search import FindPredicates
@@ -67,9 +67,14 @@ class Session:
 
     # --- VFS proxies — each resolves path args through cwd before delegating ---
 
-    async def stat(self, path: str) -> FileMeta:
-        """Return file metadata for ``path``."""
+    async def stat(self, path: str) -> FileStat:
+        """Return the file record and current size for ``path``."""
         return await self._vfs.stat(self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id)
+
+    async def stat_many(self, paths: list[str]) -> dict[str, FileStat]:
+        """Return ``stat`` of each readable path, keyed by the path resolved through cwd."""
+        resolved = [resolve_path(self._cwd, path) for path in paths]
+        return await self._vfs.stat_many(self._namespace_id, resolved, principal_id=self._principal_id)
 
     async def list(
         self,
