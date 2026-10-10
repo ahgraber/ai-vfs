@@ -172,6 +172,9 @@ SQL expression + bind parameter per term on both backends; this cap bounds that 
 stays well below the PostgreSQL ~32767 bind-parameter ceiling that ANY would otherwise approach.
 """
 
+_OPERATION_TYPES: frozenset[str] = frozenset({"read", "write", "delete", "execute", "admin"})
+"""The operation types of a permission rule (``OperationGranularity``), which ``require_permission`` checks."""
+
 _SEARCH_TYPES: frozenset[SearchType] = frozenset(
     {SearchType.GLOB, SearchType.FIND, SearchType.REGEX, SearchType.FULLTEXT}
 )
@@ -355,7 +358,21 @@ class VFS:
             metric_attrs = {"vfs.namespace": attrs["vfs.namespace"]} if "vfs.namespace" in attrs else {}
             record_op(operation, (time.monotonic() - t0) * 1000, metric_attrs, otel_enabled=self._config.otel_enabled)
 
-    # --- Permission helper ---
+    # --- Permission check ---
+
+    async def require_permission(self, namespace_id: str, path: str, *, principal_id: str, operation: str) -> None:
+        """Return when ``principal_id`` may perform ``operation`` on ``path``; raise the error an operation would.
+
+        The decision is the one a VFS operation of that type makes on that single path:
+        ``PermissionDeniedError``, or ``NotFoundError`` for a trash path the principal may not
+        use or that no file holds.  An ``operation`` outside the grantable types, or a
+        non-canonical ``path``, raises ``ValueError`` before any storage access.
+        """
+        if operation not in _OPERATION_TYPES:
+            raise ValueError(f"operation must be one of {sorted(_OPERATION_TYPES)}, got {operation!r}")
+        require_canonical(path)
+        with self._op("require_permission", _op_attrs(namespace_id, path, principal_id)):
+            await self._require_perm(principal_id, namespace_id, path, operation)
 
     async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.

@@ -182,20 +182,21 @@ Each test task names the test as `file::name` and the requirement or scenario it
 
 ## 4. Access control
 
-- [ ] 4.1 Test: `tests/unit/test_permission_check.py::test_permitted_check_returns_none`.
+- [x] 4.1 Test: `tests/unit/test_permission_check.py::test_permitted_check_returns_none`.
   Evidences `PermissionCheck` / `PermittedCheckReturns`.
-- [ ] 4.2 Test: `tests/unit/test_permission_check.py::test_check_matches_operation_decision` parametrized over `read`, `write`, `delete`, `execute`, `admin`, each granted and denied — `require_permission` raises the same error type as the operation (`read`, `write`, `delete`, `execute` with an unknown provider name to observe a passed check, `grant` for `admin`).
+- [x] 4.2 Test: `tests/unit/test_permission_check.py::test_check_matches_operation_decision` parametrized over `read`, `write`, `delete`, `execute`, `admin`, each granted and denied — `require_permission` raises the same error type as the operation (`read`, `write`, `delete`, `execute` with an unknown provider name to observe a passed check, `grant` for `admin`).
   Evidences `PermissionCheck` / `CheckMatchesOperationDecision`.
-- [ ] 4.3 Test: `tests/unit/test_permission_check.py::test_hidden_trash_entry_check_not_found` — a hidden trash entry and a trash path no file holds both raise `NotFoundError`.
+- [x] 4.3 Test: `tests/unit/test_permission_check.py::test_hidden_trash_entry_check_not_found` — a hidden trash entry and a trash path no file holds both raise `NotFoundError`.
   Evidences `PermissionCheck` / `HiddenTrashEntryCheckNotFound` (trash-entry write-site).
-- [ ] 4.4 Test: `tests/unit/test_permission_check.py::test_trash_directory_check_follows_readable_entry` — `/.trash/<id>/` passes for a principal that may read the entry's former path and raises `NotFoundError` otherwise.
+- [x] 4.4 Test: `tests/unit/test_permission_check.py::test_trash_directory_check_follows_readable_entry` — `/.trash/<id>/` passes for a principal that may read the entry's former path and raises `NotFoundError` otherwise.
   Evidences `PermissionCheck` (trash-directory write-site of `_require_perm`).
-- [ ] 4.5 Test: `tests/unit/test_permission_check.py::test_unknown_operation_refused_before_storage` — `operation="rename"` raises `ValueError` and the store-call probe records no call; `tests/unit/test_permission_check.py::test_non_canonical_path_refused` — a non-canonical path raises `ValueError`.
+- [x] 4.5 Test: `tests/unit/test_permission_check.py::test_unknown_operation_refused_before_storage` — `operation="rename"` raises `ValueError` and the store-call probe records no call; `tests/unit/test_permission_check.py::test_non_canonical_path_refused` — a non-canonical path raises `ValueError`.
   Evidences `PermissionCheck` / `UnknownOperationRefused` and the canonical-path clause.
-- [ ] 4.6 Test: `tests/unit/test_observability.py::test_require_permission_span` — one `vfs.require_permission` span with `vfs.namespace`, `vfs.path = "/workspace/"`, and `vfs.principal_id`; the permission lookup is its child span.
+- [x] 4.6 Test: `tests/unit/test_observability.py::test_require_permission_span` — one `vfs.require_permission` span with `vfs.namespace`, `vfs.path = "/workspace/"`, and `vfs.principal_id`; the permission lookup is its child span.
   Evidences `PermissionCheck` (one VFS operation) and observability `RequirePermissionSpan`.
-- [ ] 4.7 Add `_OPERATION_TYPES` and `VFS.require_permission` (design `PublicRequirePermissionWrapsPrivateCheck`).
-- [ ] 4.8 Run the carried-over access-control evidence and record the result: `tests/unit/test_execute.py` (`ExecutePermissionEnforced`, `ExecuteRequiresPermission`, `ExecuteCwdDenied`), `tests/integration/test_vfs_access_control.py`, `tests/unit/test_permission_aggregate.py`.
+- [x] 4.7 Add `_OPERATION_TYPES` and `VFS.require_permission` (design `PublicRequirePermissionWrapsPrivateCheck`).
+- [x] 4.8 Run the carried-over access-control evidence and record the result: `tests/unit/test_execute.py` (`ExecutePermissionEnforced`, `ExecuteRequiresPermission`, `ExecuteCwdDenied`), `tests/integration/test_vfs_access_control.py`, `tests/unit/test_permission_aggregate.py`.
+  Result (2026-10-09): 87 passed, none skipped.
 
 ## 5. Session
 

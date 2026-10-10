@@ -698,6 +698,24 @@ class TestOperationCoverage:
         assert store_spans and all(s.parent.span_id == span.context.span_id for s in store_spans)
 
     @pytest.mark.asyncio
+    async def test_require_permission_span(self, otel_vfs_instance):
+        """RequirePermissionSpan: one vfs.require_permission span; the permission lookup is its child."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "requireperm", {"read"})
+        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+            await vfs.require_permission(ns.id, "/workspace/", principal_id=agent.id, operation="read")
+        [span] = spans_named(exporter, "vfs.require_permission")
+        assert dict(span.attributes) == {
+            "vfs.namespace": ns.id,
+            "vfs.path": "/workspace/",
+            "vfs.principal_id": agent.id,
+        }
+        assert _counted_operations(counted) == ["require_permission"]
+        spans = exporter.get_finished_spans()
+        assert [s.name for s in spans if s.parent is None] == ["vfs.require_permission"]
+        assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("limited", [True, False], ids=["one-namespace", "all-namespaces"])
     async def test_gc_run_span(self, otel_vfs_instance, limited):
         """GcRunSpan: a GC run opens vfs.gc, carrying the namespace only when limited to one."""
