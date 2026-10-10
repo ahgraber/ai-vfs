@@ -499,12 +499,13 @@ async def test_search_content_greps_file_contents(world):
 @pytest.mark.asyncio
 async def test_search_content_says_when_hits_are_cut(world):
     session = Session(world.vfs, world.namespace_id, world.agent_id)
+    # The world seeds the repo's specs, so the term must occur in none of them.
     for i in range(100):
-        await session.write(f"/many/{i:03}.txt", b"needle\n")
-    assert "more may follow" not in await search_content(_ctx(world), "needle")
+        await session.write(f"/many/{i:03}.txt", b"qx7needle\n")
+    assert "more may follow" not in await search_content(_ctx(world), "qx7needle")
 
-    await session.write("/many/100.txt", b"needle\n")
-    lines = (await search_content(_ctx(world), "needle")).splitlines()
+    await session.write("/many/100.txt", b"qx7needle\n")
+    lines = (await search_content(_ctx(world), "qx7needle")).splitlines()
     assert len([line for line in lines if line.startswith("/many/")]) == 100
     assert "more may follow" in lines[-1]
 
