@@ -61,7 +61,7 @@ class _MockVFS:
         self.allow = allow
         self.check_calls: list[tuple[str, str, str, str]] = []
 
-    async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
+    async def require_permission(self, namespace_id: str, path: str, *, principal_id: str, operation: str) -> None:
         self.check_calls.append((principal_id, namespace_id, path, operation))
         if not self.allow:
             raise PermissionDeniedError(f"denied: {path}")
@@ -386,3 +386,13 @@ async def test_session_stat_many_resolves_paths(vfs_no_audit):
     result = await session.stat_many(["a.txt", "../b.txt"])
 
     assert set(result) == {"/w/a.txt", "/b.txt"}
+
+
+def test_search_scope_and_type_are_keyword_only():
+    """PositionalScopeRefused: scope and search type cannot be passed by position."""
+    session = Session(_MockVFS(), "ns-1", "principal-1")
+
+    with pytest.raises(TypeError):
+        session.search("*.py", "/src/", SearchType.GLOB)
+    with pytest.raises(TypeError):
+        session.search("*.py", "/src/", search_type=SearchType.GLOB)

@@ -344,6 +344,7 @@ The VFS has no revoke, and `grant` refuses the prefix, so only a direct store wr
 The fake VFS in `tests/unit/test_session.py` replaces `_require_perm` with `require_permission`; the two `monkeypatch.setattr(vfs, "_require_perm", ...)` sites in `test_trash.py` and `test_move.py` stay, because they patch the internal check that operations use.
 
 **Rationale:** `cd` becomes a traced VFS operation, which closes the audit's F9 bypass for `cd`.
+It also counts on the operation metrics as `require_permission`, including the `cd` that `vfs.execute` makes into its `cwd`, so one execution records a `require_permission` and an `execute` metric; the operation-metric tests assert only the records of the operation under test (decided with the user on 2026-10-10).
 
 **Alternatives considered:**
 

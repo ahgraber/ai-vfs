@@ -207,15 +207,17 @@ Each test task names the test as `file::name` and the requirement or scenario it
 
 ## 5. Session
 
-- [ ] 5.1 Test: change the fake VFS in `tests/unit/test_session.py` to implement `require_permission(namespace_id, path, *, principal_id, operation)` instead of `_require_perm`; the existing cd tests keep their assertions.
+- [x] 5.1 Test: change the fake VFS in `tests/unit/test_session.py` to implement `require_permission(namespace_id, path, *, principal_id, operation)` instead of `_require_perm`; the existing cd tests keep their assertions.
   Evidences `CdOperation` / `CdAbsolute`, `CdRelative`, `CdPermissionDenied`, `CdDotDot`, `CdAtRoot`.
-- [ ] 5.2 Test: `tests/unit/test_observability.py::test_cd_traced` — `cd("/workspace/")` opens a `vfs.require_permission` span with `vfs.path = "/workspace/"`, and every metadata store call of the check is its child span.
+- [x] 5.2 Test: `tests/unit/test_observability.py::test_cd_traced` — `cd("/workspace/")` opens a `vfs.require_permission` span with `vfs.path = "/workspace/"`, and every metadata store call of the check is its child span.
   Evidences `CdOperation` / `CdTraced`.
-- [ ] 5.3 Test (passes on arrival): `tests/unit/test_session.py::test_search_scope_and_type_are_keyword_only` — `session.search("*.py", "/src/", SearchType.GLOB)` raises `TypeError`.
+- [x] 5.3 Test (passes on arrival): `tests/unit/test_session.py::test_search_scope_and_type_are_keyword_only` — `session.search("*.py", "/src/", SearchType.GLOB)` raises `TypeError`.
   Evidences `SessionSearch` / `PositionalScopeRefused`.
-- [ ] 5.4 Make `Session.cd` call `VFS.require_permission` (design `SessionUsesPublicVfsQueries`).
+- [x] 5.4 Make `Session.cd` call `VFS.require_permission` (design `SessionUsesPublicVfsQueries`).
   Evidence: 5.1, 5.2, and `tests/unit/test_trash.py::test_former_path_reader_can_cd_into_trash` (`CdIntoTrashDirectoryWithReadableEntry`) and `::test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missing_one` (`CdIntoHiddenTrashDirectoryLooksMissing`).
-- [ ] 5.5 Run the carried-over session evidence and record the result: `tests/unit/test_session.py`, `tests/integration/test_session_operations.py` (`AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough`), `tests/unit/test_session.py::test_session_collections_return_page`.
+- [x] 5.5 Run the carried-over session evidence and record the result: `tests/unit/test_session.py`, `tests/integration/test_session_operations.py` (`AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough`), `tests/unit/test_session.py::test_session_collections_return_page`.
+  Result (2026-10-10): 43 passed, none skipped.
+- [x] 5.6 Scope `tests/unit/test_observability.py::TestOperationMetric` to the records of the operation under test: `vfs.execute` checks its `cwd` through `Session.cd`, which is now its own `require_permission` operation with its own metric record (decided with the user on 2026-10-10).
 
 ## 6. Execution
 

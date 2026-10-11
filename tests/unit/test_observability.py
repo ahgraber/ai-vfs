@@ -19,6 +19,7 @@ from vfs.observability.tracing import (
     record_op,
     vfs_span,
 )
+from vfs.session import Session
 
 
 class TestOTelTracing:
@@ -716,6 +717,20 @@ class TestOperationCoverage:
         assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
 
     @pytest.mark.asyncio
+    async def test_cd_traced(self, otel_vfs_instance):
+        """CdTraced: cd is one vfs.require_permission operation, and the store calls it makes are its children."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "cdtraced", {"read"})
+        session = Session(vfs, ns.id, agent.id)
+        with captured_spans() as exporter:
+            await session.cd("/workspace/")
+        [span] = spans_named(exporter, "vfs.require_permission")
+        assert span.attributes["vfs.path"] == "/workspace/"
+        spans = exporter.get_finished_spans()
+        assert [s.name for s in spans if s.parent is None] == ["vfs.require_permission"]
+        assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("limited", [True, False], ids=["one-namespace", "all-namespaces"])
     async def test_gc_run_span(self, otel_vfs_instance, limited):
         """GcRunSpan: a GC run opens vfs.gc, carrying the namespace only when limited to one."""
@@ -817,6 +832,15 @@ _PAGED_CALLS = {
 }
 
 
+def _metric_records(recorder, operation):
+    """Return the ``(value, attributes)`` of each metric record ``recorder`` took for ``operation``.
+
+    An operation may run others inside it (``execute`` checks its ``cwd`` through
+    ``require_permission``); their records are left out.
+    """
+    return [c.args for c in recorder.call_args_list if c.args[1]["vfs.operation"] == operation]
+
+
 class TestOperationMetric:
     """OperationCountMetric: each traced operation records its metric once on success, never on failure."""
 
@@ -840,8 +864,9 @@ class TestOperationMetric:
             patch.object(op_histogram, "record") as timed,
         ):
             await call(vfs, ns.id, agent.id)
-        assert [c.args for c in counted.call_args_list] == [(1, {"vfs.operation": operation, "vfs.namespace": ns.id})]
-        assert [c.args[1] for c in timed.call_args_list] == [{"vfs.operation": operation, "vfs.namespace": ns.id}]
+        attrs = {"vfs.operation": operation, "vfs.namespace": ns.id}
+        assert _metric_records(counted, operation) == [(1, attrs)]
+        assert [record[1] for record in _metric_records(timed, operation)] == [attrs]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", list(_OPERATION_CASES))
@@ -863,8 +888,8 @@ class TestOperationMetric:
             pytest.raises(RuntimeError, match="store down"),
         ):
             await call(vfs, ns.id, agent.id)
-        counted.assert_not_called()
-        timed.assert_not_called()
+        assert _metric_records(counted, operation) == []
+        assert _metric_records(timed, operation) == []
 
     @pytest.mark.asyncio
     async def test_all_namespace_gc_metric_has_no_namespace(self, otel_vfs_instance):
