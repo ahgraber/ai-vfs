@@ -10,6 +10,8 @@ Covers:
     ColdIndexFailsLoud/IndexUnavailableFailsLoud
     ColdIndexFailsLoud/UndecodableContentIsUnsupported
     SearchMetaReindex/BatchReindex
+    SearchMetaReindex/ReindexTakesNoProviderArgument
+    SearchMetaReindex/ReindexWithoutCapabilityChangesNothing
     SearchMetaReindex/SearchPerformsNoLazyBackfill
     SearchMetaReindex/RollbackCopiesSearchMeta
 """
@@ -679,6 +681,41 @@ class TestUndecodableContentIsUnsupported:
 # ---------------------------------------------------------------------------
 # SearchMetaReindex/BatchReindex
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reindex_takes_no_provider_argument(vfs_nts):
+    """ReindexTakesNoProviderArgument: a provider argument is refused and no version changes."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    await vfs_nts.write(ns.id, "/a.txt", b"alpha", principal_id=agent.id)
+    await _clear_search_meta(vfs_nts, ns.id, "/a.txt")
+    before = (await _get_version(vfs_nts, ns.id, "/a.txt")).search_meta
+
+    with pytest.raises(TypeError):
+        await vfs_nts.reindex(ns.id, provider_name="default", scope="/")
+
+    assert (await _get_version(vfs_nts, ns.id, "/a.txt")).search_meta == before
+
+
+@pytest.mark.asyncio
+async def test_reindex_without_capability_changes_nothing(vfs_nts, monkeypatch):
+    """ReindexWithoutCapabilityChangesNothing: without NativeTextSearch, reindex returns 0 and leaves every manifest."""
+    ns, agent = await _setup_vfs(vfs_nts)
+    monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: None)
+    for path in ("/a.txt", "/b.txt"):
+        await vfs_nts.write(ns.id, path, path.encode(), principal_id=agent.id)
+    seeded = await _get_version(vfs_nts, ns.id, "/a.txt")
+    await set_search_meta(vfs_nts._meta, seeded.id, {"vfs.sqlite_fts5": {"status": "ready"}})
+    before = {path: (await _get_version(vfs_nts, ns.id, path)).search_meta for path in ("/a.txt", "/b.txt")}
+    get_cursor = AsyncMock(wraps=vfs_nts._meta.get_reindex_cursor)
+    monkeypatch.setattr(vfs_nts._meta, "get_reindex_cursor", get_cursor)
+
+    assert await vfs_nts.reindex(ns.id) == 0
+
+    after = {path: (await _get_version(vfs_nts, ns.id, path)).search_meta for path in ("/a.txt", "/b.txt")}
+    assert after == before
+    assert before["/a.txt"] == {"vfs.sqlite_fts5": {"status": "ready"}}
+    get_cursor.assert_not_awaited()
 
 
 class TestBatchReindex:

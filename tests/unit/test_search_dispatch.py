@@ -1014,6 +1014,7 @@ def test_builtin_search_is_not_a_public_seam():
     with pytest.raises(ImportError):
         importlib.import_module("vfs.search.default")
     assert not [name for name in inspect.signature(VFS.search).parameters if "provider" in name]
+    assert not [name for name in inspect.signature(VFS.reindex).parameters if "provider" in name]
     assert "search_providers" not in VFSConfig.model_fields
 
 

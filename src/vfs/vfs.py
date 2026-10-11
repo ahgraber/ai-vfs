@@ -1675,16 +1675,18 @@ class VFS:
             result = await gc.run(namespace_id)
         return result
 
-    async def reindex(self, namespace_id: str, *, provider_name: str = "default", scope: str = "/") -> int:
+    async def reindex(self, namespace_id: str, *, scope: str = "/") -> int:
         """Backfill search metadata for files in scope; returns the count of versions updated.
 
         With the store's ``NativeTextSearch`` capability, each file's text artifact and
         ``search_meta`` update commit together, and binary (non-UTF-8) files receive an
         ``unsupported`` artifact.  Without it there is no index to repair, and the count is 0.
+        An interrupted run resumes after the last page it finished, while the serving
+        index profile is unchanged.
         """
         require_canonical(scope)
         with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
-            count = await self._indexing.reindex(namespace_id, provider_name, scope)
+            count = await self._indexing.reindex(namespace_id, scope)
         return count
 
     async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:

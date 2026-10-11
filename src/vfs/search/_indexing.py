@@ -111,7 +111,7 @@ class IndexMaintenance:
             )
         return {**source.search_meta, nts.provider_key: derived.to_dict()}
 
-    async def reindex(self, namespace_id: str, provider_name: str, scope: str) -> int:
+    async def reindex(self, namespace_id: str, scope: str) -> int:
         """Backfill search metadata for the files in ``scope``; return the count of versions updated.
 
         Progress is saved after each page, so an interrupted run resumes after the last page
@@ -123,7 +123,7 @@ class IndexMaintenance:
         serving = await self.serving_params_hash(nts)
         # A saved position is only valid for the profile it was indexing toward: after the
         # serving profile changes, files before it may be stale again.
-        cursor_key = f"{namespace_id}:{scope}:{provider_name}:{serving}"
+        cursor_key = f"{namespace_id}:{scope}:{serving}"
         cursor = await self._meta.get_reindex_cursor(cursor_key)
         count = 0
         while True:

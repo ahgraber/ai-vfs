@@ -633,14 +633,14 @@ async def test_listing_the_bare_trash_scope_returns_visible_entries(mongo_store)
 
 @pytest.mark.asyncio
 async def test_reindex_cursor_round_trip(mongo_store):
-    await mongo_store.set_reindex_cursor("ns1:/:default:p1", cursor="file-100")
-    saved = await mongo_store.get_reindex_cursor("ns1:/:default:p1")
-    await mongo_store.set_reindex_cursor("ns1:/:default:p1", cursor="file-200")
-    advanced = await mongo_store.get_reindex_cursor("ns1:/:default:p1")
-    await mongo_store.clear_reindex_cursor("ns1:/:default:p1")
+    await mongo_store.set_reindex_cursor("ns1:/:p1", cursor="file-100")
+    saved = await mongo_store.get_reindex_cursor("ns1:/:p1")
+    await mongo_store.set_reindex_cursor("ns1:/:p1", cursor="file-200")
+    advanced = await mongo_store.get_reindex_cursor("ns1:/:p1")
+    await mongo_store.clear_reindex_cursor("ns1:/:p1")
 
     assert (saved, advanced) == ("file-100", "file-200")
-    assert await mongo_store.get_reindex_cursor("ns1:/:default:p1") is None
+    assert await mongo_store.get_reindex_cursor("ns1:/:p1") is None
 
 
 @pytest.mark.asyncio

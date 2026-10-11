@@ -104,7 +104,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 
 - [x] 2.1 Test: `tests/unit/test_search_dispatch.py::test_builtin_search_is_not_a_public_seam` — `vfs.protocols.search` has no `SearchProvider`; importing `vfs.search.default` fails; neither `VFS.search` nor `VFS.reindex` has a provider parameter; `VFSConfig` has no `search_providers` field.
   Evidences `SearchDispatchByCapability` (built-in search internal; no setting or argument selects it).
-  The `VFS.reindex` clause is left to 7.1, which removes its provider argument; asserting it here would fail until the versioning group.
+  The `VFS.reindex` clause was added with 7.1, which removes its provider argument.
 - [x] 2.2 Test: extend `tests/unit/test_search_dispatch.py::TestMongoRegexDeferred::test_fulltext_without_capability_raises_unsupported` to assert the message names `NativeTextSearch` and names none of `MongoMetadataStore`, `SQLiteMetadataStore`, `PostgresMetadataStore`, `SQLite`, `PostgreSQL`, `MongoDB`; add `tests/integration/test_mongo_metadata.py::test_fulltext_unsupported_names_capability` with the same assertions on a real MongoDB store.
   Evidences `SearchDispatchByCapability` / `FulltextUnsupportedWithoutNativeCapability`.
 - [x] 2.3 Test: extend `tests/unit/test_search_dispatch.py::TestMongoRegexDeferred::test_semantic_always_rejected` to assert the `ValueError` message lists `find`, `fulltext`, `glob`, and `regex`.
@@ -275,13 +275,14 @@ Each test task names the test as `file::name` and the requirement or scenario it
 
 ## 7. Versioning
 
-- [ ] 7.1 Test: `tests/unit/test_cold_index_reindex.py::test_reindex_takes_no_provider_argument` — `vfs.reindex(ns, provider_name="default", scope="/")` raises `TypeError` and no version's `search_meta` changes.
+- [x] 7.1 Test: `tests/unit/test_cold_index_reindex.py::test_reindex_takes_no_provider_argument` — `vfs.reindex(ns, provider_name="default", scope="/")` raises `TypeError` and no version's `search_meta` changes.
   Evidences `SearchMetaReindex` / `ReindexTakesNoProviderArgument`.
-- [ ] 7.2 Test: `tests/unit/test_cold_index_reindex.py::test_reindex_without_capability_changes_nothing` — on a store without `NativeTextSearch`, with one version seeded with a non-empty manifest (`set_search_meta`), reindex returns 0 and every version's `search_meta` is unchanged.
+- [x] 7.2 Test: `tests/unit/test_cold_index_reindex.py::test_reindex_without_capability_changes_nothing` — on a store without `NativeTextSearch`, with one version seeded with a non-empty manifest (`set_search_meta`), reindex returns 0 and every version's `search_meta` is unchanged.
   Evidences `SearchMetaReindex` / `ReindexWithoutCapabilityChangesNothing`.
-- [ ] 7.3 Change `VFS.reindex` to `(namespace_id, *, scope="/")`; make `IndexMaintenance.reindex(namespace_id, scope)` return 0 before reading a cursor when the store has no capability; key the resume position as `f"{namespace_id}:{scope}:{serving}"`; update the docstring (design `ReindexWithoutProvider`).
+- [x] 7.3 Change `VFS.reindex` to `(namespace_id, *, scope="/")`; make `IndexMaintenance.reindex(namespace_id, scope)` return 0 before reading a cursor when the store has no capability; key the resume position as `f"{namespace_id}:{scope}:{serving}"`; update the docstring (design `ReindexWithoutProvider`).
   The early return without the capability landed with the search group, when the provider indexing path went.
-- [ ] 7.4 Run the carried-over versioning evidence and record the result: `tests/unit/test_cold_index_reindex.py::test_reindex_resumes_from_cursor_without_rereading` (`ReindexResumesAfterInterruption`), the rest of `tests/unit/test_cold_index_reindex.py` (`BatchReindex`, `RollbackCopiesSearchMeta`, `CopyPropagatesSearchMeta`, `SearchPerformsNoLazyBackfill`), `tests/unit/test_native_text_search.py`, `tests/integration/test_postgres_metadata.py` (`MigrationReindexThenRetireKeepsSearchUp`), `tests/integration/test_vfs_versioning.py` (`VersionsNeverMutated`).
+- [x] 7.4 Run the carried-over versioning evidence and record the result: `tests/unit/test_cold_index_reindex.py::test_reindex_resumes_from_cursor_without_rereading` (`ReindexResumesAfterInterruption`), the rest of `tests/unit/test_cold_index_reindex.py` (`BatchReindex`, `RollbackCopiesSearchMeta`, `CopyPropagatesSearchMeta`, `SearchPerformsNoLazyBackfill`), `tests/unit/test_native_text_search.py`, `tests/integration/test_postgres_metadata.py` (`MigrationReindexThenRetireKeepsSearchUp`), `tests/integration/test_vfs_versioning.py` (`VersionsNeverMutated`).
+  Result (2026-10-11): 266 passed, none skipped, with `tests/integration/test_mongo_metadata.py` (the reindex cursor round trip) added.
 
 ## 8. Observability
 
@@ -297,7 +298,7 @@ Most span scenarios of this change are evidenced test-first in the group that pr
   Added: `FileStat`, `VFS.stat_many` / `Session.stat_many`, `VFS.require_permission` / `Session.require_permission`, `RetryableTransactionError`, `close()` on both store protocols.
   Changed: `stat` returns `FileStat`; `resolve_execution_provider(name)`; `VFS.reindex(namespace_id, *, scope)` with the one-time restart of an interrupted reindex; keyword-only store protocol signatures (the design table); `visible_occurrences` and `count_search_stragglers` moved to `NativeTextSearch`; Postgres translates 40001/40P01; `move` retries on `RetryableTransactionError` and raises it on exhaustion; error messages name capabilities; `vfs.execute` checks `cwd` inside its span; `grant` refuses a path prefix in the trash prefix with `ValueError`; `rollback` of a trash entry and `vfs.execute` with a `cwd` in the trash raise `ValueError`; the trash-write `ValueError` says how to edit a deleted file; the trash root exists for every principal.
   Removed: the `SearchProvider` protocol and `DefaultSearchProvider`, `SearchRequest`, `SearchResponse`, `SearchMetaEntry`, `SearchLimits` as public names; `update_search_meta`; `ExecutionProvider.reset`; `VFSConfig.search_providers` and `execution_providers` (set variables now fail construction).
-  Add a migration note per design § Migration Plan, and revise the existing Unreleased entries that describe `SearchProvider`, `DefaultSearchProvider.index()`, and the provider fallback of `reindex`.
+  Add a migration note per design § Migration Plan, and revise the existing Unreleased entries that describe `SearchProvider`, `DefaultSearchProvider.index()`, the provider fallback of `reindex`, and the keyword-only entry that lists `provider_name` for `VFS.reindex`.
 - [ ] 9.2 Update docstrings that describe removed or moved members: `vfs/protocols/metadata.py` (`SearchProvider` mention), `NativeTextSearch` (`MetadataStore.visible_occurrences` reference), `VFS.search` dispatch section, `ExecutionProvider`, `IndexMaintenance`, `SearchPipeline` module docstring.
 - [ ] 9.3 Update `README.md` and `notebooks/01_vfs_tour.py` where they show `stat`, `reindex`, or settings; add to the README's list of what callers cannot do with the trash that they cannot grant permissions on it; show `FileStat.size` in the tour's `stat` cell; grep `demo/backend/` and `notebooks/` for every changed signature.
   Test: `uv run pytest tests/unit/test_consumer_samples.py`.
