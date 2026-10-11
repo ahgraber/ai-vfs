@@ -162,6 +162,18 @@ Treating source/destination pairs as identity keeps the store consistent with th
 - Make the destination of each pair keyword-only (literal reading of "exchangeable with an adjacent argument"): it contradicts the `VFS.move`/`VFS.copy` precedent; the user kept source/destination pairs positional.
 - Reorder `check_permission` to `(namespace_id, path, *, principal_id, operation)` to match `VFS.require_permission`: more churn (38 call sites) for no added safety at the store level, where permission rows are keyed by principal first.
 
+### Decision: KeywordOnlyVfsAndSessionArguments
+
+**Chosen:** State the keyword-only rule that public `VFS` and `Session` methods already follow as the file-operations requirement `KeywordOnlyArguments`, worded like the store rule.
+`tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` pins the parameter kinds of every public method of both classes.
+The behavior shipped before this change; the requirement and the test record it (decided with the user on 2026-10-06).
+
+**Rationale:** The rule was a code convention with no spec sentence, so nothing stopped a new method from taking an optional argument positionally; the store rule in this change would otherwise have no counterpart on the public API.
+
+**Alternatives considered:**
+
+- Leave the rule unstated: the specs would show per-method signatures with no rule that a new method must follow.
+
 ### Decision: RemovedSettingsFailLoud
 
 **Chosen:** Remove `search_providers` and `execution_providers` from `VFSConfig`.

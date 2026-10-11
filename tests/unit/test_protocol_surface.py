@@ -154,6 +154,61 @@ def test_protocol_keyword_only_parameters():
     }
 
 
+def test_vfs_and_session_keyword_only_parameters():
+    """KeywordOnlyArguments: only the leading identity arguments of a public VFS or Session method are positional."""
+    from vfs.session import Session
+    from vfs.vfs import VFS
+
+    vfs_expected = {
+        "bootstrap_admin": "*, principal_id, namespace_id",
+        "copy": "namespace_id, src, dst, *, principal_id, expected_version",
+        "create_namespace": "display_name, *, created_by",
+        "create_principal": "display_name, *, principal_type",
+        "delete": "namespace_id, path, *, principal_id",
+        "execute": "code, namespace_id, *, principal_id, provider_name, timeout, resource_limits, cwd",
+        "grant": "*, granter_id, target_principal_id, namespace_id, path_prefix, operations",
+        "index_profile_migrate": "provider_key, *, new_params_hash",
+        "index_profile_retire": "provider_key, *, params_hash",
+        "iter_children": "namespace_id, path_prefix, *, principal_id",
+        "iter_list": "namespace_id, path_prefix, *, principal_id, recursive",
+        "iter_search": "namespace_id, query, *, scope, search_type, principal_id, find_predicates, match_mode, recursive",
+        "iter_versions": "namespace_id, path, *, principal_id",
+        "list": "namespace_id, path_prefix, *, principal_id, recursive, limit, cursor",
+        "list_children": "namespace_id, path_prefix, *, principal_id, limit, cursor",
+        "move": "namespace_id, src, dst, *, principal_id, replace",
+        "read": "namespace_id, path, *, principal_id, version_number",
+        "reindex": "namespace_id, *, scope",
+        "require_permission": "namespace_id, path, *, principal_id, operation",
+        "resolve_name": "entity_type, *, display_name",
+        "rollback": "namespace_id, path, target_version, *, principal_id",
+        "run_gc": "*, namespace_id",
+        "search": (
+            "namespace_id, query, *, scope, search_type, principal_id, find_predicates, match_mode, recursive, limit, cursor"
+        ),
+        "stat": "namespace_id, path, *, principal_id",
+        "stat_many": "namespace_id, paths, *, principal_id",
+        "versions": "namespace_id, path, *, principal_id, limit, cursor",
+        "write": "namespace_id, path, content, *, principal_id, expected_version",
+    }
+    session_expected = {
+        "copy": "src, dst, *, expected_version",
+        "execute": "code, *, provider_name, timeout, resource_limits",
+        "iter_list": "path_prefix, *, recursive",
+        "iter_search": "query, *, scope, search_type, find_predicates, match_mode, recursive",
+        "list": "path_prefix, *, recursive, limit, cursor",
+        "list_children": "path_prefix, *, limit, cursor",
+        "move": "src, dst, *, replace",
+        "read": "path, *, version_number",
+        "require_permission": "path, *, operation",
+        "rollback": "path, target_version",
+        "search": "query, *, scope, search_type, find_predicates, match_mode, recursive, limit, cursor",
+        "versions": "path, *, limit, cursor",
+        "write": "path, content, *, expected_version",
+    }
+    assert {name: _shape(getattr(VFS, name)) for name in vfs_expected} == vfs_expected
+    assert {name: _shape(getattr(Session, name)) for name in session_expected} == session_expected
+
+
 _NATIVE_SEARCH_SHAPES = {
     "index_text": "version_id, *, content_hash, params_hash, text",
     "regex_candidates": "namespace_id, *, scope, literal, read_rules, parent_path, start_at, batch",

@@ -51,6 +51,7 @@ In build-dependency order.
 - Module placement (`_gc_cursor`, `access.predicate`, the demo's private regex import).
 - The operation-journal change's protocol additions; it rebases onto this change.
 - Already done outside this change: `MetadataStore.delete_file` removed; `SearchMetaEntry.search_meta` removed; keyword-only arguments on `VFS` and `Session`.
+  This change adds only the spec sentence for the keyword-only rule (file-operations `KeywordOnlyArguments`).
 
 ## Approach
 
@@ -81,6 +82,8 @@ In build-dependency order.
 - **What the operation budget counts** (decided with the user on 2026-10-11).
   One unit per sandbox call (an injected verb or an FS-port method), charged when the call starts, whatever it does inside and however it ends; a refused `mkdir` and an operation with no VFS equivalent are charged like any other call (decision `SandboxCallsChargedOnEntry`).
   The operation metric counts VFS operations and the audit log counts state changes; each keeps its own unit.
+- **The keyword-only rule for `VFS` and `Session`** (decided with the user on 2026-10-06).
+  The rule shipped before this change without a spec sentence; this change states it in file-operations `KeywordOnlyArguments`, mirroring the store rule, so the specs show the signatures the library accepts (decision `KeywordOnlyVfsAndSessionArguments`).
 - **The permission check on `Session`** (decided with the user on 2026-10-11).
   `Session.require_permission(path, *, operation)` resolves `path` through `cwd` and calls `VFS.require_permission`; the FS-port's `mkdir` checks through it instead of reading `Session` internals.
   The name stays `require_permission`: it returns or raises the action's own error, and the package's `has_*` and `is_*` names return a bool (decision `SessionRequirePermission`).
