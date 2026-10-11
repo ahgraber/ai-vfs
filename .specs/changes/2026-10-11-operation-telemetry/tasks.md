@@ -1,0 +1,122 @@
+# Tasks: Operation telemetry
+
+Prerequisites:
+
+- `2026-10-03-protocol-surface-cleanup` is synced, which adds `lookup` and takes sandbox probes off `vfs.stat`.
+- `2026-10-11-spec-outcomes-not-call-paths` is synced, which rewords inherited scenarios this change copies.
+
+Group order follows build dependency: the spec gate, then execution (the `exit_code` field the `vfs.execute` span reads), then span coverage (the decorator), then metric conformance (which the decorator records), then documentation, then verification.
+Span coverage lands before metric conformance so the metric group can be held back without touching the spans (proposal Approach).
+Each test task names the test as `file::name` and the requirement or scenario it evidences.
+Write each test before the implementation task it covers; a test marked "passes on arrival" pins behavior that already exists.
+
+## 1. Spec gate
+
+- [ ] 1.1 Copy `ExecutionProtocol` (execution), `OTelSpansOnAllOperations`, and `OTelMetrics` (observability) again from the synced baseline.
+  Re-apply this change's edits: the `exit_code` field, sentence, and scenarios; the span rule; the attribute, failure, and cancellation clauses; the scenarios; and the `modified-removes` markers (design Risks).
+- [ ] 1.2 Run `uv run --quiet ~/.claude/skills/sdd-sync/scripts/check_modified_completeness.py` on a copy of `.specs` holding only this change, and `check_spec_format.py` on the delta specs.
+  Record both results here.
+
+## 2. Execution: exit code
+
+- [ ] 2.1 Test: `tests/unit/test_execution_protocol.py::test_execution_result_defaults` (extend the existing fields test if one exists): `ExecutionResult(success=True, output=42)` has `exit_code is None`.
+  Evidences `ExecutionProtocol` / `ExecutionResultFields`.
+- [ ] 2.2 Add `exit_code: int | None = None` as the last field of `ExecutionResult` in `src/vfs/protocols/execution.py`.
+  The docstring says the field is provider-supplied, and is `None` when the run ended other than by the script exiting, or when the provider has no exit status (design `ExitCodeField`).
+- [ ] 2.3 Test: `tests/unit/test_just_bash_provider.py::test_exit_code_reported` covers two runs.
+  A `grep needle /p/a.txt` with no match gives `success=False`, `error_type="nonzero_exit"`, `exit_code=1`; an `echo ok` gives `success=True`, `exit_code=0`.
+  Evidences `ExecutionProtocol` / `ShellRunReportsExitCode` (write-sites: the success return and the `nonzero_exit` return).
+- [ ] 2.4 Set `exit_code=result.exit_code` on both `ExecutionResult` returns in `src/vfs/execution/just_bash_provider.py` (the zero-exit return and the `nonzero_exit` return).
+- [ ] 2.5 Test: `tests/unit/test_execute.py::test_budget_error_run_has_no_exit_code`: a bash run that exceeds `max_operations` returns `error_type="budget_exceeded"` and `exit_code=None`.
+  Evidences `RunEndedByVfsErrorHasNoExitCode` (write-site: the translated-exception path in `vfs.execute`).
+- [ ] 2.6 Test: `tests/unit/test_execute.py::test_refused_listing_keeps_exit_code`: a bash `du` over a directory with more children than `max_result_items`, then exit 0, returns `success=False`, `error_type="budget_exceeded"`, `exit_code=0`.
+  Evidences `RefusedListingKeepsExitCode` (write-site: `_apply_run_diagnostics`, which rewrites the result with `replace` and must keep the field).
+- [ ] 2.7 Test: `tests/unit/test_execute.py::test_timeout_has_no_exit_code` (the sleeping fake provider pattern): a timed-out run has `exit_code=None`.
+  Evidences the `exit_code` sentence (write-site: the timeout path in `vfs.execute`).
+- [ ] 2.8 Test: `tests/unit/test_monty_provider.py::test_exit_code_always_none`: a completed run and a run raising an uncaught exception both have `exit_code=None`.
+  Evidences `ProviderWithoutExitStatus`.
+
+## 3. Observability: span coverage
+
+- [ ] 3.1 Add `traced(operation, attrs, *, child_spans=True, classify_result=None)` to `src/vfs/observability/tracing.py` (design `TracedDecorator`, `ErrorClassification`).
+  - The wrapper is an `async def` with `functools.wraps`.
+  - It opens `vfs_span` with the operation name and `set_status_on_exception=False`, binds the arguments with `apply_defaults()`, and computes and sets `attrs` inside the span.
+  - It classifies a `BaseException` by `__qualname__`, records the exception event, sets error status with no description, and re-raises.
+  - It applies `classify_result` to a returned value.
+  - It records the duration in `finally`; in this group, it calls today's `record_op`.
+- [ ] 3.2 Add attribute helpers next to `_op_attrs` in `src/vfs/vfs.py`: one path, common prefix (`stat_many`), two paths (`vfs.path` = destination, `vfs.source_path` = source), and admin calls.
+  Each helper validates canonical paths before it computes anything (design `TracedDecorator`).
+- [ ] 3.3 Test: `tests/unit/test_span_coverage.py::test_every_public_method_traced`.
+  - It lists every public callable of `VFS`, and fails for a name that is in neither the exemption table nor the recipe table.
+  - It asserts that the exemption table equals the spec's list: `initialize`, `close`, and the four `iter_*` wrappers.
+  - It runs each recipe and asserts that it creates one span named `vfs.<method>`, or `vfs.gc` for `run_gc`.
+  - Evidences `EveryPublicMethodTraced` (design `SpanCoverageTest`).
+- [ ] 3.4 Move each traced file operation from `with self._op(...)` to `@traced(...)`: `require_permission`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `write`, `read`, `delete`, `copy`, `move`, `versions`, `rollback`, `search`, and `execute`.
+  `write` sets its publish-time attributes on `trace.get_current_span()`.
+  Delete `_op` once no method uses it.
+- [ ] 3.5 Move `run_gc` and `reindex` to `@traced(..., child_spans=False)`, and add `@traced("repair_blob_registry", ..., child_spans=False)`.
+- [ ] 3.6 Add `@traced` to `grant`, `bootstrap_admin`, `create_namespace`, `create_principal`, `resolve_name`, `index_profile_migrate`, and `index_profile_retire`, with the admin attribute helper.
+- [ ] 3.7 Give `execute` a `classify_result` that returns the result's `error_type` and error status when `success` is false, and `process.exit.code` when `exit_code` is not `None`.
+- [ ] 3.8 Tests in `tests/unit/test_observability.py` for the admin spans:
+  - `test_grant_span_correlates_with_audit` (`GrantSpanCorrelatesWithAudit`);
+  - `test_bootstrap_admin_span` (`BootstrapAdminSpanNamesTarget`);
+  - `test_create_namespace_span` (`CreateNamespaceSpan`);
+  - `test_create_principal_span_names_nothing` (`CreatePrincipalSpanNamesNothing`);
+  - `test_repair_blob_registry_span` (`RepairBlobRegistrySpan`).
+- [ ] 3.9 Test: `tests/unit/test_observability.py::test_lifecycle_calls_untraced` (passes on arrival; replaces `CallsOutsideOperationsUntraced`).
+  `initialize` and `close` create no span.
+  Evidences `LifecycleCallsUntraced`.
+- [ ] 3.10 Tests for copy and move attributes: `test_copy_span` and `test_move_span` assert `vfs.path` is the destination and `vfs.source_path` is the source.
+  Evidences `CopySpan` and `MoveSpan`.
+- [ ] 3.11 Tests for failed calls, one per write-site of `error.type`:
+  - `test_argument_error_traced` (raised before storage; `ArgumentErrorTraced`);
+  - `test_permission_refusal_traced` (`execute` refused inside the span; `PermissionRefusalTraced`);
+  - `test_admin_refusal_traced` (`AdminRefusalTraced`);
+  - `test_cancelled_call_traced` (`BaseException` path; `CancelledCallTraced`, span part);
+  - `test_attrs_failure_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` (the attribute-function path).
+- [ ] 3.12 Tests for `execute` runs (the `classify_result` write-site):
+  - `test_failed_run_traced` (timeout; `FailedRunTraced`);
+  - `test_nonzero_exit_run_traced` (`process.exit.code=1`, and no descendant operation span has error status; `NonzeroExitRunTraced`);
+  - `test_refused_inside_run_traced` (Monty; `RefusedInsideRunTraced`);
+  - `test_successful_run_has_no_error_type` (`SuccessfulRunHasNoErrorType`).
+- [ ] 3.13 Test: `tests/unit/test_observability.py::test_successful_span_has_no_error_type`: a successful write's span has no `error.type`.
+  Evidences `WriteSpanAttributes` (the "does not fail" arm).
+- [ ] 3.14 Run `uv run pytest tests/unit/test_observability.py tests/unit/test_span_coverage.py tests/unit/test_execute.py`, and the store-call probe test (`record_store_calls_outside_operations`), to confirm that no storage call happens outside an operation.
+
+## 4. Observability: metric conformance
+
+- [ ] 4.1 Rewrite the `record_op` unit tests (`tests/unit/test_observability.py` lines 47-56 and 103 when this was written) to pass seconds and `error_type`, and to assert one `op_histogram.record` call with `vfs.operation.name`, plus `error.type` only on failure (design `TestsChangedWithTheirBehavior`).
+- [ ] 4.2 In `src/vfs/observability/tracing.py`: create `vfs.operation.duration` with unit `"s"` and `explicit_bucket_boundaries_advisory=[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`; delete `op_counter`; and change `record_op` to record seconds with `vfs.operation.name`, `vfs.namespace` when present, and `error.type` when given (design `MetricConformance`).
+- [ ] 4.3 Make the decorator pass its classified `error.type` to `record_op` on every outcome.
+- [ ] 4.4 Change the tests that count calls through `op_counter.add` (lines 696, 709, 724, 846, 859, and 970 when this was written) to count `op_histogram.record` calls (design `TestsChangedWithTheirBehavior`).
+- [ ] 4.5 Replace `test_failure_records_no_metric` with `test_failed_call_measured`, keeping its parametrized operation cases: each failed call records one measurement with `error.type` (design `TestsChangedWithTheirBehavior`).
+  Evidences `OTelMetrics` (failed-call arm).
+- [ ] 4.6 Tests, collected with an in-memory metric reader:
+  - `test_operation_duration_counts_calls` (unit `"s"`, counts per `vfs.operation.name`; `OperationDurationCountsCalls`);
+  - `test_failed_read_measured` (`FailedCallMeasured`);
+  - `test_failed_run_measured` (`FailedRunMeasured`);
+  - `test_every_kind_of_call_measured` (`EveryKindOfCallMeasured`);
+  - `test_cancelled_call_measured` (`CancelledCallTraced`, measurement part; the `finally` write-site).
+- [ ] 4.7 Test: `tests/unit/test_observability.py::test_duration_bucket_advisory`: the histogram's advisory boundaries are the list in 4.2 (design `MetricConformance`).
+- [ ] 4.8 Test (passes on arrival): `tests/unit/test_observability.py::test_no_metric_when_disabled`: with `otel_enabled=False`, a read records nothing and creates no span.
+  Evidences `NoOpWhenDisabled` for the new code path.
+
+## 5. Documentation and release notes
+
+- [ ] 5.1 Write `user_guide/telemetry.qmd` with the six sections in design `TelemetryGuide`: host SDK setup and the `OTEL_*` variables; spans; metrics; the `error.type` value tables; non-zero exits and the host filter recipes; and the bash redirection limitation.
+- [ ] 5.2 Build the docs (`uv run --group docs great-docs build`) and confirm the page appears in the user guide.
+  If great-docs does not pick up `user_guide/` at the repository root, set `user_guide:` in `great-docs.yml` and record the setting here.
+- [ ] 5.3 Link the guide from the README sentence that says ai-vfs emits OpenTelemetry traces.
+- [ ] 5.4 Update `CHANGELOG.md` Unreleased:
+  - Added: spans for the administrative calls and `repair_blob_registry`; `error.type` on failed spans and measurements; `process.exit.code` on `vfs.execute`; `ExecutionResult.exit_code`; `vfs.source_path` on `copy` and `move`.
+  - Changed: `vfs.operation.duration` is in seconds and records failed calls; the operation attribute is `vfs.operation.name`; `copy` and `move` `vfs.path` is the destination.
+  - Removed: `vfs.operation.count`.
+
+## 6. Verification
+
+- [ ] 6.1 Run `uv run pytest -n auto` and `uv run pytest -m isolate`; record the results.
+- [ ] 6.2 Start the compose stack with `podman compose -f tests/integration/docker-compose.yaml up -d` and run `uv run pytest tests/integration`; record the results.
+- [ ] 6.3 Run `prek run --all-files` and `uv run ruff check --no-fix`.
+- [ ] 6.4 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
+- [ ] 6.5 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
+- [ ] 6.6 Run `sdd-verify` for this change.

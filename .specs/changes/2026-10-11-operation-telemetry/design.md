@@ -1,0 +1,206 @@
+# Design: Operation telemetry
+
+## Context
+
+- ai-vfs depends only on `opentelemetry-api`.
+  The host application owns the SDK: the tracer and meter providers, exporters, sampling, views, and processors.
+  A process has one global provider of each kind, so a library that configured its own would fight the host for it.
+- Today each traced `VFS` method opens its span with `with self._op(operation, attrs):` somewhere inside its body (`src/vfs/vfs.py`).
+  Code before that line (argument checks, and `execute`'s permission check) runs outside the span.
+  `_op` records `vfs.operation.count` and `vfs.operation.duration` (milliseconds) only when the block exits normally.
+- Raised calls already get error status: the Python SDK's `start_as_current_span` defaults to `record_exception=True` and `set_status_on_exception=True`.
+  No span carries `error.type`.
+- Child spans for store calls come from instance instrumentation (`instrument_calls` in `src/vfs/observability/tracing.py`).
+  A store call gets a span only while a `vfs_span` that allows child spans is open (a context variable).
+  This design keeps that mechanism unchanged.
+- The store-call probe in the test suite records storage calls made outside any operation.
+  It caught sandbox reads that were not `VFS` methods at all, so no method-level check replaces it.
+- `ExecutionResult` (`src/vfs/protocols/execution.py`) has no exit-code field.
+  The just-bash provider (`src/vfs/execution/just_bash_provider.py`) has `result.exit_code` from the shell and folds it into `error_message` text only when stderr is empty.
+- No deployment reads ai-vfs metrics yet, so unit, attribute, and instrument changes break no dashboard.
+- The research behind the `error.type` and exit-code decisions checked the OpenTelemetry semantic conventions 1.44.0 (recording errors, the `error` attribute registry, CLI spans, CI/CD spans, and the GenAI command-execution span refinement).
+
+## Decisions
+
+### Decision: TracedDecorator
+
+**Chosen:** a decorator, `traced(operation, attrs, *, child_spans=True, classify_result=None)`, wraps each traced `VFS` coroutine method.
+The wrapper is itself an `async def` (with `functools.wraps`), so `inspect.iscoroutinefunction` stays true for a decorated method.
+It opens `vfs_span` before the method body runs, times the call with `time.monotonic()`, and records one duration measurement in a `finally` block, so every call that opened a span is measured, cancelled calls included.
+It replaces `_op`.
+`attrs` is a function from the call's bound arguments (`inspect.signature(...).bind`, then `apply_defaults()`, so a caller that omits `execute`'s `cwd` still yields `"/"`) to the span attributes, so each method states its own attributes next to its definition.
+The wrapper opens the span with the operation name only, then computes `attrs` inside the span and sets the result on it.
+An exception from an `attrs` function (for example `stat_many`'s common-prefix computation on a non-canonical path) therefore happens inside the span and is classified and measured like any other failure, and the method's own validation still decides which error the caller sees, because the attribute helpers validate canonical paths first.
+Shared helpers cover the common shapes: one path parameter (`read`, `write`, `stat`, ...), the common prefix (`stat_many`), two paths (`copy`, `move`: `vfs.path` is the destination, as in the audit log, and `vfs.source_path` the source), and the admin calls.
+A method that learns attributes during the call (`write` sets `vfs.version_number`, `vfs.content_hash`, `vfs.blob_size_bytes` after publish) sets them on `trace.get_current_span()`.
+
+**Rationale:** wrapping the whole method puts argument checks and permission checks inside the span by construction, which the "span covers the whole call" clause requires.
+One wrapper is the only caller of `record_op`, so the span and the measurement always carry the same operation name and the same `error.type`.
+Explicit `attrs` functions keep each method's attributes visible and testable.
+
+**Alternatives considered:**
+
+- Derive attributes from parameter names (`namespace_id` → `vfs.namespace`, and so on): less code, but renaming a parameter would silently change the telemetry, and `grant` (granter, not target) and `stat_many` (common prefix) need overrides anyway.
+- Keep `with self._op(...)` blocks and move each one to the top of its method: no new abstraction, but nothing stops the next method from opening its span late, and the metric would still be recorded in about 20 places.
+- A class decorator that wraps every public coroutine automatically: hides the attribute function, and makes exemptions implicit.
+
+### Decision: ErrorClassification
+
+**Chosen:** the decorator classifies the outcome once and applies it to the span and to the measurement.
+
+- A raised exception, `asyncio.CancelledError` included: `error.type = type(exc).__qualname__`.
+  The decorator catches `BaseException` for classification, because the SDK's own handler catches only `Exception` and would leave a cancelled call unclassified.
+  The decorator records the exception event, sets error status with no description, sets the attribute, and re-raises.
+  It opens the span with `set_status_on_exception=False`, so the SDK does not also write the status description `"{ExcType}: {message}"`.
+  That description duplicates `error.type`, which the recording-errors convention does not recommend, and a `PermissionDeniedError` message names the principal and the namespace.
+- A returned value: if the method passed `classify_result`, the decorator calls it with the return value.
+  `execute` passes a function that returns the result's `error_type` when `success` is false, plus `process.exit.code` when `exit_code` is not `None`.
+  For a failure, the decorator sets error status with no description.
+- Anything else: no `error.type`.
+
+**Rationale:** the OpenTelemetry conventions say a span and its measurement for one operation SHOULD carry the same `error.type`, and SHOULD NOT carry it on success.
+`__qualname__` is what the Python contrib instrumentations use for "canonical class name" (for example `opentelemetry-instrumentation-requests`).
+The status description stays empty because the only text available for a failed run is `error_message`, which for `nonzero_exit` is the script's stderr: agent-controlled and unbounded.
+The audit event and the returned result already carry it.
+
+**Alternatives considered:**
+
+- One snake_case vocabulary (map exceptions to codes): loses the difference between "the call was refused" (`PermissionDeniedError` on `vfs.execute`) and "the run hit a refusal" (`permission_denied`), and needs a mapping for every future exception.
+- Exempt `nonzero_exit` from error status (the HTTP server 4xx pattern): the recording-errors convention counts an operation as failed when it "returns an error in another way, for example, via an error code", and the CLI span conventions likewise treat a non-zero exit code as an error (`vfs.execute` borrows their `process.exit.code` attribute, but is not a CLI span); ai-vfs cannot tell a `grep` with no match from a script that aborted, and an unmarked failure cannot be recovered downstream.
+- A library setting to exempt `nonzero_exit`: configuration nobody asked for; host tooling already filters by value.
+- `error.type` set to the exit code string (`"1"`): up to 256 values for one condition.
+
+### Decision: MetricConformance
+
+**Chosen:** one histogram, `vfs.operation.duration`, unit `"s"`, recorded for every traced call.
+Attributes: `vfs.operation.name`, `vfs.namespace` when the span carries it, and `error.type` on failures.
+`vfs.operation.count` is removed.
+`vfs.blob.size` (unit `"By"`) is unchanged.
+`process.exit.code` goes on the span only, not on the measurement.
+The histogram is created with the bucket-boundary advisory the HTTP semantic conventions use for second-based durations: `[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]` (`explicit_bucket_boundaries_advisory`).
+
+**Rationale:** the histogram's count gives throughput, and its `error.type` split gives the error rate, so a counter adds nothing.
+Seconds is the semantic-convention unit for durations.
+The SDK's default buckets (`0, 5, 10, 25, ... 10000`) were chosen for milliseconds; in seconds they put almost every ai-vfs call in the first bucket, so latency percentiles would be useless unless every host wrote its own view.
+`<namespace>.operation.name` follows `db.operation.name`.
+An exit code on the measurement would multiply the `nonzero_exit` series by every exit status, and a trace answers the per-run question.
+
+**Alternatives considered:**
+
+- Keep `vfs.operation.count` for one release with unit `"{operation}"`: no reader exists, so a deprecation period protects no one.
+
+### Decision: ExitCodeField
+
+**Chosen:** `ExecutionResult.exit_code: int | None = None`.
+The just-bash provider sets it from the shell's exit status on both the success return (`0`) and the `nonzero_exit` return.
+It stays `None` when a VFS error ends the run (the provider raises `fs_ops.diagnostics.failure`, and `vfs.execute` translates the exception), on a timeout, and for every Monty result.
+
+A result that `vfs.execute` rewrites after the script exited (a refused listing turns a bash run into `budget_exceeded`) keeps its `exit_code`, because the script did exit.
+The field is provider-supplied: `vfs.execute` cannot check it, and the protocol docstring says so.
+
+**Rationale:** the span needs the exit status to carry the `process.exit.code` attribute that the CLI span conventions define, so an operator can split `nonzero_exit` runs by status.
+A public field is the simplest way to carry it from the provider to `vfs.execute`, and callers can read it too.
+`None` for a provider without exit statuses keeps the field substitutable across providers, in the same way `stderr` is empty for a provider without a standard-error stream.
+
+**Alternatives considered:**
+
+- An internal `RunDiagnostics` field visible only to telemetry: hides from callers a value they need to judge a run.
+- Set Monty's `exit_code` to `0` or `1` from `success`: invents an exit status Python code does not have.
+
+### Decision: SpanCoverageTest
+
+**Chosen:** one test module lists every public callable attribute of `VFS` at runtime (names without a leading underscore, `callable(getattr(VFS, name))`), whatever its shape: coroutine function, async generator, or plain method.
+Each name must appear in exactly one of two tables: an exemption list that equals the spec's (`initialize`, `close`, `iter_list`, `iter_children`, `iter_search`, `iter_versions`), or a table of call recipes, one per traced method, each a coroutine that makes a valid call on a prepared VFS.
+The test fails when a name is in neither table, and for each recipe it asserts that the call created one span with the method's span name.
+
+**Rationale:** the test checks behavior (a span exists), not the decorator's presence, so it survives a later change of mechanism.
+A new public method fails the test until someone writes its recipe, which is the moment to decide whether it is traced or exempt.
+
+Listing only coroutine functions (`inspect.iscoroutinefunction`) would miss a future public async generator or a plain method that returns an awaitable, and would pass vacuously if the wrapper were a plain function.
+
+**Alternatives considered:**
+
+- A static check that parses `vfs.py` and looks for the decorator: depends on the file's layout and checks the mechanism, not the contract.
+- Assert a marker attribute set by the decorator: cheaper, but passes for a decorated method whose span is broken.
+
+### Decision: TelemetryGuide
+
+**Chosen:** one user-guide page, `user_guide/telemetry.qmd`. great-docs reads user-guide pages from a `user_guide/` directory relative to `great-docs.yml`, which sits at the repository root.
+The page covers:
+
+1. ai-vfs uses only the OpenTelemetry API; install and configure the SDK in the host, for example with `opentelemetry-instrument` and the standard `OTEL_*` variables (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`).
+   `AIFS_OTEL_ENABLED=false` turns ai-vfs telemetry off without touching the host's.
+2. The span names, the attributes, and the child-span rule.
+   An `execute` trace holds a nested `vfs.require_permission` span for the session's check on `cwd`, so `require_permission` series include one call per run.
+3. The metrics and their attributes.
+4. The full list of `error.type` values, in two tables: the exception class names for calls that raise, and the `ExecutionResult.error_type` codes for failed runs, with what each means.
+5. "Non-zero exits count as errors": why, and how to exclude `nonzero_exit` from an alert.
+   First an error-rate query clause (`error.type != "nonzero_exit"`), then a collector transform processor example.
+   The SDK cannot do this: metric views filter attributes by key, not value, and a span processor cannot change a finished span's status.
+6. Known limitation: bash redirection to a file that does not exist yet (`echo x >> new.txt`, and file-descriptor redirections) records one failed `vfs.read` with `error.type="NotFoundError"`. just-bash implements redirection itself: it reads the target and treats a missing file as empty, so the read reaches the VFS as an ordinary read that misses.
+   Every other sandbox probe goes through `lookup` (protocol-surface-cleanup), so a `NotFoundError` on `vfs.read` or `vfs.stat` otherwise means a miss the agent asked for.
+
+**Rationale:** the semantic conventions ask an instrumentation to document the errors it reports.
+The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
+
+**Alternatives considered:**
+
+- A README section: the README is the landing page on PyPI and GitHub; the value tables would crowd it.
+
+### Decision: RemovedBaselineScenarios
+
+**Chosen:** the MODIFIED blocks drop two baseline scenarios, each marked with a `modified-removes` comment.
+
+- `CallsOutsideOperationsUntraced` (creating a namespace and a principal creates no span) contradicts the new rule, under which both calls are traced.
+  `LifecycleCallsUntraced` (initialize and close create no span) keeps evidence for the clause it sampled: a store call outside any span creates no span.
+- `OperationCountMetric` asserts the `vfs.operation.count` instrument, which this change removes.
+  `OperationDurationCountsCalls` asserts the same counts through the histogram.
+
+**Rationale:** the observability-coverage change put admin spans out of scope without a reason against them; this change reverses that deferral, not a decision.
+
+### Decision: TestsChangedWithTheirBehavior
+
+**Chosen:** tests that pin behavior this change removes are rewritten or deleted in the task that changes the behavior, and each one is named in `tasks.md`.
+
+- `tests/unit/test_observability.py::test_failure_records_no_metric` asserts that a failed call records no metric.
+  `OTelMetrics` now requires the opposite, so the test is replaced by `test_failed_call_measured`, which keeps its parametrized operation cases.
+- The tests that count calls by patching `op_counter.add` (at lines 47, 696, 709, 724, 846, 859, and 970 when this design was written) count `op_histogram.record` calls instead, because the counter is removed.
+- The `record_op` unit tests (lines 47-56 and 103) take seconds and the `error.type` argument.
+
+**Rationale:** the project's rule is that a failing test is not changed to make it pass.
+These tests fail because the specified behavior changed, not because the code is wrong, so the change is recorded here with the requirement that caused it.
+
+## Architecture
+
+```text
+caller ──► VFS.<method>(...)            @traced(operation, attrs, classify_result?)
+              │
+              ├─ vfs_span("vfs.<op>", child_spans) ─► bind + apply_defaults ─► attrs(bound) set on span
+              │                                  │  (sets the child-span context variable)
+              │                                  ▼
+              │                      method body: argument checks, permission check,
+              │                      store calls ──► instrumented store ──► metadata.* / blob.* /
+              │                                                            search.* child spans
+              │
+              ├─ raised exc   ─► error.type = qualname ─► re-raise (SDK sets error status)
+              ├─ returned     ─► classify_result(result)? ─► error status + error.type
+              │                                             (+ process.exit.code for execute)
+              ▼
+         record_op(op, seconds, {vfs.operation.name, vfs.namespace?, error.type?})
+```
+
+## Risks
+
+- **The execution delta copies `ExecutionProtocol` from protocol-surface-cleanup's current text**: that change may still edit the requirement.
+  Mitigation: a gate before any implementation task, after protocol-surface-cleanup and spec-outcomes-not-call-paths have both synced: copy `ExecutionProtocol`, `OTelSpansOnAllOperations`, and `OTelMetrics` again from the baseline, re-apply this change's edits, and run `check_modified_completeness.py`. spec-outcomes-not-call-paths rewords inherited scenarios that name internal calls (`ChildSpans`, `ChildSpansSameOnEveryBackend`, `ExecuteLongListingSpans`, and `ExecutionProtocol`'s timeout parenthetical); this change keeps that wording untouched until then, so the text has one source.
+- **Argument errors now create spans**: a caller that loops on invalid input produces many error spans.
+  Mitigation: this is the intended visibility; the host's sampler controls volume.
+- **Rewriting about 20 methods in `vfs.py`**: a merge conflict with any concurrent edit there.
+  Mitigation: the change starts after protocol-surface-cleanup syncs, and the span-coverage task group lands before the metric group.
+- **The decorator changes call stacks in tracebacks**: one extra frame per traced call.
+  Mitigation: `functools.wraps` keeps names and signatures; no behavior depends on frame depth.
+
+## Follow-ups
+
+- Per-command child spans following the CLI span conventions (the GenAI conventions allow them for shell tools): no story asks for them.
+- `2026-10-05-search-work-accounting`, when it starts, records `error.type` instead of an outcome attribute and uses this change's units.
