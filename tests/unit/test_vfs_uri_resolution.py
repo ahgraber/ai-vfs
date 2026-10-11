@@ -245,55 +245,8 @@ class TestProcessIdentification:
         assert captured == []
 
 
-class _RecordingAsyncBlobStub:
-    """Fake blob store whose ``close()`` is async and records that it was awaited."""
-
-    def __init__(self) -> None:
-        self.closed = False
-
-    async def close(self) -> None:
-        self.closed = True
-
-
 class TestVFSCloseDispatches:
-    """``VFS.close()`` closes the metadata store and the blob store, wrapped in a ``CachedBlobStore`` or not."""
-
-    @pytest.mark.asyncio
-    async def test_close_awaits_async_inner_close(self, tmp_path):
-        config = VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
-            blob_cache_enabled=False,
-            otel_enabled=False,
-        )
-        vfs = VFS(config)
-        fake = _RecordingAsyncBlobStub()
-        vfs._blob = fake
-        await vfs.initialize()
-        await vfs.close()
-        assert fake.closed is True
-
-    @pytest.mark.asyncio
-    async def test_close_releases_inner_and_cache_when_wrapped(self, tmp_path):
-        from unittest.mock import AsyncMock
-
-        config = VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
-            blob_cache_enabled=False,
-            otel_enabled=False,
-        )
-        vfs = VFS(config)
-        fake = _RecordingAsyncBlobStub()
-        cache_dir = tmp_path / "cache"
-        cache_dir.mkdir()
-        wrapper = CachedBlobStore(fake, str(cache_dir), 16)
-        wrapper.close = AsyncMock(wraps=wrapper.close)
-        vfs._blob = wrapper
-        await vfs.initialize()
-        await vfs.close()
-        assert fake.closed is True
-        assert wrapper.close.await_count == 1
+    """``VFS.close()`` closes the metadata store."""
 
     @pytest.mark.asyncio
     async def test_vfs_close_closes_metadata_store(self, tmp_path):
@@ -307,24 +260,6 @@ class TestVFSCloseDispatches:
         )
         await vfs.initialize()
         await store_collection_contract.check_vfs_close_closes_metadata_store(vfs, lambda store: store._engine is None)
-
-    @pytest.mark.asyncio
-    async def test_vfs_close_leaves_local_blobs_unchanged(self, tmp_path):
-        """LocalStoreCloseHasNoEffect: closing raises nothing and the blob files stay as written."""
-        vfs = VFS(
-            VFSConfig(
-                metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-                blob_store_uri=f"file:///{tmp_path}/blobs/",
-                blob_cache_enabled=False,
-                otel_enabled=False,
-            )
-        )
-        await vfs.initialize()
-        await vfs._blob.put("ab" * 32, b"payload")
-        before = {path: path.read_bytes() for path in (tmp_path / "blobs").rglob("*") if path.is_file()}
-        await vfs.close()
-        after = {path: path.read_bytes() for path in (tmp_path / "blobs").rglob("*") if path.is_file()}
-        assert before and after == before
 
 
 @pytest.mark.skipif(

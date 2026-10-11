@@ -72,6 +72,7 @@ class TestMissingMontyExtraRaises:
         msg = str(exc_info.value)
         assert "ai-vfs[monty]" in msg
         assert "pip install" in msg
+        assert "Traceback" not in msg
 
 
 # ---------------------------------------------------------------------------

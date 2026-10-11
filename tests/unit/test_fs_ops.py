@@ -503,20 +503,27 @@ class TestOversizedReadReturnsError:
     """ShellOperationsLayer/OversizedReadReturnsError."""
 
     @pytest.mark.asyncio
-    async def test_cat_oversized_returns_structured_error(self, env):
-        """cat on a file exceeding max_read_bytes returns error dict."""
-        vfs_obj, session, ns, agent = env
+    @pytest.mark.parametrize("verb", ["cat", "head", "tail"])
+    async def test_read_verbs_refuse_oversized_files_through_stat(self, otel_env, monkeypatch, verb):
+        """The size check is a stat through the session, and no content is read."""
+        vfs_obj, session, ns, agent = otel_env
+        await vfs_obj.write(ns.id, "/big.txt", b"line\n" * 100, principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=100))
+        calls = {
+            "cat": lambda: fs_ops.cat("/big.txt"),
+            "head": lambda: fs_ops.head("/big.txt", 5),
+            "tail": lambda: fs_ops.tail("/big.txt", 5),
+        }
+        reads = count_blob_reads(vfs_obj, monkeypatch)
+        outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
 
-        content = b"a" * 1000
-        await vfs_obj.write(ns.id, "/big.txt", content, principal_id=agent.id)
+        result = await calls[verb]()
 
-        limits = ResourceLimits(max_read_bytes=100)
-        fs_ops = fs_operations_for(session, limits)
-
-        result = await fs_ops.cat("/big.txt")
-        assert result["error"] is not None
         assert result["error"]["code"] == "oversized_read"
-        assert result["lines"] == []
+        if verb == "cat":
+            assert result["lines"] == []
+        assert reads == []
+        assert outside == []
 
 
 class TestOversizedWriteReturnsError:
@@ -1281,28 +1288,6 @@ async def test_glob_in_path(env):
     assert [item["path"] for item in in_path["items"]] == ["/proj/a.py"]
     assert [item["path"] for item in relative["items"]] == ["/proj/a.py"]
     assert [item["path"] for item in at_cwd["items"]] == ["/b.py"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("verb", ["cat", "head", "tail"])
-async def test_read_verbs_refuse_oversized_files_through_stat(otel_env, monkeypatch, verb):
-    """OversizedReadReturnsError: the size check is a stat through the session, and no content is read."""
-    vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/big.txt", b"line\n" * 100, principal_id=agent.id)
-    fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=100))
-    calls = {
-        "cat": lambda: fs_ops.cat("/big.txt"),
-        "head": lambda: fs_ops.head("/big.txt", 5),
-        "tail": lambda: fs_ops.tail("/big.txt", 5),
-    }
-    reads = count_blob_reads(vfs_obj, monkeypatch)
-    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
-
-    result = await calls[verb]()
-
-    assert result["error"]["code"] == "oversized_read"
-    assert reads == []
-    assert outside == []
 
 
 @pytest.mark.asyncio

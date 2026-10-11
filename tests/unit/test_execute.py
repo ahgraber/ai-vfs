@@ -5,7 +5,6 @@ Covers:
   VfsExecutePermission/ExecuteCwdDenied
   ExecuteGrantedAllows (fake provider, no Monty dependency)
   ExecutionProviderRegistry/UnknownProviderRejected
-  ExecutionProviderRegistry/MissingMontyExtraRaises
   VfsExecuteErrorTranslation/* (parametrized table)
   AccessControl/ExecutePermissionEnforced
   AccessControl/ExecutePermissionStorable
@@ -467,33 +466,6 @@ class TestUnknownProviderRejected:
                 provider_name="nonexistent",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
             )
-
-
-class TestMissingMontyExtraRaises:
-    """ExecutionProviderRegistry/MissingMontyExtraRaises.
-
-    When pydantic_monty is not importable, resolve_execution_provider raises
-    with an actionable "ai-vfs[monty]" message; no ImportError traceback exposed.
-    """
-
-    def test_missing_monty_raises_import_error_with_install_hint(self):
-        # Monkeypatch importlib.util.find_spec to pretend pydantic_monty is absent.
-        from vfs.execution.registry import resolve_execution_provider
-
-        original_find_spec = importlib.util.find_spec
-
-        def _no_monty(name, *args, **kwargs):
-            if name == "pydantic_monty":
-                return None
-            return original_find_spec(name, *args, **kwargs)
-
-        with patch("importlib.util.find_spec", side_effect=_no_monty), pytest.raises(ImportError) as exc_info:
-            resolve_execution_provider("monty")
-
-        msg = str(exc_info.value)
-        assert "ai-vfs[monty]" in msg, f"Expected 'ai-vfs[monty]' install hint in: {msg!r}"
-        # Must NOT expose a traceback or bare ImportError details
-        assert "Traceback" not in msg
 
 
 # ---------------------------------------------------------------------------

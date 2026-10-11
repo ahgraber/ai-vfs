@@ -766,11 +766,6 @@ async def test_rename_conflict_in_transaction_not_retryable(mongo_store):
 
 
 @pytest.mark.asyncio
-async def test_get_version_number_is_keyword_only(mongo_store):
-    await store_collection_contract.check_get_version_number_is_keyword_only(mongo_store)
-
-
-@pytest.mark.asyncio
 async def test_fulltext_unsupported_names_capability(mongo_vfs):
     """FulltextUnsupportedWithoutNativeCapability on a real MongoDB store: the error names the capability only."""
     from tests.access_search_contract import assert_names_capability_only

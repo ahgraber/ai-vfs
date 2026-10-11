@@ -1630,8 +1630,3 @@ async def test_other_driver_error_not_translated(pg_store):
 @pytest.mark.asyncio
 async def test_rename_conflict_in_transaction_not_retryable(pg_store):
     await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(pg_store)
-
-
-@pytest.mark.asyncio
-async def test_get_version_number_is_keyword_only(pg_store):
-    await store_collection_contract.check_get_version_number_is_keyword_only(pg_store)

@@ -12,7 +12,6 @@ import pytest
 from tests.protocol_only_stores import protocol_only_vfs
 from tests.vfs_world import self_admin
 
-from vfs.models import SearchType
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
 from vfs.protocols.search import NativeTextSearch
@@ -44,9 +43,6 @@ async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
     assert await vfs.read(ns, "/src/a.py", principal_id=pid) == b"import os\n"
     assert [f.path for f in (await vfs.list(ns, "/src/", principal_id=pid)).items] == ["/src/a.py", "/src/b.py"]
     assert len((await vfs.list_children(ns, "/", principal_id=pid)).items) == 1
-    for search_type, query in ((SearchType.GLOB, "*.py"), (SearchType.FIND, "*"), (SearchType.REGEX, "import")):
-        page = await vfs.search(ns, query, scope="/src/", search_type=search_type, principal_id=pid)
-        assert page.items
     await vfs.move(ns, "/src/a.py", "/src/c.py", principal_id=pid)
     await vfs.delete(ns, "/src/b.py", principal_id=pid)
     await vfs.run_gc()
@@ -185,20 +181,3 @@ def test_native_text_search_keyword_only_parameters(capability):
         except ImportError as exc:
             pytest.skip(f"{capability[0]} needs an extra that is not installed: {exc}")
     assert {name: _shape(getattr(capability, name)) for name in _NATIVE_SEARCH_SHAPES} == _NATIVE_SEARCH_SHAPES
-
-
-@pytest.mark.asyncio
-async def test_index_text_refuses_positional_arguments(tmp_path):
-    """Four ``str`` arguments by position could index text under the wrong key; the call raises instead."""
-    from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-
-    store = SQLiteMetadataStore(str(tmp_path / "meta.db"))
-    await store.initialize()
-    try:
-        nts = store.native_text_search()
-        if nts is None:
-            pytest.skip("FTS5 trigram tokenizer not available")
-        with pytest.raises(TypeError):
-            await nts.index_text("version", "content-hash", nts.params_hash, "text")
-    finally:
-        await store.close()

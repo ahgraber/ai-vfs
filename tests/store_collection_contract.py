@@ -581,16 +581,3 @@ async def check_rename_conflict_in_transaction_not_retryable(store: Any) -> None
             await store.rename_file(moving.id, "/r/a.md", "/r/b.md")
 
     assert (await store.get_file_by_id(moving.id)).path == "/r/a.md"
-
-
-async def check_get_version_number_is_keyword_only(store: Any) -> None:
-    """OptionalArgumentIsKeywordOnly: a positional version number raises ``TypeError``; the keyword form reads it."""
-    file_meta = await put_file(store, "/kw.md")
-    for number in (2, 3):
-        await store.put_version(make_version(NS, file_meta.id, number, f"h{number}", size=1))
-
-    with pytest.raises(TypeError):
-        await store.get_version(file_meta.id, 2)
-    version = await store.get_version(file_meta.id, version_number=2)
-
-    assert (version.version_number, version.content_hash) == (2, "h2")

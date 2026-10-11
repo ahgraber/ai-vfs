@@ -80,9 +80,12 @@ class TestLocalFSBlobStore:
         assert found == hashes
 
     @pytest.mark.asyncio
-    async def test_close_has_no_effect(self, store):
-        """LocalStoreCloseHasNoEffect: ``close()`` raises nothing and leaves the stored blob readable."""
+    async def test_close_has_no_effect(self, store, tmp_path):
+        """LocalStoreCloseHasNoEffect: ``close()`` raises nothing and leaves every file under the base path as written."""
         content_hash = "cc112233445566778899aabbccddeeff"
         await store.put(content_hash, b"kept")
+        before = {path: path.read_bytes() for path in (tmp_path / "blobs").rglob("*") if path.is_file()}
         await store.close()
+        after = {path: path.read_bytes() for path in (tmp_path / "blobs").rglob("*") if path.is_file()}
+        assert before and after == before
         assert await store.get(content_hash) == b"kept"

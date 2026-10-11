@@ -975,8 +975,3 @@ async def test_artifact_update_keeps_other_provider_keys(sqlite_store):
 @pytest.mark.asyncio
 async def test_rename_conflict_in_transaction_not_retryable(sqlite_store):
     await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(sqlite_store)
-
-
-@pytest.mark.asyncio
-async def test_get_version_number_is_keyword_only(sqlite_store):
-    await store_collection_contract.check_get_version_number_is_keyword_only(sqlite_store)

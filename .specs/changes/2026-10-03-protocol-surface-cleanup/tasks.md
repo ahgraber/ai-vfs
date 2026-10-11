@@ -19,7 +19,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences `MetadataStoreProtocol` (lifecycle; native-only methods belong to the capability) and search `NativeTextSearchCapability` (operations belong to the capability only).
 - [x] 1.4 Test: `tests/unit/test_protocol_surface.py::test_blob_protocol_declares_close` — `BlobStore` declares `async close`.
   Evidences `BlobStoreProtocol`.
-- [x] 1.5 Test: `tests/unit/test_protocol_surface.py::test_minimal_metadata_adapter_runs_end_to_end` — a VFS over `ProtocolOnlyMetadataStore` initializes, writes, reads, lists, lists children, runs GLOB, FIND, and REGEX searches, moves, deletes, runs GC and reindex, and closes with no `AttributeError` or `TypeError`; `close()` ran once.
+- [x] 1.5 Test: `tests/unit/test_protocol_surface.py::test_minimal_metadata_adapter_runs_end_to_end` — a VFS over `ProtocolOnlyMetadataStore` initializes, writes, reads, lists, lists children, moves, deletes, runs GC and reindex, and closes with no `AttributeError` or `TypeError`; `close()` ran once.
   Evidences `MetadataStoreProtocol` / `MinimalAdapterRunsEndToEnd` (declares every method the VFS calls).
 - [x] 1.6 Test: `tests/unit/test_protocol_surface.py::test_protocol_only_blob_store_closed_with_vfs` — `close()` of a `ProtocolOnlyBlobStore` ran once after `VFS.close()`.
   Evidences `BlobStoreProtocol` / `ThirdPartyBlobStoreClosed`.
@@ -28,10 +28,10 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences `MetadataStoreProtocol` ("declare no method that no VFS operation calls").
 - [x] 1.8 Test: `tests/unit/test_vfs_uri_resolution.py::test_vfs_close_closes_metadata_store` (SQLite), `tests/integration/test_postgres_metadata.py::test_vfs_close_closes_metadata_store`, `tests/integration/test_mongo_metadata.py::test_vfs_close_closes_metadata_store` — after `VFS.close()`, the store's `close()` ran once and its connection resources are released (SQL engine disposed; Mongo client `None`).
   Evidences `MetadataStoreProtocol` / `StoreClosedWithVfs`.
-- [x] 1.9 Test: `tests/unit/test_local_blob.py::test_close_has_no_effect` and `tests/unit/test_vfs_uri_resolution.py::test_vfs_close_leaves_local_blobs_unchanged` — no error, blobs under the base path unchanged.
+- [x] 1.9 Test: `tests/unit/test_local_blob.py::test_close_has_no_effect` — no error, blobs under the base path unchanged.
   Evidences `BlobStoreProtocol` / `LocalStoreCloseHasNoEffect`.
 - [x] 1.10 Test: `tests/unit/test_cached_blob.py::test_close_closes_wrapped_store_then_cache` — `await CachedBlobStore.close()` closes the wrapped store, then the disk cache.
-  Rewrite `tests/unit/test_vfs_uri_resolution.py::TestVFSCloseDispatches::test_close_releases_inner_and_cache_when_wrapped` for the async `close`; delete `test_close_calls_sync_inner_close` (a synchronous `close` no longer satisfies the protocol; design `TestsRemovedWithTheirBehavior`).
+  `VFS.close` reaching a protocol-only blob store is `tests/unit/test_protocol_surface.py::test_protocol_only_blob_store_closed_with_vfs`; delete `test_close_calls_sync_inner_close` (a synchronous `close` no longer satisfies the protocol; design `TestsRemovedWithTheirBehavior`).
   Evidences `BlobStoreProtocol` (closing a wrapping store closes the wrapped store).
 - [x] 1.11 Test: `tests/integration/test_s3_blob.py::test_vfs_close_closes_cached_s3_store` — a VFS over the compose S3 endpoint with the cache enabled; after `VFS.close()` the cache layer and the `S3BlobStore` are closed.
   Evidences `BlobStoreProtocol` / `CacheLayerClosesWrappedStore`.
@@ -79,7 +79,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences `MetadataStoreProtocol` / `BlobStoreProtocol` ("All adapters SHALL implement this protocol"; keyword-only rule).
 - [x] 1.28 Test: `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` — the protocol parameters match the table in design `KeywordOnlyStoreSignatures`.
   Evidences `MetadataStoreProtocol` / `BlobStoreProtocol` (keyword-only rule).
-- [x] 1.29 Test: `store_collection_contract.check_get_version_number_is_keyword_only`, run from the SQLite, Postgres, and MongoDB modules — `get_version(F.id, 2)` raises `TypeError`; `get_version(F.id, version_number=2)` returns version 2.
+- [x] 1.29 Test: `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` and `test_store_signatures_match_protocol` — `get_version` is `file_id, *, version_number` on the protocol and on the SQLite, Postgres, and MongoDB store classes; the keyword form is exercised by the publish and read paths.
   Evidences `MetadataStoreProtocol` / `OptionalArgumentIsKeywordOnly`.
 - [x] 1.30 Make `version_number` keyword-only in `get_version` (protocol, SQL, MongoDB) and update every call site and fake in `src/`, `tests/`, `demo/`, `notebooks/`.
 - [x] 1.31 Make `operation` keyword-only in `check_permission` (protocol, SQL, MongoDB) and update every call site.
@@ -107,7 +107,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
   The `VFS.reindex` clause is left to 7.1, which removes its provider argument; asserting it here would fail until the versioning group.
 - [x] 2.2 Test: extend `tests/unit/test_search_dispatch.py::TestMongoRegexDeferred::test_fulltext_without_capability_raises_unsupported` to assert the message names `NativeTextSearch` and names none of `MongoMetadataStore`, `SQLiteMetadataStore`, `PostgresMetadataStore`, `SQLite`, `PostgreSQL`, `MongoDB`; add `tests/integration/test_mongo_metadata.py::test_fulltext_unsupported_names_capability` with the same assertions on a real MongoDB store.
   Evidences `SearchDispatchByCapability` / `FulltextUnsupportedWithoutNativeCapability`.
-- [x] 2.3 Test: extend `tests/unit/test_search_dispatch.py::TestMongoRegexDeferred::test_semantic_always_rejected` and `tests/integration/test_vfs_search.py::test_unknown_capability_rejected` to assert the `ValueError` message lists `find`, `fulltext`, `glob`, and `regex`.
+- [x] 2.3 Test: extend `tests/unit/test_search_dispatch.py::TestMongoRegexDeferred::test_semantic_always_rejected` to assert the `ValueError` message lists `find`, `fulltext`, `glob`, and `regex`.
   Evidences `SearchDispatchByCapability` / `UnknownCapabilityRejected`.
 - [x] 2.4 Test: `tests/unit/test_search_dispatch.py::test_store_without_capability_needs_no_native_operations` — over `ProtocolOnlyMetadataStore`, GLOB, FIND, and REGEX searches page to their last page; the REGEX search reads blobs through the guarded reader.
   Evidences `NativeTextSearchCapability` / `StoreWithoutCapabilityNeedsNoNativeOperations`.
@@ -129,9 +129,8 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 2.14 Remove `VFS._search`, `VFS._provider_search_meta`, and `instrument_calls(self._search, "search", SearchProvider)`; start `write` from `search_meta = {}`; make `SearchPipeline(meta, blob)` construct `BuiltinSearch`; remove the provider parameter of `IndexMaintenance` and delete `_index_with_provider`.
 - [x] 2.15 Make `IndexMaintenance.propagate_search_meta` return `{}` when the store has no `NativeTextSearch` (design `NoArtifactsWithoutCapability`).
 - [x] 2.16 Reword the FULLTEXT-unsupported message and the unknown-search-type `ValueError` in `VFS._native_search_for` (design `CapabilityNamedErrors`).
-- [x] 2.17 Test: `tests/unit/test_protocol_surface.py::test_native_text_search_keyword_only_parameters` — the parameter kinds of `NativeTextSearch` and of the SQLite and Postgres capability classes match the table in design `KeywordOnlyStoreSignatures`; `index_text(version_id, content_hash, params_hash, text)` raises `TypeError`.
+- [x] 2.17 Test: `tests/unit/test_protocol_surface.py::test_native_text_search_keyword_only_parameters` — the parameter kinds of `NativeTextSearch` and of the SQLite and Postgres capability classes match the table in design `KeywordOnlyStoreSignatures`, whose `index_text` row is `version_id, *, content_hash, params_hash, text`.
   Evidences `NativeTextSearchCapability` (keyword-only rule).
-  The positional `index_text` call is `tests/unit/test_protocol_surface.py::test_index_text_refuses_positional_arguments`.
 - [x] 2.18 Make every `NativeTextSearch` argument after the leading identity argument keyword-only (protocol, SQLite, Postgres, test fakes) and update every call site in `src/` and `tests/` (about 48 `index_text` test calls).
 - [x] 2.19 Run the carried-over search evidence and record the result: `tests/unit/test_search_dispatch.py` (`TestNativeCapabilityServesRegex`, `TestGlobFindAlwaysAvailable`, `TestMongoRegexDeferred::test_regex_without_capability_uses_brute_force`), `tests/unit/test_native_text_search.py`, `tests/unit/test_cold_index_reindex.py`, `tests/unit/test_builtin_search.py`, `tests/unit/test_search_reader.py`, `tests/integration/test_vfs_search.py`.
   Result (2026-10-09): 261 passed, none skipped.
@@ -231,7 +230,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 6.5 Drop the `config` parameter of `resolve_execution_provider` and its `noqa`; call it with the name only from `VFS.execute`.
 - [x] 6.6 Test (passes on arrival): `tests/unit/test_execute.py::test_execute_arguments_keyword_only` — `vfs.execute(code, ns, principal_id_value, "monty")` raises `TypeError` and no provider is resolved.
   Evidences `VfsExecutePermission` / `ExecuteArgumentsKeywordOnly`.
-- [x] 6.7 Test: `tests/unit/test_fs_ops.py::test_read_verbs_refuse_oversized_files_through_stat` parametrized over `cat`, `head`, `tail` — a file over `max_read_bytes` returns the structured `oversized_read` error, no blob read occurs, and the probe records no call.
+- [x] 6.7 Test: `tests/unit/test_fs_ops.py::TestOversizedReadReturnsError::test_read_verbs_refuse_oversized_files_through_stat` parametrized over `cat`, `head`, `tail` — a file over `max_read_bytes` returns the structured `oversized_read` error, no blob read occurs, and the probe records no call.
   Evidences `ShellOperationsLayer` / `OversizedReadReturnsError` (`_check_size_before_read` write-site).
 - [x] 6.8 Test: extend `tests/unit/test_fs_ops.py::test_grep_file_operand_over_max_read_bytes_is_refused` — `ResourceLimitExceededError` before the content is read, and the probe records no call.
   Evidences `ShellOperationsLayer` / `GrepFileOperandOversizedRefused` (`_grep_file` write-site).
