@@ -241,6 +241,8 @@ class TestSpanAttributes:
         with patch("vfs.observability.tracing._tracer.start_as_current_span", side_effect=_capture):
             # Drive every public VFS method that opens a span.
             await vfs.stat(ns.id, "/a.py", principal_id=principal.id)
+            await vfs.stat_many(ns.id, ["/a.py"], principal_id=principal.id)
+            await vfs.require_permission(ns.id, "/a.py", principal_id=principal.id, operation="read")
             await vfs.list(ns.id, "/", principal_id=principal.id, recursive=True)
             await vfs.write(ns.id, "/b.py", b"new", principal_id=principal.id)
             await vfs.read(ns.id, "/a.py", principal_id=principal.id)
@@ -255,13 +257,8 @@ class TestSpanAttributes:
 
             # Drive vfs.execute with a fake provider so no optional extra is needed.
             from vfs.execution import registry
-            from vfs.protocols.execution import ExecutionResult
 
-            class _FakeProvider:
-                async def execute(self, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
-                    return ExecutionResult(success=True, output=None)
-
-            with patch.object(registry, "resolve_execution_provider", return_value=_FakeProvider()):
+            with patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)):
                 await vfs.execute("noop", ns.id, principal_id=principal.id, provider_name="fake", cwd="/")
 
         # Group captured spans by operation name.
@@ -271,6 +268,8 @@ class TestSpanAttributes:
 
         expected_ops = {
             "vfs.stat",
+            "vfs.stat_many",
+            "vfs.require_permission",
             "vfs.list",
             "vfs.write",
             "vfs.read",

@@ -288,9 +288,10 @@ Each test task names the test as `file::name` and the requirement or scenario it
 
 Most span scenarios of this change are evidenced test-first in the group that produces the span: 1.12, 1.19, 2.9-2.11, 3.14, 4.6, 5.2, 6.10, 6.11, 6.12, 6.17.
 
-- [ ] 8.1 Test (passes on arrival after groups 3 and 4): extend `tests/unit/test_observability.py::test_all_vfs_operations_carry_principal_id_on_spans` with `stat_many` and `require_permission`.
+- [x] 8.1 Test (passes on arrival after groups 3 and 4): extend `tests/unit/test_observability.py::test_all_vfs_operations_carry_principal_id_on_spans` with `stat_many` and `require_permission`.
   Evidences `OTelSpansOnAllOperations` (operation list; `vfs.namespace`, `vfs.path`, `vfs.principal_id` on every operation span).
-- [ ] 8.2 Run the carried-over observability evidence and record the result: `tests/unit/test_observability.py` (`WriteSpanAttributes`, `CopySpan`, `MoveSpan`, `ListChildrenSpan`, `WriteIsOneTrace`, `CallsOutsideOperationsUntraced`, `GcRunSpan`, `ReindexSpan`, `ExecuteSpan`, `ExecuteSpanParentsInnerOperations`, `ExecuteListingSpan`), `tests/integration/test_observability_backends.py`.
+- [x] 8.2 Run the carried-over observability evidence and record the result: `tests/unit/test_observability.py` (`WriteSpanAttributes`, `CopySpan`, `MoveSpan`, `ListChildrenSpan`, `WriteIsOneTrace`, `CallsOutsideOperationsUntraced`, `GcRunSpan`, `ReindexSpan`, `ExecuteSpan`, `ExecuteSpanParentsInnerOperations`, `ExecuteListingSpan`), `tests/integration/test_observability_backends.py`.
+  Result (2026-10-11): 93 passed, none skipped (Postgres and Mongo up).
 
 ## 9. Documentation, release notes, and verification
 
