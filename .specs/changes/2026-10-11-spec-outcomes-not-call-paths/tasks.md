@@ -1,0 +1,76 @@
+# Tasks: Specs state outcomes, not call paths
+
+Prerequisite: `2026-10-03-protocol-surface-cleanup` is synced and archived.
+Each group is one commit; a group's spec text and the tests that evidence it change together.
+A test that already asserts the outcome needs no change beyond its docstring.
+
+## 0. Recopy after the earlier sync
+
+- [ ] 0.1 For every MODIFIED block in this change's deltas, diff the block's source text (this change's text minus its rewrites) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and re-apply this change's rewrite (design `WriteNowRecopyAfterSync`).
+- [ ] 0.2 Confirm each finding in the design's Finding inventory is either applied, superseded by the baseline, or listed as not a pin in the design; record the result here.
+- [ ] 0.3 Run `uv run --quiet <sdd skill>/scripts/check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-11-spec-outcomes-not-call-paths`.
+
+## 1. Storage
+
+- [ ] 1.1 Test: `tests/integration/test_mongo_metadata.py::test_cas_conflict_at_write_site` — docstring states the outcome (`ConflictError`, the file stays at version 5) without naming the adapter call.
+  Evidences `MetadataCASSemantics` / `MongoCASConflict`.
+- [ ] 1.2 Test: tag `tests/unit/test_sqlite_metadata.py::test_reclaimable_blobs_without_blob_enumeration` with `BlobReferenceRegistry` / `OrphanEnumerationDoesNotListBlobStore`, or record the gap.
+- [ ] 1.3 Move the per-backend mechanism removed from `MetadataTransactions`, `MetadataCASSemantics`, `PrefixQueryLiteralMatching`, and `NativeTextSearchStorage` into the store classes' docstrings (design `MechanismStaysInDesign`).
+- [ ] 1.4 Run the storage evidence: `tests/unit/test_sqlite_metadata.py`, `tests/integration/test_postgres_metadata.py`, `tests/integration/test_mongo_metadata.py`, `tests/unit/test_native_text_search.py`; record the result.
+
+## 2. Access control
+
+- [ ] 2.1 Test: `tests/unit/test_execute.py::TestExecuteRequiresPermission::test_session_not_constructed_on_denied` — replace the `Session.__init__` probe with the outcome: no code runs, no write lands, and no execute audit event is recorded; reword the class docstring.
+  Evidences `OperationGranularity` / `ExecutePermissionEnforced`.
+- [ ] 2.2 Test: `tests/access_search_contract.py::check_store_pruned_search_matches_per_path_check` — compute the expected visible set with `vfs.require_permission(..., operation="read")` instead of the store's `check_permission`.
+  Evidences `InvisiblePruning` / `StorePrunedSearchMatchesPerPathCheck`, on SQLite and Postgres.
+- [ ] 2.3 Run the access-control evidence: `tests/unit/test_permission_aggregate.py`, `tests/unit/test_permission_check.py`, `tests/unit/test_trash.py`, `tests/integration/test_vfs_access_control.py`; record the result.
+
+## 3. Search
+
+- [ ] 3.1 Run the search evidence: `tests/unit/test_builtin_search.py`, `tests/unit/test_native_text_search.py`, `tests/unit/test_search_dispatch.py`, `tests/integration/test_postgres_metadata.py`; no assertion changes (both changed scenarios already assert the outcome); record the result.
+
+## 4. Session
+
+- [ ] 4.1 Test: `tests/unit/test_session.py::TestSessionRequirePermission::test_relative_path_resolved_through_cwd` — run against a real VFS with a grant only under `/workspace/src/`, and assert the relative check passes there and fails elsewhere, instead of reading the fake's recorded arguments.
+  Evidences `SessionProxiesVFS` / `SessionRequirePermissionResolved`.
+- [ ] 4.2 Test: `tests/unit/test_execute.py::TestSessionExecuteProxiesToVfs` — assert the result of a real run (the execute audit event's principal and `cwd`, or the sandbox's working directory) instead of the arguments captured by a patched `vfs.execute`.
+  Evidences `SessionProxiesVFS` / `SessionExecuteProxiesToVfs`.
+- [ ] 4.3 Test: `tests/unit/test_execute.py::TestFindPredicatesPassthrough` — compare `session.search` results with `find_predicates` against a corpus with matching and non-matching files, instead of checking the forwarded object.
+  Evidences `SessionSearch` / `FindPredicatesPassthrough`.
+- [ ] 4.4 Test: `tests/unit/test_observability.py::test_cd_traced` — find the operation span by its `vfs.path`, and assert every metadata store call of the check is its child, without naming the span or the store method.
+  Evidences `CdOperation` / `CdTraced`.
+- [ ] 4.5 Tag `tests/integration/test_session_operations.py::test_session_list_relative` (`AllPathArgsResolved`) and `::test_session_copy_relative_both` (`CopyBothPathsResolved`) with their scenarios; reword the `tests/unit/test_lookup.py::test_session_lookup_resolved_through_cwd` docstring.
+- [ ] 4.6 Run `tests/unit/test_session.py`, `tests/unit/test_execute.py`, `tests/integration/test_session_operations.py`; record the result.
+
+## 5. Execution
+
+- [ ] 5.1 Test: `tests/unit/test_fs_ops.py::test_ls_long_includes_size` and its empty-page case — assert the sizes, that no store call is made outside a VFS operation, and the per-page cost bound, without naming the batched call.
+  Evidences `ShellOperationsLayer` / `LsLongIncludesSize`.
+- [ ] 5.2 Test: `tests/unit/test_observability.py::test_ls_long_metadata_reads_traced` — assert that every `vfs.*` span holding a `metadata.*` call descends from `vfs.execute`.
+  Evidences `ShellOperationsLayer` / `LsLongMetadataReadsTraced`.
+- [ ] 5.3 Test: `tests/unit/test_execute.py::TestExecuteCwdDenied` — add that no code runs (the provider records no call) and no file is touched.
+  Evidences `VfsExecutePermission` / `ExecuteCwdDenied`.
+- [ ] 5.4 Test: `tests/unit/test_monty_provider.py::TestGrepBridgesAsyncSearch` — add a heartbeat task, as in the event-loop heartbeat test, so the scenario's "host event loop keeps running during the call" is asserted.
+  Evidences `MontyProviderIntegration` / `GrepBridgesAsyncSearch`.
+- [ ] 5.5 Test: `tests/unit/test_fs_ops.py::TestBudgetExceededOnOverflow` — exhaust the budget, then call a verb that reads a file, and assert `OperationBudgetExceededError` with no file read (no blob read and no `vfs.read` span); the current test uses `pwd`, which performs no VFS operation.
+  Evidences `FsOperationsFactory` / `BudgetExceededOnOverflow`.
+- [ ] 5.6 Reword the docstrings that name the route in `tests/unit/test_fs_ops.py::TestRelativePathResolved`, `::TestGrepDispatchesToSearch`, and `tests/unit/test_execute.py::TestUnknownProviderRejected`, `tests/unit/test_execution_registry.py::TestUnknownProviderRejected`.
+- [ ] 5.7 Run `tests/unit/test_fs_ops.py`, `tests/unit/test_fs_port.py`, `tests/unit/test_execute.py`, `tests/unit/test_monty_provider.py`, `tests/unit/test_monty_mount.py`, `tests/unit/test_just_bash_builtins.py`; record the result.
+
+## 6. Observability
+
+- [ ] 6.1 Test: `tests/unit/test_observability.py::test_write_child_spans` and `tests/integration/test_observability_backends.py::test_write_child_spans_on_backend` — assert a child span whose name starts with `metadata.`, not `metadata.get_file`.
+  Evidences `OTelSpansOnAllOperations` / `ChildSpans`, `ChildSpansSameOnEveryBackend`.
+- [ ] 6.2 Test: `tests/unit/test_observability.py::test_execute_long_listing_spans` — assert that every `metadata.*` span of the listing has a `vfs.*` parent that descends from `vfs.execute`, without requiring `vfs.list_children` or `vfs.stat_many`.
+  Evidences `OTelSpansOnAllOperations` / `ExecuteLongListingSpans`.
+- [ ] 6.3 Test: the `ExecuteListingSpan` test in `tests/unit/test_observability.py` — assert that every `metadata.*` span of the listing is a child of a VFS operation span that descends from `vfs.execute`, without requiring a `vfs.list_children` span.
+  Evidences `OTelSpansOnAllOperations` / `ExecuteListingSpan`.
+- [ ] 6.4 Run `tests/unit/test_observability.py`, `tests/integration/test_observability_backends.py`; record the result.
+
+## 7. Verification
+
+- [ ] 7.1 Run `uv run pytest -n auto`, `uv run pytest -m isolate`, and the integration suite against the compose stack; record the results.
+- [ ] 7.2 Run `prek run --all-files` and `uv run ruff check --no-fix`.
+- [ ] 7.3 Grep this change's deltas for the patterns in `AGENTS.md` "Outcomes, not call paths" (a private symbol, "via `…`", "through `…`", "is invoked", a module path) and confirm each remaining hit is public API, a protocol member, or an observable name.
+- [ ] 7.4 Run `sdd-verify` for this change.
