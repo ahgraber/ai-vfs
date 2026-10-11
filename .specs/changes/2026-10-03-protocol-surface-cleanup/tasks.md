@@ -305,7 +305,9 @@ Most span scenarios of this change are evidenced test-first in the group that pr
 - [x] 9.3 Update `README.md` and `notebooks/01_vfs_tour.py` where they show `stat`, `reindex`, or settings; add to the README's list of what callers cannot do with the trash that they cannot grant permissions on it; show `FileStat.size` in the tour's `stat` cell; grep `demo/backend/` and `notebooks/` for every changed signature.
   Test: `uv run pytest tests/unit/test_consumer_samples.py`.
   Retarget the links in `docs/research/vfs-landscape-and-fit.md` to the removed `PluggableSearchProviders` and `SearchProviderProtocol` anchors (`SearchDispatchByCapability`, `NativeTextSearchCapability`).
-- [ ] 9.4 Hand off to the operation-journal change: recopy its `MetadataStoreProtocol`, `PydanticSettingsConfig`, and `SessionProxiesVFS` deltas from this change's post-sync text; add `audit_log_enabled` to `_REMOVED_SETTINGS`; apply the keyword-only rule to its six new store methods.
+- [x] 9.4 Hand off to the operation-journal change: recopy its `MetadataStoreProtocol`, `PydanticSettingsConfig`, and `SessionProxiesVFS` deltas from this change's post-sync text; add `audit_log_enabled` to `_REMOVED_SETTINGS`; apply the keyword-only rule to its six new store methods.
+  Result (2026-10-11): the operation-journal tasks list these steps as its rebase prerequisites; its list of the post-cleanup surface now includes `stat_many`, `Session.require_permission`, `reindex` without a provider, and the read-only trash, and its config task adds to `_REMOVED_SETTINGS` instead of a separate validator.
+  The recopy itself runs at that rebase, because it copies this change's post-sync baseline text.
 - [ ] 9.5 Run `uv run pytest -n auto` and `uv run pytest -m isolate`; record the results.
 - [ ] 9.6 Start the compose stack with `podman compose -f tests/integration/docker-compose.yaml up -d` and run `uv run pytest tests/integration`; record the results.
 - [ ] 9.7 Run `prek run --all-files` and `uv run ruff check --no-fix`.

@@ -6,7 +6,7 @@ At the rebase:
 - Recopy the MODIFIED blocks for storage `MetadataStoreProtocol`, storage `PydanticSettingsConfig`, and session `SessionProxiesVFS` from the post-sync baseline, then re-apply this change's additions (journal persistence methods; `history` and `undo` on Session).
 - Add `AIFS_AUDIT_LOG_ENABLED` to the cleanup's `_REMOVED_SETTINGS` list instead of a separate validator; the `RemovedAuditSettingFailsConstruction` scenario then tests that list.
 - Apply the cleanup's keyword-only rule to the new store methods: leading identity arguments positional; optional arguments, and any argument a caller could swap with a same-type neighbour, keyword-only; source/destination path pairs stay positional.
-- Build on the post-cleanup protocol: `close()` on both store protocols, `update_search_meta` removed, `visible_occurrences` and `count_search_stragglers` on `NativeTextSearch`, `RetryableTransactionError(ConflictError)` from stores, `VFS.stat` returning `FileStat`, public `VFS.require_permission(namespace_id, path, *, principal_id, operation)`.
+- Build on the post-cleanup protocol: `close()` on both store protocols, `update_search_meta` removed, `visible_occurrences` and `count_search_stragglers` on `NativeTextSearch`, `RetryableTransactionError(ConflictError)` from stores, `VFS.stat` returning `FileStat`, `VFS.stat_many` and `Session.stat_many`, public `VFS.require_permission(namespace_id, path, *, principal_id, operation)` and `Session.require_permission(path, *, operation)`, `VFS.reindex(namespace_id, *, scope)`, and the read-only trash (`grant`, `rollback`, and `execute` refuse trash paths).
 
 ## Models and protocol
 
@@ -50,7 +50,7 @@ At the rebase:
 
 ## Config
 
-- [ ] Remove `audit_log_enabled` from `VFSConfig`; add a `model_validator` that raises on `AIFS_AUDIT_LOG_ENABLED` in the environment, naming the removed setting.
+- [ ] Remove `audit_log_enabled` from `VFSConfig`; add it to `_REMOVED_SETTINGS` in `src/vfs/config.py`, whose existing validator raises on the setting or on `AIFS_AUDIT_LOG_ENABLED` in the environment, naming the removed setting.
   Tests: `tests/unit/test_config.py::test_removed_audit_setting_fails_construction` (`RemovedAuditSettingFailsConstruction`); `tests/unit/test_config.py::test_defaults_have_no_audit_switch` (`SensibleDefaults`).
 - [ ] Remove the `audit_log_enabled` keyword from every helper in `src/vfs/observability/audit.py` and every call site in `vfs.py` and `gc.py`.
   Test: `tests/unit/test_observability.py::test_write_always_journaled`.
