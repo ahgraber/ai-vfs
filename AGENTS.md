@@ -118,6 +118,11 @@ For multi-step tasks, state a brief plan defining the step task and associated v
 - **Signatures only where the shape is the contract.**
   Restate a method signature in spec prose only when its shape is what the requirement guarantees; otherwise cite the protocol requirement that owns it.
   A copied signature goes stale when the code changes and nothing checks it.
+- **Outcomes, not call paths.**
+  State the outcome a requirement protects, not the internal method, call chain, or private symbol the implementation uses to reach it.
+  Name a method only when it is itself the contract: a public `VFS` or `Session` method, a protocol member in the requirement that defines the protocol, or an observable name (span, metric, error class, setting).
+  A scenario asserts what a caller or operator can observe; it does not use a span name or a mock to check which internal method ran.
+  A pinned call path turns each refactor into a spec change while the guarantee stays the same.
 
 ### Spec changes during implementation
 
