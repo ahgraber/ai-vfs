@@ -17,7 +17,10 @@ session-backed filesystem a provider mounts as the sandbox's native filesystem),
 tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
-`stderr` SHALL carry the diagnostic text the run wrote to standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
+`stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
+When the run's timeout cancels it, `stderr` SHALL carry the truncation notices the run wrote and MAY omit the rest of its standard error.
+A run's `error_type` SHALL name the first error that ended it.
+A VFS error that a sandbox script observes SHALL name neither the principal nor the namespace.
 `output_truncated` SHALL be `True` if and only if a command in the run delivered fewer results than existed because of `max_result_items` without a cursor to continue (the just-bash `ls`/`grep`/`find`/`glob` builtins), so a caller learns of truncation even when a pipeline or a zero exit status hides it.
 `ExecutionCapabilities` SHALL be a frozen dataclass with fields `supports_async: bool`, `language: str`, `tier: str`, and `enforces_memory_limit: bool` (default `False`).
 `enforces_memory_limit` reports whether the provider honours `max_memory_bytes` inside the sandbox; the remaining limits are enforced uniformly regardless of provider, so memory is the only provider-variable guarantee callers must feature-detect.
@@ -66,6 +69,18 @@ Serves: backend-works-on-first-run, sandbox-calls-are-governed
 - **GIVEN** a third-party provider class that defines only `execute` and `capabilities`
 - **WHEN** it is checked against the `ExecutionProvider` protocol and `vfs.execute` runs code with it
 - **THEN** the check passes, the run returns an `ExecutionResult`, and the protocol declares no `reset` member
+
+#### Scenario: TimedOutRunKeepsItsTruncationNotices
+
+- **GIVEN** a just-bash script whose first `grep` truncates at `max_result_items` and whose next command runs past the timeout
+- **WHEN** the timeout cancels the run
+- **THEN** the result has `error_type="timeout"` and `stderr` holding the `grep` truncation notice
+
+#### Scenario: FailureBeforeTheTimeoutIsReported
+
+- **GIVEN** a sandbox command that a VFS error ended (`max_read_bytes` exceeded inside a subshell), followed by a command that runs past the timeout
+- **WHEN** the timeout fires
+- **THEN** the result reports the VFS error's `error_type` (`"budget_exceeded"`), not `"timeout"`
 
 ### Requirement: FsPortContract
 
