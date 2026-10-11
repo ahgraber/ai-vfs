@@ -1327,32 +1327,32 @@ class VFS:
         require_canonical(scope)
         named_path, scope = scope, dir_prefix(scope)
         page_limit = self._page_limit(limit)
-        nts = self._native_search_for(search_type, query)
-        bind = search_bind(
-            namespace_id=namespace_id,
-            principal_id=principal_id,
-            query=query,
-            scope=scope,
-            search_type=search_type,
-            match_mode=match_mode,
-            find_predicates=find_predicates,
-            recursive=recursive,
-        )
-        if search_type == SearchType.FULLTEXT:
-            bind["params_hash"] = await self._indexing.serving_params_hash(nts)
-        parent_path = None if recursive else scope
-        start = (
-            validated_search_start(
-                decode_cursor(cursor, "search", bind),
-                search_type,
-                native=nts is not None,
-                scope=scope,
-                parent_path=parent_path,
-            )
-            if cursor is not None
-            else None
-        )
         with self._op("search", _op_attrs(namespace_id, scope, principal_id)):
+            nts = self._native_search_for(search_type, query)
+            bind = search_bind(
+                namespace_id=namespace_id,
+                principal_id=principal_id,
+                query=query,
+                scope=scope,
+                search_type=search_type,
+                match_mode=match_mode,
+                find_predicates=find_predicates,
+                recursive=recursive,
+            )
+            if search_type == SearchType.FULLTEXT:
+                bind["params_hash"] = await self._indexing.serving_params_hash(nts)
+            parent_path = None if recursive else scope
+            start = (
+                validated_search_start(
+                    decode_cursor(cursor, "search", bind),
+                    search_type,
+                    native=nts is not None,
+                    scope=scope,
+                    parent_path=parent_path,
+                )
+                if cursor is not None
+                else None
+            )
             if named_path != scope:
                 await self._refuse_readable_file_scope(namespace_id, named_path, principal_id)
             run = SearchRun(
@@ -1503,14 +1503,16 @@ class VFS:
 
         Two-tier error contract
         -----------------------
-        **Tier 1** — raises before any session, FsOperations, or provider is constructed:
+        **Tier 1** — raises before the provider runs:
 
         - ``ValueError`` for malformed arguments (non-canonical ``cwd``), a ``cwd`` in the
           trash prefix, or an unknown provider name.
         - ``ImportError`` (actionable "install ai-vfs[extra]") when the provider's
           optional dependency is absent.
         - ``PermissionDeniedError`` when the principal lacks ``execute`` permission on
-          ``cwd`` — consistent with every other VFS operation.
+          ``cwd`` (before any session or provider is constructed), or ``read`` permission
+          on ``cwd`` (raised by the session's ``cd`` inside the execute span) — consistent
+          with every other VFS operation.
 
         **Tier 2** — all exceptions arising *after* dispatch begins are translated to
         ``ExecutionResult(success=False, ...)``; no raw traceback, host path, or
@@ -1538,26 +1540,25 @@ class VFS:
         await self._require_perm(principal_id, namespace_id, cwd, "execute")
 
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
-        provider = registry.resolve_execution_provider(provider_name, self._config)
-
-        # --- Construct session, FsOperations, and the FS-port the provider mounts ---
-        session = Session(self, namespace_id, principal_id)
-        # session.cd enforces read permission on cwd; permission denied here is a
-        # caller-side error, so let it propagate (Tier 1 boundary).
-        await session.cd(cwd)
-        # One budget shared by the injected verbs and the native-mount FS-port, so
-        # native file I/O (the primary sandbox surface) is counted and size-capped
-        # just like the injected verbs — not left ungoverned.
-        counter = OperationCounter(effective_limits.max_operations)
-        diagnostics = RunDiagnostics()
-        fs_ops = fs_operations_for(session, effective_limits, counter, diagnostics)
-        fs_port = SessionFsPort(session, effective_limits, counter, diagnostics)
+        provider = registry.resolve_execution_provider(provider_name)
 
         # --- Tier 2: dispatch inside the execute span; translate all execution-time
         # exceptions to a structured result, then audit + record the invocation once
-        # (success or failure).  The span parents the inner file-operation spans, so
-        # the invocation and its inner operations form one trace.
+        # (success or failure).  The span parents the cwd check and the inner
+        # file-operation spans, so the invocation and its inner operations form one trace.
         with self._op("execute", _op_attrs(namespace_id, cwd, principal_id)):
+            # --- Construct session, FsOperations, and the FS-port the provider mounts ---
+            session = Session(self, namespace_id, principal_id)
+            # session.cd enforces read permission on cwd; it runs before the try, so a
+            # denial is a caller-side error that propagates (Tier 1 boundary).
+            await session.cd(cwd)
+            # One budget shared by the injected verbs and the native-mount FS-port, so
+            # native file I/O (the primary sandbox surface) is counted and size-capped
+            # just like the injected verbs — not left ungoverned.
+            counter = OperationCounter(effective_limits.max_operations)
+            diagnostics = RunDiagnostics()
+            fs_ops = fs_operations_for(session, effective_limits, counter, diagnostics)
+            fs_port = SessionFsPort(session, effective_limits, counter, diagnostics)
             try:
                 result = await _run_until_timeout(
                     provider.execute(code, fs_ops, fs_port, effective_limits), effective_timeout, diagnostics

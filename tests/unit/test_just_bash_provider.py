@@ -22,7 +22,6 @@ from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
 
-from vfs.config import VFSConfig
 from vfs.errors import NotFoundError, VFSError
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
 
@@ -347,7 +346,7 @@ class TestBashMove:
 
 
 class TestProviderCapabilities:
-    """capabilities() declares the bash tier; reset() is a no-op; the registry resolves it."""
+    """capabilities() declares the bash tier; the registry resolves it."""
 
     @skip_no_just_bash
     def test_capabilities(self):
@@ -362,17 +361,11 @@ class TestProviderCapabilities:
         assert caps.enforces_memory_limit is False
 
     @skip_no_just_bash
-    def test_reset_is_noop(self):
-        from vfs.execution.just_bash_provider import JustBashExecutionProvider
-
-        JustBashExecutionProvider().reset()  # no exception
-
-    @skip_no_just_bash
     def test_registry_resolves_just_bash(self):
         from vfs.execution.just_bash_provider import JustBashExecutionProvider
         from vfs.execution.registry import resolve_execution_provider
 
-        provider = resolve_execution_provider("just-bash", VFSConfig())
+        provider = resolve_execution_provider("just-bash")
         assert isinstance(provider, JustBashExecutionProvider)
 
 

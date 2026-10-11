@@ -72,13 +72,12 @@ class SessionFsPort:
     async def _enforce_read_size(self, resolved: str) -> None:
         """Raise if the file at ``resolved`` exceeds ``max_read_bytes``.
 
-        Uses ``stat`` (which enforces read permission and raises ``NotFoundError``
-        when absent) plus the stored ``VersionMeta.size`` so an oversized blob is
-        never fetched into host memory.
+        Uses the size ``Session.stat`` reports (it enforces read permission and raises
+        ``NotFoundError`` when absent), so an oversized blob is never fetched into host memory.
         """
         if self._limits is None or self._limits.max_read_bytes is None:
             return
-        if await _oversized(self._session, await self._session.stat(resolved), self._limits.max_read_bytes):
+        if _oversized(await self._session.stat(resolved), self._limits.max_read_bytes):
             raise ResourceLimitExceededError(
                 f"File exceeds max_read_bytes limit ({self._limits.max_read_bytes} bytes)"
             )
@@ -147,12 +146,7 @@ class SessionFsPort:
             if page.items:
                 return FsStat(size=0, is_dir=True, version_number=None)
             raise
-        version = await self._session._vfs._meta.get_version(file_meta.id)
-        return FsStat(
-            size=version.size if version is not None else 0,
-            is_dir=False,
-            version_number=file_meta.current_version_number,
-        )
+        return FsStat(size=file_meta.size, is_dir=False, version_number=file_meta.current_version_number)
 
     async def exists(self, path: str) -> bool:
         """Return True if ``path`` is an existing file or a non-empty directory prefix."""
@@ -178,28 +172,39 @@ class SessionFsPort:
         )
         return version.version_number
 
-    async def mkdir(self, path: str) -> None:  # noqa: ARG002 — directories are implicit
-        """No-op (directories are implicit prefixes); charged against the budget."""
+    async def mkdir(self, path: str) -> None:
+        """Check the write grant on ``path`` and create nothing (directories are implicit prefixes).
+
+        Raises ``PermissionDeniedError`` where the principal may not write; the call is
+        charged against the budget either way.
+        """
         self._account()
+        session = self._session
+        await session._vfs.require_permission(
+            session._namespace_id,
+            dir_prefix(self._resolve(path)),
+            principal_id=session._principal_id,
+            operation="write",
+        )
 
     # --- Operations above the floor (no VFS equivalent) -----------------------
 
     def symlink(self, *args: object, **kwargs: object) -> NoReturn:
-        """Symbolic links have no VFS equivalent."""
+        """Symbolic links have no VFS equivalent; charged, then refused."""
         self._unsupported("symlink")
 
     def readlink(self, *args: object, **kwargs: object) -> NoReturn:
-        """Symbolic links have no VFS equivalent."""
+        """Symbolic links have no VFS equivalent; charged, then refused."""
         self._unsupported("readlink")
 
     def chmod(self, *args: object, **kwargs: object) -> NoReturn:
-        """Permission modes have no VFS equivalent."""
+        """Permission modes have no VFS equivalent; charged, then refused."""
         self._unsupported("chmod")
 
     def utime(self, *args: object, **kwargs: object) -> NoReturn:
-        """Modification-time changes have no VFS equivalent."""
+        """Modification-time changes have no VFS equivalent; charged, then refused."""
         self._unsupported("utime")
 
-    @staticmethod
-    def _unsupported(op: str) -> NoReturn:
+    def _unsupported(self, op: str) -> NoReturn:
+        self._account()
         raise UnsupportedOperationError(f"Operation {op!r} has no VFS equivalent and is not supported by the FS-port.")

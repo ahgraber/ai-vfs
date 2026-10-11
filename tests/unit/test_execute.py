@@ -24,13 +24,13 @@ protocol without any external dependencies.  The Monty-adapter scenario
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
 
-from vfs.config import VFSConfig
 from vfs.errors import (
     ConflictError,
     DestinationExistsError,
@@ -85,9 +85,6 @@ class FakeProvider:
 
     def capabilities(self) -> ExecutionCapabilities:
         return ExecutionCapabilities(supports_async=True, language="python", tier="fake")
-
-    def reset(self) -> None:
-        pass
 
 
 # ---------------------------------------------------------------------------
@@ -492,12 +489,10 @@ class TestMissingMontyExtraRaises:
     """
 
     def test_missing_monty_raises_import_error_with_install_hint(self):
-        from vfs.execution.registry import resolve_execution_provider
-
-        config = VFSConfig()
-
         # Monkeypatch importlib.util.find_spec to pretend pydantic_monty is absent.
         import importlib.util
+
+        from vfs.execution.registry import resolve_execution_provider
 
         original_find_spec = importlib.util.find_spec
 
@@ -507,7 +502,7 @@ class TestMissingMontyExtraRaises:
             return original_find_spec(name, *args, **kwargs)
 
         with patch("importlib.util.find_spec", side_effect=_no_monty), pytest.raises(ImportError) as exc_info:
-            resolve_execution_provider("monty", config)
+            resolve_execution_provider("monty")
 
         msg = str(exc_info.value)
         assert "ai-vfs[monty]" in msg, f"Expected 'ai-vfs[monty]' install hint in: {msg!r}"
@@ -859,3 +854,80 @@ class TestFindPredicatesPassthrough:
 
         assert len(captured) == 1
         assert captured[0].get("find_predicates") is None
+
+
+_HAS_BOTH_PROVIDERS = all(importlib.util.find_spec(m) is not None for m in ("pydantic_monty", "just_bash"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _HAS_BOTH_PROVIDERS, reason="needs both the monty and just-bash extras")
+async def test_provider_named_per_call(vfs_instance, monkeypatch):
+    """ProviderNamedPerCall: with default settings, each call runs on the provider it names."""
+    ns = await vfs_instance.create_namespace("per-call", created_by="admin")
+    admin = await vfs_instance.create_principal("admin")
+    await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
+    await vfs_instance.grant(
+        granter_id=admin.id,
+        target_principal_id=admin.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "execute"},
+    )
+    events = []
+    append = vfs_instance._meta.append_audit_event
+
+    async def spy(event):
+        events.append(event)
+        await append(event)
+
+    monkeypatch.setattr(vfs_instance._meta, "append_audit_event", spy)
+
+    python = await vfs_instance.execute("1 + 1", ns.id, principal_id=admin.id, provider_name="monty")
+    bash = await vfs_instance.execute("echo bash", ns.id, principal_id=admin.id, provider_name="just-bash")
+
+    assert python.success and python.output == 2
+    assert bash.success and "bash" in str(bash.output)
+    assert [e.detail["provider"] for e in events if e.operation == "execute"] == ["monty", "just-bash"]
+
+
+@pytest.mark.asyncio
+async def test_execute_arguments_keyword_only(env):
+    """ExecuteArgumentsKeywordOnly: principal and provider cannot be passed by position."""
+    vfs, ns, _admin, agent = env
+    from vfs.execution import registry
+
+    with patch.object(registry, "resolve_execution_provider") as resolve, pytest.raises(TypeError):
+        await vfs.execute("pass", ns.id, agent.id, "monty")
+
+    resolve.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cwd_read_denial_raises_before_the_provider_runs(env, monkeypatch):
+    """VfsExecutePermission: execute without read on cwd raises, the provider never runs, and nothing is audited."""
+    vfs, ns, admin, agent = env
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/x/",
+        operations={"execute"},
+    )
+    monkeypatch.setattr(vfs._config, "audit_log_enabled", True)
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    monkeypatch.setattr(vfs._meta, "append_audit_event", capture)
+    provider = FakeProvider()
+    from vfs.execution import registry
+
+    with (
+        patch.object(registry, "resolve_execution_provider", return_value=provider),
+        pytest.raises(PermissionDeniedError),
+    ):
+        await vfs.execute("pass", ns.id, principal_id=agent.id, provider_name="fake", cwd="/x/")
+
+    assert provider.execute_calls == []
+    assert [e for e in events if e.operation == "execute"] == []

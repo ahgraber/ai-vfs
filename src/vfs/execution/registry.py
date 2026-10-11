@@ -22,7 +22,6 @@ import importlib.util
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from vfs.config import VFSConfig
     from vfs.protocols.execution import ExecutionProvider
 
 #: Provider name → (extra_name, driver_module, adapter_module, class_name).
@@ -43,15 +42,13 @@ _EXECUTION_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
 }
 
 
-def resolve_execution_provider(name: str, config: VFSConfig) -> ExecutionProvider:  # noqa: ARG001
+def resolve_execution_provider(name: str) -> ExecutionProvider:
     """Return an :class:`~vfs.protocols.execution.ExecutionProvider` for ``name``.
 
     Parameters
     ----------
     name:
         Provider name string (e.g. ``"monty"``).
-    config:
-        VFS configuration (unused).
 
     Raises
     ------

@@ -37,17 +37,19 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import errno
 import functools
-from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Concatenate, NoReturn, ParamSpec, Protocol, TypeVar
 
 from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 from just_bash.interpreter.errors import ExitError
 
+from vfs._paths import in_trash
 from vfs.errors import (
     ConflictError,
     DestinationExistsError,
     NotFoundError,
     PermissionDeniedError,
+    UnsupportedOperationError,
     VFSError,
 )
 from vfs.execution.sandbox_errors import sandbox_view
@@ -114,6 +116,17 @@ class _SandboxDeniedError(PermissionError):
         return "Permission denied"
 
 
+class _SandboxRefusedError(OSError):
+    """A path the VFS refuses outright (the trash prefix), raised into just-bash with the VFS's message."""
+
+    def __init__(self, path: str, message: str) -> None:
+        super().__init__(errno.EROFS, message, path)
+        self._message = message
+
+    def __str__(self) -> str:
+        return self._message
+
+
 class _SandboxUnsupportedError(OSError):
     """A filesystem operation with no VFS equivalent, raised into just-bash as ``Operation not supported``."""
 
@@ -127,9 +140,11 @@ class _SandboxUnsupportedError(OSError):
 def _posix_file_errors(
     method: Callable[Concatenate[_S, _P], Awaitable[_R]],
 ) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
-    """Wrap a file-system call so a missing path or a permission denial fails only the command that used it.
+    """Wrap a file-system call so a missing, denied, or refused path fails only the command that used it.
 
-    A missing path becomes ``FileNotFoundError`` and a denied one :class:`_SandboxDeniedError`; a
+    A missing path becomes ``FileNotFoundError``, a denied one :class:`_SandboxDeniedError`, and a
+    path in the trash, which the VFS refuses with ``ValueError``, :class:`_SandboxRefusedError`
+    carrying the VFS's message; any other ``ValueError``, including a decode error, propagates unchanged; a
     builtin that does not catch the denial leaves it to :class:`_ContainedCommand`.  Every other VFS
     error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
     ``_ends_run_on_vfs_error``, which would otherwise end the run on these errors first.
@@ -143,6 +158,11 @@ def _posix_file_errors(
             raise FileNotFoundError("No such file or directory") from None
         except PermissionDeniedError:
             raise _SandboxDeniedError(str(args[0])) from None
+        except ValueError as exc:
+            path = str(args[0])
+            if isinstance(exc, UnicodeDecodeError) or not in_trash(resolve_path("/", path)):
+                raise
+            raise _SandboxRefusedError(path, str(exc)) from None
 
     return call
 
@@ -246,21 +266,36 @@ class _JustBashFs:
         return resolve_path("/", path)
 
     # --- operations above the floor (no VFS equivalent) -----------------------
+    # Each is refused through the FS-port, which charges it against the budget.
 
-    async def chmod(self, path: str, mode: int) -> None:
-        raise _SandboxUnsupportedError(path)
+    @_ends_run_on_vfs_error
+    async def chmod(self, path: str, mode: int) -> None:  # noqa: ARG002
+        self._refuse(self._fs.chmod, path)
 
-    async def symlink(self, target: str, link_path: str) -> None:
-        raise _SandboxUnsupportedError(link_path)
+    @_ends_run_on_vfs_error
+    async def symlink(self, target: str, link_path: str) -> None:  # noqa: ARG002
+        self._refuse(self._fs.symlink, link_path)
 
-    async def link(self, existing_path: str, new_path: str) -> None:
-        raise _SandboxUnsupportedError(new_path)
+    @_ends_run_on_vfs_error
+    async def link(self, existing_path: str, new_path: str) -> None:  # noqa: ARG002
+        # A hard link, like a symbolic link, gives one file a second path, which the VFS has no way to hold.
+        self._refuse(self._fs.symlink, new_path)
 
+    @_ends_run_on_vfs_error
     async def readlink(self, path: str) -> str:
-        raise _SandboxUnsupportedError(path)
+        self._refuse(self._fs.readlink, path)
 
-    async def utimes(self, path: str, atime: float, mtime: float) -> None:
-        raise _SandboxUnsupportedError(path)
+    @_ends_run_on_vfs_error
+    async def utimes(self, path: str, atime: float, mtime: float) -> None:  # noqa: ARG002
+        self._refuse(self._fs.utime, path)
+
+    @staticmethod
+    def _refuse(port_method: Callable[[str], NoReturn], path: str) -> NoReturn:
+        """Call ``port_method``, which charges the budget and raises, and report it to just-bash as unsupported."""
+        try:
+            port_method(path)
+        except UnsupportedOperationError:
+            raise _SandboxUnsupportedError(path) from None
 
 
 _TRUNCATION_NOTICE = "{verb}: output truncated after {count} results; narrow the pattern or path\n"
@@ -410,7 +445,7 @@ async def _paged_operands(
 class _ContainedCommand:
     """Run one builtin so a per-file error it does not catch fails only that command.
 
-    Many just-bash builtins catch only ``FileNotFoundError``; a denied path or an
+    Many just-bash builtins catch only ``FileNotFoundError``; a denied or refused path or an
     unsupported operation escaping one would otherwise end the run.  The message has
     the form ``<command>: <path>: <reason>`` and the command exits 1.  A builtin that
     stops at the error loses the output of its later operands; one that catches the
@@ -424,7 +459,7 @@ class _ContainedCommand:
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         try:
             return await self._command.execute(args, ctx)
-        except (_SandboxDeniedError, _SandboxUnsupportedError) as exc:
+        except (_SandboxDeniedError, _SandboxRefusedError, _SandboxUnsupportedError) as exc:
             return ExecResult(stderr=f"{self.name}: {exc.filename}: {exc.strerror}\n", exit_code=1)
 
 
@@ -458,6 +493,10 @@ class _TouchCommand:
                         await self._fs.write(path, b"")
             except PermissionDeniedError:
                 errors.append(f"touch: cannot touch '{operand}': Permission denied\n")
+            except ValueError as exc:
+                if not in_trash(path):
+                    raise
+                errors.append(f"touch: cannot touch '{operand}': {exc}\n")
         return ExecResult(stderr="".join(errors), exit_code=1 if errors else 0)
 
 
@@ -647,8 +686,8 @@ class JustBashExecutionProvider:
     """Execution provider backed by just-bash, over the governed VFS.
 
     Stateless per-execution: each ``execute`` builds a fresh ``Bash`` bound to the
-    FS-port adapter and the search-routed command overrides. ``reset()`` is a
-    no-op; ``capabilities()`` declares a bash tier.
+    FS-port adapter and the search-routed command overrides; ``capabilities()``
+    declares a bash tier.
     """
 
     async def execute(
@@ -721,6 +760,3 @@ class JustBashExecutionProvider:
         return ExecutionCapabilities(
             supports_async=True, language="bash", tier="just-bash", enforces_memory_limit=False
         )
-
-    def reset(self) -> None:
-        """No-op: JustBashExecutionProvider is stateless per-execution."""

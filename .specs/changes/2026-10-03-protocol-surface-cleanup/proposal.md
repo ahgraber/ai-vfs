@@ -41,7 +41,7 @@ In build-dependency order.
 - **file-operations** — `stat` returns the current size (`FileStat`); a batched `stat_many`; move retries on `RetryableTransactionError`; the trash root exists for every principal, and the refusal of a write into the trash says how to edit a deleted file.
 - **access-control** — a public permission check, `VFS.require_permission`; grants in the trash prefix refused; a trash entry's access follows its former path only.
 - **session** — `Session.stat_many`; `cd` uses the public permission check; examples show the keyword-only signatures.
-- **execution** — the sandbox reads sizes and versions only through `Session`; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
+- **execution** — the sandbox reads sizes and versions only through `Session`; the FS-port's `mkdir` checks the write grant; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
 - **versioning** — `VFS.reindex` loses its `provider_name` argument; `list_reclaimable_versions` takes `namespace_id` as a keyword argument (`TierBasedRetention`).
 - **observability** — spans follow the changed operations.
 
@@ -76,6 +76,11 @@ In build-dependency order.
   A trash entry's content never changes: `rollback` on a trash path is refused with the write-into-trash message, and the entry is rolled back after it is restored.
   `vfs.execute` with a `cwd` in the trash is refused with a message that says to change to a directory outside it; the trash root has no former path to hold an `execute` grant, and a `NotFoundError` right after a successful `cd` misleads.
   A rule already stored in the trash prefix has no effect on file access or on a directory move; one that holds `admin` still counts toward `has_any_admin` (decision `TrashGrantsRefused`).
+- **`mkdir` on a path the principal may not write** (decided with the user on 2026-10-07, carried over from the unified-paging change).
+  The FS-port's `mkdir` checks the write grant through `VFS.require_permission` and raises `PermissionDeniedError`, so `mkdir` in a denied directory fails only its command instead of succeeding silently (decision `FsPortMkdirChecksWrite`).
+- **What the operation budget counts** (decided with the user on 2026-10-11).
+  One unit per sandbox call (an injected verb or an FS-port method), charged when the call starts, whatever it does inside and however it ends; a refused `mkdir` and an operation with no VFS equivalent are charged like any other call (decision `SandboxCallsChargedOnEntry`).
+  The operation metric counts VFS operations and the audit log counts state changes; each keeps its own unit.
 - **Search provider seam.**
   Removed.
   A native index answers candidate queries over a whole scope without a file list, so it cannot satisfy `SearchProvider`, which filters a batch of files the caller lists; the default provider becomes internal to the search package.

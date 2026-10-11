@@ -300,3 +300,119 @@ async def test_cp_to_an_unwritable_destination_fails_and_writes_nothing(world, d
     assert (result.output, "Permission denied" in result.stderr) == ("exit=1\n", True)
     with pytest.raises(NotFoundError):
         await vfs.stat(ns.id, destination, principal_id=admin.id)
+
+
+@pytest.mark.asyncio
+async def test_mkdir_in_a_denied_directory_fails_only_its_command(world):
+    """FsPortMkdirRequiresWrite: mkdir where the principal may not write fails, and the next command runs."""
+    result = await _run(world, "mkdir /ro/d; echo exit=$?; echo after")
+
+    assert result.stderr == "mkdir: cannot create directory '/ro/d': Permission denied\n"
+    assert result.output == "exit=1\nafter\n"
+
+
+_TRASH_WRITE = "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it by moving it out of the trash, then edit it at the path you restored it to."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("mkdir /.trash/d", f"mkdir: cannot create directory '/.trash/d': {_TRASH_WRITE}\n"),
+        ("touch /.trash/d", f"touch: cannot touch '/.trash/d': {_TRASH_WRITE}\n"),
+        ("split /p/a.txt /.trash/part-", f"split: /.trash/part-aa: {_TRASH_WRITE}\n"),
+    ],
+    ids=["mkdir", "touch", "split"],
+)
+async def test_creating_in_the_trash_fails_only_its_command(world, command, message):
+    """TrashPrefix: a command that would create a path in the trash fails with the trash message; the run goes on."""
+    result = await _run(world, f"{command}; echo exit=$?; echo after")
+
+    assert (result.success, result.stderr) == (True, message)
+    assert result.output == "exit=1\nafter\n"
+
+
+@pytest.mark.asyncio
+async def test_refused_operation_spends_budget(world):
+    """SandboxCallsChargedOnEntry: two refused ``ln -s`` calls spend a budget of 2, so the read is refused."""
+    vfs, ns, _admin, reader = world
+    result = await vfs.execute(
+        "ln -s /p/a.txt /p/l; ln -s /p/a.txt /p/l; cat /p/a.txt",
+        ns.id,
+        principal_id=reader.id,
+        provider_name="just-bash",
+        resource_limits=ResourceLimits(max_operations=2),
+    )
+
+    assert result.error_type == "budget_exceeded", result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("chmod", ("/p/a.txt", 0o644)),
+        ("symlink", ("/p/a.txt", "/p/l")),
+        ("link", ("/p/a.txt", "/p/h")),
+        ("readlink", ("/p/a.txt",)),
+        ("utimes", ("/p/a.txt", 0.0, 0.0)),
+    ],
+)
+async def test_adapter_refuses_through_the_port(world, method, args):
+    """SandboxCallsChargedOnEntry: each operation with no VFS equivalent is refused by the FS-port, which charges one operation."""
+    from vfs.execution.fs_ops import OperationCounter, RunDiagnostics
+    from vfs.execution.fs_port import SessionFsPort
+    from vfs.execution.just_bash_provider import _JustBashFs, _SandboxUnsupportedError
+    from vfs.session import Session
+
+    vfs, ns, _admin, reader = world
+    counter = OperationCounter(10)
+    port = SessionFsPort(Session(vfs, ns.id, reader.id), ResourceLimits(max_operations=10), counter)
+
+    with pytest.raises(_SandboxUnsupportedError):
+        await getattr(_JustBashFs(port, RunDiagnostics()), method)(*args)
+
+    assert counter.count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [
+        ("/p/a.txt", ValueError("not a refusal")),
+        ("/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.bin", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "not a refusal")),
+    ],
+    ids=["outside-the-trash", "decode-error-in-the-trash"],
+)
+async def test_value_error_that_is_not_a_refusal_is_not_contained(world, monkeypatch, path, error):
+    """Only a refused trash path fails just its command; any other ValueError keeps its type."""
+    from vfs.execution.fs_ops import RunDiagnostics
+    from vfs.execution.fs_port import SessionFsPort
+    from vfs.execution.just_bash_provider import _JustBashFs
+    from vfs.session import Session
+
+    vfs, ns, _admin, reader = world
+    port = SessionFsPort(Session(vfs, ns.id, reader.id))
+
+    async def broken(_path):
+        raise error
+
+    monkeypatch.setattr(port, "read", broken)
+
+    with pytest.raises(type(error), match="not a refusal"):
+        await _JustBashFs(port, RunDiagnostics()).read_file_bytes(path)
+
+
+@pytest.mark.asyncio
+async def test_touch_does_not_contain_a_value_error_outside_the_trash(world, monkeypatch):
+    """The touch override reports only a refused trash path; any other ValueError ends the run."""
+    from vfs.execution.fs_port import SessionFsPort
+
+    async def broken(self, path, data):
+        raise ValueError("not a refusal")
+
+    monkeypatch.setattr(SessionFsPort, "write", broken)
+
+    result = await _run(world, "touch /p/new.txt; echo after")
+
+    assert (result.success, result.error_type) == (False, "internal_error")

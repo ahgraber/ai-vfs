@@ -352,7 +352,7 @@ It also counts on the operation metrics as `require_permission`, including the `
 
 ### Decision: SessionIdentityReachInsOutOfScope
 
-**Chosen:** `fs_ops._grep_file` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id`.
+**Chosen:** `fs_ops._grep_file` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id`, and `SessionFsPort.mkdir` reads `session._vfs`, `session._namespace_id`, and `session._principal_id` to call `VFS.require_permission`.
 This change adds no public `Session` properties.
 
 **Rationale:** None of the three is a metadata or blob store call, so `ShellOperationsLayer` and `FsPortContract` do not forbid them.
@@ -374,6 +374,8 @@ The four size-reading write-sites change:
 - `_op_ls(long=True)`: calls `session.stat_many` with the paths of the page's files and reads `size` by path.
 
 No module under `vfs/execution/` references `session._vfs._meta` afterwards.
+`ls -l` thereby trades one batched version lookup for `stat_many`'s permission read, one record read per file, and one batched version lookup; a page without files skips the call.
+The cost is the `stat_many` round-trip risk recorded under Risks, whose follow-up is a batched record read.
 Evidence for "only through the bound `Session`" comes from a probe, `store_calls_outside_operations(vfs, monkeypatch)` in `tests/store_probes.py`, that wraps every `MetadataStore` and `BlobStore` protocol method on the VFS's stores and records each call made while no `vfs.*` span is open (the `vfs.observability.tracing._child_spans` context variable is false).
 A sweep test runs every `FsOperations` verb and every FS-port operation and asserts that the probe recorded nothing.
 
@@ -383,6 +385,46 @@ The probe tests the contract (no untraced store call) rather than the absence of
 **Alternatives considered:**
 
 - A grep test for `_vfs._meta` in `vfs/execution/`: tests the spelling, not the behavior; a helper could still call the store outside an operation.
+
+### Decision: FsPortMkdirChecksWrite
+
+**Chosen:** `SessionFsPort.mkdir` charges the operation budget, then calls `VFS.require_permission(namespace_id, dir_prefix(path), principal_id=..., operation="write")`, and creates nothing.
+The just-bash adapter's denial wrapper turns the error into `mkdir: cannot create directory '<path>': Permission denied` for that command only.
+
+**Rationale:** Directories are implicit, so `mkdir` has nothing to store, but a silent success told an agent it could create files where it cannot.
+The directory form of the path matches a grant stored as a directory prefix, as `cd` does.
+The call is charged before the check, like every sandbox call (decision `SandboxCallsChargedOnEntry`).
+
+**Alternatives considered:**
+
+- Keep `mkdir` a no-op: the user decided against it on 2026-10-07.
+- Check through the private `_require_perm`: the check would run outside any VFS operation and produce no span.
+
+### Decision: SandboxCallsChargedOnEntry
+
+**Chosen:** One unit of `max_operations` is one call to an injected verb or an FS-port method, charged first, before any argument, permission, or size check, whatever operations the call performs inside and whether it succeeds or fails.
+`SessionFsPort.mkdir` charges before its permission check; `symlink`, `readlink`, `chmod`, and `utime` charge before they raise; `FsPort` declares those four, and the just-bash adapter refuses `chmod`, `symlink`, `link`, `readlink`, and `utimes` through them.
+A call the provider answers without the FS-port (path arithmetic, Monty's own refusals) is not a call to the governed surface and is not charged.
+
+**Rationale:** The budget bounds the work an untrusted script makes the VFS do, and the script decides how often to retry, so a refused call must cost as much as a permitted one; otherwise a loop of refused calls runs until the timeout.
+Counting calls, not VFS operations or store queries, keeps a script's cost predictable: an `ls -l` costs one unit whatever the size of the page.
+The verbs and the FS-port read, write, and listing methods already charged on entry; this decision states the rule and brings `mkdir` and the unsupported operations into it.
+
+**Alternatives considered:**
+
+- Charge only permitted calls: a script can retry a denied call without limit.
+- Charge per VFS operation or per store query: the cost of a call depends on implementation details the script cannot see.
+
+### Decision: SearchSpanCoversCapabilityLookup
+
+**Chosen:** `VFS.search` opens its `vfs.search` span before it looks up the native search capability, reads the FULLTEXT index profile for the cursor binding, and decodes the cursor.
+
+**Rationale:** A FULLTEXT search read the index profile (`get_index_profile`) before the span opened, so the read was untraced, and a REGEX `grep` from the sandbox looked up the capability outside any operation, which `ShellOperationsLayer` forbids.
+The errors those steps raise (`ValueError`, `SearchTypeUnsupportedError`) now end the span instead of preceding it; callers see the same errors.
+
+**Alternatives considered:**
+
+- Exclude synchronous capability lookups from the store-call probe: the FULLTEXT index-profile read would still run outside the span.
 
 ### Decision: ExecuteSessionSetupInsideExecuteSpan
 

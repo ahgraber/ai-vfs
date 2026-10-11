@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import importlib.util
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from tests.otel_capture import captured_spans, children_of, spans_named
+from tests.store_probes import store_calls_outside_operations
 from tests.vfs_world import admin_and_agent
 
 from vfs.models import AuditEvent
@@ -308,6 +310,61 @@ class _FakeExecProvider:
         if self._inner_write is not None:
             await fs_ops.write(self._inner_write, b"data")
         return ExecutionResult(success=True, output=None)
+
+
+class _CallbackProvider:
+    """ExecutionProvider whose ``execute`` awaits ``act(fs_ops, fs_port)`` and keeps its return value."""
+
+    def __init__(self, act):
+        self._act = act
+        self.value = None
+
+    async def execute(self, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
+        from vfs.protocols.execution import ExecutionResult
+
+        self.value = await self._act(fs_ops, fs_port)
+        return ExecutionResult(success=True, output=None)
+
+    def capabilities(self):
+        from vfs.protocols.execution import ExecutionCapabilities
+
+        return ExecutionCapabilities(supports_async=True, language="python", tier="callback")
+
+
+def _descends_from(exporter, span, ancestor):
+    """Return whether ``ancestor`` is on ``span``'s parent chain."""
+    by_id = {s.context.span_id: s for s in exporter.get_finished_spans()}
+    parent = span.parent
+    while parent is not None:
+        if parent.span_id == ancestor.context.span_id:
+            return True
+        parent = by_id[parent.span_id].parent if parent.span_id in by_id else None
+    return False
+
+
+async def _execute_with_window(vfs, ns_id, principal_id, act):
+    """Run ``act(fs_ops, fs_port)`` inside ``vfs.execute``; return the exporter, the act's value, and its spans.
+
+    The spans are those that finished while ``act`` ran.
+    """
+    from vfs.execution import registry
+
+    window = {}
+
+    async def timed(fs_ops, fs_port):
+        window["start"] = len(exporter.get_finished_spans())
+        value = await act(fs_ops, fs_port)
+        window["end"] = len(exporter.get_finished_spans())
+        return value
+
+    provider = _CallbackProvider(timed)
+    with captured_spans() as exporter, patch.object(registry, "resolve_execution_provider", return_value=provider):
+        await vfs.execute("noop", ns_id, principal_id=principal_id, provider_name="callback")
+    return exporter, provider.value, exporter.get_finished_spans()[window["start"] : window["end"]]
+
+
+async def _noop():
+    """Return nothing; an act for ``_execute_with_window`` that makes no call."""
 
 
 def _spy_audit(vfs):
@@ -715,6 +772,97 @@ class TestOperationCoverage:
         spans = exporter.get_finished_spans()
         assert [s.name for s in spans if s.parent is None] == ["vfs.require_permission"]
         assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
+
+    @pytest.mark.asyncio
+    async def test_ls_long_metadata_reads_traced(self, otel_vfs_instance):
+        """LsLongMetadataReadsTraced: the sizes come from a vfs.stat_many inside vfs.execute."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "lslong", {"read", "write", "execute"})
+        await vfs.write(ns.id, "/docs/a.md", b"aa", principal_id=agent.id)
+        await vfs.write(ns.id, "/docs/b.md", b"bbb", principal_id=agent.id)
+
+        exporter, listing, window = await _execute_with_window(
+            vfs, ns.id, agent.id, lambda fs_ops, _port: fs_ops.ls("/docs/", long=True)
+        )
+
+        [execute] = spans_named(exporter, "vfs.execute")
+        [stat_many] = [s for s in window if s.name == "vfs.stat_many"]
+        operations = [s for s in window if s.name.startswith("vfs.")]
+        assert [item["size"] for item in listing["items"]] == [2, 3]
+        assert _descends_from(exporter, stat_many, execute)
+        assert all(
+            any(_descends_from(exporter, s, op) for op in operations) for s in window if s.name.startswith("metadata.")
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(importlib.util.find_spec("just_bash") is None, reason="just-bash not installed")
+    async def test_execute_long_listing_spans(self, otel_vfs_instance):
+        """ExecuteLongListingSpans: bash ls -l lists and sizes the directory through traced operations."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "bashls", {"read", "write", "execute"})
+        await vfs.write(ns.id, "/docs/a.md", b"aa", principal_id=agent.id)
+
+        with captured_spans() as exporter:
+            result = await vfs.execute("ls -l /docs/", ns.id, principal_id=agent.id, provider_name="just-bash")
+
+        assert result.success, result
+        [execute] = spans_named(exporter, "vfs.execute")
+        [children] = spans_named(exporter, "vfs.list_children")
+        [stat_many] = spans_named(exporter, "vfs.stat_many")
+        assert stat_many.attributes["vfs.path"] == "/docs/"
+        assert _descends_from(exporter, children, execute) and _descends_from(exporter, stat_many, execute)
+        listing = {children.context.span_id, stat_many.context.span_id}
+        sizing = [
+            s for s in exporter.get_finished_spans() if s.name.startswith("metadata.") and s.parent.span_id in listing
+        ]
+        assert {s.parent.span_id for s in sizing} == listing
+
+    @pytest.mark.asyncio
+    async def test_fs_port_stat_reports_size_through_session(self, otel_vfs_instance):
+        """FsPortStatThroughSession: the port's stat returns the current size, read inside vfs.stat."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "portstat", {"read", "write", "execute"})
+        await vfs.write(ns.id, "/f.bin", b"x" * 10, principal_id=agent.id)
+        await vfs.write(ns.id, "/f.bin", b"x" * 1234, principal_id=agent.id)
+
+        exporter, stat, window = await _execute_with_window(
+            vfs, ns.id, agent.id, lambda _ops, port: port.stat("/f.bin")
+        )
+
+        stats = spans_named(exporter, "vfs.stat")
+        assert (stat.size, stat.version_number, stat.is_dir) == (1234, 2, False)
+        assert stats
+        assert all(
+            any(_descends_from(exporter, s, op) for op in stats) for s in window if s.name.startswith("metadata.")
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("search_type", ["REGEX", "FULLTEXT"])
+    async def test_search_reads_stores_only_inside_its_operation(self, otel_vfs_instance, monkeypatch, search_type):
+        """OTelSpansOnAllOperations: the capability lookup and the index-profile read happen inside vfs.search."""
+        vfs = otel_vfs_instance
+        if vfs._meta.native_text_search() is None:
+            pytest.skip("FTS5 trigram tokenizer not available")
+        ns, agent = await _agent_with(vfs, f"searchspan-{search_type.lower()}", {"read", "write"})
+        await vfs.write(ns.id, "/a.md", b"needle here", principal_id=agent.id)
+        outside = store_calls_outside_operations(vfs, monkeypatch)
+
+        await vfs.search(ns.id, "needle", scope="/", search_type=_search_type(search_type), principal_id=agent.id)
+
+        assert outside == []
+
+    @pytest.mark.asyncio
+    async def test_execute_cwd_check_inside_execute_trace(self, otel_vfs_instance):
+        """OTelSpansOnAllOperations: the cwd check of an execution is part of its one trace."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "cwdtrace", {"read", "execute"})
+
+        exporter, _value, _window = await _execute_with_window(vfs, ns.id, agent.id, lambda _ops, _port: _noop())
+
+        [execute] = spans_named(exporter, "vfs.execute")
+        [check] = spans_named(exporter, "vfs.require_permission")
+        assert _descends_from(exporter, check, execute)
+        assert [s.name for s in exporter.get_finished_spans() if s.parent is None] == ["vfs.execute"]
 
     @pytest.mark.asyncio
     async def test_cd_traced(self, otel_vfs_instance):

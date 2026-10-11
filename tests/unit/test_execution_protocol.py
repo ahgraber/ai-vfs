@@ -8,10 +8,14 @@ Covers:
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
+from tests.vfs_world import admin_and_agent
 
 from vfs.errors import OperationBudgetExceededError, VFSError
-from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
+from vfs.execution import registry
+from vfs.protocols.execution import ExecutionCapabilities, ExecutionProvider, ExecutionResult, ResourceLimits
 
 
 class TestExecutionResult:
@@ -101,3 +105,30 @@ class TestExecutionErrors:
         err = OperationBudgetExceededError("budget gone")
         assert isinstance(err, VFSError)
         assert "budget gone" in str(err)
+
+
+class _ProviderWithoutReset:
+    """A provider with only the two protocol methods."""
+
+    async def execute(self, code, fs_ops, fs_port, resource_limits):
+        return ExecutionResult(success=True, output=code)
+
+    def capabilities(self):
+        return ExecutionCapabilities(supports_async=True, language="python", tier="minimal")
+
+
+@pytest.mark.asyncio
+async def test_provider_without_reset_satisfies_protocol(vfs_no_audit):
+    """ProviderWithoutResetSatisfiesProtocol: execute and capabilities are the whole protocol."""
+    provider = _ProviderWithoutReset()
+    ns, _admin, agent = await admin_and_agent(vfs_no_audit, {"read", "execute"}, namespace_name="no-reset")
+
+    with patch.object(registry, "resolve_execution_provider", return_value=provider):
+        result = await vfs_no_audit.execute("ran", ns.id, principal_id=agent.id, provider_name="minimal")
+
+    declared = {
+        name for name, value in vars(ExecutionProvider).items() if callable(value) and not name.startswith("_")
+    }
+    assert isinstance(provider, ExecutionProvider)
+    assert result == ExecutionResult(success=True, output="ran")
+    assert declared == {"execute", "capabilities"}

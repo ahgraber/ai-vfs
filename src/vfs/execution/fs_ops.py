@@ -12,8 +12,8 @@ Behavior
   ``{"items", "next_cursor", "truncated_by"}``; the page holds at most
   ``min(limit, max_result_items)`` items, and a ``next_cursor`` passed back to the
   same verb continues the listing.
-- ``ls(long=True)`` sizes come from ``VersionMeta``, not ``FileMeta``: one batched
-  ``get_current_versions`` lookup for the files on the page.
+- ``ls(long=True)`` sizes come from one ``Session.stat_many`` call for the files on
+  the page, so the lookup is a traced VFS operation.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from vfs.errors import (
     ResourceLimitExceededError,
     VFSError,
 )
-from vfs.models import DirectoryEntry, FileMeta, SearchResult, SearchType
+from vfs.models import DirectoryEntry, FileMeta, FileStat, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
 from vfs.search._builtin import find_entry_matches
@@ -153,15 +153,11 @@ def _decode_raw(raw: bytes, max_read_bytes: int | None, path: str) -> str | dict
         return _error_response("binary_content", "File content is not valid UTF-8")
 
 
-async def _oversized(session: Session, file_meta: FileMeta, max_read_bytes: int) -> bool:
-    """Return whether the current version of ``file_meta`` exceeds ``max_read_bytes``.
-
-    A missing version record passes; the post-read check in ``_decode_raw`` still fires.
-    """
-    version = await session._vfs._meta.get_version(file_meta.id)
-    if version is None or version.size <= max_read_bytes:
+def _oversized(file_stat: FileStat, max_read_bytes: int) -> bool:
+    """Return whether the current version ``file_stat`` reports exceeds ``max_read_bytes``."""
+    if file_stat.size <= max_read_bytes:
         return False
-    _log.debug("stat: oversized (%d bytes > %d limit) for %s", version.size, max_read_bytes, file_meta.path)
+    _log.debug("stat: oversized (%d bytes > %d limit) for %s", file_stat.size, max_read_bytes, file_stat.path)
     return True
 
 
@@ -174,12 +170,12 @@ async def _check_size_before_read(
 
     Returns ``None`` when no size limit is set or the file is within bounds.
     Returns a structured error dict when ``resource_limits.max_read_bytes`` is set and
-    ``VersionMeta.size`` exceeds it, so the caller can return the error immediately
+    ``FileStat.size`` exceeds it, so the caller can return the error immediately
     without ever fetching the blob content.
     """
     if resource_limits.max_read_bytes is None:
         return None
-    if await _oversized(session, await session.stat(resolved), resource_limits.max_read_bytes):
+    if _oversized(await session.stat(resolved), resource_limits.max_read_bytes):
         return _error_response(
             "oversized_read",
             f"File exceeds max_read_bytes limit ({resource_limits.max_read_bytes} bytes)",
@@ -336,9 +332,9 @@ async def _op_ls(
     page = await session.list_children(prefix, limit=page_limit, cursor=cursor)
     sizes: dict[str, int] = {}
     if long:
-        file_ids = [child.id for child in page.items if not isinstance(child, DirectoryEntry)]
-        current = await session._vfs._meta.get_current_versions(session._namespace_id, file_ids)
-        sizes = {file_id: version.size for file_id, version in current.items()}
+        files = [child.path for child in page.items if not isinstance(child, DirectoryEntry)]
+        if files:
+            sizes = {path: stat.size for path, stat in (await session.stat_many(files)).items()}
     items = []
     for child in page.items:
         is_dir = isinstance(child, DirectoryEntry)
@@ -350,7 +346,7 @@ async def _op_ls(
             "updated_at": None if is_dir else child.updated_at,
         }
         if long:
-            item["size"] = None if is_dir else sizes.get(child.id)
+            item["size"] = None if is_dir else sizes.get(child.path)
         items.append(item)
     return _page_dict(items, page.next_cursor, clamped)
 
@@ -396,7 +392,7 @@ async def _grep_file(
     session: Session,
     resource_limits: ResourceLimits,
     pattern: str,
-    file_meta: FileMeta,
+    file_stat: FileStat,
     page_limit: int | None,
     clamped: bool,
     cursor: str | None,
@@ -408,7 +404,7 @@ async def _grep_file(
     line number returned and is bound to the pattern and path.
     """
     size = session._vfs._page_limit(page_limit)
-    path = file_meta.path
+    path = file_stat.path
     bind = {
         "namespace": session._namespace_id,
         "principal": session._principal_id,
@@ -422,7 +418,7 @@ async def _grep_file(
             raise ValueError("invalid cursor")
         after = key[0]
     max_read_bytes = resource_limits.max_read_bytes
-    if max_read_bytes is not None and await _oversized(session, file_meta, max_read_bytes):
+    if max_read_bytes is not None and _oversized(file_stat, max_read_bytes):
         raise ResourceLimitExceededError(f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)")
     try:
         compiled = compile_line_regex(pattern)
@@ -439,7 +435,7 @@ async def _grep_file(
     results = [
         SearchResult(
             path=path,
-            version_number=file_meta.current_version_number,
+            version_number=file_stat.current_version_number,
             line_number=number,
             match_context=line.strip(),
         )

@@ -4,7 +4,7 @@
 
 ### Requirement: ExecutionProtocol
 
-> Previously: the protocol also declared `reset()`, which no caller used and which every shipped provider implemented as a no-op.
+> Previously: the protocol also declared `reset()`, which no caller used and which every shipped provider implemented as a no-op; the requirement did not say when a call is charged against the operation budget, and the FS-port did not charge a call with no VFS equivalent.
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
 `execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code
@@ -26,8 +26,16 @@ tier, whether it supports async execution, and whether it enforces the in-sandbo
 `max_result_items` caps the items one call returns from the injected `ls`/`grep`/`find`/`glob` verbs, the output of the just-bash `ls`/`grep`/`find`/`glob` builtins, and a directory listing through the FS-port; `None` removes the cap.
 A capped result SHALL say so: the injected verbs through `next_cursor` and `truncated_by`, the just-bash builtins through a stderr line and `ExecutionResult.output_truncated`, and the FS-port listing by refusing the call.
 The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount via a single shared counter, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
+Each call to an injected verb or an FS-port method SHALL be charged one operation when it starts, before any argument, permission, or size check, whatever operations it performs inside and whether it then succeeds or fails.
+A provider adapter SHALL refuse a filesystem operation with no VFS equivalent through the FS-port method for it, so the refusal is charged like any other call.
 
-Serves: backend-works-on-first-run
+Serves: backend-works-on-first-run, sandbox-calls-are-governed
+
+#### Scenario: SandboxCallsChargedOnEntry
+
+- **GIVEN** a sandboxed run with `max_operations=2`
+- **WHEN** the code makes two calls the VFS refuses (a `mkdir` where the principal may not write, or an `ln -s` in just-bash), then reads a file
+- **THEN** each refused call is charged one operation and the read raises `OperationBudgetExceededError`
 
 #### Scenario: ExecutionResultFields
 
@@ -61,16 +69,17 @@ Serves: backend-works-on-first-run
 
 ### Requirement: FsPortContract
 
-> Previously: the FS-port read a file's current size from the metadata store under the `Session`, outside any VFS operation, when it served `stat` and the `max_read_bytes` check.
+> Previously: the FS-port read a file's current size from the metadata store under the `Session`, outside any VFS operation, when it served `stat` and the `max_read_bytes` check, and `mkdir` succeeded on a path the principal may not write.
 
-The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir` as a no-op over implicit directories.
+The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir`, which creates nothing because directories are implicit.
+`mkdir(path)` SHALL check the principal's write permission on `path` through the public permission check (access-control `PermissionCheck`) and SHALL raise `PermissionDeniedError` where the principal may not write.
 `list(path)` SHALL return the immediate children of `path` that the principal may see — the files directly under it and its child directory prefixes (file-operations `ListDirectoryChildren`) — in the same name order.
 When constructed with a `ResourceLimits` whose `max_result_items` is set, the FS-port SHALL refuse a `list` whose directory holds more children than `max_result_items` with `ResourceLimitExceededError` naming the limit, rather than return part of the directory.
 `move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
 Every FS-port operation SHALL route through the bound `Session`, so the principal's permissions are enforced and state-changing operations are audited exactly as for direct VFS calls.
 The FS-port SHALL obtain a file's size and version only from `Session.stat` (file-operations `StatReportsCurrentSize`), and SHALL NOT call the metadata store or the blob store directly.
 The FS-port SHALL NOT expose the host operating system's filesystem.
-A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed.
+A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed; the FS-port declares `symlink`, `readlink`, `chmod`, and `utime` for these.
 When constructed with a `ResourceLimits` and a shared operation counter (as `vfs.execute` does for a sandboxed run), the FS-port SHALL charge each operation against the counter and SHALL refuse a read whose target exceeds `max_read_bytes` (checked via `stat` before the blob is fetched) or a write whose payload exceeds `max_write_bytes`, raising `ResourceLimitExceededError` — so a sandbox using the native mount is governed identically to the injected verbs.
 
 Serves: sandbox-calls-are-governed
@@ -90,10 +99,16 @@ Serves: sandbox-calls-are-governed
 
 #### Scenario: FsPortMkdirIsNoOp
 
-- **GIVEN** an FS-port over the VFS (directories are implicit prefixes)
-- **WHEN** `mkdir` is called for a path
+- **GIVEN** an FS-port over the VFS (directories are implicit prefixes) whose principal may write a path
+- **WHEN** `mkdir` is called for that path
 - **THEN** the call succeeds without creating a directory entity, and writing a file under that
   prefix later still works
+
+#### Scenario: FsPortMkdirRequiresWrite
+
+- **GIVEN** an FS-port with an operation budget of 2 whose principal may read but not write `/ro/`
+- **WHEN** `mkdir("/ro/d")` is called, then `mkdir` of a writable path twice
+- **THEN** the first raises `PermissionDeniedError`, the second succeeds, and the third raises `OperationBudgetExceededError`, and in just-bash `mkdir /ro/d; echo after` writes `mkdir: cannot create directory '/ro/d': Permission denied`, exits 1, and prints `after`
 
 #### Scenario: FsPortUnsupportedOperationRaises
 

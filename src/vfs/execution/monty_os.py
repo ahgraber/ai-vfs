@@ -167,7 +167,7 @@ class MontyVfsOS(AbstractOS):
     # --- mutating directory / namespace ops -----------------------------------
 
     def path_mkdir(self, path: PurePosixPath, parents: bool, exist_ok: bool) -> None:  # noqa: ARG002
-        """Create ``path`` (a no-op in the VFS, where directories are implicit prefixes)."""
+        """Create nothing at ``path`` (directories are implicit prefixes); refused where the principal may not write."""
         self._await(self._fs.mkdir(str(path)))
 
     def path_rmdir(self, path: PurePosixPath) -> None:  # noqa: ARG002 — directories are implicit

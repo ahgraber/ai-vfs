@@ -14,10 +14,10 @@ uses), so they run regardless of which extras are installed in the test env.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 
 import pytest
 
-from vfs.config import VFSConfig
 from vfs.execution.registry import resolve_execution_provider
 
 # Driver guard modules the registry probes via ``importlib.util.find_spec``.
@@ -51,7 +51,7 @@ class TestUnknownProviderRejected:
 
     def test_unknown_provider_raises_value_error(self):
         with pytest.raises(ValueError, match="nonexistent") as exc_info:
-            resolve_execution_provider("nonexistent", VFSConfig())
+            resolve_execution_provider("nonexistent")
         # The message names the unknown provider and lists the known ones.
         assert "Unknown execution provider" in str(exc_info.value)
         assert "Known providers: " in str(exc_info.value)
@@ -68,7 +68,7 @@ class TestMissingMontyExtraRaises:
     def test_missing_monty_extra(self, monkeypatch):
         monkeypatch.setattr(importlib.util, "find_spec", _find_spec_absent(_MONTY_DRIVER))
         with pytest.raises(ImportError) as exc_info:
-            resolve_execution_provider("monty", VFSConfig())
+            resolve_execution_provider("monty")
         msg = str(exc_info.value)
         assert "ai-vfs[monty]" in msg
         assert "pip install" in msg
@@ -85,7 +85,7 @@ class TestMissingJustBashExtraRaises:
     def test_missing_just_bash_extra(self, monkeypatch):
         monkeypatch.setattr(importlib.util, "find_spec", _find_spec_absent(_JUST_BASH_DRIVER))
         with pytest.raises(ImportError) as exc_info:
-            resolve_execution_provider("just-bash", VFSConfig())
+            resolve_execution_provider("just-bash")
         msg = str(exc_info.value)
         assert "ai-vfs[just-bash]" in msg
         assert "pip install" in msg
@@ -123,3 +123,8 @@ class TestVfsImportsWithoutAnyProvider:
         await vfs_no_audit.write(ns.id, "/doc.txt", b"hello", principal_id=agent.id)
         content = await vfs_no_audit.read(ns.id, "/doc.txt", principal_id=agent.id)
         assert content == b"hello"
+
+
+def test_resolve_takes_only_the_name():
+    """ExecutionProviderRegistry: the provider is resolved from its name alone."""
+    assert list(inspect.signature(resolve_execution_provider).parameters) == ["name"]

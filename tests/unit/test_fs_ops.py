@@ -29,6 +29,7 @@ from datetime import datetime
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
+from tests.store_probes import count_blob_reads, store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
@@ -65,6 +66,14 @@ async def env(vfs_no_audit):
     ns, agent = await _setup_vfs(vfs_no_audit)
     session = Session(vfs_no_audit, ns.id, agent.id)
     return vfs_no_audit, session, ns, agent
+
+
+@pytest_asyncio.fixture
+async def otel_env(otel_vfs_instance):
+    """``env`` with OTel enabled, so the store-call probe can tell calls inside an operation from calls outside."""
+    ns, agent = await _setup_vfs(otel_vfs_instance)
+    session = Session(otel_vfs_instance, ns.id, agent.id)
+    return otel_vfs_instance, session, ns, agent
 
 
 # ---------------------------------------------------------------------------
@@ -468,27 +477,29 @@ async def test_ls_structured_output(env):
 
 
 @pytest.mark.asyncio
-async def test_ls_long_includes_size(env, monkeypatch):
-    """LsLongIncludesSize: each file carries its current version's size from one batched lookup."""
-    vfs_obj, session, ns, agent = env
+async def test_ls_long_includes_size(otel_env, monkeypatch):
+    """LsLongIncludesSize: each file carries its current version's size from one batched stat through the session."""
+    vfs_obj, session, ns, agent = otel_env
     await vfs_obj.write(ns.id, "/workspace/hello.txt", b"first", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/hello.txt", b"hello world", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/b.txt", b"bb", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/sub/c.txt", b"c", principal_id=agent.id)
-    lookups = []
-    original = vfs_obj._meta.get_current_versions
+    batches = []
+    original = session.stat_many
 
-    async def spy(namespace_id, file_ids):
-        lookups.append(len(file_ids))
-        return await original(namespace_id, file_ids)
+    async def spy(paths):
+        batches.append(sorted(paths))
+        return await original(paths)
 
-    monkeypatch.setattr(vfs_obj._meta, "get_current_versions", spy)
+    monkeypatch.setattr(session, "stat_many", spy)
+    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
 
     result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
 
     sizes = {entry["path"]: entry["size"] for entry in result["items"]}
     assert sizes == {"/workspace/b.txt": 2, "/workspace/hello.txt": 11, "/workspace/sub/": None}
-    assert lookups == [2]
+    assert batches == [["/workspace/b.txt", "/workspace/hello.txt"]]
+    assert outside == []
 
 
 class TestOversizedReadReturnsError:
@@ -1243,14 +1254,19 @@ async def test_grep_of_a_directory_path_under_a_directory_grant(env):
 
 
 @pytest.mark.asyncio
-async def test_grep_file_operand_over_max_read_bytes_is_refused(env):
-    """A file operand is read directly, so max_read_bytes applies as it does to cat."""
-    vfs_obj, session, ns, agent = env
+async def test_grep_file_operand_over_max_read_bytes_is_refused(otel_env, monkeypatch):
+    """GrepFileOperandOversizedRefused: the size comes from a stat through the session, before any content read."""
+    vfs_obj, session, ns, agent = otel_env
     await vfs_obj.write(ns.id, "/p/big.txt", b"needle\n" * 10, principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=20))
+    reads = count_blob_reads(vfs_obj, monkeypatch)
+    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
 
     with pytest.raises(ResourceLimitExceededError, match="max_read_bytes"):
         await fs_ops.grep("needle", "/p/big.txt")
+
+    assert reads == []
+    assert outside == []
 
 
 @pytest.mark.asyncio
@@ -1268,3 +1284,77 @@ async def test_glob_in_path(env):
     assert [item["path"] for item in in_path["items"]] == ["/proj/a.py"]
     assert [item["path"] for item in relative["items"]] == ["/proj/a.py"]
     assert [item["path"] for item in at_cwd["items"]] == ["/b.py"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["cat", "head", "tail"])
+async def test_read_verbs_refuse_oversized_files_through_stat(otel_env, monkeypatch, verb):
+    """OversizedReadReturnsError: the size check is a stat through the session, and no content is read."""
+    vfs_obj, session, ns, agent = otel_env
+    await vfs_obj.write(ns.id, "/big.txt", b"line\n" * 100, principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=100))
+    calls = {
+        "cat": lambda: fs_ops.cat("/big.txt"),
+        "head": lambda: fs_ops.head("/big.txt", 5),
+        "tail": lambda: fs_ops.tail("/big.txt", 5),
+    }
+    reads = count_blob_reads(vfs_obj, monkeypatch)
+    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
+
+    result = await calls[verb]()
+
+    assert result["error"]["code"] == "oversized_read"
+    assert reads == []
+    assert outside == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verb",
+    ["cd", "pwd", "cat", "head", "tail", "ls", "ls-long", "grep-directory", "grep-file", "find", "glob", "write"],
+)
+async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, verb):
+    """ShellOperationsLayer: every store call a verb causes is made inside a VFS operation."""
+    vfs_obj, session, ns, agent = otel_env
+    await vfs_obj.write(ns.id, "/d/a.txt", b"needle\nmore\n", principal_id=agent.id)
+    await vfs_obj.write(ns.id, "/d/sub/b.txt", b"needle\n", principal_id=agent.id)
+    fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=1000))
+    calls = {
+        "cd": lambda: fs_ops.cd("/d/"),
+        "pwd": lambda: fs_ops.pwd(),
+        "cat": lambda: fs_ops.cat("/d/a.txt"),
+        "head": lambda: fs_ops.head("/d/a.txt", 1),
+        "tail": lambda: fs_ops.tail("/d/a.txt", 1),
+        "ls": lambda: fs_ops.ls("/d/"),
+        "ls-long": lambda: fs_ops.ls("/d/", long=True),
+        "grep-directory": lambda: fs_ops.grep("needle", "/d/"),
+        "grep-file": lambda: fs_ops.grep("needle", "/d/a.txt"),
+        "find": lambda: fs_ops.find("/d/"),
+        "glob": lambda: fs_ops.glob("*.txt", path="/d/"),
+        "write": lambda: fs_ops.write("/d/c.txt", b"new"),
+    }
+    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
+
+    await calls[verb]()
+
+    assert outside == []
+
+
+@pytest.mark.asyncio
+async def test_ls_long_of_directories_only_makes_no_size_lookup(env, monkeypatch):
+    """LsLongIncludesSize: a page with no files needs no sizes, so no batched stat is made."""
+    vfs_obj, session, ns, agent = env
+    await vfs_obj.write(ns.id, "/top/sub/a.txt", b"a", principal_id=agent.id)
+    calls = []
+    original = session.stat_many
+
+    async def spy(paths):
+        calls.append(paths)
+        return await original(paths)
+
+    monkeypatch.setattr(session, "stat_many", spy)
+
+    result = await fs_operations_for(session, ResourceLimits()).ls("/top/", long=True)
+
+    assert [(item["path"], item["size"]) for item in result["items"]] == [("/top/sub/", None)]
+    assert calls == []

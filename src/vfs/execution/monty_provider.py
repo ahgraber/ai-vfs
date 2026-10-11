@@ -77,8 +77,8 @@ class MontyExecutionProvider:
     """Execution provider backed by pydantic-monty.
 
     Stateless per-execution: each ``execute`` call receives a fresh
-    ``FsOperations`` and constructs a new ``Monty`` runner.  ``reset()`` is a
-    no-op; ``capabilities()`` declares async Python support at tier ``"monty"``.
+    ``FsOperations`` and constructs a new ``Monty`` runner; ``capabilities()``
+    declares async Python support at tier ``"monty"``.
     """
 
     async def execute(
@@ -183,9 +183,6 @@ class MontyExecutionProvider:
         from vfs.protocols.execution import ExecutionCapabilities
 
         return ExecutionCapabilities(supports_async=True, language="python", tier="monty", enforces_memory_limit=True)
-
-    def reset(self) -> None:
-        """No-op: MontyExecutionProvider is stateless per-execution."""
 
 
 # Matches dotted internal module paths such as ``vfs.models.VersionMeta`` or

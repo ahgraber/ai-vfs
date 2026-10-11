@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+from tests.store_probes import store_calls_outside_operations
+from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import (
     DestinationExistsError,
@@ -46,6 +48,15 @@ async def env(vfs_no_audit):
     )
     port = SessionFsPort(Session(vfs_no_audit, ns.id, agent.id))
     return vfs_no_audit, ns, admin, agent, port
+
+
+@pytest_asyncio.fixture
+async def otel_port_env(otel_vfs_instance):
+    """A full-access principal's session on an OTel-enabled VFS; returns (vfs, ns, agent, session)."""
+    ns, _admin, agent = await admin_and_agent(
+        otel_vfs_instance, {"read", "write", "delete", "execute"}, namespace_name="port-otel"
+    )
+    return otel_vfs_instance, ns, agent, Session(otel_vfs_instance, ns.id, agent.id)
 
 
 @pytest.fixture
@@ -215,7 +226,17 @@ _PORT_CALLS = {
     "delete": lambda port: port.delete("/a.txt"),
     "move": lambda port: port.move("/a.txt", "/moved.txt"),
     "mkdir": lambda port: port.mkdir("/d"),
+    "symlink": lambda port: _refused(port.symlink),
+    "readlink": lambda port: _refused(port.readlink),
+    "chmod": lambda port: _refused(port.chmod),
+    "utime": lambda port: _refused(port.utime),
 }
+
+
+async def _refused(port_method):
+    """Call a port method with no VFS equivalent on ``/a.txt``; it must raise ``UnsupportedOperationError``."""
+    with pytest.raises(UnsupportedOperationError):
+        port_method("/a.txt")
 
 
 class TestFsPortResourceGovernance:
@@ -226,14 +247,15 @@ class TestFsPortResourceGovernance:
     """
 
     @pytest.mark.asyncio
-    async def test_read_over_max_read_bytes_is_refused_without_fetching(self, env):
-        vfs_no_audit, ns, _, agent, _ = env
-        session = Session(vfs_no_audit, ns.id, agent.id)
+    async def test_read_over_max_read_bytes_is_refused_without_fetching(self, otel_port_env, monkeypatch):
+        vfs, _ns, _agent, session = otel_port_env
         await SessionFsPort(session).write("/big.txt", b"x" * 100)
         limited = SessionFsPort(session, ResourceLimits(max_read_bytes=10))
+        outside = store_calls_outside_operations(vfs, monkeypatch)
         with patch.object(session, "read", wraps=session.read) as read_spy, pytest.raises(ResourceLimitExceededError):
             await limited.read("/big.txt")
         read_spy.assert_not_called()
+        assert outside == []
 
     @pytest.mark.asyncio
     async def test_write_over_max_write_bytes_is_refused(self, env):
@@ -348,3 +370,59 @@ async def test_listed_and_refused_lists_each_count_one_operation(env):
         await port.list("/big")
 
     assert counter.count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation", ["read", "write", "list", "stat-file", "stat-directory", "exists", "delete", "move", "mkdir"]
+)
+async def test_no_port_operation_calls_stores_outside_an_operation(otel_port_env, monkeypatch, operation):
+    """FsPortContract: a port operation reaches the stores only through VFS operations."""
+    vfs, _ns, _agent, session = otel_port_env
+    port = SessionFsPort(session, ResourceLimits(max_read_bytes=1000))
+    await port.write("/d/a.txt", b"alpha")
+    calls = {
+        "read": lambda: port.read("/d/a.txt"),
+        "write": lambda: port.write("/d/b.txt", b"beta"),
+        "list": lambda: port.list("/d/"),
+        "stat-file": lambda: port.stat("/d/a.txt"),
+        "stat-directory": lambda: port.stat("/d"),
+        "exists": lambda: port.exists("/d/a.txt"),
+        "delete": lambda: port.delete("/d/a.txt"),
+        "move": lambda: port.move("/d/a.txt", "/d/moved.txt"),
+        "mkdir": lambda: port.mkdir("/d/sub"),
+    }
+    outside = store_calls_outside_operations(vfs, monkeypatch)
+
+    await calls[operation]()
+
+    assert outside == []
+
+
+@pytest.mark.asyncio
+async def test_mkdir_without_write_refused_and_charged(vfs_no_audit):
+    """FsPortMkdirRequiresWrite: mkdir checks the write grant, and a refused mkdir is charged like any call."""
+    ns, _admin, reader = await admin_and_reader(
+        vfs_no_audit, {"/": {"read", "write"}, "/ro/": {"read"}}, namespace_name="mkdir-ns"
+    )
+    limits = ResourceLimits(max_operations=2)
+    port = SessionFsPort(Session(vfs_no_audit, ns.id, reader.id), limits, OperationCounter(limits.max_operations))
+
+    with pytest.raises(PermissionDeniedError):
+        await port.mkdir("/ro/d")
+    await port.mkdir("/rw/d")
+    with pytest.raises(OperationBudgetExceededError):
+        await port.mkdir("/rw/e")
+
+
+@pytest.mark.asyncio
+async def test_mkdir_checks_the_directory_form_of_the_path(vfs_no_audit):
+    """FsPortMkdirRequiresWrite: a write grant stored on the directory itself permits mkdir of that directory."""
+    ns, _admin, reader = await admin_and_reader(
+        vfs_no_audit, {"/": {"read"}, "/ro/w/": {"read", "write"}}, namespace_name="mkdir-form"
+    )
+    port = SessionFsPort(Session(vfs_no_audit, ns.id, reader.id))
+
+    await port.mkdir("/ro/w")
+    with pytest.raises(PermissionDeniedError):
+        await port.mkdir("/ro")

@@ -22,7 +22,6 @@ import importlib.util
 import pytest
 import pytest_asyncio
 
-from vfs.config import VFSConfig
 from vfs.protocols.execution import ExecutionCapabilities, ResourceLimits
 
 HAS_MONTY = importlib.util.find_spec("pydantic_monty") is not None
@@ -86,15 +85,14 @@ class TestSimpleExpressionReturnsOutput:
 
 
 class TestRegistryResolvesMonty:
-    """resolve_execution_provider('monty', config) returns a MontyExecutionProvider."""
+    """resolve_execution_provider('monty') returns a MontyExecutionProvider."""
 
     @skip_no_monty
     def test_registry_returns_monty_provider(self):
         from vfs.execution.monty_provider import MontyExecutionProvider
         from vfs.execution.registry import resolve_execution_provider
 
-        config = VFSConfig()
-        provider = resolve_execution_provider("monty", config)
+        provider = resolve_execution_provider("monty")
         assert isinstance(provider, MontyExecutionProvider)
 
     @skip_no_monty
@@ -109,14 +107,6 @@ class TestRegistryResolvesMonty:
         assert caps.tier == "monty"
         # Monty maps max_memory_bytes onto its runtime, so it declares memory enforcement.
         assert caps.enforces_memory_limit is True
-
-    @skip_no_monty
-    def test_reset_is_noop(self):
-        """reset() must not raise."""
-        from vfs.execution.monty_provider import MontyExecutionProvider
-
-        provider = MontyExecutionProvider()
-        provider.reset()  # no exception
 
 
 # ---------------------------------------------------------------------------

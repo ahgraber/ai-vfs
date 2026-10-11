@@ -15,7 +15,7 @@ modification-time changes — have no VFS equivalent and raise
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import NoReturn, Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -69,5 +69,26 @@ class FsPort(Protocol):
         ...
 
     async def mkdir(self, path: str) -> None:
-        """No-op: directories are implicit prefixes in the VFS."""
+        """Create nothing (directories are implicit prefixes in the VFS).
+
+        Raises ``PermissionDeniedError`` where the principal may not write ``path``.
+        """
+        ...
+
+    # --- Operations above the floor: each raises UnsupportedOperationError ---
+
+    def symlink(self, *args: object, **kwargs: object) -> NoReturn:
+        """Refuse: symbolic links have no VFS equivalent."""
+        ...
+
+    def readlink(self, *args: object, **kwargs: object) -> NoReturn:
+        """Refuse: symbolic links have no VFS equivalent."""
+        ...
+
+    def chmod(self, *args: object, **kwargs: object) -> NoReturn:
+        """Refuse: permission modes have no VFS equivalent."""
+        ...
+
+    def utime(self, *args: object, **kwargs: object) -> NoReturn:
+        """Refuse: modification-time changes have no VFS equivalent."""
         ...

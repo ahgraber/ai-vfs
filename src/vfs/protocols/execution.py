@@ -81,9 +81,7 @@ class ExecutionProvider(Protocol):
     """Protocol for sandboxed code execution providers.
 
     An ``ExecutionProvider`` is stateless across executions: each ``execute``
-    call receives a fresh ``FsOperations`` and ``ResourceLimits``.  ``reset``
-    clears any provider-level state (e.g. warm-up caches); it is a no-op for
-    stateless providers.
+    call receives a fresh ``FsOperations`` and ``ResourceLimits``.
     """
 
     async def execute(
@@ -107,8 +105,4 @@ class ExecutionProvider(Protocol):
 
     def capabilities(self) -> ExecutionCapabilities:
         """Return a description of this provider's capabilities."""
-        ...
-
-    def reset(self) -> None:
-        """Reset any provider-level state.  No-op for stateless providers."""
         ...
