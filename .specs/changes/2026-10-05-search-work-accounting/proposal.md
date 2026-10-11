@@ -48,7 +48,8 @@ Ladders to `NORTH-STAR.md`: the operator who must answer what the agent did (who
 ## Approach
 
 Count at the store boundary, where the rows are read, not in the pipeline loops, so a later store or pipeline change cannot silently skip a unit.
-Record once per page, after the page is assembled, with the attributes `vfs.namespace`, `vfs.search_type`, and the outcome.
+Record once per page, after the page is assembled, with the attributes `vfs.namespace` and `vfs.search_type`, plus `error.type` on a page that fails.
+Follow the conventions that `2026-10-11-operation-telemetry` sets for ai-vfs metrics: a failed page is recorded and classified by `error.type`, not by an outcome attribute, and units follow the OpenTelemetry semantic conventions.
 
 ## Open Questions
 
@@ -58,7 +59,7 @@ Record once per page, after the page is assembled, with the attributes `vfs.name
 
 Decided with the user on 2026-10-05.
 
-- Metric labels include `vfs.namespace`, as `vfs.operation.count` and `vfs.operation.duration` already do.
+- Metric labels include `vfs.namespace`, as `vfs.operation.duration` already does.
   Removing a label later breaks the dashboards and alerts that group by it, so revisit before a deployment builds on it if namespace counts make the series too many.
 - One histogram instrument per unit, not one histogram with a unit attribute.
   Each unit gets bucket boundaries that fit its range (blob reads per page are capped at 10; occurrence rows can reach thousands), and no query can add values of different units.
