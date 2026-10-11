@@ -758,14 +758,14 @@ Object stores already do this, so the role reduces to one question: does the can
 
 Search decides most of the verdicts, because the contract allows only one way to do it well, and that way rules out every external engine.
 Files can be searched five ways: glob (path patterns), find (metadata such as size, mtime, live-versus-deleted), regex (a substring in content), fulltext (whole words, ranked), and semantic (vector similarity).
-Semantic is reserved but unbuilt, unsupported on every backend ([PluggableSearchProviders](../../.specs/specs/search/spec.md#requirement-pluggablesearchproviders)), so a vector-first candidate is scored against an empty slot.
+Semantic is reserved but unbuilt, unsupported on every backend ([SearchDispatchByCapability](../../.specs/specs/search/spec.md#requirement-searchdispatchbycapability)), so a vector-first candidate is scored against an empty slot.
 Glob and find read only metadata, so every backend serves them; regex and fulltext need the contents indexed, and there are two paths.
 
 The native path indexes text in the same transaction that writes the version ([NativeTextSearchStorage](../../.specs/specs/storage/spec.md#requirement-nativetextsearchstorage)).
 A SQL store derives two indexes from one stored copy of the text: trigram for regex and substring, non-stemming word-tokens for fulltext ([FulltextWordRepresentation](../../.specs/specs/search/spec.md#requirement-fulltextwordrepresentation)).
 A write is searchable the instant it commits; search answers from stored text with no blob reads; a missing or stale index fails loud and demands a reindex rather than guessing ([ColdIndexFailsLoud](../../.specs/specs/search/spec.md#requirement-coldindexfailsloud)).
 An agent that writes a file and immediately searches for it must find it, and must never get a half-right answer.
-The fallback path covers stores that cannot index, such as a standalone MongoDB ([PluggableSearchProviders](../../.specs/specs/search/spec.md#requirement-pluggablesearchproviders)): regex reads files one at a time up to a budget, and fulltext is unsupported.
+The fallback path covers stores that cannot index, such as a standalone MongoDB ([SearchDispatchByCapability](../../.specs/specs/search/spec.md#requirement-searchdispatchbycapability)): regex reads files one at a time up to a budget, and fulltext is unsupported.
 
 Two facts drive every search verdict.
 The index lives inside the metadata store and commits with the version, so the freshness model assumes the entry exists whenever it should ([SearchArtifactEnvelope](../../.specs/specs/search/spec.md#requirement-searchartifactenvelope)).
@@ -897,7 +897,7 @@ _Verdict: the substitutable semantic path, pending a semantic contract and an em
 
 Qdrant, Weaviate, Milvus, Chroma, LanceDB, Firnflow, Elasticsearch and OpenSearch, Typesense, Meilisearch, and Redis Stack all run as their own store, separate from the metadata store.
 None can be the native capability, which is in-store and in-transaction by definition ([NativeTextSearchStorage](../../.specs/specs/storage/spec.md#requirement-nativetextsearchstorage)).
-Each would plug into the async search-provider slot ([SearchProviderProtocol](../../.specs/specs/search/spec.md#requirement-searchproviderprotocol)) that the metadata-only default provider occupies today, which opens the same three gaps for every engine.
+Each would need an out-of-store search slot, which the package no longer has: search dispatches only to the in-store capability or the built-in search ([SearchDispatchByCapability](../../.specs/specs/search/spec.md#requirement-searchdispatchbycapability)), and adding such a slot back opens the same three gaps for every engine.
 Freshness breaks first.
 The native model assumes the index entry is present whenever a file's artifact is current, because they were written together ([SearchArtifactEnvelope](../../.specs/specs/search/spec.md#requirement-searchartifactenvelope)); an eventually consistent index breaks read-after-write and lags silently instead of failing loud.
 Closing this needs a new provider regime with an explicit weaker contract, or a readability check plus a pending artifact state.

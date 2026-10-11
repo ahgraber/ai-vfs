@@ -141,9 +141,9 @@ print(f"read      : {content!r}")
 # %% [markdown]
 # ### stat
 #
-# `stat()` returns `FileMeta` — the current version number, path, and
-# timestamps — without fetching any blob content.  Use it to check existence or
-# capture the current version before a CAS write.
+# `stat()` returns `FileStat` — the current version number, path, timestamps,
+# and the current version's `size` — without fetching any blob content.  Use it
+# to check existence or capture the current version before a CAS write.
 
 # %%
 meta = await vfs.stat(
@@ -153,6 +153,7 @@ meta = await vfs.stat(
 )
 print("stat:")
 print(meta.model_dump_json(indent=2))
+print("size in bytes:", meta.size)
 
 # %% [markdown]
 # ### list

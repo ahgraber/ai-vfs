@@ -56,7 +56,8 @@ On a large database, run it in a maintenance window.
 It creates no version.
 By default, a live destination raises `DestinationExistsError`.
 With `replace=True`, the destination owner moves to `/.trash/<file_id>/<basename>` and retains its history.
-Applications cannot write, copy, or choose a move destination under `/.trash/`; they can read a trash entry or move it out to restore it.
+Applications cannot write, copy, roll back, or choose a move destination under `/.trash/`, grant permissions on it, or run code with a working directory in it; they can read a trash entry or move it out to restore it.
+A trash entry keeps the access of the path it was deleted from, so access to it changes when the rules on that path change.
 
 ### Paging
 
