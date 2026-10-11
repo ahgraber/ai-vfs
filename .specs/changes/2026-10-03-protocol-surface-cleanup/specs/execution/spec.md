@@ -277,7 +277,7 @@ Serves: sandbox-calls-are-governed
 
 ### Requirement: VfsExecutePermission
 
-> Previously: the requirement showed `vfs.execute(code, namespace_id, principal_id, provider_name, timeout, resource_limits, cwd="/")` with every argument positional.
+> Previously: the requirement showed `vfs.execute(code, namespace_id, principal_id, provider_name, timeout, resource_limits, cwd="/")` with every argument positional, and a `cwd` in the trash raised `NotFoundError`.
 
 The system SHALL provide `vfs.execute(code, namespace_id, *, principal_id, provider_name, timeout=None, resource_limits=None, cwd="/")`; every argument after `namespace_id` SHALL be keyword-only.
 `cwd` must be a canonical path and defaults to `"/"`.
@@ -285,7 +285,7 @@ The system SHALL provide `vfs.execute(code, namespace_id, *, principal_id, provi
 
 **Tier 1 — raises for caller-side errors (before dispatch):**
 
-- `ValueError` for malformed arguments (non-canonical `cwd`) or unknown provider name.
+- `ValueError` for malformed arguments (non-canonical `cwd`), a `cwd` in the trash prefix (file-operations `TrashPrefix`), or unknown provider name.
 - `PermissionDeniedError` if the principal does not have `execute` permission on `cwd`
   (consistent with every other VFS operation; no session or FsOperations is constructed).
 

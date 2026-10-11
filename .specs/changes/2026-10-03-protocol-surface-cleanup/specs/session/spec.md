@@ -4,14 +4,15 @@
 
 ### Requirement: CdOperation
 
-> Previously: `cd` checked permission through a private VFS method, so the check ran outside any VFS operation and produced no span.
+> Previously: `cd` checked permission through a private VFS method, so the check ran outside any VFS operation and produced no span; `cd` into the trash root failed for a principal that could read no entry in it.
 
 The Session SHALL provide a `cd(path)` operation that updates `cwd`.
 The path (absolute or relative) SHALL be resolved, then validated for read permission through the public VFS permission check (access-control `PermissionCheck`), so a `cd` is traced like any other VFS operation.
 If the principal lacks read permission on the target, `PermissionDeniedError` SHALL be raised and `cwd` SHALL remain unchanged.
-A target in the trash prefix (file-operations `TrashPrefix`) is a trash directory with no record of its own: `cd` into it SHALL succeed when it holds an entry the principal may read (access-control `InvisiblePruning`), and SHALL otherwise raise `NotFoundError`, the same error and message a trash directory that does not exist raises.
+`cd` into the trash root `/.trash/` SHALL succeed for every principal (file-operations `TrashPrefix`).
+A target below the trash root is a trash directory with no record of its own: `cd` into it SHALL succeed when it holds an entry the principal may read (access-control `InvisiblePruning`), and SHALL otherwise raise `NotFoundError`, the same error and message a trash directory that does not exist raises.
 
-Serves: sandbox-calls-are-governed
+Serves: sandbox-calls-are-governed, grants-mean-what-they-say
 
 #### Scenario: CdAbsolute
 
@@ -51,9 +52,10 @@ Serves: sandbox-calls-are-governed
 
 #### Scenario: CdIntoHiddenTrashDirectoryLooksMissing
 
-- **GIVEN** the displaced file above and a principal with read permission on `/.trash/` but not on `/secret/`
+- **GIVEN** the displaced file above and a principal with read permission on `/` and a rule on `/secret/` that holds no operations
 - **WHEN** the principal calls `cd` on `/.trash/<id>/` and on a trash directory that does not exist
 - **THEN** both raise `NotFoundError` with the same message apart from the path, and `cwd` is unchanged
+- **AND** `cd("/.trash/")` succeeds for the same principal
 
 #### Scenario: CdTraced
 

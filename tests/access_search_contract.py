@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import pytest
 from tests.store_builders import utc_now
-from tests.vfs_world import admin_and_reader, self_admin
+from tests.vfs_world import admin_and_reader, secret_reader_and_outsider, self_admin
 
+from vfs.errors import NotFoundError
 from vfs.models import Permission, SearchType
 from vfs.vfs import VFS
 
@@ -129,7 +130,8 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
 async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[SearchType]) -> None:
     """TrashSearchVisibilityFollowsFormerPath: a search of the trash returns an entry to a reader of its former path only.
 
-    A principal who may read the whole trash prefix but not the former path finds nothing.
+    A principal who may read every path except the former path finds nothing, even with a read
+    rule on the trash prefix written to the store directly.
     """
     namespace, admin = await self_admin(
         vfs, {"admin", "read", "write", "delete"}, admin_name="trash-search-admin", namespace_name="trash-search"
@@ -139,16 +141,17 @@ async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[Se
     occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
     await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
     trash_path = f"/.trash/{occupant.id}/plan.md"
-    former_path_reader = await vfs.create_principal("former-path-reader")
-    trash_prefix_reader = await vfs.create_principal("trash-prefix-reader")
-    for principal, prefix in ((former_path_reader, "/secret/"), (trash_prefix_reader, "/.trash/")):
-        await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=principal.id,
+    former_path_reader, outsider = await secret_reader_and_outsider(vfs, namespace=namespace, admin=admin)
+    await vfs._meta.set_permission(
+        Permission(
+            id="outsider-trash-rule",
+            principal_id=outsider.id,
             namespace_id=namespace.id,
-            path_prefix=prefix,
+            path_prefix="/.trash/",
             operations={"read"},
+            created_at=utc_now(),
         )
+    )
 
     queries = {SearchType.GLOB: "**/*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
     for search_type in search_types:
@@ -163,10 +166,12 @@ async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[Se
                     principal_id=principal.id,
                 )
             ]
-            for principal in (former_path_reader, trash_prefix_reader)
+            for principal in (former_path_reader, outsider)
         }
 
-        assert found == {former_path_reader.id: [trash_path], trash_prefix_reader.id: []}, search_type.value
+        assert found == {former_path_reader.id: [trash_path], outsider.id: []}, search_type.value
+    with pytest.raises(NotFoundError):
+        await vfs.stat(namespace.id, trash_path, principal_id=outsider.id)
 
 
 async def check_scope_is_a_directory(vfs: VFS, search_types: list[SearchType]) -> None:

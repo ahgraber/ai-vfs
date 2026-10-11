@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tests.store_probes import count_blob_reads, record_store_calls
-from tests.vfs_world import admin_and_reader, self_admin
+from tests.vfs_world import admin_and_reader, secret_reader_and_outsider, self_admin
 
 from vfs.config import VFSConfig
 from vfs.models import FileMeta
@@ -150,19 +150,10 @@ async def test_batched_stat_decides_trash_entries_by_former_path(vfs_no_audit):
     occupant = await vfs_no_audit.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
     await vfs_no_audit.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
     trash_path = f"/.trash/{occupant.id}/plan.md"
-    former_path_reader = await vfs_no_audit.create_principal("former-path-reader")
-    trash_reader = await vfs_no_audit.create_principal("trash-reader")
-    for principal, prefix in ((former_path_reader, "/secret/"), (trash_reader, "/.trash/")):
-        await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=principal.id,
-            namespace_id=namespace.id,
-            path_prefix=prefix,
-            operations={"read"},
-        )
+    former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=namespace, admin=admin)
 
     readable = await vfs_no_audit.stat_many(namespace.id, [trash_path], principal_id=former_path_reader.id)
-    hidden = await vfs_no_audit.stat_many(namespace.id, [trash_path], principal_id=trash_reader.id)
+    hidden = await vfs_no_audit.stat_many(namespace.id, [trash_path], principal_id=outsider.id)
 
     assert readable == {
         trash_path: await vfs_no_audit.stat(namespace.id, trash_path, principal_id=former_path_reader.id)

@@ -25,6 +25,11 @@ As a developer embedding ai-vfs, I want the specs and their examples to show the
 
 As an operator who must account for what an agent did, I want every metadata read the sandbox makes to go through the VFS operation that serves it, so that each read is traced like any other operation and the operation journal can attribute it.
 
+### Story: grants-mean-what-they-say
+
+As an admin delegating access to an agent's files, I want a grant that could change no file's access refused with a message that says what to do instead, and every permission check to answer as the action would, so that I never believe I have shared or protected something I have not.
+This ladders to north star principle 2: containment is only as good as the admin's picture of who can see what.
+
 ## Scope
 
 In build-dependency order.
@@ -33,8 +38,8 @@ In build-dependency order.
 
 - **storage** — `close()` declared on `MetadataStore` and `BlobStore`; `update_search_meta` removed from `MetadataStore`; `visible_occurrences` and `count_search_stragglers` moved from `MetadataStore` to the `NativeTextSearch` capability; `RetryableTransactionError`, which stores raise for serialization and deadlock failures; keyword-only arguments on store protocol methods where arguments are optional or order-sensitive; removed settings (`AIFS_SEARCH_PROVIDERS`, `AIFS_EXECUTION_PROVIDERS`) fail construction with a message that names them.
 - **search** — the `SearchProvider` protocol removed and the default provider made internal to `vfs.search`; `VFSConfig.search_providers` removed; the native-search error names the missing capability, not backends.
-- **file-operations** — `stat` returns the current size (`FileStat`); a batched `stat_many`; move retries on `RetryableTransactionError`.
-- **access-control** — a public permission check, `VFS.require_permission`.
+- **file-operations** — `stat` returns the current size (`FileStat`); a batched `stat_many`; move retries on `RetryableTransactionError`; the trash root exists for every principal, and the refusal of a write into the trash says how to edit a deleted file.
+- **access-control** — a public permission check, `VFS.require_permission`; grants in the trash prefix refused; a trash entry's access follows its former path only.
 - **session** — `Session.stat_many`; `cd` uses the public permission check; examples show the keyword-only signatures.
 - **execution** — the sandbox reads sizes and versions only through `Session`; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
 - **versioning** — `VFS.reindex` loses its `provider_name` argument; `list_reclaimable_versions` takes `namespace_id` as a keyword argument (`TierBasedRetention`).
@@ -62,6 +67,15 @@ In build-dependency order.
 - **Retrying a failed transaction outside `move`** (decided with the user on 2026-10-09).
   `write`, `copy`, `rollback`, and `delete` do not retry `RetryableTransactionError`; it reaches the caller on the first failure.
   Only `move` retries it (`MoveRetriesRetryableTransactionError`); no story asks for more.
+- **Grants on the trash** (decided with the user on 2026-10-10).
+  A grant whose path prefix lies in the trash prefix is refused with `ValueError`, because a trash entry keeps the access of the path it held before displacement and a grant there changes nothing.
+  The message tells the admin to restore the file by moving it out of the trash, then grant on the restored path; the grant is not translated to the former path, which would share a path, and any later file at it, rather than the deleted copy.
+  Trash access is live: a later change to the rules on the former path applies to the entry in the trash; a snapshot taken at displacement is rejected, because revoking access must reach the trash.
+  The trash root `/.trash/` exists for every principal.
+  `require_permission` answers as the action would: `write`, `execute`, and `admin` on a trash path raise the actions' `ValueError`, and the refusal of a write into the trash says how to edit a deleted file.
+  A trash entry's content never changes: `rollback` on a trash path is refused with the write-into-trash message, and the entry is rolled back after it is restored.
+  `vfs.execute` with a `cwd` in the trash is refused with a message that says to change to a directory outside it; the trash root has no former path to hold an `execute` grant, and a `NotFoundError` right after a successful `cd` misleads.
+  A rule already stored in the trash prefix has no effect on file access or on a directory move; one that holds `admin` still counts toward `has_any_admin` (decision `TrashGrantsRefused`).
 - **Search provider seam.**
   Removed.
   A native index answers candidate queries over a whole scope without a file list, so it cannot satisfy `SearchProvider`, which filters a batch of files the caller lists; the default provider becomes internal to the search package.

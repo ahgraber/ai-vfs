@@ -6,7 +6,7 @@ import posixpath
 
 import pytest
 from tests.store_probes import record_store_calls
-from tests.vfs_world import admin_and_reader, self_admin
+from tests.vfs_world import admin_and_reader, secret_reader_and_outsider, self_admin
 
 from vfs.errors import NotFoundError, PermissionDeniedError
 
@@ -87,28 +87,16 @@ async def _displaced_secret(vfs):
     return namespace, admin, f"/.trash/{occupant.id}/plan.md"
 
 
-async def _reader_of(vfs, namespace, admin, prefix: str, name: str):
-    principal = await vfs.create_principal(name)
-    await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=principal.id,
-        namespace_id=namespace.id,
-        path_prefix=prefix,
-        operations={"read"},
-    )
-    return principal
-
-
 @pytest.mark.asyncio
 async def test_hidden_trash_entry_check_not_found(vfs_no_audit):
     """HiddenTrashEntryCheckNotFound: a hidden trash entry and a trash path no file holds raise the same error."""
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
-    trash_reader = await _reader_of(vfs_no_audit, namespace, admin, "/.trash/", "trash-reader")
+    _reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=namespace, admin=admin)
     missing = "/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/plan.md"
 
     for path in (trash_path, missing):
         with pytest.raises(NotFoundError):
-            await vfs_no_audit.require_permission(namespace.id, path, principal_id=trash_reader.id, operation="read")
+            await vfs_no_audit.require_permission(namespace.id, path, principal_id=outsider.id, operation="read")
 
 
 @pytest.mark.asyncio
@@ -116,8 +104,7 @@ async def test_trash_directory_check_follows_readable_entry(vfs_no_audit):
     """PermissionCheck: a trash directory passes when it holds an entry the principal may read."""
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
     entry_dir = posixpath.dirname(trash_path) + "/"
-    former_path_reader = await _reader_of(vfs_no_audit, namespace, admin, "/secret/", "former-path-reader")
-    trash_reader = await _reader_of(vfs_no_audit, namespace, admin, "/.trash/", "trash-reader")
+    former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=namespace, admin=admin)
 
     assert (
         await vfs_no_audit.require_permission(
@@ -126,7 +113,7 @@ async def test_trash_directory_check_follows_readable_entry(vfs_no_audit):
         is None
     )
     with pytest.raises(NotFoundError):
-        await vfs_no_audit.require_permission(namespace.id, entry_dir, principal_id=trash_reader.id, operation="read")
+        await vfs_no_audit.require_permission(namespace.id, entry_dir, principal_id=outsider.id, operation="read")
 
 
 @pytest.mark.asyncio
@@ -151,3 +138,54 @@ async def test_non_canonical_path_refused(vfs_no_audit, monkeypatch):
         await vfs_no_audit.require_permission(namespace.id, "/a/../b.md", principal_id=reader.id, operation="read")
 
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "operation"),
+    [("write", "write"), ("rollback", "write"), ("grant", "admin"), ("execute", "execute")],
+)
+async def test_trash_check_refuses_as_the_operation_does(vfs_no_audit, monkeypatch, action, operation):
+    """TrashCheckMatchesRefusal: an action refused on a trash entry is refused by the check with the same error."""
+    namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
+    actions = {
+        "write": lambda: vfs_no_audit.write(namespace.id, trash_path, b"edit", principal_id=admin.id),
+        "rollback": lambda: vfs_no_audit.rollback(namespace.id, trash_path, 1, principal_id=admin.id),
+        "grant": lambda: vfs_no_audit.grant(
+            granter_id=admin.id,
+            target_principal_id=admin.id,
+            namespace_id=namespace.id,
+            path_prefix=trash_path,
+            operations={"read"},
+        ),
+        "execute": lambda: vfs_no_audit.execute(
+            "1", namespace.id, principal_id=admin.id, provider_name="monty", cwd=trash_path
+        ),
+    }
+    with pytest.raises(ValueError) as by_operation:
+        await actions[action]()
+    calls = record_store_calls(vfs_no_audit, monkeypatch)
+
+    with pytest.raises(ValueError) as by_check:
+        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation=operation)
+
+    assert str(by_check.value) == str(by_operation.value)
+    assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["read", "delete"])
+async def test_trash_check_passes_where_the_operation_works(vfs_no_audit, operation):
+    """Reading and deleting a trash entry work for a holder of the former path, and the check passes."""
+    namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
+
+    assert (
+        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation=operation)
+        is None
+    )
+    if operation == "read":
+        assert await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id) == b"secret"
+    else:
+        await vfs_no_audit.delete(namespace.id, trash_path, principal_id=admin.id)
+        with pytest.raises(NotFoundError):
+            await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id)

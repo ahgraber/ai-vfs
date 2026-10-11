@@ -293,7 +293,7 @@ The unit tests in `tests/unit/test_move.py` that inject an exception with `sqlst
 **Chosen:** Add `VFS.require_permission(namespace_id, path, *, principal_id, operation) -> None`.
 It refuses an `operation` outside `_OPERATION_TYPES = frozenset({"read", "write", "delete", "execute", "admin"})` with `ValueError` and a non-canonical `path` via `require_canonical`, both before any storage access.
 It then opens a `vfs.require_permission` span with `_op_attrs(namespace_id, path, principal_id)` and awaits `self._require_perm(...)`.
-`_require_perm` stays private and unchanged, including the trash-directory branch, and every VFS operation keeps calling it inside its own span.
+`_require_perm` stays private, and every VFS operation keeps calling it inside its own span; decision `TrashGrantsRefused` adds the trash refusals and the trash root.
 
 **Rationale:** Delegating to the same private check makes "its decision equals the decision the VFS operations make" true by construction; the public wrapper adds only validation and the span.
 
@@ -301,6 +301,41 @@ It then opens a `vfs.require_permission` span with `_op_attrs(namespace_id, path
 
 - Rename `_require_perm` to public: internal callers would open a nested operation span per check.
 - A narrower `check_read(path)`: `Session.cd` needs only read, but a general check with an explicit operation is the same size and serves future facade users.
+
+### Decision: TrashGrantsRefused
+
+**Chosen:** The VFS refuses every request that would grant on, write into, or run code in the trash prefix, using only the path the caller passed.
+The message texts are quoted in the delta scenarios `TrashGrantRefused`, `DirectWriteIntoTrashRejected`, and `ExecuteInTrashRejected`.
+
+- `VFS.grant` calls `_require_grantable(path_prefix)` after `require_canonical` and before the admin check.
+  A prefix of the form `/.trash/<id>/<name>` gets a message that names `<name>` and says to restore it, then grant on the restored path; every other trash prefix gets a generic message that also says a deleted file keeps the access of the place it came from.
+- `_require_public_destination` raises one message for every write, copy, and move into the trash, and for a rollback of a trash entry.
+- `_require_runnable_cwd` refuses a `cwd` in the trash prefix at the start of `vfs.execute`.
+- `require_permission` runs the same refusals for `operation="write"`, `"execute"`, and `"admin"` before its span opens, so the check and the action raise the same error and message.
+- `_require_perm` passes a `read` check on `/.trash` and `/.trash/` without storage access, so `cd` into the trash root works for every principal; every other decision on either spelling of the root goes through the trash-entry branch and raises `NotFoundError`, so no stored rule decides it.
+- `_grants_uniform_over_subtree` skips rules whose prefix is in the trash prefix.
+- The refusals live in the VFS only; `MetadataStore.set_permission` still stores any canonical prefix.
+
+**Rationale:** Every decision about a trash entry already reads the rules on its former path, so a grant in the trash prefix changes nothing, and an admin who makes one believes in a share or a restriction that does not exist.
+Refusing it, with a message that says what to do, keeps the admin's picture accurate.
+The messages use only the path the caller passed, so the refusals need no storage access and reveal nothing about which trash entries exist.
+`PermissionCheck` promises the decision an action makes; without the three refusals in the check, it would pass `write`, `execute`, and `admin` on a trash entry that the actions refuse.
+A move never places a file in the trash, so a stored trash rule cannot be the destination or the source of a directory move; counting it refused moves to `/` for no reason.
+A rollback writes a version, so allowing it in the trash would make the write refusal's message false and let a deleted copy change.
+Running code is checked against `cwd`, and the trash root has no former path to hold an `execute` grant; a path-only refusal replaces a `NotFoundError` that contradicted a successful `cd`.
+
+**Alternatives considered:**
+
+- Translate a grant on a trash entry into a grant on its former path: the stored grant covers the path, so a file later created there is shared too, and the stored rule differs from the request.
+- Snapshot the readers of an entry at displacement: revoking a principal's access to the former path would not reach the trash, and each entry would need its own access list.
+- Name the former path in the grant message: the displacing file usually holds that path, so restoring there fails or displaces it, and naming it would need a storage read and a visibility check.
+- Refuse trash prefixes in `set_permission` too: a contract-floor change for every backend, and the evaluation rule already makes a stored trash rule inert for file access.
+- Allow rollback in the trash as "choose the version to restore": a restore followed by a rollback does the same without changing a deleted copy.
+- Allow `execute` in a trash directory: it needs a new rule for whose `execute` grant covers the trash root.
+- Make `has_any_admin` ignore trash rules: every backend's query changes; only a direct store write can now create such a rule.
+
+**Known limitation:** a rule in the trash prefix that holds `admin`, written to the store directly or left by earlier code, still counts toward `has_any_admin`, so `bootstrap_admin` stays closed for its namespace even if no other admin exists.
+The VFS has no revoke, and `grant` refuses the prefix, so only a direct store write removes such a rule.
 
 ### Decision: SessionUsesPublicVfsQueries
 
@@ -478,8 +513,13 @@ Each contract change below is recorded in the CHANGELOG under Unreleased so that
 - **Code importing `SearchProvider`, `DefaultSearchProvider`, `SearchRequest`, or `SearchResponse`:** call `VFS.search` or `Session.search`; a backend that serves REGEX or FULLTEXT from its own index implements `NativeTextSearch`.
 - **Operators:** unset `AIFS_SEARCH_PROVIDERS` and `AIFS_EXECUTION_PROVIDERS`; `VFSConfig` construction fails while either is set.
 - **Code catching `ConflictError` from `move`:** unchanged; exhaustion now raises the subtype `RetryableTransactionError`.
+- **Callers granting in the trash prefix:** grant on the restored path instead; `grant` raises `ValueError` for a trash prefix.
+- **Code matching the text of the trash-write `ValueError`:** the message changed; the type did not.
+- **Callers rolling back a trash entry:** restore it by moving it out of the trash, then roll it back; `rollback` raises `ValueError` for a trash path.
+- **Callers running code with a `cwd` in the trash:** pass a `cwd` outside the trash; `vfs.execute` raises `ValueError` where it raised `NotFoundError`.
 - **Persisted data:** no schema change.
   `search_meta` rows written by a provider artifact (none shipped) are left in place and ignored.
+  Permission rows in the trash prefix (only tests created them) are left in place; they affect no file access and no move, and one holding `admin` keeps `bootstrap_admin` closed (decision `TrashGrantsRefused`).
 
 ## Risks
 

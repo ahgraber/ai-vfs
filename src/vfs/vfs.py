@@ -181,10 +181,44 @@ _SEARCH_TYPES: frozenset[SearchType] = frozenset(
 """The search types ``VFS.search`` serves."""
 
 
+_TRASH_WRITE_REFUSAL = (
+    "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it "
+    "by moving it out of the trash, then edit it at the path you restored it to."
+)
+_TRASH_RESTORE_TO_GRANT = "Restore it by moving it out of the trash, then grant access on the path you restored it to."
+_TRASH_EXECUTE_REFUSAL = (
+    "Code cannot run with the working directory in the trash. Change to a directory outside the trash "
+    "first; deleted files can still be read by their trash paths."
+)
+
+
 def _require_public_destination(path: str) -> None:
     """Reject caller-selected paths in the reserved trash namespace."""
     if in_trash(path):
-        raise ValueError(f"destination path uses the reserved trash prefix: {path!r}")
+        raise ValueError(_TRASH_WRITE_REFUSAL)
+
+
+def _require_runnable_cwd(cwd: str) -> None:
+    """Reject a working directory in the trash prefix, which no ``execute`` grant can cover."""
+    if in_trash(cwd):
+        raise ValueError(_TRASH_EXECUTE_REFUSAL)
+
+
+def _require_grantable(path_prefix: str) -> None:
+    """Reject a grant in the trash prefix, where access follows each entry's former path.
+
+    The message names the entry's file name only, taken from ``path_prefix`` itself, so the
+    refusal needs no storage access and reveals nothing about which entries exist.
+    """
+    if not in_trash(path_prefix):
+        return
+    segments = path_prefix.split("/")
+    if len(segments) >= 4 and segments[-1]:
+        raise ValueError(f"{segments[-1]} is in the trash. {_TRASH_RESTORE_TO_GRANT}")
+    raise ValueError(
+        "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
+        + _TRASH_RESTORE_TO_GRANT
+    )
 
 
 def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
@@ -204,14 +238,17 @@ def _grants_uniform_over_subtree(rules: list[Permission], prefix: str, operation
     """Return whether every path under ``prefix`` allows ``operations``.
 
     Holds when the rule governing ``prefix`` allows them and no narrower rule below it
-    takes any of them away.
+    takes any of them away. A rule in the trash prefix never counts: no move places a file
+    in the trash, and a trash entry is governed by its former path.
     """
     if not all(allowed(rules, prefix, operation) for operation in operations):
         return False
     return all(
         operations <= rule.operations
         for rule in rules
-        if rule.path_prefix.rstrip("/") != prefix.rstrip("/") and prefix_matches(prefix, rule.path_prefix)
+        if rule.path_prefix.rstrip("/") != prefix.rstrip("/")
+        and prefix_matches(prefix, rule.path_prefix)
+        and not in_trash(rule.path_prefix)
     )
 
 
@@ -365,24 +402,35 @@ class VFS:
 
         The decision is the one a VFS operation of that type makes on that single path:
         ``PermissionDeniedError``, or ``NotFoundError`` for a trash path the principal may not
-        use or that no file holds.  An ``operation`` outside the grantable types, or a
-        non-canonical ``path``, raises ``ValueError`` before any storage access.
+        use or that no file holds.  ``write``, ``execute``, and ``admin`` on a trash path
+        raise the ``ValueError`` that writing into the trash, running code there, and granting
+        on it raise.  An ``operation`` outside the grantable types, or a non-canonical
+        ``path``, raises ``ValueError``.  Every ``ValueError`` is raised before any storage access.
         """
         if operation not in _OPERATION_TYPES:
             raise ValueError(f"operation must be one of {sorted(_OPERATION_TYPES)}, got {operation!r}")
         require_canonical(path)
+        if operation == "write":
+            _require_public_destination(path)
+        elif operation == "execute":
+            _require_runnable_cwd(path)
+        elif operation == "admin":
+            _require_grantable(path)
         with self._op("require_permission", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, operation)
 
     async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
 
-        A trash entry is governed by the path it held before displacement, so a grant on
-        ``/.trash/`` alone never exposes a displaced file. Deciding
+        A trash entry is governed by the path it held before displacement, so a rule on the
+        trash prefix never exposes a displaced file. Deciding
         that needs the entry itself, so a trash path the principal may not use and one that
         does not exist both raise the same ``NotFoundError``; a different error would reveal
-        which entries exist.
+        which entries exist. The trash root itself is readable by every principal; listing it
+        shows only the entries the principal may read.
         """
+        if operation == "read" and path in ("/.trash", "/.trash/"):
+            return
         if path.startswith("/.trash/") and path.endswith("/") and operation == "read":
             # A trash directory holds no record of its own; it is readable when it holds an
             # entry the principal may read.
@@ -391,7 +439,7 @@ class VFS:
             if not visible:
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
-        if path.startswith("/.trash/"):
+        if in_trash(path):
             entry = await self._meta.get_file(namespace_id, path)
             if entry is None or not await self._meta.check_permission(
                 principal_id, namespace_id, entry.former_path or path, operation=operation
@@ -1170,9 +1218,11 @@ class VFS:
         ``ConflictError`` when the path comes to hold a different file during the retries.
         A race with another writer is retried; ``VersionCollisionError`` reaches the caller
         only when the retry budget runs out.  ``ConflictError`` also reports content that
-        stayed fenced by GC for the whole budget.
+        stayed fenced by GC for the whole budget.  A path in the trash prefix raises
+        ``ValueError`` before any storage access: a trash entry's content does not change.
         """
         require_canonical(path)
+        _require_public_destination(path)
         with self._op("rollback", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "write")
             existing = await self._meta.get_file(namespace_id, path)
@@ -1455,8 +1505,8 @@ class VFS:
         -----------------------
         **Tier 1** — raises before any session, FsOperations, or provider is constructed:
 
-        - ``ValueError`` for malformed arguments (non-canonical ``cwd``) or unknown
-          provider name.
+        - ``ValueError`` for malformed arguments (non-canonical ``cwd``), a ``cwd`` in the
+          trash prefix, or an unknown provider name.
         - ``ImportError`` (actionable "install ai-vfs[extra]") when the provider's
           optional dependency is absent.
         - ``PermissionDeniedError`` when the principal lacks ``execute`` permission on
@@ -1468,6 +1518,7 @@ class VFS:
         """
         # --- Tier 1: validate args and check permission (raises, never returns ExecutionResult) ---
         require_canonical(cwd)
+        _require_runnable_cwd(cwd)
 
         # Resolve effective resource limits: config defaults → caller overrides.
         effective_limits: ResourceLimits
@@ -1647,8 +1698,13 @@ class VFS:
         `path_prefix` (or a less-specific prefix that covers it) within the
         namespace; otherwise `PermissionDeniedError` is raised and no permission
         row is written.
+
+        A `path_prefix` in the trash prefix raises `ValueError` before the admin
+        check or any storage access: a trash entry keeps the access of the path
+        it held before displacement, so a grant there could confer nothing.
         """
         require_canonical(path_prefix)
+        _require_grantable(path_prefix)
         if not await self._meta.check_permission(granter_id, namespace_id, path_prefix, operation="admin"):
             raise PermissionDeniedError(
                 f"principal {granter_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"

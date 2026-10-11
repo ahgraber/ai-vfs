@@ -108,3 +108,78 @@ Serves: backend-works-on-first-run
 - **GIVEN** a metadata store whose move transaction raises an error that carries the serialization-failure code `40001` but is not a `RetryableTransactionError`
 - **WHEN** a principal moves a file
 - **THEN** the move is attempted once and that error reaches the caller
+
+## MODIFIED Requirements
+
+### Requirement: TrashPrefix
+
+> Previously: the trash root existed only for a principal that could read an entry in it, the refusal of a write into the trash named the reserved prefix without saying how to edit a deleted file, a trash entry could be rolled back in place, and `vfs.execute` with a `cwd` in the trash raised `NotFoundError`.
+
+Each namespace SHALL reserve the path prefix `/.trash/` for files displaced by a move (`MoveFile`).
+A displaced file's trash path SHALL be `/.trash/<file_id>/<basename>`, so trash paths never collide, and the file SHALL record the path it owned before displacement.
+Callers SHALL NOT be able to write, copy, or move a file into the trash prefix, or roll back a file in it, so a trash entry's content never changes; such requests SHALL be rejected with `ValueError` before any permission check or storage access.
+The message SHALL say that the trash holds only deleted files and cannot be written to, and that a deleted file is edited by restoring it (moving it out of the trash) and editing it at the path it was restored to.
+A directory-style move whose destination lies outside the trash prefix but would place a member inside it (a nested `.trash` moved to `/`) SHALL be rejected with the same `ValueError` after the source subtree is read and before any file changes path.
+Permissions SHALL NOT be granted in the trash prefix (access-control `PermissionGranting`); a trash entry keeps the access of the path it held before displacement (access-control `InvisiblePruning`).
+`vfs.execute` with a `cwd` in the trash prefix SHALL be rejected with `ValueError` before any permission check or storage access; the message SHALL say that code cannot run with the working directory in the trash, to change to a directory outside it first, and that deleted files can still be read by their trash paths.
+The trash root `/.trash/` SHALL exist for every principal: a read permission check on it SHALL pass, and listing it SHALL return only the entries the principal may read.
+`list` and `search` scoped outside the trash prefix SHALL NOT return trash entries; a `list` or `search` scoped to the trash prefix (or below it) SHALL return them, subject to `InvisiblePruning`.
+A file in the trash prefix SHALL be readable, its versions queryable, and it SHALL be movable out of the trash prefix one file at a time (`MoveFile`).
+
+Serves: grants-mean-what-they-say
+
+#### Scenario: DirectWriteIntoTrashRejected
+
+- **GIVEN** a principal with write on `/`
+- **WHEN** the principal writes to `/.trash/anything.md`
+- **THEN** `ValueError` is raised before any permission check or storage access, and its message reads "The trash holds only deleted files and cannot be written to.
+  To edit a deleted file, restore it by moving it out of the trash, then edit it at the path you restored it to."
+
+#### Scenario: MoveIntoTrashRejected
+
+- **GIVEN** a live file at `/a.md`
+- **WHEN** a principal moves it to `/.trash/x/a.md`
+- **THEN** `ValueError` is raised and the file is unchanged
+
+#### Scenario: RollbackInTrashRejected
+
+- **GIVEN** a displaced file at `/.trash/<id>/b.md` with two versions and a principal with write on its former path
+- **WHEN** the principal rolls it back to version 1
+- **THEN** `ValueError` with the write-into-trash message is raised before any storage access, and the entry's content is unchanged
+
+#### Scenario: ExecuteInTrashRejected
+
+- **GIVEN** a principal with execute on `/`
+- **WHEN** it calls `vfs.execute` with `cwd` set to `/.trash`, `/.trash/`, or `/.trash/<id>/`, or calls `session.execute` after `cd("/.trash/")`
+- **THEN** `ValueError` is raised before any storage access, and its message reads "Code cannot run with the working directory in the trash.
+  Change to a directory outside the trash first; deleted files can still be read by their trash paths."
+
+#### Scenario: SubtreeMoveLandingMemberInTrashRejected
+
+- **GIVEN** live files at `/x/.trash/f.md` and `/x/keep.md`
+- **WHEN** a principal moves /x/ to /
+- **THEN** `ValueError` is raised and no file has changed path
+
+#### Scenario: TrashRootExistsForEveryPrincipal
+
+- **GIVEN** an empty trash and a principal with no permissions
+- **WHEN** the principal calls `cd("/.trash/")` and lists the children of `/.trash/`
+- **THEN** the `cd` succeeds and the listing is empty
+
+#### Scenario: TrashExcludedFromRootListing
+
+- **GIVEN** a displaced file at `/.trash/<id>/b.md` and a live file at `/c.md`
+- **WHEN** a principal lists `/` recursively
+- **THEN** only `/c.md` is returned
+
+#### Scenario: TrashListedWhenScoped
+
+- **GIVEN** a displaced file at `/.trash/<id>/b.md` visible to the principal
+- **WHEN** the principal lists `/.trash/` recursively
+- **THEN** `/.trash/<id>/b.md` is returned with its former path
+
+#### Scenario: TrashEntryReadable
+
+- **GIVEN** a displaced live file at `/.trash/<id>/b.md` with three versions
+- **WHEN** a principal reads it and queries its versions
+- **THEN** the current content and all three versions are returned

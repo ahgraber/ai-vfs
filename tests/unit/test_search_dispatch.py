@@ -31,7 +31,7 @@ from tests import paging_properties
 from tests.bulk_seed import seed_files
 from tests.store_builders import utc_now
 from tests.store_probes import count_blob_reads
-from tests.vfs_world import admin_and_agent, admin_and_reader, self_admin
+from tests.vfs_world import admin_and_agent, admin_and_reader, secret_reader_and_outsider, self_admin
 
 from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
@@ -955,30 +955,21 @@ async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
     occupant = await vfs_no_audit.stat(ns.id, "/secret/plan.md", principal_id=admin.id)
     await vfs_no_audit.move(ns.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
     trash_path = f"/.trash/{occupant.id}/plan.md"
-    former_path_reader = await vfs_no_audit.create_principal("former-path-reader")
-    trash_prefix_reader = await vfs_no_audit.create_principal("trash-prefix-reader")
-    for principal, prefix in ((former_path_reader, "/secret/"), (trash_prefix_reader, "/.trash/")):
-        await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=principal.id,
-            namespace_id=ns.id,
-            path_prefix=prefix,
-            operations={"read"},
-        )
+    former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=ns, admin=admin)
 
     with pytest.raises(ValueError, match="names the file"):
         await vfs_no_audit.search(
             ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=former_path_reader.id
         )
     hidden = await vfs_no_audit.search(
-        ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=trash_prefix_reader.id
+        ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=outsider.id
     )
     missing = await vfs_no_audit.search(
         ns.id,
         "*",
         scope="/.trash/no-such-entry/plan.md",
         search_type=SearchType.GLOB,
-        principal_id=trash_prefix_reader.id,
+        principal_id=outsider.id,
     )
 
     assert (hidden.items, hidden.next_cursor) == (missing.items, missing.next_cursor) == ([], None)
