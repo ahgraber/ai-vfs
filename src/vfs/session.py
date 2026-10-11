@@ -83,6 +83,12 @@ class Session:
         """Return the file record and current size for ``path``."""
         return await self._vfs.stat(self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id)
 
+    async def lookup(self, path: str) -> FileStat | DirectoryEntry | None:
+        """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``."""
+        return await self._vfs.lookup(
+            self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id
+        )
+
     async def stat_many(self, paths: list[str]) -> dict[str, FileStat]:
         """Return ``stat`` of each readable path, keyed by the path resolved through cwd."""
         resolved = [resolve_path(self._cwd, path) for path in paths]

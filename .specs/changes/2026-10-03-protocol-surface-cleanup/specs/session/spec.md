@@ -65,12 +65,12 @@ Serves: sandbox-calls-are-governed, grants-mean-what-they-say
 
 ### Requirement: SessionProxiesVFS
 
-> Previously: the Session did not expose a batched stat or the permission check, and `stat` returned the file record without the current version's size.
+> Previously: the Session did not expose a batched stat, the path lookup, or the permission check, and `stat` returned the file record without the current version's size.
 
-The Session SHALL expose the same file operations as VFS (`read`, `write`, `delete`, `stat`, `stat_many`, `list`, `list_children`, `search`, `versions`, `rollback`, `copy`, `move`, `execute`), each resolving path arguments through `cwd` before delegating to the underlying VFS instance.
+The Session SHALL expose the same file operations as VFS (`read`, `write`, `delete`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `search`, `versions`, `rollback`, `copy`, `move`, `execute`), each resolving path arguments through `cwd` before delegating to the underlying VFS instance.
 The Session SHALL expose the VFS permission check as `require_permission(path, *, operation)`, which resolves `path` through `cwd` and delegates to `VFS.require_permission` with the session's namespace and principal (access-control `PermissionCheck`).
 The collection operations (`list`, `list_children`, `search`, `versions`) SHALL return the VFS's `Page` unchanged (file-operations `CollectionPaging`).
-`stat` and `stat_many` SHALL return the VFS's `FileStat` values unchanged (file-operations `StatReportsCurrentSize`, `BatchedStat`).
+`stat` and `stat_many` SHALL return the VFS's `FileStat` values unchanged (file-operations `StatReportsCurrentSize`, `BatchedStat`), and `lookup` SHALL return the VFS's result unchanged (file-operations `PathLookup`).
 `session.execute(code, ...)` SHALL resolve the caller's namespace and principal from the session context and delegate to `vfs.execute` with the session's current `cwd` as the `cwd` argument.
 The `execute` permission check is performed inside `vfs.execute`, not on the `Session`; the `FsOperations` instance is constructed inside `vfs.execute`, not on the `Session`.
 
@@ -93,6 +93,12 @@ Serves: sandbox-calls-are-governed
 - **GIVEN** `cwd` is `"/workspace/"`
 - **WHEN** a principal calls `session.require_permission("src/a.py", operation="write")`
 - **THEN** the VFS receives `require_permission(namespace_id, "/workspace/src/a.py", principal_id=..., operation="write")` with the session's namespace and principal
+
+#### Scenario: SessionLookupResolved
+
+- **GIVEN** `cwd` is `"/workspace/"`
+- **WHEN** a principal calls `session.lookup("src/")`
+- **THEN** the VFS receives `lookup(namespace_id, "/workspace/src/", principal_id=...)` with the session's namespace and principal
 
 #### Scenario: SessionExecuteProxiesToVfs
 

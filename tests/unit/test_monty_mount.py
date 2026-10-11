@@ -265,3 +265,19 @@ async def test_native_iterdir_refusal_caught_by_code_is_handled(env):
     result = await _execute_without_leaks(vfs, code, ns, agent, resource_limits=ResourceLimits(max_result_items=3))
 
     assert (result.success, result.output) == (True, "refused")
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_opening_a_new_file_for_append_asks_without_a_failed_read(env, monkeypatch):
+    """Opening a new file for append asks through lookup, so no stat or read raises NotFoundError."""
+    from tests.store_probes import record_not_found_operations
+
+    vfs, ns, _admin, agent = env
+    missed = record_not_found_operations(vfs, monkeypatch)
+    code = "f = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27x\x27)\nf = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27y\x27)\nopen(\x27/ws/new.txt\x27).read()"
+
+    result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+
+    assert (result.success, result.output) == (True, "xy"), result.error_message
+    assert missed == []

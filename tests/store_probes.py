@@ -47,6 +47,29 @@ def record_audit_events(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[Audit
     return events
 
 
+def record_not_found_operations(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record each ``stat`` or ``read`` on ``vfs`` that raises ``NotFoundError``, as ``"<operation> <path>"``.
+
+    An expected miss the sandbox asks about should go through ``lookup`` instead, so a test
+    asserts this list stays empty; the error still reaches the caller.
+    """
+    from vfs.errors import NotFoundError
+
+    missed: list[str] = []
+    for name in ("stat", "read"):
+        original = getattr(vfs, name)
+
+        async def recorded(namespace_id, path, *args, _name=name, _original=original, **kwargs):
+            try:
+                return await _original(namespace_id, path, *args, **kwargs)
+            except NotFoundError:
+                missed.append(f"{_name} {path}")
+                raise
+
+        monkeypatch.setattr(vfs, name, recorded)
+    return missed
+
+
 def _on_store_calls(vfs: VFS, monkeypatch: pytest.MonkeyPatch, on_call: Callable[[str, bool], None]) -> None:
     """Call ``on_call(name, inside)`` before every store protocol call ``vfs`` makes from now on."""
     for prefix, store, protocol in (("metadata", vfs._meta, MetadataStore), ("blob", vfs._blob, BlobStore)):

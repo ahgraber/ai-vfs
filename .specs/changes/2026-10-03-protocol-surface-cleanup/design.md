@@ -383,6 +383,38 @@ The name says the method returns or raises: in this package `has_*`, `is_*`, and
 - `assert_has_permission`: suggests an `AssertionError` and a debug-only check.
 - `authorize`: the Pundit and Laravel name for a raising check, but next to `grant` it reads as giving access.
 
+### Decision: PathLookup
+
+**Chosen:** `VFS.lookup(namespace_id, path, *, principal_id)` and the `Session` proxy return `FileStat | DirectoryEntry | None`: what is at the path, without raising for absence (decided with the user on 2026-10-11).
+The FS-port's `stat` and `exists` ask through it instead of calling `stat` and catching `NotFoundError`, so every probe that goes through them does too: just-bash's `test`, `touch`, and `ls` of a file operand, and Monty's `open`, `os.path.exists`, and `os.path.isdir`; `grep` and `find` ask through it whether an operand is a file.
+The append paths keep reading and catching the miss: Monty's `open(path, "a")` creates the file before any append reads it, and no just-bash builtin calls the adapter's `append_file`, so a check there would add a charged call and catch nothing.
+A file result is `stat`'s, except that a deleted file is nothing, as `list` omits it.
+So the sandbox treats a deleted file as missing everywhere: `test -e`, `test -f`, `ls`, and `find` report it missing, `grep` on it fails only its command instead of ending the run, and `touch` recreates it.
+A directory is reported only when the principal may read a live file beneath it, which is the pruning `list` applies; one `list` page of one item settles it.
+The root `/` and the trash root `/.trash/` are directories for every principal, as on POSIX, where `/` always exists (decided with the user on 2026-10-11); an empty namespace still has a root.
+Without a trailing slash a file wins over a directory at the same path; with one, only a directory is reported.
+Without a trailing slash, a path the principal may not read as a file can still be a directory the principal may read beneath (a grant on `/proj/` alone): `lookup` then reports the directory, and raises `stat`'s `PermissionDeniedError` only when no directory is visible there.
+This settles the case the requirement leaves open; the answer reveals nothing that `list` of the directory does not.
+`lookup` uses the store calls `stat` and `list` already make, so it adds no store method.
+`FsPortContract` states the outcomes the FS-port guarantees (store calls only through `Session` operations, so each is permission-checked and traced; a probe miss is not a failed operation; a read of a missing file raises), not the `Session` method each FS-port operation calls (decided with the user on 2026-10-11).
+Naming the method made each refactor of the routing a spec change while the guarantee stayed the same.
+Real misses keep raising: `cat` of a missing file, `mv` of a missing source, and the POSIX error translation still see `NotFoundError` from `read` or `move`.
+Known limitation: just-bash implements `>>` and its file-descriptor redirections itself, by reading the target and treating `FileNotFoundError` as empty, so appending to a new file with `>>` still records one failed `vfs.read`; the adapter receives a plain read and cannot tell it from `cat` of a missing file.
+Removing it needs a change in just-bash, or a check before every sandbox read, which would add a `vfs.lookup` to each `cat`.
+
+**Rationale:** The sandbox asked what was at a path by calling `stat` and catching the miss, so every expected miss was a failed `vfs.stat` span and, under operation telemetry, an error measurement that buries real misses; a directory probe was also two operations, `stat` and `list`, where it is now one.
+`FileStat | DirectoryEntry | None` reuses the types `list_children` already mixes, so callers branch on the model type as they do there, and no new public type is added.
+Reporting a deleted file as nothing matches `list` and POSIX; through `stat`, the sandbox reported a deleted file as an existing empty file (`exists` and `test -f` were true).
+The collision rule only states how `lookup` answers while a path can be both a file and a directory; preventing that state needs directory records and belongs to the POSIX filesystem semantics change, whose priority the user raised.
+
+**Alternatives considered:**
+
+- A new `PathEntry(kind, stat)` model: a second way to say "file or directory" beside `list_children`'s.
+- An `is_dir` flag on `FileStat`: changes the type every `stat` caller receives, and a directory has no file record to fill it.
+- Naming it `exists`: in Python and in the FS-port, `exists` returns a bool.
+- Preventing a path from being both a file and a directory in this change: a check at write time cannot close the race between concurrent writers without directory records, and its refusal can reveal a file the writer may not read.
+- Attaching `lookup` to the POSIX filesystem semantics change: that change is unscoped and carries a schema migration, so operation telemetry would wait for it or ship with every probe miss recorded as a failure; directory records extend `lookup`'s directory rules rather than replace them.
+
 ### Decision: SessionIdentityReachInsOutOfScope
 
 **Chosen:** `fs_ops` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id` to size and key the `grep` and `find` cursors.

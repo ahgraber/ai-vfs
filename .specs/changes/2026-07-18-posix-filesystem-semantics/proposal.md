@@ -4,6 +4,10 @@
 > it is "a whole 'nother discussion for a different time." Do not implement from this document —
 > it enumerates the gap and the option space, and records one decided direction (Decision 1,
 > 2026-10-04) with its implications Q1 through Q5, decided the same day. Symlinks and modes stay open.
+>
+> Priority raised by the user on 2026-10-11: a path can be both a file and a directory today (writing `/a`, then `/a/b`, succeeds), and preventing that needs the directory records this proposal designs.
+> The protocol-surface-cleanup change added `VFS.lookup` and `Session.lookup`, which return a `FileStat`, a `DirectoryEntry`, or `None`.
+> With directory records, this change revises `lookup`: a directory exists because it was created, not because a visible file lies beneath it; the rule that a file wins over a directory at the same path retires; and `DirectoryEntry` can carry the directory record's fields, so its name should be revisited (a `DirectoryStat` beside `FileStat`), which is free only before the first release.
 
 ## Intent
 

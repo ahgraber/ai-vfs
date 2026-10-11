@@ -175,6 +175,7 @@ def test_vfs_and_session_keyword_only_parameters():
         "iter_versions": "namespace_id, path, *, principal_id",
         "list": "namespace_id, path_prefix, *, principal_id, recursive, limit, cursor",
         "list_children": "namespace_id, path_prefix, *, principal_id, limit, cursor",
+        "lookup": "namespace_id, path, *, principal_id",
         "move": "namespace_id, src, dst, *, principal_id, replace",
         "read": "namespace_id, path, *, principal_id, version_number",
         "reindex": "namespace_id, *, scope",

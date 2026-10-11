@@ -779,7 +779,7 @@ class TestOperationCoverage:
 
     @pytest.mark.asyncio
     async def test_fs_port_stat_reports_size_through_session(self, otel_vfs_instance):
-        """FsPortStatThroughSession: the port's stat returns the current size, read inside vfs.stat."""
+        """FsPortStatThroughSession: the port's stat returns the current size, read inside a VFS operation."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "portstat", {"read", "write", "execute"})
         await vfs.write(ns.id, "/f.bin", b"x" * 10, principal_id=agent.id)
@@ -789,11 +789,11 @@ class TestOperationCoverage:
             vfs, ns.id, agent.id, lambda _ops, port: port.stat("/f.bin")
         )
 
-        stats = spans_named(exporter, "vfs.stat")
+        operations = [s for s in window if s.name.startswith("vfs.")]
         assert (stat.size, stat.version_number, stat.is_dir) == (1234, 2, False)
-        assert stats
+        assert operations
         assert all(
-            any(descends_from(exporter, s, op) for op in stats) for s in window if s.name.startswith("metadata.")
+            any(descends_from(exporter, s, op) for op in operations) for s in window if s.name.startswith("metadata.")
         )
 
     @pytest.mark.asyncio

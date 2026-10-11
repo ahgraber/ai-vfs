@@ -84,7 +84,7 @@ Serves: backend-works-on-first-run, sandbox-calls-are-governed
 
 ### Requirement: FsPortContract
 
-> Previously: the FS-port read a file's current size from the metadata store under the `Session`, outside any VFS operation, when it served `stat` and the `max_read_bytes` check, and `mkdir` succeeded on a path the principal may not write.
+> Previously: the FS-port read a file's current size from the metadata store under the `Session`, outside any VFS operation, when it served `stat` and the `max_read_bytes` check, and `mkdir` succeeded on a path the principal may not write; the FS-port asked what was at a path by calling `stat` and catching `NotFoundError`, and reported a deleted file as an existing empty file.
 
 The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir`, which creates nothing because directories are implicit.
 `mkdir(path)` SHALL check the principal's write permission on `path` through the public permission check (access-control `PermissionCheck`) and SHALL raise `PermissionDeniedError` where the principal may not write.
@@ -92,7 +92,8 @@ The system SHALL define an **FS-port**: an async, path-based filesystem interfac
 When constructed with a `ResourceLimits` whose `max_result_items` is set, the FS-port SHALL refuse a `list` whose directory holds more children than `max_result_items` with `ResourceLimitExceededError` naming the limit, rather than return part of the directory.
 `move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
 Every FS-port operation SHALL route through the bound `Session`, so the principal's permissions are enforced and state-changing operations are audited exactly as for direct VFS calls.
-The FS-port SHALL obtain a file's size and version only from `Session.stat` (file-operations `StatReportsCurrentSize`), and SHALL NOT call the metadata store or the blob store directly.
+The FS-port SHALL reach the metadata store and the blob store only through `Session` operations, so every store call it makes is permission-checked and made inside a VFS operation span.
+Asking what is at a missing path SHALL NOT be a failed VFS operation (`FsPortProbeMissIsNotAnError`), and reading a missing file SHALL raise `NotFoundError`.
 The FS-port SHALL NOT expose the host operating system's filesystem.
 A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed; the FS-port declares `symlink`, `readlink`, `chmod`, and `utime` for these.
 When constructed with a `ResourceLimits` and a shared operation counter (as `vfs.execute` does for a sandboxed run), the FS-port SHALL charge each operation against the counter and SHALL refuse a read whose target exceeds `max_read_bytes` (checked via `stat` before the blob is fetched) or a write whose payload exceeds `max_write_bytes`, raising `ResourceLimitExceededError` — so a sandbox using the native mount is governed identically to the injected verbs.
@@ -124,6 +125,18 @@ Serves: sandbox-calls-are-governed
 - **GIVEN** an FS-port with an operation budget of 2 whose principal may read but not write `/ro/`
 - **WHEN** `mkdir("/ro/d")` is called, then `mkdir` of a writable path twice
 - **THEN** the first raises `PermissionDeniedError`, the second succeeds, and the third raises `OperationBudgetExceededError`, and in just-bash `mkdir /ro/d; echo after` writes `mkdir: cannot create directory '/ro/d': Permission denied`, exits 1, and prints `after`
+
+#### Scenario: FsPortProbeMissIsNotAnError
+
+- **GIVEN** OTel is configured and an FS-port whose principal may read `/`
+- **WHEN** `exists("/missing.txt")` is called
+- **THEN** it returns false, and no VFS operation span recorded for the call has error status
+
+#### Scenario: FsPortDeletedFileDoesNotExist
+
+- **GIVEN** an FS-port whose principal may read and delete `/d/x.txt`, and no other file beneath `/d/`
+- **WHEN** `/d/x.txt` is deleted and `exists` is called on `/d/x.txt` and on `/d/`
+- **THEN** both return false
 
 #### Scenario: FsPortUnsupportedOperationRaises
 
@@ -165,7 +178,7 @@ Serves: sandbox-calls-are-governed
 
 - **GIVEN** OTel is configured, and an FS-port bound inside `vfs.execute` to a principal that may read a file whose current version holds 1,234 bytes
 - **WHEN** `stat` is called for that file
-- **THEN** it returns size 1,234 and the file's current version number, and every metadata store call it makes is made while a `vfs.stat` span is open
+- **THEN** it returns size 1,234 and the file's current version number, and every metadata store call it makes is made while a VFS operation span is open
 
 ### Requirement: ShellOperationsLayer
 
@@ -184,7 +197,7 @@ The `FsOperations` shell wrappers SHALL implement the following dispatch:
   Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; the size check is performed via `stat` before the blob is fetched when `max_read_bytes` is set.
 - `head(path, n)` / `tail(path, n)` → same UTF-8 decode and line model as `cat`, returning the sliced lines as `{"lines": [...], "error": None}`.
 - `ls(path, *, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
-  `size` is included only when `long=True`, from one batched stat of the files on the page through the session (`session.stat_many`, file-operations `BatchedStat`).
+  `size` is included only when `long=True`, from one batched stat of the files on the page (file-operations `BatchedStat`).
 - `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int, "error": None}` (a plain marshalable dict, not the raw `VersionMeta` model).
   A payload over `resource_limits.max_write_bytes` writes nothing and returns `{"version_number": None, "size": 0, "error": {"code": "oversized_write", "message": ...}}`.
 

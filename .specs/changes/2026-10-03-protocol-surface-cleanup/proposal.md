@@ -38,10 +38,10 @@ In build-dependency order.
 
 - **storage** — `close()` declared on `MetadataStore` and `BlobStore`; `update_search_meta` removed from `MetadataStore`; `visible_occurrences` and `count_search_stragglers` moved from `MetadataStore` to the `NativeTextSearch` capability; `RetryableTransactionError`, which stores raise for serialization and deadlock failures; keyword-only arguments on store protocol methods where arguments are optional or order-sensitive; removed settings (`AIFS_SEARCH_PROVIDERS`, `AIFS_EXECUTION_PROVIDERS`) fail construction with a message that names them.
 - **search** — the `SearchProvider` protocol removed and the default provider made internal to `vfs.search`; `VFSConfig.search_providers` removed; the native-search error names the missing capability, not backends.
-- **file-operations** — `stat` returns the current size (`FileStat`); a batched `stat_many`; move retries on `RetryableTransactionError`; the trash root exists for every principal, and the refusal of a write into the trash says how to edit a deleted file.
+- **file-operations** — `stat` returns the current size (`FileStat`); a batched `stat_many`; `lookup`, which reports what is at a path without raising for absence; move retries on `RetryableTransactionError`; the trash root exists for every principal, and the refusal of a write into the trash says how to edit a deleted file.
 - **access-control** — a public permission check, `VFS.require_permission`; grants in the trash prefix refused; a trash entry's access follows its former path only.
-- **session** — `Session.stat_many` and `Session.require_permission`; `cd` uses the public permission check; examples show the keyword-only signatures.
-- **execution** — the sandbox reads sizes and versions only through `Session`; the FS-port's `mkdir` checks the write grant; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
+- **session** — `Session.stat_many`, `Session.lookup`, and `Session.require_permission`; `cd` uses the public permission check; examples show the keyword-only signatures.
+- **execution** — the sandbox reads sizes and versions, and asks what is at a path, only through `Session`; the FS-port's `mkdir` checks the write grant; `VFSConfig.execution_providers`, the `config` parameter of `resolve_execution_provider`, and `ExecutionProvider.reset()` removed; examples show the keyword-only signatures.
 - **versioning** — `VFS.reindex` loses its `provider_name` argument; `list_reclaimable_versions` takes `namespace_id` as a keyword argument (`TierBasedRetention`).
 - **observability** — spans follow the changed operations.
 
@@ -82,6 +82,10 @@ In build-dependency order.
 - **What the operation budget counts** (decided with the user on 2026-10-11).
   One unit per sandbox call (an injected verb or an FS-port method), charged when the call starts, whatever it does inside and however it ends; a refused `mkdir` and an operation with no VFS equivalent are charged like any other call (decision `SandboxCallsChargedOnEntry`).
   The operation metric counts VFS operations and the audit log counts state changes; each keeps its own unit.
+- **Asking what is at a path** (decided with the user on 2026-10-11).
+  `VFS.lookup` and `Session.lookup` return the path's `FileStat`, a `DirectoryEntry`, or `None`, without raising for absence; the sandbox's type probes and expected misses use it, so a probe miss is not a failed operation.
+  A deleted file is nothing, so the sandbox's `exists` and `test -f` are false for it; without a trailing slash a file wins over a directory at the same path, and with one only a directory is reported.
+  Preventing a path from being both a file and a directory stays with the POSIX filesystem semantics change, whose priority is raised (decision `PathLookup`).
 - **The keyword-only rule for `VFS` and `Session`** (decided with the user on 2026-10-06).
   The rule shipped before this change without a spec sentence; this change states it in file-operations `KeywordOnlyArguments`, mirroring the store rule, so the specs show the signatures the library accepts (decision `KeywordOnlyVfsAndSessionArguments`).
 - **The permission check on `Session`** (decided with the user on 2026-10-11).

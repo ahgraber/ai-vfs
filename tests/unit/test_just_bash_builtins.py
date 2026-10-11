@@ -414,3 +414,41 @@ async def test_touch_does_not_contain_a_value_error_outside_the_trash(world, mon
     result = await _run(world, "touch /p/new.txt; echo after")
 
     assert (result.success, result.error_type) == (False, "internal_error")
+
+
+@pytest.mark.asyncio
+async def test_type_probes_ask_without_a_failed_operation(world, monkeypatch):
+    """Type probes use lookup, so no stat or read raises NotFoundError for them.
+
+    ``>>`` is left out: just-bash reads the target itself and treats a miss as empty, so
+    appending to a new file still records one failed read (design ``PathLookup``).
+    """
+    from tests.store_probes import record_not_found_operations
+
+    vfs, _ns, _admin, _reader = world
+    missed = record_not_found_operations(vfs, monkeypatch)
+    script = (
+        "test -f /p/none.txt || echo no-file; test -d /p/none/ || echo no-dir; touch -c /p/none.txt; "
+        "test -e /p/none.txt || echo none"
+    )
+
+    result = await _run(world, script)
+
+    assert (result.success, result.output) == (True, "no-file\nno-dir\nnone\n"), result.stderr
+    assert missed == []
+
+
+@pytest.mark.asyncio
+async def test_deleted_file_is_not_a_file(world):
+    """FsPortDeletedFileDoesNotExist through bash: every command treats a deleted file as missing, and touch recreates it."""
+    script = (
+        "echo a > /p/gone.txt; rm /p/gone.txt; "
+        "test -e /p/gone.txt || echo absent; test -f /p/gone.txt || echo not-a-file; "
+        "ls /p/gone.txt || echo ls-missing; find /p/gone.txt -type f; grep a /p/gone.txt || echo grep-missing; "
+        "touch /p/gone.txt; test -f /p/gone.txt && echo recreated"
+    )
+
+    result = await _run(world, script)
+
+    assert result.success, result.stderr
+    assert result.output == "absent\nnot-a-file\nls-missing\ngrep-missing\nrecreated\n", result.stderr

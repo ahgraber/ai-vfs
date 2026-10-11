@@ -4,9 +4,9 @@
 
 ### Requirement: OTelSpansOnAllOperations
 
-> Previously: child spans named `search.<method>` came from calls to a search provider as well as to the native text search capability, so a write on any store produced a `search.index` span; the operation list did not include `stat_many` or `require_permission`.
+> Previously: child spans named `search.<method>` came from calls to a search provider as well as to the native text search capability, so a write on any store produced a `search.index` span; the operation list did not include `stat_many`, `lookup`, or `require_permission`.
 
-The system SHALL create an OTel span for every VFS operation (read, write, delete, stat, stat_many, require_permission, list, list_children, search, versions, rollback, copy, move, execute) and for every maintenance run (gc, reindex).
+The system SHALL create an OTel span for every VFS operation (read, write, delete, stat, stat_many, lookup, require_permission, list, list_children, search, versions, rollback, copy, move, execute) and for every maintenance run (gc, reindex).
 Operation spans SHALL carry the attributes vfs.namespace, vfs.path, and vfs.principal_id.
 A stat_many span SHALL carry vfs.path as the common directory prefix of the requested paths.
 A gc span SHALL carry vfs.namespace when the run is limited to one namespace; a reindex span SHALL carry vfs.namespace and vfs.path (the reindexed scope).

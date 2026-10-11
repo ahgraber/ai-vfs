@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 
 from vfs._paths import dir_prefix
 from vfs.errors import (
-    NotFoundError,
     OperationBudgetExceededError,
     PermissionDeniedError,
     ResourceLimitExceededError,
@@ -490,9 +489,10 @@ async def _op_find(
 async def _readable_file(session: Session, path: str) -> FileStat | None:
     """Return the file at ``path`` when the principal may read it, else ``None``."""
     try:
-        return await session.stat(path)
-    except (NotFoundError, PermissionDeniedError):
+        entry = await session.lookup(path)
+    except PermissionDeniedError:
         return None
+    return entry if isinstance(entry, FileStat) else None
 
 
 async def _op_glob(

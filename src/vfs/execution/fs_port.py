@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, NoReturn
 from vfs._paths import dir_prefix
 from vfs.errors import NotFoundError, ResourceLimitExceededError, UnsupportedOperationError
 from vfs.execution.fs_ops import _oversized
+from vfs.models import DirectoryEntry
 from vfs.protocols.fs_port import FsStat
 from vfs.session import resolve_path
 
@@ -136,26 +137,17 @@ class SessionFsPort:
         return await self._stat(self._resolve(path))
 
     async def _stat(self, resolved: str) -> FsStat:
-        try:
-            file_stat = await self._session.stat(resolved)
-        except NotFoundError:
-            # Not a file — it may be an implicit directory prefix (has children).
-            # One entry settles it, so ask for a single-row page rather than the subtree.
-            prefix = dir_prefix(resolved)
-            page = await self._session.list(prefix, recursive=True, limit=1)
-            if page.items:
-                return FsStat(size=0, is_dir=True, version_number=None)
-            raise
-        return FsStat(size=file_stat.size, is_dir=False, version_number=file_stat.current_version_number)
+        entry = await self._session.lookup(resolved)
+        if entry is None:
+            raise NotFoundError(f"No such file or directory: {resolved}")
+        if isinstance(entry, DirectoryEntry):
+            return FsStat(size=0, is_dir=True, version_number=None)
+        return FsStat(size=entry.size, is_dir=False, version_number=entry.current_version_number)
 
     async def exists(self, path: str) -> bool:
         """Return True if ``path`` is an existing file or a non-empty directory prefix."""
         self._account()
-        try:
-            await self._stat(self._resolve(path))
-        except NotFoundError:
-            return False
-        return True
+        return await self._session.lookup(self._resolve(path)) is not None
 
     async def delete(self, path: str) -> None:
         """Tombstone the file at ``path``."""

@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+from tests.otel_capture import captured_spans
 from tests.store_probes import record_audit_events, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
@@ -418,3 +419,32 @@ async def test_mkdir_checks_the_directory_form_of_the_path(vfs_no_audit):
     await port.mkdir("/ro/w")
     with pytest.raises(PermissionDeniedError):
         await port.mkdir("/ro")
+
+
+@pytest.mark.asyncio
+async def test_probe_miss_is_not_an_error(otel_session_env):
+    """FsPortProbeMissIsNotAnError: asking about a missing path records no failed VFS operation."""
+    from opentelemetry.trace import StatusCode
+
+    _vfs, _ns, _agent, session = otel_session_env
+    port = SessionFsPort(session)
+    with captured_spans() as exporter:
+        assert await port.exists("/missing.txt") is False
+        assert await port.exists("/d/") is False
+
+    operations = [span for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
+    assert operations
+    assert [span.name for span in operations if span.status.status_code is StatusCode.ERROR] == []
+
+
+@pytest.mark.asyncio
+async def test_deleted_file_does_not_exist(env):
+    """FsPortDeletedFileDoesNotExist: a deleted file, and a directory holding only it, do not exist."""
+    _vfs, _ns, _admin, _agent, port = env
+    await port.write("/d/x.txt", b"x")
+    await port.delete("/d/x.txt")
+
+    assert await port.exists("/d/x.txt") is False
+    assert await port.exists("/d/") is False
+    with pytest.raises(NotFoundError):
+        await port.stat("/d/x.txt")

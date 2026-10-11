@@ -449,9 +449,7 @@ class VFS:
         if path.startswith("/.trash/") and path.endswith("/") and operation == "read":
             # A trash directory holds no record of its own; it is readable when it holds an
             # entry the principal may read.
-            rules = await self._meta.get_permissions(principal_id, namespace_id)
-            visible, _ = await self._meta.list_dir(namespace_id, path, recursive=True, limit=1, read_rules=rules)
-            if not visible:
+            if not await self._has_visible_file_beneath(principal_id, namespace_id, path):
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
         if in_trash(path):
@@ -463,6 +461,15 @@ class VFS:
             return
         if not await self._meta.check_permission(principal_id, namespace_id, path, operation=operation):
             raise PermissionDeniedError(f"Principal {principal_id!r} lacks {operation!r} on {namespace_id}:{path}")
+
+    async def _has_visible_file_beneath(self, principal_id: str, namespace_id: str, prefix: str) -> bool:
+        """Return whether a live file the principal may read lies beneath the directory ``prefix``.
+
+        One row settles it, under the same pruning ``list`` applies (``InvisiblePruning``).
+        """
+        rules = await self._meta.get_permissions(principal_id, namespace_id)
+        visible, _ = await self._meta.list_dir(namespace_id, prefix, recursive=True, limit=1, read_rules=rules)
+        return bool(visible)
 
     async def _check_subtree_move_perm(self, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
         """Raise unless the principal's grants allow the whole subtree move.
@@ -646,6 +653,41 @@ class VFS:
             if path not in stats:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
             return stats[path]
+
+    async def lookup(self, namespace_id: str, path: str, *, principal_id: str) -> FileStat | DirectoryEntry | None:
+        """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``.
+
+        Absence is ``None``, not an error.  Without a trailing ``/`` a live file at ``path``
+        wins over a directory there; with one, only a directory is reported.  A file follows
+        ``stat``: a file the principal may not read raises ``PermissionDeniedError``, and a
+        trash path the principal may not use looks missing.  A deleted file is nothing.  A
+        directory is reported only when the principal may read a live file beneath it, and
+        the root and the trash root are directories for every principal.  A non-canonical path raises
+        ``ValueError`` before any storage access.
+        """
+        require_canonical(path)
+        prefix = dir_prefix(path)
+        with self._op("lookup", _op_attrs(namespace_id, path, principal_id)):
+            denied: PermissionDeniedError | None = None
+            if not path.endswith("/"):
+                try:
+                    await self._require_perm(principal_id, namespace_id, path, "read")
+                except NotFoundError:
+                    pass  # a trash path the principal may not use looks missing
+                except PermissionDeniedError as exc:
+                    # The bare path may be denied while a directory beneath it is readable,
+                    # as under a grant on "/proj/"; the directory answers, else the denial does.
+                    denied = exc
+                else:
+                    stats = await self._current_stats(namespace_id, [path], readable=lambda _path, _meta: True)
+                    file_stat = stats.get(path)
+                    if file_stat is not None and not file_stat.is_deleted:
+                        return file_stat
+            if prefix in ("/", "/.trash/") or await self._has_visible_file_beneath(principal_id, namespace_id, prefix):
+                return DirectoryEntry(path=prefix)
+            if denied is not None:
+                raise denied
+            return None
 
     async def stat_many(self, namespace_id: str, paths: list[str], *, principal_id: str) -> dict[str, FileStat]:
         """Return ``stat`` of each path the principal may read, keyed by path, as one operation.

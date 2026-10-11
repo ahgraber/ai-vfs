@@ -109,6 +109,84 @@ Serves: backend-works-on-first-run
 - **WHEN** a principal moves a file
 - **THEN** the move is attempted once and that error reaches the caller
 
+### Requirement: PathLookup
+
+`VFS.lookup(namespace_id, path, *, principal_id)` and `Session.lookup(path)` SHALL report what is at `path` for the principal, without raising for absence: a `FileStat` when a live file is there, a `DirectoryEntry` when a directory is there, and `None` when nothing the principal may see is there.
+A directory is at `path` when a live file's path lies beneath `path` in directory form; directories have no records of their own.
+A path without a trailing `/` SHALL report the file when a live file holds that path, and otherwise the directory when one is there; a path with a trailing `/` SHALL report only a directory.
+A file result SHALL follow `stat`: the same `FileStat`, and `PermissionDeniedError` where `stat` raises it; where `stat` raises `NotFoundError`, including a trash path the principal may not use, `lookup` SHALL return `None`.
+A deleted file, whose current version is a tombstone, SHALL be reported as nothing, as `list` omits it.
+A directory SHALL be reported only when the principal may read at least one live file beneath it (access-control `InvisiblePruning`), so a directory that holds only files the principal may not read looks missing; the root `/` and the trash root `/.trash/` are directories for every principal (`TrashPrefix`).
+A non-canonical path SHALL raise `ValueError` before any permission check or storage access.
+`lookup` SHALL use only the metadata store operations that `stat` and `list` use, and SHALL NOT read the blob store.
+
+Serves: sandbox-calls-are-governed
+
+#### Scenario: LookupReportsFile
+
+- **GIVEN** a file `/docs/a.md` whose current version holds 12 bytes, and a principal with read permission on `/docs/`
+- **WHEN** the principal calls `lookup("/docs/a.md")`
+- **THEN** the result is a `FileStat` equal to what `stat("/docs/a.md")` returns, with `size` 12
+
+#### Scenario: LookupReportsDirectory
+
+- **GIVEN** the file above
+- **WHEN** the principal calls `lookup("/docs")` and `lookup("/docs/")`
+- **THEN** each result is a `DirectoryEntry` with path `/docs/`
+
+#### Scenario: LookupReportsNothing
+
+- **GIVEN** no file at or beneath `/missing`
+- **WHEN** a principal calls `lookup("/missing")`
+- **THEN** the result is `None` and no error is raised
+
+#### Scenario: LookupDeletedFileIsNothing
+
+- **GIVEN** a file `/d/x.txt` that was deleted, and no other file beneath `/d/`
+- **WHEN** a principal with read permission calls `lookup("/d/x.txt")` and `lookup("/d/")`
+- **THEN** both results are `None`
+
+#### Scenario: LookupDeniedFileRaises
+
+- **GIVEN** a file `/secret/a.md` and a principal with read permission on `/` and a rule on `/secret/` that holds no operations
+- **WHEN** the principal calls `lookup("/secret/a.md")`
+- **THEN** it raises `PermissionDeniedError`, as `stat` does
+
+#### Scenario: LookupHiddenDirectoryIsNothing
+
+- **GIVEN** the principal and file above, and no other file beneath `/secret/`
+- **WHEN** the principal calls `lookup("/secret/")`
+- **THEN** the result is `None`, the same as for a directory that does not exist
+
+#### Scenario: LookupHiddenTrashEntryIsNothing
+
+- **GIVEN** a file displaced from `/secret/plan.md` to `/.trash/<id>/plan.md`, and the principal above
+- **WHEN** the principal calls `lookup` on `/.trash/<id>/plan.md`, on `/.trash/<id>/`, and on a trash path that does not exist
+- **THEN** every result is `None`, and `lookup("/.trash/")` is a `DirectoryEntry`
+
+#### Scenario: LookupFileWinsWithoutSlash
+
+- **GIVEN** a file at `/a` and a file at `/a/b`
+- **WHEN** a principal with read permission calls `lookup("/a")` and `lookup("/a/")`
+- **THEN** `lookup("/a")` is the `FileStat` of `/a` and `lookup("/a/")` is a `DirectoryEntry` with path `/a/`
+
+#### Scenario: LookupSlashMeansDirectory
+
+- **GIVEN** a file at `/b` and nothing beneath `/b/`
+- **WHEN** a principal with read permission calls `lookup("/b/")`
+- **THEN** the result is `None`
+
+#### Scenario: LookupRootIsADirectory
+
+- **GIVEN** a namespace that holds no live file
+- **WHEN** a principal calls `lookup("/")`
+- **THEN** the result is a `DirectoryEntry` with path `/`
+
+#### Scenario: LookupNonCanonicalPathRefused
+
+- **WHEN** a principal calls `lookup("/docs/../a.md")`
+- **THEN** `ValueError` is raised before any permission check or storage access
+
 ### Requirement: KeywordOnlyArguments
 
 Only the leading identity arguments of a public `VFS` or `Session` method SHALL be positional: the arguments that name what the method acts on, such as the namespace, the path or the source and destination paths, the content to write, the version to roll back to, the code to run, or the search query.
