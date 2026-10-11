@@ -17,7 +17,7 @@ op_histogram = _meter.create_histogram("vfs.operation.duration", unit="ms")
 blob_histogram = _meter.create_histogram("vfs.blob.size", unit="By")
 
 
-#: Whether store and provider calls made now get child spans.
+#: Whether store and native text search calls made now get child spans.
 _child_spans: ContextVar[bool] = ContextVar("vfs_child_spans", default=False)
 
 
@@ -25,7 +25,7 @@ _child_spans: ContextVar[bool] = ContextVar("vfs_child_spans", default=False)
 def vfs_span(operation: str, attrs: dict[str, Any], *, otel_enabled: bool, child_spans: bool = True):
     """Context manager that creates an OTel span when enabled.
 
-    Store and provider calls made inside the span get child spans unless ``child_spans``
+    Store and native text search calls made inside the span get child spans unless ``child_spans``
     is false; maintenance runs pass false so a long run stays one span.
     """
     if not otel_enabled:

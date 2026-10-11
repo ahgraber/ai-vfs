@@ -881,7 +881,7 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
 async def test_straggler_between_pages_fails_loud(vfs_nts, search_type):
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type, set_search_meta)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type)
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
-from tests.store_probes import store_calls_outside_operations
+from tests.store_probes import record_audit_events, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import (
@@ -51,7 +51,7 @@ async def env(vfs_no_audit):
 
 
 @pytest_asyncio.fixture
-async def otel_port_env(otel_vfs_instance):
+async def otel_session_env(otel_vfs_instance):
     """A full-access principal's session on an OTel-enabled VFS; returns (vfs, ns, agent, session)."""
     ns, _admin, agent = await admin_and_agent(
         otel_vfs_instance, {"read", "write", "delete", "execute"}, namespace_name="port-otel"
@@ -63,15 +63,7 @@ async def otel_port_env(otel_vfs_instance):
 def audit_events(vfs_no_audit, monkeypatch):
     """Enable auditing on ``vfs_no_audit`` and return the list every appended audit event lands in."""
     monkeypatch.setattr(vfs_no_audit._config, "audit_log_enabled", True)
-    events: list = []
-    original_append = vfs_no_audit._meta.append_audit_event
-
-    async def capture(event):
-        events.append(event)
-        await original_append(event)
-
-    monkeypatch.setattr(vfs_no_audit._meta, "append_audit_event", capture)
-    return events
+    return record_audit_events(vfs_no_audit, monkeypatch)
 
 
 class TestFsPortContract:
@@ -247,11 +239,11 @@ class TestFsPortResourceGovernance:
     """
 
     @pytest.mark.asyncio
-    async def test_read_over_max_read_bytes_is_refused_without_fetching(self, otel_port_env, monkeypatch):
-        vfs, _ns, _agent, session = otel_port_env
+    async def test_read_over_max_read_bytes_is_refused_without_fetching(self, otel_session_env, monkeypatch):
+        vfs, _ns, _agent, session = otel_session_env
         await SessionFsPort(session).write("/big.txt", b"x" * 100)
         limited = SessionFsPort(session, ResourceLimits(max_read_bytes=10))
-        outside = store_calls_outside_operations(vfs, monkeypatch)
+        outside = record_store_calls_outside_operations(vfs, monkeypatch)
         with patch.object(session, "read", wraps=session.read) as read_spy, pytest.raises(ResourceLimitExceededError):
             await limited.read("/big.txt")
         read_spy.assert_not_called()
@@ -376,9 +368,9 @@ async def test_listed_and_refused_lists_each_count_one_operation(env):
 @pytest.mark.parametrize(
     "operation", ["read", "write", "list", "stat-file", "stat-directory", "exists", "delete", "move", "mkdir"]
 )
-async def test_no_port_operation_calls_stores_outside_an_operation(otel_port_env, monkeypatch, operation):
+async def test_no_port_operation_calls_stores_outside_an_operation(otel_session_env, monkeypatch, operation):
     """FsPortContract: a port operation reaches the stores only through VFS operations."""
-    vfs, _ns, _agent, session = otel_port_env
+    vfs, _ns, _agent, session = otel_session_env
     port = SessionFsPort(session, ResourceLimits(max_read_bytes=1000))
     await port.write("/d/a.txt", b"alpha")
     calls = {
@@ -392,7 +384,7 @@ async def test_no_port_operation_calls_stores_outside_an_operation(otel_port_env
         "move": lambda: port.move("/d/a.txt", "/d/moved.txt"),
         "mkdir": lambda: port.mkdir("/d/sub"),
     }
-    outside = store_calls_outside_operations(vfs, monkeypatch)
+    outside = record_store_calls_outside_operations(vfs, monkeypatch)
 
     await calls[operation]()
 

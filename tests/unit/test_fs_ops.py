@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
-from tests.store_probes import count_blob_reads, store_calls_outside_operations
+from tests.store_probes import count_blob_reads, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
@@ -484,21 +485,17 @@ async def test_ls_long_includes_size(otel_env, monkeypatch):
     await vfs_obj.write(ns.id, "/workspace/hello.txt", b"hello world", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/b.txt", b"bb", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/sub/c.txt", b"c", principal_id=agent.id)
-    batches = []
-    original = session.stat_many
-
-    async def spy(paths):
-        batches.append(sorted(paths))
-        return await original(paths)
-
-    monkeypatch.setattr(session, "stat_many", spy)
-    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
+    stat_many = AsyncMock(wraps=session.stat_many)
+    monkeypatch.setattr(session, "stat_many", stat_many)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
 
     result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
 
     sizes = {entry["path"]: entry["size"] for entry in result["items"]}
     assert sizes == {"/workspace/b.txt": 2, "/workspace/hello.txt": 11, "/workspace/sub/": None}
-    assert batches == [["/workspace/b.txt", "/workspace/hello.txt"]]
+    assert [sorted(call.args[0]) for call in stat_many.await_args_list] == [
+        ["/workspace/b.txt", "/workspace/hello.txt"]
+    ]
     assert outside == []
 
 
@@ -1260,7 +1257,7 @@ async def test_grep_file_operand_over_max_read_bytes_is_refused(otel_env, monkey
     await vfs_obj.write(ns.id, "/p/big.txt", b"needle\n" * 10, principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=20))
     reads = count_blob_reads(vfs_obj, monkeypatch)
-    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
 
     with pytest.raises(ResourceLimitExceededError, match="max_read_bytes"):
         await fs_ops.grep("needle", "/p/big.txt")
@@ -1299,7 +1296,7 @@ async def test_read_verbs_refuse_oversized_files_through_stat(otel_env, monkeypa
         "tail": lambda: fs_ops.tail("/big.txt", 5),
     }
     reads = count_blob_reads(vfs_obj, monkeypatch)
-    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
 
     result = await calls[verb]()
 
@@ -1333,7 +1330,7 @@ async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, 
         "glob": lambda: fs_ops.glob("*.txt", path="/d/"),
         "write": lambda: fs_ops.write("/d/c.txt", b"new"),
     }
-    outside = store_calls_outside_operations(vfs_obj, monkeypatch)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
 
     await calls[verb]()
 
@@ -1345,16 +1342,10 @@ async def test_ls_long_of_directories_only_makes_no_size_lookup(env, monkeypatch
     """LsLongIncludesSize: a page with no files needs no sizes, so no batched stat is made."""
     vfs_obj, session, ns, agent = env
     await vfs_obj.write(ns.id, "/top/sub/a.txt", b"a", principal_id=agent.id)
-    calls = []
-    original = session.stat_many
-
-    async def spy(paths):
-        calls.append(paths)
-        return await original(paths)
-
-    monkeypatch.setattr(session, "stat_many", spy)
+    stat_many = AsyncMock(wraps=session.stat_many)
+    monkeypatch.setattr(session, "stat_many", stat_many)
 
     result = await fs_operations_for(session, ResourceLimits()).ls("/top/", long=True)
 
     assert [(item["path"], item["size"]) for item in result["items"]] == [("/top/sub/", None)]
-    assert calls == []
+    assert stat_many.await_count == 0

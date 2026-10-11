@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from tests.store_builders import utc_now
+from tests.store_probes import set_search_meta
 
 from vfs.models import SearchArtifact
 
@@ -210,7 +211,7 @@ class TestSearchArtifactRoundTrip:
         assert restored.status == "ready"
 
 
-async def _no_capability_vfs(vfs, monkeypatch):
+async def _owner_without_native_search(vfs, monkeypatch):
     """Return ``(namespace, principal)`` on ``vfs`` with its store's native search capability removed."""
     from tests.vfs_world import self_admin
 
@@ -221,38 +222,26 @@ async def _no_capability_vfs(vfs, monkeypatch):
 @pytest.mark.asyncio
 async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
     """EmptySearchMetaByDefault (write): without NativeTextSearch the written version's manifest is empty."""
-    ns, p = await _no_capability_vfs(vfs_no_audit, monkeypatch)
+    ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
     version = await vfs_no_audit.write(ns.id, "/a.txt", b"text", principal_id=p.id)
     stored = await vfs_no_audit._meta.get_version(version.file_id)
     assert (version.search_meta, stored.search_meta) == ({}, {})
 
 
 @pytest.mark.asyncio
-async def test_copy_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
-    """EmptySearchMetaByDefault (copy): a source manifest written while the capability existed is not copied."""
-    from tests.store_probes import set_search_meta
-
-    ns, p = await _no_capability_vfs(vfs_no_audit, monkeypatch)
-    source = await vfs_no_audit.write(ns.id, "/a.txt", b"text", principal_id=p.id)
+@pytest.mark.parametrize("operation", ["copy", "rollback"])
+async def test_copy_and_rollback_publish_empty_search_meta_without_capability(vfs_no_audit, monkeypatch, operation):
+    """EmptySearchMetaByDefault (copy, rollback): a manifest written while the capability existed is not carried forward."""
+    ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
+    source = await vfs_no_audit.write(ns.id, "/a.txt", b"one", principal_id=p.id)
+    if operation == "rollback":
+        await vfs_no_audit.write(ns.id, "/a.txt", b"two", principal_id=p.id)
     await set_search_meta(vfs_no_audit._meta, source.id, {"vfs.sqlite_fts5": {"status": "ready"}})
 
-    copied = await vfs_no_audit.copy(ns.id, "/a.txt", "/b.txt", principal_id=p.id)
+    if operation == "copy":
+        published = await vfs_no_audit.copy(ns.id, "/a.txt", "/b.txt", principal_id=p.id)
+    else:
+        published = await vfs_no_audit.rollback(ns.id, "/a.txt", 1, principal_id=p.id)
 
-    assert copied.search_meta == {}
-    assert (await vfs_no_audit._meta.get_version(copied.file_id)).search_meta == {}
-
-
-@pytest.mark.asyncio
-async def test_rollback_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
-    """EmptySearchMetaByDefault (rollback): the target version's manifest is not copied forward."""
-    from tests.store_probes import set_search_meta
-
-    ns, p = await _no_capability_vfs(vfs_no_audit, monkeypatch)
-    target = await vfs_no_audit.write(ns.id, "/a.txt", b"one", principal_id=p.id)
-    await vfs_no_audit.write(ns.id, "/a.txt", b"two", principal_id=p.id)
-    await set_search_meta(vfs_no_audit._meta, target.id, {"vfs.sqlite_fts5": {"status": "ready"}})
-
-    restored = await vfs_no_audit.rollback(ns.id, "/a.txt", 1, principal_id=p.id)
-
-    assert restored.search_meta == {}
-    assert (await vfs_no_audit._meta.get_version(restored.file_id)).search_meta == {}
+    assert published.search_meta == {}
+    assert (await vfs_no_audit._meta.get_version(published.file_id)).search_meta == {}

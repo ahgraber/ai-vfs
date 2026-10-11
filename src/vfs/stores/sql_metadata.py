@@ -124,7 +124,7 @@ def _permission_path() -> Any:
     )
 
 
-class BaseSqlNativeTextSearch:
+class BaseSqlNativeTextSearch(abc.ABC):
     """The occurrence query, straggler count, and index-profile reads shared by the SQLite and PostgreSQL capabilities."""
 
     provider_key: str
@@ -132,6 +132,10 @@ class BaseSqlNativeTextSearch:
 
     def __init__(self, store: BaseSqlMetadataStore) -> None:
         self._store = store
+
+    @abc.abstractmethod
+    def _artifact_field(self, field: str) -> sa.ColumnElement:
+        """Return the dialect expression reading ``field`` of this capability's ``search_meta`` artifact."""
 
     async def accepted_params_hashes(self) -> set[str]:
         """Return serving and transition profiles from durable metadata."""
@@ -188,31 +192,10 @@ class BaseSqlNativeTextSearch:
         parent_path: str | None = None,
     ) -> int:
         """Count stale current artifacts in the visible scope with one set-based query."""
-        engine = self._store._engine
-        if engine is None:
-            raise RuntimeError(f"{type(self._store).__name__} is not initialized; call initialize() first")
-        provider_key = self.provider_key
-        if engine.dialect.name == "postgresql":
-            status = sa.func.jsonb_extract_path_text(versions.c.search_meta, provider_key, "status")
-            artifact_hash = sa.func.jsonb_extract_path_text(
-                versions.c.search_meta,
-                provider_key,
-                "content_hash",
-            )
-            params_hash = sa.func.jsonb_extract_path_text(
-                versions.c.search_meta,
-                provider_key,
-                "params_hash",
-            )
-        else:
-            json_path = f'$."{provider_key}"'
-            status = sa.func.json_extract(versions.c.search_meta, json_path + ".status")
-            artifact_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".content_hash")
-            params_hash = sa.func.json_extract(versions.c.search_meta, json_path + ".params_hash")
         decided = sa.and_(
-            artifact_hash == versions.c.content_hash,
-            params_hash.in_(accepted_params_hashes),
-            status.in_(["ready", "failed", "unsupported"]),
+            self._artifact_field("content_hash") == versions.c.content_hash,
+            self._artifact_field("params_hash").in_(accepted_params_hashes),
+            self._artifact_field("status").in_(["ready", "failed", "unsupported"]),
         )
         statement = (
             select(sa.func.count())

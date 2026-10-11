@@ -22,16 +22,24 @@ built-in brute-force search (guarded reader, succeeds within budget).
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import functools
 import hashlib
 import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tests import paging_properties
+from tests.access_search_contract import assert_names_capability_only
 from tests.bulk_seed import seed_files
 from tests.store_builders import utc_now
 from tests.store_probes import count_blob_reads
-from tests.vfs_world import admin_and_agent, admin_and_reader, secret_reader_and_outsider, self_admin
+from tests.vfs_world import (
+    admin_and_agent,
+    admin_and_reader,
+    displace_secret,
+    secret_reader_and_outsider,
+    self_admin,
+)
 
 from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
@@ -375,19 +383,7 @@ class TestMongoRegexDeferred:
             await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
 
         # FulltextUnsupportedWithoutNativeCapability: the message names the capability, not a backend.
-        assert "NativeTextSearch" in str(raised.value)
-        assert not [
-            name
-            for name in (
-                "MongoMetadataStore",
-                "SQLiteMetadataStore",
-                "PostgresMetadataStore",
-                "SQLite",
-                "PostgreSQL",
-                "MongoDB",
-            )
-            if name in str(raised.value)
-        ]
+        assert_names_capability_only(str(raised.value))
 
     @pytest.mark.asyncio
     async def test_regex_without_capability_uses_brute_force(self, vfs_no_audit):
@@ -950,11 +946,7 @@ async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
     ns, admin = await self_admin(
         vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="scope-trash"
     )
-    await vfs_no_audit.write(ns.id, "/source.md", b"source\n", principal_id=admin.id)
-    await vfs_no_audit.write(ns.id, "/secret/plan.md", b"needle\n", principal_id=admin.id)
-    occupant = await vfs_no_audit.stat(ns.id, "/secret/plan.md", principal_id=admin.id)
-    await vfs_no_audit.move(ns.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
-    trash_path = f"/.trash/{occupant.id}/plan.md"
+    trash_path = await displace_secret(vfs_no_audit, namespace=ns, admin=admin, content=b"needle\n")
     former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=ns, admin=admin)
 
     with pytest.raises(ValueError, match="names the file"):
@@ -1029,22 +1021,9 @@ def test_builtin_search_is_not_a_public_seam():
 async def test_store_without_capability_needs_no_native_operations(tmp_path, monkeypatch):
     """StoreWithoutCapabilityNeedsNoNativeOperations: GLOB, FIND, and REGEX page to the end over a protocol-only store."""
     import blake3
-    from tests.protocol_only_stores import ProtocolOnlyBlobStore, ProtocolOnlyMetadataStore
+    from tests.protocol_only_stores import protocol_only_vfs
 
-    from vfs.config import VFSConfig
-
-    vfs = VFS(
-        VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
-            blob_cache_enabled=False,
-            otel_enabled=False,
-            page_size=2,
-        )
-    )
-    vfs._meta = ProtocolOnlyMetadataStore(tmp_path / "meta.db")
-    vfs._blob = ProtocolOnlyBlobStore(tmp_path / "blobs")
-    await vfs.initialize()
+    vfs = await protocol_only_vfs(tmp_path)
     try:
         ns, _, p = await _agent_with_read_write(vfs)
         contents = {f"/src/f{i}.py": f"needle {i}\n".encode() for i in range(5)}
@@ -1053,17 +1032,12 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
         blob_reads = count_blob_reads(vfs, monkeypatch)
 
         for search_type, query in ((SearchType.GLOB, "*.py"), (SearchType.FIND, "*.py"), (SearchType.REGEX, "needle")):
-            found, pages, cursor = [], 0, None
-            while True:
-                page = await vfs.search(
-                    ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id, cursor=cursor
-                )
-                found += [result.path for result in page.items]
-                pages += 1
-                cursor = page.next_cursor
-                if cursor is None:
-                    break
-            assert (sorted(found), pages > 1) == (sorted(contents), True), search_type
+            pages, _ = await paging_properties.page_all(
+                functools.partial(vfs.search, ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id),
+                2,
+            )
+            found = [result.path for page in pages for result in page.items]
+            assert (sorted(found), len(pages) > 1) == (sorted(contents), True), search_type
 
         hashes = {blake3.blake3(content).hexdigest() for content in contents.values()}
         assert set(blob_reads) == hashes, "the REGEX search read every file through the guarded reader"

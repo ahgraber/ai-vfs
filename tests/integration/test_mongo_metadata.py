@@ -730,24 +730,29 @@ async def test_get_current_versions(mongo_store):
     await store_collection_contract.check_get_current_versions(mongo_store)
 
 
-@pytest.mark.asyncio
-async def test_vfs_close_closes_metadata_store(tmp_path):
-    """StoreClosedWithVfs (MongoDB): the store's ``close()`` ran once and the client is released."""
-    from unittest.mock import AsyncMock
-
+@pytest_asyncio.fixture
+async def mongo_vfs(tmp_path):
+    """A VFS over this xdist worker's own empty MongoDB database, closed before the database is dropped."""
     from vfs.config import VFSConfig
     from vfs.vfs import VFS
 
-    async with mongo_database("close") as uri:
+    async with mongo_database("vfs") as uri:
         vfs = VFS(
             VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
-        store = vfs._meta
-        store.close = AsyncMock(wraps=store.close)
-        await vfs.close()
-    assert store.close.await_count == 1
-    assert store._client is None
+        try:
+            yield vfs
+        finally:
+            await vfs.close()
+
+
+@pytest.mark.asyncio
+async def test_vfs_close_closes_metadata_store(mongo_vfs):
+    """StoreClosedWithVfs (MongoDB): the store's ``close()`` ran once and the client is released."""
+    await store_collection_contract.check_vfs_close_closes_metadata_store(
+        mongo_vfs, lambda store: store._client is None
+    )
 
 
 @pytest.mark.asyncio
@@ -766,65 +771,34 @@ async def test_get_version_number_is_keyword_only(mongo_store):
 
 
 @pytest.mark.asyncio
-async def test_fulltext_unsupported_names_capability(tmp_path):
+async def test_fulltext_unsupported_names_capability(mongo_vfs):
     """FulltextUnsupportedWithoutNativeCapability on a real MongoDB store: the error names the capability only."""
+    from tests.access_search_contract import assert_names_capability_only
     from tests.vfs_world import admin_and_agent
 
-    from vfs.config import VFSConfig
     from vfs.errors import SearchTypeUnsupportedError
     from vfs.models import SearchType
-    from vfs.vfs import VFS
 
-    async with mongo_database("fulltext_unsupported") as uri:
-        vfs = VFS(
-            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
-        )
-        await vfs.initialize()
-        try:
-            ns, _, agent = await admin_and_agent(vfs, {"read", "write"})
-            with pytest.raises(SearchTypeUnsupportedError) as raised:
-                await vfs.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
-        finally:
-            await vfs.close()
+    ns, _, agent = await admin_and_agent(mongo_vfs, {"read", "write"})
+    with pytest.raises(SearchTypeUnsupportedError) as raised:
+        await mongo_vfs.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
 
-    assert "NativeTextSearch" in str(raised.value)
-    assert not [
-        name
-        for name in (
-            "MongoMetadataStore",
-            "SQLiteMetadataStore",
-            "PostgresMetadataStore",
-            "SQLite",
-            "PostgreSQL",
-            "MongoDB",
-        )
-        if name in str(raised.value)
-    ]
+    assert_names_capability_only(str(raised.value))
 
 
 @pytest.mark.asyncio
-async def test_stat_reports_sizes_on_mongo(tmp_path):
+async def test_stat_reports_sizes_on_mongo(mongo_vfs):
     """StatTombstonedFileSizeZero and BatchedStatIncludesTombstonedFile on a real MongoDB store."""
     from tests.vfs_world import admin_and_agent
 
-    from vfs.config import VFSConfig
-    from vfs.vfs import VFS
+    vfs = mongo_vfs
+    ns, _, agent = await admin_and_agent(vfs, {"read", "write", "delete"})
+    await vfs.write(ns.id, "/a.md", b"x" * 1234, principal_id=agent.id)
+    await vfs.write(ns.id, "/gone.md", b"soon gone", principal_id=agent.id)
+    await vfs.delete(ns.id, "/gone.md", principal_id=agent.id)
 
-    async with mongo_database("stat_sizes") as uri:
-        vfs = VFS(
-            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
-        )
-        await vfs.initialize()
-        try:
-            ns, _, agent = await admin_and_agent(vfs, {"read", "write", "delete"})
-            await vfs.write(ns.id, "/a.md", b"x" * 1234, principal_id=agent.id)
-            await vfs.write(ns.id, "/gone.md", b"soon gone", principal_id=agent.id)
-            await vfs.delete(ns.id, "/gone.md", principal_id=agent.id)
-
-            single = await vfs.stat(ns.id, "/gone.md", principal_id=agent.id)
-            batched = await vfs.stat_many(ns.id, ["/a.md", "/gone.md"], principal_id=agent.id)
-        finally:
-            await vfs.close()
+    single = await vfs.stat(ns.id, "/gone.md", principal_id=agent.id)
+    batched = await vfs.stat_many(ns.id, ["/a.md", "/gone.md"], principal_id=agent.id)
 
     assert (single.is_deleted, single.size) == (True, 0)
     assert {path: (stat.is_deleted, stat.size) for path, stat in batched.items()} == {

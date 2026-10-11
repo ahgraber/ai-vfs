@@ -11,10 +11,12 @@ import inspect
 from pathlib import Path
 from typing import Any, get_protocol_members
 
+from vfs.config import VFSConfig
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
+from vfs.vfs import VFS
 
 
 def _delegate(protocol: type, name: str) -> Any:
@@ -61,3 +63,22 @@ ProtocolOnlyMetadataStore.__doc__ = "A ``MetadataStore`` over SQLite with no ``N
 
 ProtocolOnlyBlobStore = _protocol_only_class("ProtocolOnlyBlobStore", BlobStore, {"__init__": _init_blob})
 ProtocolOnlyBlobStore.__doc__ = "A ``BlobStore`` over the local filesystem with no other member."
+
+
+async def protocol_only_vfs(tmp_path: Path) -> VFS:
+    """Return an initialized VFS over a ``ProtocolOnlyMetadataStore`` and a ``ProtocolOnlyBlobStore`` in ``tmp_path``.
+
+    The configured store URIs are never opened.
+    """
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
+            blob_cache_enabled=False,
+            otel_enabled=False,
+        )
+    )
+    vfs._meta = ProtocolOnlyMetadataStore(tmp_path / "meta.db")
+    vfs._blob = ProtocolOnlyBlobStore(tmp_path / "blobs")
+    await vfs.initialize()
+    return vfs

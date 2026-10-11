@@ -14,15 +14,14 @@ instead take an initialized ``VFS`` over such a store and drive the scenario thr
 from __future__ import annotations
 
 import random
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from hypothesis import strategies as st
 import pytest
 from tests.bulk_seed import seed_files
 from tests.paging_properties import page_all
-from tests.store_builders import create_file, make_version
 from tests.store_collection_contract import NS, put_file, read_rules, walk_pages
-from tests.store_probes import count_blob_reads
+from tests.store_probes import count_blob_reads, set_search_meta
 from tests.vfs_world import self_admin
 from ulid import ULID
 
@@ -347,9 +346,7 @@ async def check_page_work_bounded_by_candidates(
     assert sum(occurrences_read) <= 5
 
 
-async def check_straggler_between_pages_fails_loud(
-    vfs: VFS, search_type: SearchType, set_search_meta: Callable[[Any, str, dict], Awaitable[None]]
-) -> None:
+async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: SearchType) -> None:
     """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2 of a native search."""
     ns, admin = await self_admin(
         vfs, {"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
@@ -440,16 +437,13 @@ async def check_count_stragglers_ignores_hidden_files(store: Any) -> None:
     assert (visible, hidden) == (1, 0)
 
 
-async def check_straggler_count_matches_freshness(store: Any) -> None:
+async def check_count_stragglers_matches_freshness(store: Any) -> None:
     """StragglerCountMatchesFreshness: two fresh, one missing, one drifted, one retired profile, one unsupported -> 3."""
     nts = store.native_text_search()
 
     async def file_with(path: str, artifact: dict | None) -> None:
-        file_meta = await create_file(store, NS, path)
-        version = make_version(NS, file_meta.id, 1, f"c{path}", size=1)
-        if artifact is not None:
-            version = version.model_copy(update={"search_meta": {nts.provider_key: artifact}})
-        await store.put_version(version)
+        search_meta = None if artifact is None else {nts.provider_key: artifact}
+        await put_file(store, path, content_hash=f"c{path}", search_meta=search_meta)
 
     def artifact(path: str, *, status: str = "ready", content_hash: str | None = None, params_hash: str = "") -> dict:
         return {

@@ -286,20 +286,10 @@ async def test_move_retry_attempts_run_out(vfs_instance, monkeypatch):
 @pytest.mark.asyncio
 async def test_third_party_store_gets_move_retry(tmp_path):
     """ThirdPartyStoreGetsMoveRetry: a store outside the SQL family that raises the protocol error gets the retry."""
-    from tests.protocol_only_stores import ProtocolOnlyBlobStore, ProtocolOnlyMetadataStore
+    from tests.protocol_only_stores import protocol_only_vfs
 
-    vfs = VFS(
-        VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
-            blob_cache_enabled=False,
-            otel_enabled=False,
-        )
-    )
-    store = ProtocolOnlyMetadataStore(tmp_path / "meta.db")
-    vfs._meta = store
-    vfs._blob = ProtocolOnlyBlobStore(tmp_path / "blobs")
-    await vfs.initialize()
+    vfs = await protocol_only_vfs(tmp_path)
+    store = vfs._meta
     try:
         namespace, principal = await _admin_with_read_write_delete(vfs)
         await vfs.write(namespace.id, "/a.md", b"one", principal_id=principal.id)

@@ -116,7 +116,7 @@ class _SandboxDeniedError(PermissionError):
         return "Permission denied"
 
 
-class _SandboxRefusedError(OSError):
+class _SandboxReadOnlyError(OSError):
     """A path the VFS refuses outright (the trash prefix), raised into just-bash with the VFS's message."""
 
     def __init__(self, path: str, message: str) -> None:
@@ -137,13 +137,18 @@ class _SandboxUnsupportedError(OSError):
         return "Operation not supported"
 
 
+def _is_trash_refusal(exc: ValueError, path: str) -> bool:
+    """Return whether ``exc`` is the VFS refusing ``path`` because it is in the trash prefix."""
+    return not isinstance(exc, UnicodeDecodeError) and in_trash(resolve_path("/", path))
+
+
 def _posix_file_errors(
     method: Callable[Concatenate[_S, _P], Awaitable[_R]],
 ) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
-    """Wrap a file-system call so a missing, denied, or refused path fails only the command that used it.
+    """Wrap a file-system call so a missing, denied, or trash path fails only the command that used it.
 
     A missing path becomes ``FileNotFoundError``, a denied one :class:`_SandboxDeniedError`, and a
-    path in the trash, which the VFS refuses with ``ValueError``, :class:`_SandboxRefusedError`
+    path in the trash, which the VFS refuses with ``ValueError``, :class:`_SandboxReadOnlyError`
     carrying the VFS's message; any other ``ValueError``, including a decode error, propagates unchanged; a
     builtin that does not catch the denial leaves it to :class:`_ContainedCommand`.  Every other VFS
     error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
@@ -160,9 +165,9 @@ def _posix_file_errors(
             raise _SandboxDeniedError(str(args[0])) from None
         except ValueError as exc:
             path = str(args[0])
-            if isinstance(exc, UnicodeDecodeError) or not in_trash(resolve_path("/", path)):
+            if not _is_trash_refusal(exc, path):
                 raise
-            raise _SandboxRefusedError(path, str(exc)) from None
+            raise _SandboxReadOnlyError(path, str(exc)) from None
 
     return call
 
@@ -270,27 +275,27 @@ class _JustBashFs:
 
     @_ends_run_on_vfs_error
     async def chmod(self, path: str, mode: int) -> None:  # noqa: ARG002
-        self._refuse(self._fs.chmod, path)
+        self._unsupported(self._fs.chmod, path)
 
     @_ends_run_on_vfs_error
     async def symlink(self, target: str, link_path: str) -> None:  # noqa: ARG002
-        self._refuse(self._fs.symlink, link_path)
+        self._unsupported(self._fs.symlink, link_path)
 
     @_ends_run_on_vfs_error
     async def link(self, existing_path: str, new_path: str) -> None:  # noqa: ARG002
         # A hard link, like a symbolic link, gives one file a second path, which the VFS has no way to hold.
-        self._refuse(self._fs.symlink, new_path)
+        self._unsupported(self._fs.symlink, new_path)
 
     @_ends_run_on_vfs_error
     async def readlink(self, path: str) -> str:
-        self._refuse(self._fs.readlink, path)
+        self._unsupported(self._fs.readlink, path)
 
     @_ends_run_on_vfs_error
     async def utimes(self, path: str, atime: float, mtime: float) -> None:  # noqa: ARG002
-        self._refuse(self._fs.utime, path)
+        self._unsupported(self._fs.utime, path)
 
     @staticmethod
-    def _refuse(port_method: Callable[[str], NoReturn], path: str) -> NoReturn:
+    def _unsupported(port_method: Callable[[str], NoReturn], path: str) -> NoReturn:
         """Call ``port_method``, which charges the budget and raises, and report it to just-bash as unsupported."""
         try:
             port_method(path)
@@ -445,7 +450,7 @@ async def _paged_operands(
 class _ContainedCommand:
     """Run one builtin so a per-file error it does not catch fails only that command.
 
-    Many just-bash builtins catch only ``FileNotFoundError``; a denied or refused path or an
+    Many just-bash builtins catch only ``FileNotFoundError``; a denied or trash path or an
     unsupported operation escaping one would otherwise end the run.  The message has
     the form ``<command>: <path>: <reason>`` and the command exits 1.  A builtin that
     stops at the error loses the output of its later operands; one that catches the
@@ -459,7 +464,7 @@ class _ContainedCommand:
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         try:
             return await self._command.execute(args, ctx)
-        except (_SandboxDeniedError, _SandboxRefusedError, _SandboxUnsupportedError) as exc:
+        except (_SandboxDeniedError, _SandboxReadOnlyError, _SandboxUnsupportedError) as exc:
             return ExecResult(stderr=f"{self.name}: {exc.filename}: {exc.strerror}\n", exit_code=1)
 
 
@@ -494,7 +499,7 @@ class _TouchCommand:
             except PermissionDeniedError:
                 errors.append(f"touch: cannot touch '{operand}': Permission denied\n")
             except ValueError as exc:
-                if not in_trash(path):
+                if not _is_trash_refusal(exc, path):
                     raise
                 errors.append(f"touch: cannot touch '{operand}': {exc}\n")
         return ExecResult(stderr="".join(errors), exit_code=1 if errors else 0)

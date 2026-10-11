@@ -8,7 +8,8 @@ assertions.  ``check_sql_*`` checks apply to the SQLite and Postgres families on
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
+from unittest.mock import AsyncMock
 
 import pytest
 from tests.store_builders import create_file, make_version, utc_now
@@ -21,11 +22,19 @@ NS = "ns1"
 
 
 async def put_file(
-    store: Any, path: str, *, content_hash: str = "h0", tombstone: bool = False, ns: str = NS
+    store: Any,
+    path: str,
+    *,
+    content_hash: str = "h0",
+    tombstone: bool = False,
+    ns: str = NS,
+    search_meta: dict | None = None,
 ) -> FileMeta:
-    """Create a file at ``path`` whose current version holds ``content_hash``."""
+    """Create a file at ``path`` whose current version holds ``content_hash`` and ``search_meta``."""
     file_meta = await create_file(store, ns, path)
-    await store.put_version(make_version(ns, file_meta.id, 1, content_hash, is_tombstone=tombstone, size=1))
+    await store.put_version(
+        make_version(ns, file_meta.id, 1, content_hash, is_tombstone=tombstone, size=1, search_meta=search_meta)
+    )
     return file_meta
 
 
@@ -272,12 +281,27 @@ async def check_list_children_paged(store: Any) -> None:
     assert listed == [f"/q/d{i:03}/" for i in range(100)] + [f"/q/f{i:03}.txt" for i in range(150)]
 
 
+async def check_vfs_close_closes_metadata_store(vfs: Any, released: Callable[[Any], bool]) -> None:
+    """StoreClosedWithVfs: ``VFS.close`` runs the metadata store's ``close()`` once, which releases its handle.
+
+    ``released(store)`` tells whether the backend's connection handle is released.
+    """
+    store = vfs._meta
+    store.close = AsyncMock(wraps=store.close)
+
+    await vfs.close()
+
+    assert store.close.await_count == 1
+    assert released(store)
+
+
 async def check_artifact_update_keeps_other_provider_keys(store: Any) -> None:
     """ArtifactUpdateKeepsOtherProviderKeys: updating key A leaves the artifact under key B unchanged."""
     file_meta = await create_file(store, NS, "/art.txt")
-    version = make_version(NS, file_meta.id, 1, "h-art", size=1)
     artifact_b = {"status": "ready", "content_hash": "h-art", "params_hash": "pb"}
-    version = version.model_copy(update={"search_meta": {"A": {"status": "failed"}, "B": artifact_b}})
+    version = make_version(
+        NS, file_meta.id, 1, "h-art", size=1, search_meta={"A": {"status": "failed"}, "B": artifact_b}
+    )
     await store.put_version(version)
     new_a = SearchArtifact(
         status="ready",

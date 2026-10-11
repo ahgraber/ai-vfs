@@ -39,6 +39,7 @@ def make_version(
     is_tombstone: bool = False,
     size: int = 4,
     created_by: str = "p1",
+    search_meta: dict | None = None,
 ) -> VersionMeta:
     """Build a version row for ``file_id``; the caller persists it."""
     return VersionMeta(
@@ -51,4 +52,5 @@ def make_version(
         created_at=utc_now(),
         created_by=created_by,
         is_tombstone=is_tombstone,
+        search_meta=search_meta or {},
     )

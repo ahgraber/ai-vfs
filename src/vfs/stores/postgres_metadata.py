@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from vfs.models import FullTextMatchMode, Permission, SearchArtifact
-from vfs.stores.schema import like_escape, search_text_artifacts
+from vfs.stores.schema import like_escape, search_text_artifacts, versions
 from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
 
 # ---------------------------------------------------------------------------
@@ -81,6 +81,9 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
     params_hash: str = _PG_PARAMS_HASH
 
     _store: "PostgresMetadataStore"
+
+    def _artifact_field(self, field: str) -> sa.ColumnElement:
+        return sa.func.jsonb_extract_path_text(versions.c.search_meta, self.provider_key, field)
 
     async def index_text(
         self,

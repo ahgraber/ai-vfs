@@ -14,6 +14,7 @@ import importlib.util
 from pyleak import no_task_leaks, no_thread_leaks
 import pytest
 import pytest_asyncio
+from tests.vfs_world import TRASH_WRITE_REFUSAL
 
 from vfs.errors import NotFoundError
 from vfs.protocols.execution import ExecutionResult, ResourceLimits
@@ -311,16 +312,13 @@ async def test_mkdir_in_a_denied_directory_fails_only_its_command(world):
     assert result.output == "exit=1\nafter\n"
 
 
-_TRASH_WRITE = "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it by moving it out of the trash, then edit it at the path you restored it to."
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("command", "message"),
     [
-        ("mkdir /.trash/d", f"mkdir: cannot create directory '/.trash/d': {_TRASH_WRITE}\n"),
-        ("touch /.trash/d", f"touch: cannot touch '/.trash/d': {_TRASH_WRITE}\n"),
-        ("split /p/a.txt /.trash/part-", f"split: /.trash/part-aa: {_TRASH_WRITE}\n"),
+        ("mkdir /.trash/d", f"mkdir: cannot create directory '/.trash/d': {TRASH_WRITE_REFUSAL}\n"),
+        ("touch /.trash/d", f"touch: cannot touch '/.trash/d': {TRASH_WRITE_REFUSAL}\n"),
+        ("split /p/a.txt /.trash/part-", f"split: /.trash/part-aa: {TRASH_WRITE_REFUSAL}\n"),
     ],
     ids=["mkdir", "touch", "split"],
 )

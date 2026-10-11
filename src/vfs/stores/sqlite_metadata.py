@@ -15,7 +15,7 @@ from ulid import ULID
 
 from vfs.models import FullTextMatchMode, Permission, SearchArtifact
 from vfs.search._literal import MIN_LITERAL_LENGTH
-from vfs.stores.schema import search_text_artifacts
+from vfs.stores.schema import search_text_artifacts, versions
 from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
 
 _log = logging.getLogger(__name__)
@@ -76,6 +76,9 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
     params_hash: str = _FTS5_PARAMS_HASH
 
     _store: "SQLiteMetadataStore"
+
+    def _artifact_field(self, field: str) -> sa.ColumnElement:
+        return sa.func.json_extract(versions.c.search_meta, f'$."{self.provider_key}".{field}')
 
     # --- NativeTextSearch protocol ---
 

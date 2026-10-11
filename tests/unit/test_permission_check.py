@@ -6,7 +6,7 @@ import posixpath
 
 import pytest
 from tests.store_probes import record_store_calls
-from tests.vfs_world import admin_and_reader, secret_reader_and_outsider, self_admin
+from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin
 
 from vfs.errors import NotFoundError, PermissionDeniedError
 
@@ -80,11 +80,7 @@ async def _displaced_secret(vfs):
     namespace, admin = await self_admin(
         vfs, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-ns"
     )
-    await vfs.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
-    await vfs.write(namespace.id, "/secret/plan.md", b"secret", principal_id=admin.id)
-    occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
-    await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
-    return namespace, admin, f"/.trash/{occupant.id}/plan.md"
+    return namespace, admin, await displace_secret(vfs, namespace=namespace, admin=admin)
 
 
 @pytest.mark.asyncio

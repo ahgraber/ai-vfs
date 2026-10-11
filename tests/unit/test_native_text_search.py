@@ -1382,4 +1382,4 @@ async def test_count_stragglers_ignores_hidden_files(nts_store):
 
 @pytest.mark.asyncio
 async def test_straggler_count_matches_freshness(nts_store):
-    await native_candidate_contract.check_straggler_count_matches_freshness(nts_store)
+    await native_candidate_contract.check_count_stragglers_matches_freshness(nts_store)

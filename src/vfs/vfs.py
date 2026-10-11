@@ -150,6 +150,9 @@ _MAX_PUBLISH_ATTEMPTS: int = 5
 An attempt is repeated when another writer made a different version current after the attempt
 read the file, took the same version number, or created the path first, and (write, copy,
 rollback) when GC fenced the content hash before publication.
+
+``stat`` and ``stat_many`` use the same budget to bound how many times they read a path whose
+record and current version disagree: a reader only needs to outlast the writers' own retries.
 """
 
 _MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
@@ -185,15 +188,28 @@ _TRASH_WRITE_REFUSAL = (
     "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it "
     "by moving it out of the trash, then edit it at the path you restored it to."
 )
-_TRASH_RESTORE_TO_GRANT = "Restore it by moving it out of the trash, then grant access on the path you restored it to."
 _TRASH_EXECUTE_REFUSAL = (
     "Code cannot run with the working directory in the trash. Change to a directory outside the trash "
     "first; deleted files can still be read by their trash paths."
 )
+_TRASH_GRANT_ADVICE = "Restore it by moving it out of the trash, then grant access on the path you restored it to."
+_TRASH_GRANT_REFUSAL = (
+    "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
+    + _TRASH_GRANT_ADVICE
+)
 
 
-def _require_public_destination(path: str) -> None:
-    """Reject caller-selected paths in the reserved trash namespace."""
+def _governing_path(path: str, meta: FileMeta) -> str:
+    """Return the path whose rules govern access to ``meta`` at ``path``.
+
+    A trash entry is governed by the path it held before displacement, which every displacement
+    records, so a rule on the trash prefix never exposes a displaced file.
+    """
+    return (meta.former_path or path) if in_trash(path) else path
+
+
+def _require_writable(path: str) -> None:
+    """Reject a write to a path in the trash prefix, which holds only displaced files."""
     if in_trash(path):
         raise ValueError(_TRASH_WRITE_REFUSAL)
 
@@ -213,12 +229,11 @@ def _require_grantable(path_prefix: str) -> None:
     if not in_trash(path_prefix):
         return
     segments = path_prefix.split("/")
+    # An entry path ``/.trash/<id>/<name>`` splits into four or more segments ending in the name;
+    # the trash root and an entry directory get the generic refusal.
     if len(segments) >= 4 and segments[-1]:
-        raise ValueError(f"{segments[-1]} is in the trash. {_TRASH_RESTORE_TO_GRANT}")
-    raise ValueError(
-        "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
-        + _TRASH_RESTORE_TO_GRANT
-    )
+        raise ValueError(f"{segments[-1]} is in the trash. {_TRASH_GRANT_ADVICE}")
+    raise ValueError(_TRASH_GRANT_REFUSAL)
 
 
 def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
@@ -411,7 +426,7 @@ class VFS:
             raise ValueError(f"operation must be one of {sorted(_OPERATION_TYPES)}, got {operation!r}")
         require_canonical(path)
         if operation == "write":
-            _require_public_destination(path)
+            _require_writable(path)
         elif operation == "execute":
             _require_runnable_cwd(path)
         elif operation == "admin":
@@ -442,7 +457,7 @@ class VFS:
         if in_trash(path):
             entry = await self._meta.get_file(namespace_id, path)
             if entry is None or not await self._meta.check_permission(
-                principal_id, namespace_id, entry.former_path or path, operation=operation
+                principal_id, namespace_id, _governing_path(path, entry), operation=operation
             ):
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
@@ -649,9 +664,7 @@ class VFS:
             rules = await self._meta.get_permissions(principal_id, namespace_id)
 
             def readable(path: str, meta: FileMeta) -> bool:
-                # A trash entry is governed by the path it held before displacement, as in ``_require_perm``.
-                governing = (meta.former_path or path) if path.startswith("/.trash/") else path
-                return allowed(rules, governing, "read")
+                return allowed(rules, _governing_path(path, meta), "read")
 
             return await self._current_stats(namespace_id, paths, readable=readable)
 
@@ -746,7 +759,7 @@ class VFS:
         content that stayed fenced by GC for the whole budget.
         """
         require_canonical(path)
-        _require_public_destination(path)
+        _require_writable(path)
         with self._op("write", _op_attrs(namespace_id, path, principal_id)) as span:
             await self._require_perm(principal_id, namespace_id, path, "write")
             content_hash = blake3.blake3(content).hexdigest()
@@ -934,7 +947,7 @@ class VFS:
         """
         require_canonical(src)
         require_canonical(dst)
-        _require_public_destination(dst)
+        _require_writable(dst)
         with self._op("copy", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
             await self._require_perm(principal_id, namespace_id, src, "read")
             await self._require_perm(principal_id, namespace_id, dst, "write")
@@ -1025,7 +1038,7 @@ class VFS:
                 # A nested ``.trash`` below the source lands in the reserved prefix when the
                 # destination is the root, so each mapped path is checked, not only ``dst``.
                 for _source, destination_path in destinations:
-                    _require_public_destination(destination_path)
+                    _require_writable(destination_path)
                 occupants = []
                 for _source, destination_path in destinations:
                     occupant = await self._meta.get_file(namespace_id, destination_path)
@@ -1118,7 +1131,7 @@ class VFS:
         """Rename a file or subtree without creating a version."""
         require_canonical(src)
         require_canonical(dst)
-        _require_public_destination(dst)
+        _require_writable(dst)
         if src.endswith("/") != dst.endswith("/"):
             raise ValueError(
                 "move source and destination must both be directory prefixes (ending in '/') "
@@ -1222,7 +1235,7 @@ class VFS:
         ``ValueError`` before any storage access: a trash entry's content does not change.
         """
         require_canonical(path)
-        _require_public_destination(path)
+        _require_writable(path)
         with self._op("rollback", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "write")
             existing = await self._meta.get_file(namespace_id, path)

@@ -14,7 +14,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 ## 1. Storage
 
 - [x] 1.1 Add `tests/protocol_only_stores.py` with `ProtocolOnlyMetadataStore` and `ProtocolOnlyBlobStore`: each class is built from the member names of `MetadataStore` / `BlobStore`, delegates exactly those members to a wrapped `SQLiteMetadataStore` / `LocalFSBlobStore`, defines no `__getattr__`, returns `None` from `native_text_search()`, and counts `close()` calls (design `ProtocolSurfaceEvidence`).
-- [x] 1.2 Add `record_store_calls(vfs, monkeypatch) -> list[tuple[str, bool]]` and `store_calls_outside_operations(vfs, monkeypatch) -> list[str]` to `tests/store_probes.py`: they wrap each `MetadataStore` and `BlobStore` protocol method on the VFS's stores and record each call with whether a `vfs.*` operation span allowing child spans was open (`vfs.observability.tracing._child_spans`); the second returns only the calls made outside an operation (design `SandboxSizesThroughSession`).
+- [x] 1.2 Add `record_store_calls(vfs, monkeypatch) -> list[tuple[str, bool]]` and `record_store_calls_outside_operations(vfs, monkeypatch) -> list[str]` to `tests/store_probes.py`: they wrap each `MetadataStore` and `BlobStore` protocol method on the VFS's stores and record each call with whether a `vfs.*` operation span allowing child spans was open (`vfs.observability.tracing._child_spans`); the second returns only the calls made outside an operation (design `SandboxSizesThroughSession`).
 - [x] 1.3 Test: `tests/unit/test_protocol_surface.py::test_metadata_protocol_members` — `MetadataStore` declares `close` and does not declare `update_search_meta`, `visible_occurrences`, or `count_search_stragglers`; `NativeTextSearch` declares `visible_occurrences` and `count_search_stragglers`.
   Evidences `MetadataStoreProtocol` (lifecycle; native-only methods belong to the capability) and search `NativeTextSearchCapability` (operations belong to the capability only).
 - [x] 1.4 Test: `tests/unit/test_protocol_surface.py::test_blob_protocol_declares_close` — `BlobStore` declares `async close`.
@@ -39,8 +39,8 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences observability `OTelSpansOnAllOperations` ("A store or capability call made outside any operation ...
   SHALL create no span").
 - [x] 1.13 Add `async close()` to `MetadataStore` and `BlobStore` in `src/vfs/protocols/`; add a no-op `close()` to `LocalFSBlobStore`; make `CachedBlobStore.close` async and close the wrapped store first; reduce `VFS.close` to `await self._meta.close()` then `await self._blob.close()` and remove the `isinstance`, `._inner`, `getattr`, and `inspect.isawaitable` code (design `StoreCloseOnProtocol`).
-- [x] 1.14 Add `set_search_meta(store, version_id, search_meta)` to `tests/store_probes.py` (SQL: update `versions.search_meta` through the store's connection; MongoDB: `update_one`).
-  Change `native_candidate_contract.check_straggler_between_pages_fails_loud` to take `set_search_meta` as a parameter, and pass it from `tests/unit/test_cold_index_reindex.py` and `tests/integration/test_postgres_metadata.py`.
+- [x] 1.14 Add `set_search_meta(store, version_id, search_meta)` to `tests/store_probes.py` (update `versions.search_meta` through the store's connection).
+  Change `native_candidate_contract.check_straggler_between_pages_fails_loud` to import `set_search_meta` from `tests/store_probes.py`.
   Replace the other `update_search_meta` test sites with the helper: `tests/unit/test_native_text_search.py` (~1166), `tests/unit/test_cold_index_reindex.py` (58, 284), `tests/integration/test_vfs_versioning.py` (125-126), `tests/integration/test_postgres_metadata.py` (~1191).
   Run those tests before the next task; they must pass unchanged in outcome (design `RemoveUpdateSearchMetaWithTestHelper`).
 - [x] 1.15 Remove `update_search_meta` from `MetadataStore`, `BaseSqlMetadataStore`, and `MongoMetadataStore`; delete `tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres `update_search_meta` round-trip test.
@@ -53,7 +53,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
   The SQLite wrapper runs in `test_native_text_search.py` with the other native contract checks, whose `nts_store` fixture skips when FTS5 trigram is unavailable.
   `check_visible_occurrences_byte_order` moves with it and runs from the same SQLite module and the Postgres ICU-collation test.
   Evidences search `NativeTextSearchCapability` / `VisibleOccurrencesPaged`.
-- [x] 1.18 Test: move `check_count_stragglers_respects_parent_path` to `tests/native_candidate_contract.py` on the capability (no `provider_key` argument); add `check_straggler_count_matches_freshness` (two fresh `ready`, one missing, one drifted `content_hash`, one non-accepted profile, one identity-current `unsupported`: count 3).
+- [x] 1.18 Test: move `check_count_stragglers_respects_parent_path` to `tests/native_candidate_contract.py` on the capability (no `provider_key` argument); add `check_count_stragglers_matches_freshness` (two fresh `ready`, one missing, one drifted `content_hash`, one non-accepted profile, one identity-current `unsupported`: count 3).
   Run both from `tests/unit/test_native_text_search.py` and `tests/integration/test_postgres_metadata.py`; delete the MongoDB wrapper.
   `check_count_stragglers_ignores_hidden_files` moves with it; `tests/integration/test_mongo_metadata.py::test_straggler_count_covers_the_visible_scope` is deleted with the MongoDB implementation it tested.
   Evidences search `NativeTextSearchCapability` / `StragglerCountMatchesFreshness`.
@@ -113,9 +113,9 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences `NativeTextSearchCapability` / `StoreWithoutCapabilityNeedsNoNativeOperations`.
 - [x] 2.5 Test: `tests/unit/test_search_envelope.py::test_write_publishes_empty_search_meta_without_capability` — on a store whose `native_text_search()` returns `None`, the written version's `search_meta` is `{}`.
   Evidences `SearchMetadataExtensible` / `EmptySearchMetaByDefault` (write write-site).
-- [x] 2.6 Test: `tests/unit/test_search_envelope.py::test_copy_publishes_empty_search_meta_without_capability` — the source version carries a non-empty manifest (`set_search_meta`); the copy's `search_meta` is `{}`.
+- [x] 2.6 Test: `tests/unit/test_search_envelope.py::test_copy_and_rollback_publish_empty_search_meta_without_capability[copy]` — the source version carries a non-empty manifest (`set_search_meta`); the copy's `search_meta` is `{}`.
   Evidences `SearchMetadataExtensible` / `EmptySearchMetaByDefault` (copy write-site).
-- [x] 2.7 Test: `tests/unit/test_search_envelope.py::test_rollback_publishes_empty_search_meta_without_capability` — the target version carries a non-empty manifest; the rolled-back version's `search_meta` is `{}`.
+- [x] 2.7 Test: `tests/unit/test_search_envelope.py::test_copy_and_rollback_publish_empty_search_meta_without_capability[rollback]` — the target version carries a non-empty manifest; the rolled-back version's `search_meta` is `{}`.
   Evidences `SearchMetadataExtensible` / `EmptySearchMetaByDefault` (rollback write-site).
 - [x] 2.8 Test: change `tests/unit/test_search_dispatch.py::test_glob_page_work_bounded` to measure the rows `list_search_files` returns instead of patching `vfs._search.search`; keep the bound `<= DEFAULT_PAGE_SIZE` and the zero-blob-read assertion.
 - [x] 2.9 Test: change `tests/unit/test_observability.py::test_write_child_spans` to expect `{"metadata.get_file", "blob.put", "search.index_text"}` under `vfs.write` on a store with the capability, and to assert that no `search.index` span exists.

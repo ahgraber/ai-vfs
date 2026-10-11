@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import posixpath
 import re
 from unittest.mock import AsyncMock
@@ -10,10 +9,16 @@ from unittest.mock import AsyncMock
 import pytest
 from tests import access_search_contract
 from tests.store_probes import record_store_calls
-from tests.vfs_world import secret_reader_and_outsider, self_admin
+from tests.vfs_world import (
+    TRASH_WRITE_REFUSAL,
+    displace_secret,
+    secret_reader_and_outsider,
+    self_admin,
+    store_rule,
+)
 
 from vfs.errors import NotFoundError
-from vfs.models import Permission, SearchType
+from vfs.models import SearchType
 from vfs.session import Session
 
 
@@ -38,21 +43,21 @@ async def test_direct_write_and_move_into_trash_rejected(vfs_instance, monkeypat
     check_permission = AsyncMock(side_effect=AssertionError("permission check must not run"))
     monkeypatch.setattr(vfs_instance, "_require_perm", check_permission)
 
-    with pytest.raises(ValueError, match=re.escape(_WRITE_REFUSAL)):
+    with pytest.raises(ValueError, match=re.escape(TRASH_WRITE_REFUSAL)):
         await vfs_instance.write(
             namespace.id,
             "/.trash/direct.md",
             b"forbidden",
             principal_id=principal.id,
         )
-    with pytest.raises(ValueError, match=re.escape(_WRITE_REFUSAL)):
+    with pytest.raises(ValueError, match=re.escape(TRASH_WRITE_REFUSAL)):
         await vfs_instance.move(
             namespace.id,
             "/a.md",
             "/.trash/x/a.md",
             principal_id=principal.id,
         )
-    with pytest.raises(ValueError, match=re.escape(_WRITE_REFUSAL)):
+    with pytest.raises(ValueError, match=re.escape(TRASH_WRITE_REFUSAL)):
         await vfs_instance.copy(
             namespace.id,
             "/a.md",
@@ -71,7 +76,7 @@ async def test_subtree_move_that_would_land_a_member_in_trash_rejected(vfs_insta
     await vfs_instance.write(namespace.id, "/x/.trash/f.md", b"nested", principal_id=principal.id)
     await vfs_instance.write(namespace.id, "/x/keep.md", b"keep", principal_id=principal.id)
 
-    with pytest.raises(ValueError, match=re.escape(_WRITE_REFUSAL)):
+    with pytest.raises(ValueError, match=re.escape(TRASH_WRITE_REFUSAL)):
         await vfs_instance.move(namespace.id, "/x/", "/", principal_id=principal.id)
 
     assert await vfs_instance._meta.get_file(namespace.id, "/.trash/f.md") is None
@@ -232,34 +237,31 @@ async def test_trash_visibility_follows_former_path(vfs_instance):
 
 async def _displace_secret_with_readers(vfs):
     namespace, admin = await _admin_with_admin_read_write_delete(vfs)
-    await vfs.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
-    await vfs.write(namespace.id, "/secret/plan.md", b"secret", principal_id=admin.id)
-    occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
-    await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
+    trash_path = await displace_secret(vfs, namespace=namespace, admin=admin)
     former_path_reader, outsider = await secret_reader_and_outsider(
         vfs, namespace=namespace, admin=admin, outsider_operations={"read", "write", "delete"}
     )
-    return namespace, former_path_reader, outsider, f"/.trash/{occupant.id}/plan.md"
+    return namespace, former_path_reader, outsider, trash_path
 
 
 @pytest.mark.asyncio
 async def test_outsider_cannot_stat_read_or_list_versions_of_entry(vfs_instance):
-    namespace, _reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, _reader, outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
 
     with pytest.raises(NotFoundError):
-        await vfs_instance.stat(namespace.id, trash_path, principal_id=trash_user.id)
+        await vfs_instance.stat(namespace.id, trash_path, principal_id=outsider.id)
     with pytest.raises(NotFoundError):
-        await vfs_instance.read(namespace.id, trash_path, principal_id=trash_user.id)
+        await vfs_instance.read(namespace.id, trash_path, principal_id=outsider.id)
     with pytest.raises(NotFoundError):
-        await vfs_instance.versions(namespace.id, trash_path, principal_id=trash_user.id)
+        await vfs_instance.versions(namespace.id, trash_path, principal_id=outsider.id)
 
 
 @pytest.mark.asyncio
 async def test_outsider_cannot_move_entry_out(vfs_instance):
-    namespace, _reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, _reader, outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
 
     with pytest.raises(NotFoundError):
-        await vfs_instance.move(namespace.id, trash_path, "/out/plan.md", principal_id=trash_user.id)
+        await vfs_instance.move(namespace.id, trash_path, "/out/plan.md", principal_id=outsider.id)
 
 
 @pytest.mark.asyncio
@@ -267,15 +269,15 @@ async def test_outsider_cannot_move_entry_out(vfs_instance):
 async def test_hidden_trash_entry_is_indistinguishable_from_a_missing_one(vfs_instance, operation):
     """InvisiblePruning: a principal cannot tell a trash entry it may not read from one that
     does not exist, because both raise the same error with the same message shape."""
-    namespace, _reader, trash_user, hidden_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, _reader, outsider, hidden_path = await _displace_secret_with_readers(vfs_instance)
     missing_path = "/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/plan.md"
 
     async def attempt(path):
         with pytest.raises(Exception) as raised:
             if operation == "move":
-                await vfs_instance.move(namespace.id, path, "/out/plan.md", principal_id=trash_user.id)
+                await vfs_instance.move(namespace.id, path, "/out/plan.md", principal_id=outsider.id)
             else:
-                await getattr(vfs_instance, operation)(namespace.id, path, principal_id=trash_user.id)
+                await getattr(vfs_instance, operation)(namespace.id, path, principal_id=outsider.id)
         return type(raised.value), str(raised.value).replace(path, "<path>")
 
     assert await attempt(hidden_path) == await attempt(missing_path)
@@ -284,7 +286,7 @@ async def test_hidden_trash_entry_is_indistinguishable_from_a_missing_one(vfs_in
 @pytest.mark.asyncio
 async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
     """TrashVisibilityFollowsFormerPath through search and the shell's child listing."""
-    namespace, reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, reader, outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
     trash_directory = trash_path.rsplit("/", 1)[0] + "/"
 
     reader_found = (
@@ -292,18 +294,18 @@ async def test_trash_search_and_child_listing_follow_former_path(vfs_instance):
             namespace.id, "**/*.md", scope="/.trash/", search_type=SearchType.GLOB, principal_id=reader.id
         )
     ).items
-    trash_user_found = (
+    outsider_found = (
         await vfs_instance.search(
-            namespace.id, "**/*.md", scope="/.trash/", search_type=SearchType.GLOB, principal_id=trash_user.id
+            namespace.id, "**/*.md", scope="/.trash/", search_type=SearchType.GLOB, principal_id=outsider.id
         )
     ).items
     reader_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=reader.id)
-    trash_user_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=trash_user.id)
+    outsider_children = await vfs_instance.list_children(namespace.id, "/.trash/", principal_id=outsider.id)
 
     assert [result.path for result in reader_found] == [trash_path]
-    assert trash_user_found == []
+    assert outsider_found == []
     assert [child.path for child in reader_children.items] == [trash_directory]
-    assert trash_user_children.items == []
+    assert outsider_children.items == []
 
 
 @pytest.mark.asyncio
@@ -321,7 +323,7 @@ async def test_trash_search_visibility_follows_former_path(vfs_instance, monkeyp
 
 @pytest.mark.asyncio
 async def test_former_path_reader_can_stat_and_read_trash_entry(vfs_instance):
-    namespace, reader, _trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, reader, _outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
 
     meta = await vfs_instance.stat(namespace.id, trash_path, principal_id=reader.id)
     content = await vfs_instance.read(namespace.id, trash_path, principal_id=reader.id)
@@ -333,7 +335,7 @@ async def test_former_path_reader_can_stat_and_read_trash_entry(vfs_instance):
 @pytest.mark.asyncio
 async def test_former_path_reader_can_cd_into_trash(vfs_instance):
     """A principal who may read a trash entry can make its trash directory, and the trash root, the cwd."""
-    namespace, reader, _trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, reader, _outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
     entry_dir = posixpath.dirname(trash_path) + "/"
     session = Session(vfs_instance, namespace.id, reader.id)
 
@@ -347,10 +349,10 @@ async def test_former_path_reader_can_cd_into_trash(vfs_instance):
 async def test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missing_one(vfs_instance):
     """InvisiblePruning: cd into a trash directory whose entries the principal may not read fails
     exactly as cd into one that does not exist, and the cwd is unchanged."""
-    namespace, _reader, trash_user, trash_path = await _displace_secret_with_readers(vfs_instance)
+    namespace, _reader, outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
     hidden_dir = posixpath.dirname(trash_path) + "/"
     missing_dir = "/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/"
-    session = Session(vfs_instance, namespace.id, trash_user.id)
+    session = Session(vfs_instance, namespace.id, outsider.id)
 
     async def attempt(path):
         with pytest.raises(Exception) as raised:
@@ -366,10 +368,6 @@ async def test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missin
     assert session.pwd() == "/.trash/"
 
 
-_WRITE_REFUSAL = (
-    "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it "
-    "by moving it out of the trash, then edit it at the path you restored it to."
-)
 _GRANT_REFUSAL = (
     "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
     "Restore it by moving it out of the trash, then grant access on the path you restored it to."
@@ -453,15 +451,8 @@ async def test_subtree_move_ignores_rules_in_trash(vfs_instance):
     """TrashRuleIgnoredByDirectoryMove: a rule stored on the trash prefix does not refuse a move to the root."""
     namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a/f.md", b"f", principal_id=admin.id)
-    await vfs_instance._meta.set_permission(
-        Permission(
-            id="trash-rule",
-            principal_id=admin.id,
-            namespace_id=namespace.id,
-            path_prefix="/.trash/",
-            operations={"read"},
-            created_at=datetime.now(timezone.utc),
-        )
+    await store_rule(
+        vfs_instance, principal_id=admin.id, namespace_id=namespace.id, prefix="/.trash/", operations={"read"}
     )
 
     await vfs_instance.move(namespace.id, "/a/", "/", principal_id=admin.id)
@@ -487,7 +478,7 @@ async def test_rollback_in_trash_refused(vfs_instance, monkeypatch):
     with pytest.raises(ValueError) as raised:
         await vfs_instance.rollback(namespace.id, trash_path, 1, principal_id=admin.id)
 
-    assert str(raised.value) == _WRITE_REFUSAL
+    assert str(raised.value) == TRASH_WRITE_REFUSAL
     assert calls == []
     assert await vfs_instance.read(namespace.id, trash_path, principal_id=admin.id) == before
 
@@ -530,15 +521,12 @@ async def test_trash_root_spellings_decide_alike(vfs_instance, operation):
     namespace, _admin = await _admin_with_admin_read_write_delete(vfs_instance)
     stranger = await vfs_instance.create_principal("stranger")
     for prefix in ("/.trash", "/.trash/"):
-        await vfs_instance._meta.set_permission(
-            Permission(
-                id=f"rule{prefix}",
-                principal_id=stranger.id,
-                namespace_id=namespace.id,
-                path_prefix=prefix,
-                operations={"read", "write", "delete", "execute", "admin"},
-                created_at=datetime.now(timezone.utc),
-            )
+        await store_rule(
+            vfs_instance,
+            principal_id=stranger.id,
+            namespace_id=namespace.id,
+            prefix=prefix,
+            operations={"read", "write", "delete", "execute", "admin"},
         )
 
     async def decision(path):

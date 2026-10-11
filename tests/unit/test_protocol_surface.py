@@ -9,15 +9,13 @@ import re
 from typing import get_protocol_members
 
 import pytest
-from tests.protocol_only_stores import ProtocolOnlyBlobStore, ProtocolOnlyMetadataStore
+from tests.protocol_only_stores import protocol_only_vfs
 from tests.vfs_world import self_admin
 
-from vfs.config import VFSConfig
 from vfs.models import SearchType
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
 from vfs.protocols.search import NativeTextSearch
-from vfs.vfs import VFS
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "vfs"
 
@@ -34,24 +32,9 @@ def test_blob_protocol_declares_close():
     assert inspect.iscoroutinefunction(BlobStore.close)
 
 
-async def _protocol_only_vfs(tmp_path) -> VFS:
-    vfs = VFS(
-        VFSConfig(
-            metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
-            blob_cache_enabled=False,
-            otel_enabled=False,
-        )
-    )
-    vfs._meta = ProtocolOnlyMetadataStore(tmp_path / "meta.db")
-    vfs._blob = ProtocolOnlyBlobStore(tmp_path / "blobs")
-    await vfs.initialize()
-    return vfs
-
-
 @pytest.mark.asyncio
 async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
-    vfs = await _protocol_only_vfs(tmp_path)
+    vfs = await protocol_only_vfs(tmp_path)
     store = vfs._meta
     namespace, principal = await self_admin(vfs, {"read", "write", "delete"}, admin_name="admin", namespace_name="ns")
     ns, pid = namespace.id, principal.id
@@ -89,7 +72,7 @@ def test_every_metadata_protocol_method_has_a_vfs_caller():
 
 @pytest.mark.asyncio
 async def test_protocol_only_blob_store_closed_with_vfs(tmp_path):
-    vfs = await _protocol_only_vfs(tmp_path)
+    vfs = await protocol_only_vfs(tmp_path)
     blob = vfs._blob
     await vfs.close()
     assert blob.close_calls == 1

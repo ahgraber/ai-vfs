@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 from tests.store_builders import utc_now
-from tests.vfs_world import admin_and_reader, secret_reader_and_outsider, self_admin
+from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin, store_rule
 
 from vfs.errors import NotFoundError
 from vfs.models import Permission, SearchType
@@ -127,6 +127,23 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
         assert set(found) == expected, f"{search_type.value}: results differ from the per-path read decision"
 
 
+def assert_names_capability_only(message: str) -> None:
+    """Assert that ``message`` names the ``NativeTextSearch`` capability and no store class or backend."""
+    assert "NativeTextSearch" in message
+    assert not [
+        name
+        for name in (
+            "MongoMetadataStore",
+            "SQLiteMetadataStore",
+            "PostgresMetadataStore",
+            "SQLite",
+            "PostgreSQL",
+            "MongoDB",
+        )
+        if name in message
+    ]
+
+
 async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[SearchType]) -> None:
     """TrashSearchVisibilityFollowsFormerPath: a search of the trash returns an entry to a reader of its former path only.
 
@@ -136,22 +153,9 @@ async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[Se
     namespace, admin = await self_admin(
         vfs, {"admin", "read", "write", "delete"}, admin_name="trash-search-admin", namespace_name="trash-search"
     )
-    await vfs.write(namespace.id, "/source.md", b"source\n", principal_id=admin.id)
-    await vfs.write(namespace.id, "/secret/plan.md", _CONTENT, principal_id=admin.id)
-    occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
-    await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
-    trash_path = f"/.trash/{occupant.id}/plan.md"
+    trash_path = await displace_secret(vfs, namespace=namespace, admin=admin, content=_CONTENT)
     former_path_reader, outsider = await secret_reader_and_outsider(vfs, namespace=namespace, admin=admin)
-    await vfs._meta.set_permission(
-        Permission(
-            id="outsider-trash-rule",
-            principal_id=outsider.id,
-            namespace_id=namespace.id,
-            path_prefix="/.trash/",
-            operations={"read"},
-            created_at=utc_now(),
-        )
-    )
+    await store_rule(vfs, principal_id=outsider.id, namespace_id=namespace.id, prefix="/.trash/", operations={"read"})
 
     queries = {SearchType.GLOB: "**/*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
     for search_type in search_types:

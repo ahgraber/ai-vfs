@@ -48,12 +48,12 @@ Closing the wrapped store inside the cache layer keeps the knowledge of what the
 **Chosen:** Remove `update_search_meta` from the protocol, `BaseSqlMetadataStore`, and `MongoMetadataStore`.
 Delete its direct tests (`tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres equivalent).
 The eight test sites that use it to make stragglers or malformed manifests call a test-only helper, `set_search_meta(store, version_id, search_meta)`, in `tests/store_probes.py`.
-The helper writes the `versions.search_meta` column through the store's SQLAlchemy connection for SQL stores and through `update_one` for MongoDB.
-The shared check `native_candidate_contract.check_straggler_between_pages_fails_loud` receives the helper as a parameter (`set_search_meta`), and each backend's test module passes it in.
+The helper writes the `versions.search_meta` column through the store's SQLAlchemy connection; MongoDB has no native text search, so no MongoDB test makes a straggler.
+The shared check `native_candidate_contract.check_straggler_between_pages_fails_loud` imports the helper from `tests/store_probes.py`.
 
 **Rationale:** No VFS operation replaces a whole manifest; `update_search_artifact` is the only production write and it merges per provider key.
 `update_search_artifact` cannot write an empty or malformed manifest, which the straggler tests need, so the tests need their own writer.
-The contract module is shared by SQLite and Postgres modules, so the writer is injected rather than imported from a backend module.
+The contract module is shared by SQLite and Postgres modules, so the writer lives in the shared probe module rather than in a backend module.
 
 **Alternatives considered:**
 
@@ -309,7 +309,7 @@ The message texts are quoted in the delta scenarios `TrashGrantRefused`, `Direct
 
 - `VFS.grant` calls `_require_grantable(path_prefix)` after `require_canonical` and before the admin check.
   A prefix of the form `/.trash/<id>/<name>` gets a message that names `<name>` and says to restore it, then grant on the restored path; every other trash prefix gets a generic message that also says a deleted file keeps the access of the place it came from.
-- `_require_public_destination` raises one message for every write, copy, and move into the trash, and for a rollback of a trash entry.
+- `_require_writable` raises one message for every write, copy, and move into the trash, and for a rollback of a trash entry.
 - `_require_runnable_cwd` refuses a `cwd` in the trash prefix at the start of `vfs.execute`.
 - `require_permission` runs the same refusals for `operation="write"`, `"execute"`, and `"admin"` before its span opens, so the check and the action raise the same error and message.
 - `_require_perm` passes a `read` check on `/.trash` and `/.trash/` without storage access, so `cd` into the trash root works for every principal; every other decision on either spelling of the root goes through the trash-entry branch and raises `NotFoundError`, so no stored rule decides it.
@@ -376,7 +376,7 @@ The four size-reading write-sites change:
 No module under `vfs/execution/` references `session._vfs._meta` afterwards.
 `ls -l` thereby trades one batched version lookup for `stat_many`'s permission read, one record read per file, and one batched version lookup; a page without files skips the call.
 The cost is the `stat_many` round-trip risk recorded under Risks, whose follow-up is a batched record read.
-Evidence for "only through the bound `Session`" comes from a probe, `store_calls_outside_operations(vfs, monkeypatch)` in `tests/store_probes.py`, that wraps every `MetadataStore` and `BlobStore` protocol method on the VFS's stores and records each call made while no `vfs.*` span is open (the `vfs.observability.tracing._child_spans` context variable is false).
+Evidence for "only through the bound `Session`" comes from a probe, `record_store_calls_outside_operations(vfs, monkeypatch)` in `tests/store_probes.py`, that wraps every `MetadataStore` and `BlobStore` protocol method on the VFS's stores and records each call made while no `vfs.*` span is open (the `vfs.observability.tracing._child_spans` context variable is false).
 A sweep test runs every `FsOperations` verb and every FS-port operation and asserts that the probe recorded nothing.
 
 **Rationale:** Each reach-in followed a permission-checked `stat` or listing of the same file, so it was no authorization hole, but it ran outside any operation span and so escaped tracing and, later, journal attribution.

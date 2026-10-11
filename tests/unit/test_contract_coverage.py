@@ -24,6 +24,7 @@ BACKEND_FILES = {
         "unit/test_pagination.py",
         "unit/test_permission_aggregate.py",
         "unit/test_trash.py",
+        "unit/test_vfs_uri_resolution.py",
     ],
     "postgres": [
         "integration/test_postgres_metadata.py",

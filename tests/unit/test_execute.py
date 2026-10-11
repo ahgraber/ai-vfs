@@ -30,6 +30,8 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+from tests.store_probes import record_audit_events
+from tests.vfs_world import self_admin
 
 from vfs.errors import (
     ConflictError,
@@ -330,7 +332,7 @@ class TestExecuteAudited:
     """
 
     @pytest.mark.asyncio
-    async def test_execute_success_is_audited(self, env):
+    async def test_execute_success_is_audited(self, env, monkeypatch):
         vfs, ns, admin, agent = env
         await vfs.grant(
             granter_id=admin.id,
@@ -341,14 +343,7 @@ class TestExecuteAudited:
         )
         vfs._config.audit_log_enabled = True
 
-        events: list = []
-        original = vfs._meta.append_audit_event
-
-        async def _spy(event):
-            events.append(event)
-            return await original(event)
-
-        vfs._meta.append_audit_event = _spy
+        events = record_audit_events(vfs, monkeypatch)
         provider = FakeProvider(result=ExecutionResult(success=True, output="done"))
         from vfs.execution import registry
 
@@ -364,7 +359,7 @@ class TestExecuteAudited:
         assert execute_events[0].detail["outcome"] == "success"
 
     @pytest.mark.asyncio
-    async def test_execute_failure_is_audited_with_error_type(self, env):
+    async def test_execute_failure_is_audited_with_error_type(self, env, monkeypatch):
         vfs, ns, admin, agent = env
         await vfs.grant(
             granter_id=admin.id,
@@ -375,14 +370,7 @@ class TestExecuteAudited:
         )
         vfs._config.audit_log_enabled = True
 
-        events: list = []
-        original = vfs._meta.append_audit_event
-
-        async def _spy(event):
-            events.append(event)
-            return await original(event)
-
-        vfs._meta.append_audit_event = _spy
+        events = record_audit_events(vfs, monkeypatch)
         # Provider raises a NotFoundError post-dispatch → translated to not_found.
         provider = FakeProvider(raise_exc=NotFoundError("missing"))
         from vfs.execution import registry
@@ -490,8 +478,6 @@ class TestMissingMontyExtraRaises:
 
     def test_missing_monty_raises_import_error_with_install_hint(self):
         # Monkeypatch importlib.util.find_spec to pretend pydantic_monty is absent.
-        import importlib.util
-
         from vfs.execution.registry import resolve_execution_provider
 
         original_find_spec = importlib.util.find_spec
@@ -863,24 +849,8 @@ _HAS_BOTH_PROVIDERS = all(importlib.util.find_spec(m) is not None for m in ("pyd
 @pytest.mark.skipif(not _HAS_BOTH_PROVIDERS, reason="needs both the monty and just-bash extras")
 async def test_provider_named_per_call(vfs_instance, monkeypatch):
     """ProviderNamedPerCall: with default settings, each call runs on the provider it names."""
-    ns = await vfs_instance.create_namespace("per-call", created_by="admin")
-    admin = await vfs_instance.create_principal("admin")
-    await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-    await vfs_instance.grant(
-        granter_id=admin.id,
-        target_principal_id=admin.id,
-        namespace_id=ns.id,
-        path_prefix="/",
-        operations={"read", "execute"},
-    )
-    events = []
-    append = vfs_instance._meta.append_audit_event
-
-    async def spy(event):
-        events.append(event)
-        await append(event)
-
-    monkeypatch.setattr(vfs_instance._meta, "append_audit_event", spy)
+    ns, admin = await self_admin(vfs_instance, {"read", "execute"}, admin_name="admin", namespace_name="per-call")
+    events = record_audit_events(vfs_instance, monkeypatch)
 
     python = await vfs_instance.execute("1 + 1", ns.id, principal_id=admin.id, provider_name="monty")
     bash = await vfs_instance.execute("echo bash", ns.id, principal_id=admin.id, provider_name="just-bash")
@@ -914,12 +884,7 @@ async def test_cwd_read_denial_raises_before_the_provider_runs(env, monkeypatch)
         operations={"execute"},
     )
     monkeypatch.setattr(vfs._config, "audit_log_enabled", True)
-    events = []
-
-    async def capture(event):
-        events.append(event)
-
-    monkeypatch.setattr(vfs._meta, "append_audit_event", capture)
+    events = record_audit_events(vfs, monkeypatch)
     provider = FakeProvider()
     from vfs.execution import registry
 

@@ -7,8 +7,8 @@ import importlib.util
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from tests.otel_capture import captured_spans, children_of, spans_named
-from tests.store_probes import store_calls_outside_operations
+from tests.otel_capture import captured_spans, children_of, descends_from, root_names, spans_named
+from tests.store_probes import record_audit_events, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent
 
 from vfs.models import AuditEvent
@@ -294,24 +294,6 @@ class TestSpanAttributes:
                 )
 
 
-class _FakeExecProvider:
-    """Minimal ExecutionProvider for observability tests (no optional extra needed).
-
-    When ``inner_write`` is set, ``execute`` performs a write through the injected
-    ``FsOperations`` so an inner ``vfs.write`` span/audit event is produced.
-    """
-
-    def __init__(self, inner_write: str | None = None):
-        self._inner_write = inner_write
-
-    async def execute(self, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
-        from vfs.protocols.execution import ExecutionResult
-
-        if self._inner_write is not None:
-            await fs_ops.write(self._inner_write, b"data")
-        return ExecutionResult(success=True, output=None)
-
-
 class _CallbackProvider:
     """ExecutionProvider whose ``execute`` awaits ``act(fs_ops, fs_port)`` and keeps its return value."""
 
@@ -329,17 +311,6 @@ class _CallbackProvider:
         from vfs.protocols.execution import ExecutionCapabilities
 
         return ExecutionCapabilities(supports_async=True, language="python", tier="callback")
-
-
-def _descends_from(exporter, span, ancestor):
-    """Return whether ``ancestor`` is on ``span``'s parent chain."""
-    by_id = {s.context.span_id: s for s in exporter.get_finished_spans()}
-    parent = span.parent
-    while parent is not None:
-        if parent.span_id == ancestor.context.span_id:
-            return True
-        parent = by_id[parent.span_id].parent if parent.span_id in by_id else None
-    return False
 
 
 async def _execute_with_window(vfs, ns_id, principal_id, act):
@@ -363,21 +334,8 @@ async def _execute_with_window(vfs, ns_id, principal_id, act):
     return exporter, provider.value, exporter.get_finished_spans()[window["start"] : window["end"]]
 
 
-async def _noop():
+async def _noop(_fs_ops, _fs_port):
     """Return nothing; an act for ``_execute_with_window`` that makes no call."""
-
-
-def _spy_audit(vfs):
-    """Wrap the store's append_audit_event with a capturing spy; return the events list."""
-    events: list = []
-    original = vfs._meta.append_audit_event
-
-    async def _spy(event):
-        events.append(event)
-        return await original(event)
-
-    vfs._meta.append_audit_event = _spy
-    return events
 
 
 async def _agent_with(vfs, ns_name, perms):
@@ -389,10 +347,10 @@ async def _agent_with(vfs, ns_name, perms):
 
 
 @pytest.mark.asyncio
-async def test_write_audit_event_records_content_hash_and_size(vfs_instance):
+async def test_write_audit_event_records_content_hash_and_size(vfs_instance, monkeypatch):
     """WriteAudited: the event carries path, version_id, and content_hash and size in detail."""
     ns, agent = await _agent_with(vfs_instance, "writeaudit", {"read", "write"})
-    events = _spy_audit(vfs_instance)
+    events = record_audit_events(vfs_instance, monkeypatch)
 
     version = await vfs_instance.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
 
@@ -413,7 +371,9 @@ class TestExecuteObservabilityContract:
             vfs = otel_vfs_instance
             ns, agent = await _agent_with(vfs, "exectrace", {"read", "write", "execute"})
             with patch.object(
-                registry, "resolve_execution_provider", return_value=_FakeExecProvider(inner_write="/inner.txt")
+                registry,
+                "resolve_execution_provider",
+                return_value=_CallbackProvider(lambda ops, _port: ops.write("/inner.txt", b"data")),
             ):
                 await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
@@ -449,7 +409,7 @@ class TestExecuteObservabilityContract:
 
         with (
             patch("vfs.observability.tracing._tracer.start_as_current_span", side_effect=_capture),
-            patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
+            patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
         ):
             result = await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
@@ -457,16 +417,18 @@ class TestExecuteObservabilityContract:
         assert "vfs.execute" not in captured
 
     @pytest.mark.asyncio
-    async def test_execute_and_inner_write_share_trace_and_both_audited(self, otel_vfs_instance):
+    async def test_execute_and_inner_write_share_trace_and_both_audited(self, otel_vfs_instance, monkeypatch):
         """ExecuteInnerWritesIndependentlyAudited: write + execute events, one shared trace_id."""
         from vfs.execution import registry
 
         with captured_spans():
             vfs = otel_vfs_instance
             ns, agent = await _agent_with(vfs, "execaudit", {"read", "write", "execute"})
-            events = _spy_audit(vfs)
+            events = record_audit_events(vfs, monkeypatch)
             with patch.object(
-                registry, "resolve_execution_provider", return_value=_FakeExecProvider(inner_write="/inner.txt")
+                registry,
+                "resolve_execution_provider",
+                return_value=_CallbackProvider(lambda ops, _port: ops.write("/inner.txt", b"data")),
             ):
                 await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
@@ -478,31 +440,31 @@ class TestExecuteObservabilityContract:
             assert write_events[0].trace_id == exec_events[0].trace_id
 
     @pytest.mark.asyncio
-    async def test_execute_permission_denial_not_audited(self, otel_vfs_instance):
+    async def test_execute_permission_denial_not_audited(self, otel_vfs_instance, monkeypatch):
         """An execute-permission denial raises and audits nothing (no code ran)."""
         from vfs.errors import PermissionDeniedError
         from vfs.execution import registry
 
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "execdeny", {"read", "write"})  # no execute
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
         with (
-            patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
+            patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
             pytest.raises(PermissionDeniedError),
         ):
             await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
         assert not [e for e in events if e.operation == "execute"]
 
     @pytest.mark.asyncio
-    async def test_execute_not_audited_when_disabled(self, otel_vfs_instance):
+    async def test_execute_not_audited_when_disabled(self, otel_vfs_instance, monkeypatch):
         """No execute audit event is persisted when audit_log_enabled is False."""
         from vfs.execution import registry
 
         vfs = otel_vfs_instance
         vfs._config.audit_log_enabled = False
         ns, agent = await _agent_with(vfs, "execauditoff", {"read", "write", "execute"})
-        events = _spy_audit(vfs)
-        with patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()):
+        events = record_audit_events(vfs, monkeypatch)
+        with patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)):
             await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
         assert not [e for e in events if e.operation == "execute"]
 
@@ -511,11 +473,11 @@ class TestCopyMoveAudit:
     """Copy and move emit audit events."""
 
     @pytest.mark.asyncio
-    async def test_copy_audited(self, otel_vfs_instance):
+    async def test_copy_audited(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "copyaud", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
         new_ver = await vfs.copy(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
         copy_events = [e for e in events if e.operation == "copy"]
         assert len(copy_events) == 1
@@ -524,12 +486,12 @@ class TestCopyMoveAudit:
         assert copy_events[0].detail.get("src_path") == "/src.txt"
 
     @pytest.mark.asyncio
-    async def test_single_file_move_audited(self, otel_vfs_instance):
+    async def test_single_file_move_audited(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaud", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
         source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
         await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
@@ -542,14 +504,14 @@ class TestCopyMoveAudit:
         }
 
     @pytest.mark.asyncio
-    async def test_replace_move_audits_displaced_occupant(self, otel_vfs_instance):
+    async def test_replace_move_audits_displaced_occupant(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudreplace", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
         await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
         source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
         occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
 
         await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
 
@@ -568,14 +530,14 @@ class TestCopyMoveAudit:
         }
 
     @pytest.mark.asyncio
-    async def test_subtree_move_single_event_lists_all_files(self, otel_vfs_instance):
+    async def test_subtree_move_single_event_lists_all_files(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudtree", {"read", "write", "delete"})
         await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
         await vfs.write(ns.id, "/src/nested/b.txt", b"b", principal_id=agent.id)
         source_a = await vfs.stat(ns.id, "/src/a.txt", principal_id=agent.id)
         source_b = await vfs.stat(ns.id, "/src/nested/b.txt", principal_id=agent.id)
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
 
         await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id)
 
@@ -594,7 +556,7 @@ class TestCopyMoveAudit:
         assert move_events[0].detail["replace"] is False
 
     @pytest.mark.asyncio
-    async def test_subtree_replace_move_audits_every_displaced_occupant(self, otel_vfs_instance):
+    async def test_subtree_replace_move_audits_every_displaced_occupant(self, otel_vfs_instance, monkeypatch):
         """AuditLogStateChanges: one subtree move event lists each moved file and each displaced occupant.
 
         The live occupant needs ``replace``; the tombstoned occupant is displaced without it,
@@ -611,7 +573,7 @@ class TestCopyMoveAudit:
         source_b = await vfs.stat(ns.id, "/src/b.txt", principal_id=agent.id)
         live = await vfs._meta.get_file(ns.id, "/dst/a.txt")
         tombstoned = await vfs._meta.get_file(ns.id, "/dst/b.txt")
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
 
         await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id, replace=True)
 
@@ -632,7 +594,7 @@ class TestCopyMoveAudit:
         assert event.detail["replace"] is True
 
     @pytest.mark.asyncio
-    async def test_restore_from_trash_audited_as_a_move(self, otel_vfs_instance):
+    async def test_restore_from_trash_audited_as_a_move(self, otel_vfs_instance, monkeypatch):
         """AuditLogStateChanges: restoring a trash entry is one move event from its trash path."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudrestore", {"read", "write", "delete"})
@@ -641,7 +603,7 @@ class TestCopyMoveAudit:
         occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
         await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
         trash_path = f"/.trash/{occupant.id}/dst.txt"
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
 
         await vfs.move(ns.id, trash_path, "/restored.txt", principal_id=agent.id)
 
@@ -676,7 +638,7 @@ class TestCopyMoveAudit:
 
         monkeypatch.setattr(vfs._meta, "transaction", best_effort_transaction)
         monkeypatch.setattr(vfs._meta, "rename_file", failing_rename)
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
 
         with pytest.raises(RuntimeError, match="mid-move"):
             await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
@@ -710,7 +672,7 @@ class TestCopyMoveAudit:
             await original_rename(file_id, src_path, dst_path)
 
         monkeypatch.setattr(vfs._meta, "rename_file", fail_second_rename)
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
 
         with pytest.raises(RuntimeError, match="mid-move"):
             await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id)
@@ -751,7 +713,7 @@ class TestOperationCoverage:
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
         assert _counted_operations(counted) == ["stat_many"]
         spans = exporter.get_finished_spans()
-        assert [s.name for s in spans if s.parent is None] == ["vfs.stat_many"]
+        assert root_names(exporter) == ["vfs.stat_many"]
         store_spans = [s for s in spans if s.name.startswith(("metadata.", "blob."))]
         assert store_spans and all(s.parent.span_id == span.context.span_id for s in store_spans)
 
@@ -769,8 +731,7 @@ class TestOperationCoverage:
             "vfs.principal_id": agent.id,
         }
         assert _counted_operations(counted) == ["require_permission"]
-        spans = exporter.get_finished_spans()
-        assert [s.name for s in spans if s.parent is None] == ["vfs.require_permission"]
+        assert root_names(exporter) == ["vfs.require_permission"]
         assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
 
     @pytest.mark.asyncio
@@ -789,9 +750,9 @@ class TestOperationCoverage:
         [stat_many] = [s for s in window if s.name == "vfs.stat_many"]
         operations = [s for s in window if s.name.startswith("vfs.")]
         assert [item["size"] for item in listing["items"]] == [2, 3]
-        assert _descends_from(exporter, stat_many, execute)
+        assert descends_from(exporter, stat_many, execute)
         assert all(
-            any(_descends_from(exporter, s, op) for op in operations) for s in window if s.name.startswith("metadata.")
+            any(descends_from(exporter, s, op) for op in operations) for s in window if s.name.startswith("metadata.")
         )
 
     @pytest.mark.asyncio
@@ -810,7 +771,7 @@ class TestOperationCoverage:
         [children] = spans_named(exporter, "vfs.list_children")
         [stat_many] = spans_named(exporter, "vfs.stat_many")
         assert stat_many.attributes["vfs.path"] == "/docs/"
-        assert _descends_from(exporter, children, execute) and _descends_from(exporter, stat_many, execute)
+        assert descends_from(exporter, children, execute) and descends_from(exporter, stat_many, execute)
         listing = {children.context.span_id, stat_many.context.span_id}
         sizing = [
             s for s in exporter.get_finished_spans() if s.name.startswith("metadata.") and s.parent.span_id in listing
@@ -833,7 +794,7 @@ class TestOperationCoverage:
         assert (stat.size, stat.version_number, stat.is_dir) == (1234, 2, False)
         assert stats
         assert all(
-            any(_descends_from(exporter, s, op) for op in stats) for s in window if s.name.startswith("metadata.")
+            any(descends_from(exporter, s, op) for op in stats) for s in window if s.name.startswith("metadata.")
         )
 
     @pytest.mark.asyncio
@@ -845,7 +806,7 @@ class TestOperationCoverage:
             pytest.skip("FTS5 trigram tokenizer not available")
         ns, agent = await _agent_with(vfs, f"searchspan-{search_type.lower()}", {"read", "write"})
         await vfs.write(ns.id, "/a.md", b"needle here", principal_id=agent.id)
-        outside = store_calls_outside_operations(vfs, monkeypatch)
+        outside = record_store_calls_outside_operations(vfs, monkeypatch)
 
         await vfs.search(ns.id, "needle", scope="/", search_type=_search_type(search_type), principal_id=agent.id)
 
@@ -857,12 +818,12 @@ class TestOperationCoverage:
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "cwdtrace", {"read", "execute"})
 
-        exporter, _value, _window = await _execute_with_window(vfs, ns.id, agent.id, lambda _ops, _port: _noop())
+        exporter, _value, _window = await _execute_with_window(vfs, ns.id, agent.id, _noop)
 
         [execute] = spans_named(exporter, "vfs.execute")
         [check] = spans_named(exporter, "vfs.require_permission")
-        assert _descends_from(exporter, check, execute)
-        assert [s.name for s in exporter.get_finished_spans() if s.parent is None] == ["vfs.execute"]
+        assert descends_from(exporter, check, execute)
+        assert root_names(exporter) == ["vfs.execute"]
 
     @pytest.mark.asyncio
     async def test_cd_traced(self, otel_vfs_instance):
@@ -874,8 +835,7 @@ class TestOperationCoverage:
             await session.cd("/workspace/")
         [span] = spans_named(exporter, "vfs.require_permission")
         assert span.attributes["vfs.path"] == "/workspace/"
-        spans = exporter.get_finished_spans()
-        assert [s.name for s in spans if s.parent is None] == ["vfs.require_permission"]
+        assert root_names(exporter) == ["vfs.require_permission"]
         assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
 
     @pytest.mark.asyncio
@@ -1007,7 +967,7 @@ class TestOperationMetric:
         ns, agent = await self._world(vfs)
         call, _ = _OPERATION_CASES[operation]
         with (
-            patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
+            patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
             patch.object(op_counter, "add") as counted,
             patch.object(op_histogram, "record") as timed,
         ):
@@ -1030,7 +990,7 @@ class TestOperationMetric:
 
         monkeypatch.setattr(vfs._meta, store_method, fail)
         with (
-            patch.object(registry, "resolve_execution_provider", return_value=_FakeExecProvider()),
+            patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
             patch.object(op_counter, "add") as counted,
             patch.object(op_histogram, "record") as timed,
             pytest.raises(RuntimeError, match="store down"),
@@ -1131,7 +1091,7 @@ class TestWriteSpan:
         with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
         spans = exporter.get_finished_spans()
-        assert [s.name for s in spans if s.parent is None] == ["vfs.write"]
+        assert root_names(exporter) == ["vfs.write"]
         assert "metadata.check_permission" in {s.name for s in spans}
 
     @pytest.mark.asyncio
@@ -1238,24 +1198,24 @@ class TestNamespaceCreationAudit:
     """AuditLogStateChanges for namespace creation."""
 
     @pytest.mark.asyncio
-    async def test_namespace_creation_audited(self, otel_vfs_instance):
+    async def test_namespace_creation_audited(self, otel_vfs_instance, monkeypatch):
         """NamespaceCreationAudited: one event in the new namespace, attributed to the creator."""
         vfs = otel_vfs_instance
         creator = await vfs.create_principal("ns-creator")
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
         ns = await vfs.create_namespace("team-a", created_by=creator.id)
         [event] = events
         assert (event.operation, event.namespace_id, event.principal_id) == ("create_namespace", ns.id, creator.id)
         assert event.detail == {"display_name": "team-a"}
 
     @pytest.mark.asyncio
-    async def test_refused_namespace_creation_not_audited(self, otel_vfs_instance):
+    async def test_refused_namespace_creation_not_audited(self, otel_vfs_instance, monkeypatch):
         """RefusedNamespaceCreationNotAudited: a duplicate name raises and writes no event."""
         from vfs.errors import ConflictError
 
         vfs = otel_vfs_instance
         await vfs.create_namespace("team-a", created_by="creator")
-        events = _spy_audit(vfs)
+        events = record_audit_events(vfs, monkeypatch)
         with pytest.raises(ConflictError):
             await vfs.create_namespace("team-a", created_by="creator")
         assert events == []

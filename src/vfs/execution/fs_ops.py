@@ -31,7 +31,7 @@ from vfs.errors import (
     ResourceLimitExceededError,
     VFSError,
 )
-from vfs.models import DirectoryEntry, FileMeta, FileStat, SearchResult, SearchType
+from vfs.models import DirectoryEntry, FileStat, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
 from vfs.search._builtin import find_entry_matches
@@ -371,15 +371,11 @@ async def _op_grep(
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
     page_limit, clamped = _clamp(limit, resource_limits.max_result_items)
-    if not resolved.endswith("/"):
-        try:
-            file_meta = await session.stat(resolved)
-        except (NotFoundError, PermissionDeniedError):
-            # Not a file the principal may read: search it as a directory, whose results
-            # are pruned to readable files, so nothing is disclosed.
-            file_meta = None
-        if file_meta is not None:
-            return await _grep_file(session, resource_limits, pattern, file_meta, page_limit, clamped, cursor)
+    # Not a file the principal may read: search it as a directory, whose results
+    # are pruned to readable files, so nothing is disclosed.
+    file_stat = None if resolved.endswith("/") else await _readable_file(session, resolved)
+    if file_stat is not None:
+        return await _grep_file(session, resource_limits, pattern, file_stat, page_limit, clamped, cursor)
     # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
     prefix = dir_prefix(resolved)
     page = await session.search(
@@ -467,8 +463,8 @@ async def _op_find(
     # predicate as the query, or ``"*"`` (match all) without one.
     query = find_preds.name if find_preds.name is not None else "*"
     page_limit, clamped = _clamp(limit, max_result_items)
-    file_meta = None if resolved.endswith("/") else await _readable_file(session, resolved)
-    if file_meta is not None:
+    file_stat = None if resolved.endswith("/") else await _readable_file(session, resolved)
+    if file_stat is not None:
         # A search scope is a directory, so test the one file's own metadata against the
         # predicates.  The page is always the last, so no cursor belongs to it.
         session._vfs._page_limit(page_limit)
@@ -476,7 +472,7 @@ async def _op_find(
             decode_cursor(cursor, "find", {"namespace": session._namespace_id, "path": resolved})
             raise ValueError("invalid cursor")
         [version] = (await session.versions(resolved, limit=1)).items
-        entry = search_entry(file_meta, version)
+        entry = search_entry(file_stat, version)
         matched = find_entry_matches(entry, query, find_preds)
         items = [_match_item(SearchResult(path=resolved, version_number=version.version_number))] if matched else []
         return _page_dict(items, None, clamped)
@@ -491,7 +487,7 @@ async def _op_find(
     return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
 
 
-async def _readable_file(session: Session, path: str) -> FileMeta | None:
+async def _readable_file(session: Session, path: str) -> FileStat | None:
     """Return the file at ``path`` when the principal may read it, else ``None``."""
     try:
         return await session.stat(path)

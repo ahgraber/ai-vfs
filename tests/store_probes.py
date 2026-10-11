@@ -7,6 +7,7 @@ from typing import Any, Callable, get_protocol_members
 import pytest
 from sqlalchemy import update
 
+from vfs.models import AuditEvent
 from vfs.observability.tracing import _child_spans
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
@@ -30,6 +31,22 @@ def count_blob_reads(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return reads
 
 
+def record_audit_events(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[AuditEvent]:
+    """Record every audit event ``vfs`` appends from now on, then pass it on to the store.
+
+    Returns the list the events are appended to; ``monkeypatch`` restores the store at teardown.
+    """
+    events: list[AuditEvent] = []
+    original_append = vfs._meta.append_audit_event
+
+    async def record_append(event: AuditEvent) -> None:
+        events.append(event)
+        await original_append(event)
+
+    monkeypatch.setattr(vfs._meta, "append_audit_event", record_append)
+    return events
+
+
 def _on_store_calls(vfs: VFS, monkeypatch: pytest.MonkeyPatch, on_call: Callable[[str, bool], None]) -> None:
     """Call ``on_call(name, inside)`` before every store protocol call ``vfs`` makes from now on."""
     for prefix, store, protocol in (("metadata", vfs._meta, MetadataStore), ("blob", vfs._blob, BlobStore)):
@@ -48,17 +65,18 @@ def record_store_calls(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[tuple[
 
     Each entry is ``("<metadata|blob>.<method>", inside)``, where ``inside`` is whether a
     ``vfs.*`` operation span that allows child spans was open when the call was made.
-    Needs OTel enabled: without it no operation opens a span, so every call is outside.
+    The ``inside`` flag needs OTel enabled: without it no operation opens a span, so every
+    call is outside.  The names are recorded either way.
     """
     calls: list[tuple[str, bool]] = []
     _on_store_calls(vfs, monkeypatch, lambda name, inside: calls.append((name, inside)))
     return calls
 
 
-def store_calls_outside_operations(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def record_store_calls_outside_operations(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Return the list the store protocol calls ``vfs`` makes outside any operation are appended to.
 
-    Needs OTel enabled, as :func:`record_store_calls` does.
+    Needs OTel enabled: without it no operation opens a span, so every call is outside.
     """
     outside: list[str] = []
     _on_store_calls(vfs, monkeypatch, lambda name, inside: None if inside else outside.append(name))
@@ -69,15 +87,10 @@ async def set_search_meta(store: Any, version_id: str, search_meta: dict) -> Non
     """Replace the whole ``search_meta`` manifest of a version, which no store method does.
 
     Tests use it to make stragglers and malformed manifests.  SQL stores update the
-    ``versions`` row through their own connection; MongoDB updates the version document.
+    ``versions`` row through their own connection.
     """
-    if hasattr(store, "_operation"):
-        async with store._operation():
-            await store._db.execute(
-                update(versions).where(versions.c.id == version_id).values(search_meta=search_meta)
-            )
-    else:
-        await store._db.versions.update_one({"id": version_id}, {"$set": {"search_meta": search_meta}})
+    async with store._operation():
+        await store._db.execute(update(versions).where(versions.c.id == version_id).values(search_meta=search_meta))
 
 
 async def audit_operations(vfs: VFS, namespace_id: str, *, store: Any = None) -> list[str]:

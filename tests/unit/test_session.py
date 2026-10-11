@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tests import paging_properties
-from tests.vfs_world import admin_and_reader
+from tests.vfs_world import admin_and_reader, self_admin
 
 from vfs.errors import PermissionDeniedError
 from vfs.models import FullTextMatchMode, SearchType
@@ -358,7 +358,7 @@ async def test_iter_matches_paged_results(small_page_vfs):
 
 async def _session_in_w(vfs) -> Session:
     """Return an owner's session whose cwd is ``/w/``, over ``/w/a.txt`` (5 bytes) and ``/b.txt``."""
-    namespace, admin, _reader = await admin_and_reader(vfs, {}, namespace_name="session-stat")
+    namespace, admin = await self_admin(vfs, {"read", "write"}, admin_name="admin", namespace_name="session-stat")
     await vfs.write(namespace.id, "/w/a.txt", b"hello", principal_id=admin.id)
     await vfs.write(namespace.id, "/b.txt", b"bee", principal_id=admin.id)
     session = Session(vfs, namespace.id, admin.id)

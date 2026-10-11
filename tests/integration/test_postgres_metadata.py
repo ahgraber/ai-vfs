@@ -1399,7 +1399,7 @@ async def test_literal_free_regex_pages_across_candidate_batches(pg_vfs):
 @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
 async def test_straggler_between_pages_fails_loud(pg_vfs, search_type):
     """StragglerBetweenPagesFailsLoud on Postgres."""
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs, search_type, set_search_meta)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(pg_vfs, search_type)
 
 
 @pytest.mark.asyncio
@@ -1438,22 +1438,9 @@ async def test_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_vfs_close_closes_metadata_store(worker_dsn, tmp_path):
+async def test_vfs_close_closes_metadata_store(pg_vfs):
     """StoreClosedWithVfs (PostgreSQL): the store's ``close()`` ran once and the engine is disposed."""
-    from unittest.mock import AsyncMock
-
-    from vfs.config import VFSConfig
-    from vfs.vfs import VFS
-
-    vfs = VFS(
-        VFSConfig(metadata_store_uri=worker_dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
-    )
-    await vfs.initialize()
-    store = vfs._meta
-    store.close = AsyncMock(wraps=store.close)
-    await vfs.close()
-    assert store.close.await_count == 1
-    assert store._engine is None
+    await store_collection_contract.check_vfs_close_closes_metadata_store(pg_vfs, lambda store: store._engine is None)
 
 
 @pytest.mark.asyncio
@@ -1473,7 +1460,7 @@ async def test_count_stragglers_ignores_hidden_files(pg_store):
 
 @pytest.mark.asyncio
 async def test_straggler_count_matches_freshness(pg_store):
-    await native_candidate_contract.check_straggler_count_matches_freshness(pg_store)
+    await native_candidate_contract.check_count_stragglers_matches_freshness(pg_store)
 
 
 @pytest.mark.asyncio

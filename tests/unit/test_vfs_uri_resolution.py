@@ -6,6 +6,7 @@ import importlib.metadata
 import importlib.util
 
 import pytest
+from tests import store_collection_contract
 
 from vfs.config import VFSConfig
 from vfs.stores.cached_blob import CachedBlobStore
@@ -297,8 +298,6 @@ class TestVFSCloseDispatches:
     @pytest.mark.asyncio
     async def test_vfs_close_closes_metadata_store(self, tmp_path):
         """StoreClosedWithVfs (SQLite): the store's ``close()`` ran once and the engine is disposed."""
-        from unittest.mock import AsyncMock
-
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
@@ -307,11 +306,7 @@ class TestVFSCloseDispatches:
             )
         )
         await vfs.initialize()
-        store = vfs._meta
-        store.close = AsyncMock(wraps=store.close)
-        await vfs.close()
-        assert store.close.await_count == 1
-        assert store._engine is None
+        await store_collection_contract.check_vfs_close_closes_metadata_store(vfs, lambda store: store._engine is None)
 
     @pytest.mark.asyncio
     async def test_vfs_close_leaves_local_blobs_unchanged(self, tmp_path):

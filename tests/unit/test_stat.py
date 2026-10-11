@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tests.store_probes import count_blob_reads, record_store_calls
-from tests.vfs_world import admin_and_reader, secret_reader_and_outsider, self_admin
+from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin
 
 from vfs.config import VFSConfig
 from vfs.models import FileMeta
@@ -145,11 +145,7 @@ async def test_batched_stat_decides_trash_entries_by_former_path(vfs_no_audit):
     namespace, admin = await self_admin(
         vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-ns"
     )
-    await vfs_no_audit.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
-    await vfs_no_audit.write(namespace.id, "/secret/plan.md", b"secret", principal_id=admin.id)
-    occupant = await vfs_no_audit.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
-    await vfs_no_audit.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
-    trash_path = f"/.trash/{occupant.id}/plan.md"
+    trash_path = await displace_secret(vfs_no_audit, namespace=namespace, admin=admin)
     former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=namespace, admin=admin)
 
     readable = await vfs_no_audit.stat_many(namespace.id, [trash_path], principal_id=former_path_reader.id)

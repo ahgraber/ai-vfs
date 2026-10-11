@@ -137,7 +137,7 @@ class SessionFsPort:
 
     async def _stat(self, resolved: str) -> FsStat:
         try:
-            file_meta = await self._session.stat(resolved)
+            file_stat = await self._session.stat(resolved)
         except NotFoundError:
             # Not a file — it may be an implicit directory prefix (has children).
             # One entry settles it, so ask for a single-row page rather than the subtree.
@@ -146,7 +146,7 @@ class SessionFsPort:
             if page.items:
                 return FsStat(size=0, is_dir=True, version_number=None)
             raise
-        return FsStat(size=file_meta.size, is_dir=False, version_number=file_meta.current_version_number)
+        return FsStat(size=file_stat.size, is_dir=False, version_number=file_stat.current_version_number)
 
     async def exists(self, path: str) -> bool:
         """Return True if ``path`` is an existing file or a non-empty directory prefix."""

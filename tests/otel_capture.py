@@ -45,6 +45,22 @@ def spans_named(exporter, name):
     return [s for s in exporter.get_finished_spans() if s.name == name]
 
 
+def root_names(exporter):
+    """Return the names of the finished spans that have no parent."""
+    return [s.name for s in exporter.get_finished_spans() if s.parent is None]
+
+
+def descends_from(exporter, span, ancestor):
+    """Return whether ``ancestor`` is on ``span``'s parent chain, the transitive form of :func:`children_of`."""
+    by_id = {s.context.span_id: s for s in exporter.get_finished_spans()}
+    parent = span.parent
+    while parent is not None:
+        if parent.span_id == ancestor.context.span_id:
+            return True
+        parent = by_id[parent.span_id].parent if parent.span_id in by_id else None
+    return False
+
+
 def children_of(exporter, parent):
     """Return the finished spans whose direct parent is ``parent``."""
     return [

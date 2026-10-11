@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Set
 
-from vfs.models import Namespace, Principal
+from tests.store_builders import utc_now
+
+from vfs.models import Namespace, Permission, Principal
 from vfs.vfs import VFS
+
+TRASH_WRITE_REFUSAL = (
+    "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it "
+    "by moving it out of the trash, then edit it at the path you restored it to."
+)
+"""The refusal of a write into the trash, as the file-operations spec quotes it."""
 
 
 async def self_admin(
@@ -83,6 +91,32 @@ async def secret_reader_and_outsider(
             operations=operations,
         )
     return reader, outsider
+
+
+async def displace_secret(vfs: VFS, *, namespace: Namespace, admin: Principal, content: bytes = b"secret") -> str:
+    """Write ``/secret/plan.md`` holding ``content`` and displace it into the trash with a replacing move.
+
+    ``admin`` must hold read, write, and delete on ``/``.  Returns the entry's trash path.
+    """
+    await vfs.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
+    await vfs.write(namespace.id, "/secret/plan.md", content, principal_id=admin.id)
+    occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
+    await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
+    return f"/.trash/{occupant.id}/plan.md"
+
+
+async def store_rule(vfs: VFS, *, principal_id: str, namespace_id: str, prefix: str, operations: Set[str]) -> None:
+    """Write a permission rule straight to the metadata store, bypassing the VFS's refusal of trash grants."""
+    await vfs._meta.set_permission(
+        Permission(
+            id=f"stored:{principal_id}:{prefix}",
+            principal_id=principal_id,
+            namespace_id=namespace_id,
+            path_prefix=prefix,
+            operations=set(operations),
+            created_at=utc_now(),
+        )
+    )
 
 
 async def admin_and_agent(

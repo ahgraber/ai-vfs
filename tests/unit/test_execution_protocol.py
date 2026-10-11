@@ -8,6 +8,7 @@ Covers:
 
 from __future__ import annotations
 
+from typing import get_protocol_members
 from unittest.mock import patch
 
 import pytest
@@ -126,9 +127,7 @@ async def test_provider_without_reset_satisfies_protocol(vfs_no_audit):
     with patch.object(registry, "resolve_execution_provider", return_value=provider):
         result = await vfs_no_audit.execute("ran", ns.id, principal_id=agent.id, provider_name="minimal")
 
-    declared = {
-        name for name, value in vars(ExecutionProvider).items() if callable(value) and not name.startswith("_")
-    }
+    declared = get_protocol_members(ExecutionProvider)
     assert isinstance(provider, ExecutionProvider)
     assert result == ExecutionResult(success=True, output="ran")
     assert declared == {"execute", "capabilities"}
