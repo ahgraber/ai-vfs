@@ -86,6 +86,8 @@ In build-dependency order.
   `VFS.lookup` and `Session.lookup` return the path's `FileStat`, a `DirectoryEntry`, or `None`, without raising for absence; the sandbox's type probes and expected misses use it, so a probe miss is not a failed operation.
   A deleted file is nothing, so the sandbox's `exists` and `test -f` are false for it; without a trailing slash a file wins over a directory at the same path, and with one only a directory is reported.
   Preventing a path from being both a file and a directory stays with the POSIX filesystem semantics change, whose priority is raised (decision `PathLookup`).
+- **Requirements state outcomes, not call paths** (decided with the user on 2026-10-11).
+  The requirements this change modifies name an internal method only where it is public API, a protocol member, or an observable name; six sentences that named a call path are restated as outcomes, and the remaining findings go to the change `2026-10-11-spec-outcomes-not-call-paths` (decision `OutcomesNotCallPaths`).
 - **The keyword-only rule for `VFS` and `Session`** (decided with the user on 2026-10-06).
   The rule shipped before this change without a spec sentence; this change states it in file-operations `KeywordOnlyArguments`, mirroring the store rule, so the specs show the signatures the library accepts (decision `KeywordOnlyVfsAndSessionArguments`).
 - **The permission check on `Session`** (decided with the user on 2026-10-11).

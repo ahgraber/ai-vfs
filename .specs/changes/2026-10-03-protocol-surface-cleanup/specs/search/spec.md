@@ -217,13 +217,12 @@ Serves: backend-works-on-first-run
 
 ### Requirement: GuardedContentReader
 
-> Previously: the budget was named as the `max_content_reads` field of a `SearchLimits` value.
+> Previously: the requirement specified a guarded `read_content` reader component and its request fields, and named the budget as the `max_content_reads` field of a `SearchLimits` value.
 
-The VFS SHALL provide a guarded `read_content` reader rather than a bare callable, used only by the brute-force fallback search path (REGEX when no `NativeTextSearch` capability is present); the native capability path performs zero blob reads and never uses the reader.
-The reader SHALL return the content of the **enumerated version** for a path (by its `content_hash`), never a later version, so verification is immune to writes that occur after enumeration.
-The reader SHALL enforce a read budget of 10 content reads (`max_content_reads`) as a hard ceiling, raising `ReadBudgetExceededError` when it is exceeded.
-The budget is a constant of the search layer; no caller or setting changes it.
-The reader SHALL refuse paths outside the permission-pruned scope.
+Only the brute-force search path (REGEX on a store without `NativeTextSearch`) SHALL read file content; a search served by the native capability SHALL read no blob.
+A brute-force search SHALL read the content of the version it enumerated for a path, never a later version, so its results are not affected by writes after enumeration.
+It SHALL read at most 10 file contents per page (`max_content_reads`), and SHALL raise `ReadBudgetExceededError` when a page needs more before it holds a result (`SearchResultPaging`); no caller or setting changes the budget.
+It SHALL read only files the principal may read within the search scope.
 
 Serves: backend-works-on-first-run
 
@@ -231,19 +230,19 @@ Serves: backend-works-on-first-run
 
 - **GIVEN** a file enumerated for a brute-force search at version 5 (content_hash X)
 - **WHEN** a concurrent write creates version 6 (content_hash Y) and the path is then read for verification
-- **THEN** the reader returns version 5's content (X), not version 6's
+- **THEN** the search reads version 5's content (X), not version 6's
 
 #### Scenario: BudgetCeilingEnforced
 
 - **GIVEN** the read budget `max_content_reads` of 10
-- **WHEN** an 11th content read is attempted
-- **THEN** the reader raises `ReadBudgetExceededError`
+- **WHEN** a page needs an 11th content read before it holds a result
+- **THEN** the search raises `ReadBudgetExceededError`
 
 #### Scenario: OutOfScopePathRefused
 
-- **GIVEN** a path not present in the request's permission-pruned `search_metas`
-- **WHEN** it is requested through the reader
-- **THEN** the read is refused
+- **GIVEN** a file in the search scope that the principal may not read, and a REGEX search on a store without `NativeTextSearch`
+- **WHEN** the search runs
+- **THEN** that file's content is never read and it appears in no result
 
 ### Requirement: SearchResultPaging
 

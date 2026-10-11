@@ -96,7 +96,7 @@ The FS-port SHALL reach the metadata store and the blob store only through `Sess
 Asking what is at a missing path SHALL NOT be a failed VFS operation (`FsPortProbeMissIsNotAnError`), and reading a missing file SHALL raise `NotFoundError`.
 The FS-port SHALL NOT expose the host operating system's filesystem.
 A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed; the FS-port declares `symlink`, `readlink`, `chmod`, and `utime` for these.
-When constructed with a `ResourceLimits` and a shared operation counter (as `vfs.execute` does for a sandboxed run), the FS-port SHALL charge each operation against the counter and SHALL refuse a read whose target exceeds `max_read_bytes` (checked via `stat` before the blob is fetched) or a write whose payload exceeds `max_write_bytes`, raising `ResourceLimitExceededError` — so a sandbox using the native mount is governed identically to the injected verbs.
+When constructed with a `ResourceLimits` and a shared operation counter (as `vfs.execute` does for a sandboxed run), the FS-port SHALL charge each operation against the counter and SHALL refuse a read whose target exceeds `max_read_bytes` before any of its content is fetched, or a write whose payload exceeds `max_write_bytes`, raising `ResourceLimitExceededError` — so a sandbox using the native mount is governed identically to the injected verbs.
 
 Serves: sandbox-calls-are-governed
 
@@ -194,7 +194,7 @@ The `FsOperations` shell wrappers SHALL implement the following dispatch:
 - `cat(path)` → `session.read(path)` decoded as strict UTF-8; undecodable content yields a structured error.
   Returns `{"lines": [...], "error": None}`; content split on `\n` only (`\r` kept in line content); trailing-newline presence preserved.
   A path beginning with `//` is accepted as a canonical absolute path by the POSIX path resolver and is permission-checked like any other absolute path.
-  Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; the size check is performed via `stat` before the blob is fetched when `max_read_bytes` is set.
+  Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; when `max_read_bytes` is set, an oversized file is refused before any of its content is fetched.
 - `head(path, n)` / `tail(path, n)` → same UTF-8 decode and line model as `cat`, returning the sliced lines as `{"lines": [...], "error": None}`.
 - `ls(path, *, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
   `size` is included only when `long=True`, from one batched stat of the files on the page (file-operations `BatchedStat`).
@@ -330,11 +330,11 @@ The system SHALL provide `vfs.execute(code, namespace_id, *, principal_id, provi
 
 - `ValueError` for malformed arguments (non-canonical `cwd`), a `cwd` in the trash prefix (file-operations `TrashPrefix`), or unknown provider name.
 - `PermissionDeniedError` if the principal does not have `execute` permission on `cwd`
-  (consistent with every other VFS operation; no session or FsOperations is constructed).
+  (consistent with every other VFS operation; no code runs and no file is touched).
 
 **Tier 2 — returns `ExecutionResult(success=False, ...)` for errors arising during execution.**
 
-If the caller-side checks pass, `vfs.execute` SHALL construct a `Session` bound to `cwd` via `session.cd(cwd)` (which also enforces read permission on `cwd`), construct an `FsOperations` and the FS-port the provider mounts, resolve the named provider via `resolve_execution_provider`, and dispatch to the provider's `execute` method wrapped in `asyncio.wait_for(..., timeout=timeout)`.
+If the caller-side checks pass, `vfs.execute` SHALL check that the principal may read `cwd`, SHALL run the code on the named provider with the injected verbs and the FS-port bound to the principal, the namespace, and `cwd`, and SHALL end the run when `timeout` elapses.
 Sandbox filesystem access is NOT confined to the execute scope (`cwd`); it is governed by the principal's normal read/write/delete permissions.
 The `execute` permission gates entry at a scope; per-operation permissions gate every FS call inside.
 

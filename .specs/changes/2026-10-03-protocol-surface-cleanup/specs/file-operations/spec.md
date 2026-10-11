@@ -118,7 +118,7 @@ A file result SHALL follow `stat`: the same `FileStat`, and `PermissionDeniedErr
 A deleted file, whose current version is a tombstone, SHALL be reported as nothing, as `list` omits it.
 A directory SHALL be reported only when the principal may read at least one live file beneath it (access-control `InvisiblePruning`), so a directory that holds only files the principal may not read looks missing; the root `/` and the trash root `/.trash/` are directories for every principal (`TrashPrefix`).
 A non-canonical path SHALL raise `ValueError` before any permission check or storage access.
-`lookup` SHALL use only the metadata store operations that `stat` and `list` use, and SHALL NOT read the blob store.
+`lookup` SHALL need no metadata store method beyond the required members of the `MetadataStore` protocol (storage `MetadataStoreProtocol`), and SHALL NOT read the blob store.
 
 Serves: sandbox-calls-are-governed
 

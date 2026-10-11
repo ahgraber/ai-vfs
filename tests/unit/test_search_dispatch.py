@@ -1044,3 +1044,21 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
         assert set(blob_reads) == hashes, "the REGEX search read every file through the guarded reader"
     finally:
         await vfs.close()
+
+
+@pytest.mark.asyncio
+async def test_brute_force_regex_never_reads_an_unreadable_file(vfs_no_audit, monkeypatch):
+    """OutOfScopePathRefused: a brute-force search reads no content of a file the principal may not read."""
+    monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    ns, admin, reader = await admin_and_reader(
+        vfs_no_audit, {"/": {"read"}, "/hidden/": set()}, namespace_name="brute-force-scope"
+    )
+    await vfs_no_audit.write(ns.id, "/hidden/x.txt", b"needle hidden", principal_id=admin.id)
+    await vfs_no_audit.write(ns.id, "/open/y.txt", b"needle open", principal_id=admin.id)
+    hidden = (await vfs_no_audit.versions(ns.id, "/hidden/x.txt", principal_id=admin.id)).items[0].content_hash
+    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+
+    page = await vfs_no_audit.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=reader.id)
+
+    assert {hit.path for hit in page.items} == {"/open/y.txt"}
+    assert hidden not in blob_reads

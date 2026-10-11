@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 from tests.otel_capture import captured_spans, spans_named
+from tests.protocol_only_stores import protocol_only_vfs
 from tests.store_probes import count_blob_reads, record_store_calls
 from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin
 
@@ -158,21 +159,18 @@ async def test_bare_path_denied_but_directory_readable_reports_the_directory(vfs
 
 
 @pytest.mark.asyncio
-async def test_lookup_uses_only_the_store_calls_of_stat_and_list(vfs_no_audit, monkeypatch):
-    """PathLookup: lookup makes no store call that stat or list does not make."""
-    vfs = vfs_no_audit
-    ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=owner.id)
-    calls = record_store_calls(vfs, monkeypatch)
-    await vfs.stat(ns.id, "/docs/a.md", principal_id=owner.id)
-    await vfs.list(ns.id, "/docs/", principal_id=owner.id, recursive=True)
-    stat_and_list = {name for name, _inside in calls}
-    calls.clear()
+async def test_lookup_works_on_a_store_with_only_the_protocol_members(tmp_path):
+    """PathLookup: lookup needs no store method beyond the MetadataStore protocol's required members."""
+    vfs = await protocol_only_vfs(tmp_path)
+    try:
+        ns, owner = await _owner(vfs)
+        await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=owner.id)
 
-    for path in ("/docs/a.md", "/docs", "/docs/", "/missing"):
-        await vfs.lookup(ns.id, path, principal_id=owner.id)
-
-    assert {name for name, _inside in calls} <= stat_and_list
+        assert isinstance(await vfs.lookup(ns.id, "/docs/a.md", principal_id=owner.id), FileStat)
+        assert await vfs.lookup(ns.id, "/docs", principal_id=owner.id) == DirectoryEntry(path="/docs/")
+        assert await vfs.lookup(ns.id, "/missing", principal_id=owner.id) is None
+    finally:
+        await vfs.close()
 
 
 @pytest.mark.asyncio

@@ -71,8 +71,7 @@ The Session SHALL expose the same file operations as VFS (`read`, `write`, `dele
 The Session SHALL expose the VFS permission check as `require_permission(path, *, operation)`, which resolves `path` through `cwd` and delegates to `VFS.require_permission` with the session's namespace and principal (access-control `PermissionCheck`).
 The collection operations (`list`, `list_children`, `search`, `versions`) SHALL return the VFS's `Page` unchanged (file-operations `CollectionPaging`).
 `stat` and `stat_many` SHALL return the VFS's `FileStat` values unchanged (file-operations `StatReportsCurrentSize`, `BatchedStat`), and `lookup` SHALL return the VFS's result unchanged (file-operations `PathLookup`).
-`session.execute(code, ...)` SHALL resolve the caller's namespace and principal from the session context and delegate to `vfs.execute` with the session's current `cwd` as the `cwd` argument.
-The `execute` permission check is performed inside `vfs.execute`, not on the `Session`; the `FsOperations` instance is constructed inside `vfs.execute`, not on the `Session`.
+`session.execute(code, ...)` SHALL behave as `vfs.execute` called with the session's namespace, principal, and current `cwd`, including its permission checks and error results (execution `VfsExecutePermission`, `VfsExecuteErrorTranslation`).
 
 Serves: sandbox-calls-are-governed
 

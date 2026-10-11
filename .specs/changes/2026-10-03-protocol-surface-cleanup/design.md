@@ -415,6 +415,20 @@ The collision rule only states how `lookup` answers while a path can be both a f
 - Preventing a path from being both a file and a directory in this change: a check at write time cannot close the race between concurrent writers without directory records, and its refusal can reveal a file the writer may not read.
 - Attaching `lookup` to the POSIX filesystem semantics change: that change is unscoped and carries a schema migration, so operation telemetry would wait for it or ship with every probe miss recorded as a failure; directory records extend `lookup`'s directory rules rather than replace them.
 
+### Decision: OutcomesNotCallPaths
+
+**Chosen:** Requirements this change modifies state the outcome they protect, not the internal call that produces it (decided with the user on 2026-10-11).
+Six sentences that named a call path are restated: the FS-port read-size check and `cat`'s size check ("refused before any of its content is fetched"); how `vfs.execute` sets up a run (it checks read on `cwd`, runs the code on the named provider over the bound FS-port, and ends the run at `timeout`; a denied caller causes no code to run and no file to be touched); where `session.execute`'s checks run (it behaves as `vfs.execute` with the session's namespace, principal, and `cwd`); `PathLookup`'s store sentence (`lookup` needs no metadata store method beyond the protocol's required members, instead of naming the store calls `stat` and `list` make); and `GuardedContentReader`, which described the reader component and its request fields that this change made private and now states what a brute-force search reads.
+`OutOfScopePathRefused` becomes a search-level scenario, evidenced by `tests/unit/test_search_dispatch.py::test_brute_force_regex_never_reads_an_unreadable_file`; the reader-level tests still evidence the other `GuardedContentReader` scenarios.
+The requirement names stay, so links and sync matching keep working.
+The other findings of the same audit, in the baseline and in this change's medium and low cases, move to the change `2026-10-11-spec-outcomes-not-call-paths`, which runs after this change syncs.
+
+**Rationale:** A sentence that names the call path changes with every refactor that keeps the behavior; the sizes-through-`stat`, then `stat_many`, then `lookup` history in this change is the example.
+
+**Alternatives considered:**
+
+- Fix every finding in this change: most are in requirements this change does not otherwise touch, so the change would grow by seven capabilities of rewording.
+
 ### Decision: SessionIdentityReachInsOutOfScope
 
 **Chosen:** `fs_ops` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id` to size and key the `grep` and `find` cursors.
