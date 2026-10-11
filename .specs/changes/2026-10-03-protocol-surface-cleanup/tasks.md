@@ -134,6 +134,8 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 2.18 Make every `NativeTextSearch` argument after the leading identity argument keyword-only (protocol, SQLite, Postgres, test fakes) and update every call site in `src/` and `tests/` (about 48 `index_text` test calls).
 - [x] 2.19 Run the carried-over search evidence and record the result: `tests/unit/test_search_dispatch.py` (`TestNativeCapabilityServesRegex`, `TestGlobFindAlwaysAvailable`, `TestMongoRegexDeferred::test_regex_without_capability_uses_brute_force`), `tests/unit/test_native_text_search.py`, `tests/unit/test_cold_index_reindex.py`, `tests/unit/test_builtin_search.py`, `tests/unit/test_search_reader.py`, `tests/integration/test_vfs_search.py`.
   Result (2026-10-09): 261 passed, none skipped.
+- [x] 2.20 Replace `SearchLimits` with the constant `MAX_CONTENT_READS = 10` in `src/vfs/search/_pipeline.py`; name the budget `max_content_reads` in the `GuardedContentReader`, `SearchResultPaging`, and `ShellOperationsLayer` text (design `BuiltinSearchBecomesPrivate`, decided with the user on 2026-10-11).
+  Evidence (the budget is unchanged): `tests/unit/test_search_reader.py::TestBudgetCeilingEnforced` (`BudgetCeilingEnforced`), the `BruteForceRegexPageWithinBudget` and `BruteForceRegexBudgetExceeded` tests in `tests/unit/test_builtin_search.py`, and `tests/unit/test_cold_index_reindex.py::test_binary_files_beyond_budget_do_not_raise_after_reindex`.
 
 ## 3. File operations
 

@@ -197,7 +197,8 @@ One mapping keeps the journal's precedent and this change's two names in one pla
 
 **Chosen:** Remove the `SearchProvider` protocol.
 `DefaultSearchProvider` becomes `BuiltinSearch` in `vfs/search/_builtin.py`, without `index()` and `capabilities()`.
-`SearchRequest`, `SearchResponse`, `SearchMetaEntry`, and `SearchLimits` move to `vfs/search/_types.py`; `vfs/search/reader.py` and `_pipeline.py` import from there.
+`SearchRequest`, `SearchResponse`, and `SearchMetaEntry` move to `vfs/search/_types.py`; `vfs/search/reader.py` and `_pipeline.py` import from there.
+`SearchLimits` is replaced by the constant `MAX_CONTENT_READS = 10` in `_pipeline.py`, its only reader (decided with the user on 2026-10-11).
 `vfs/protocols/search.py` keeps `FindPredicates` (part of the public `search` signature) and `NativeTextSearch`.
 `vfs/search/default.py` is deleted.
 `SearchRequest` loses `limits`, which nothing reads; it keeps `match_mode`, which the built-in search ignores, because the native search test harness and the `FulltextMatchModeDefaultIsAll` tests build requests with it.
@@ -213,6 +214,8 @@ The requirement `PluggableSearchProviders` is removed and `SearchDispatchByCapab
 
 - Keep `SearchProvider` and consult `capabilities()` in dispatch: preserves a seam no planned provider can implement.
 - Collapse `BuiltinSearch` into module functions: a larger diff with no behavioral gain; the class can be flattened later.
+- Keep `SearchLimits` as a one-field dataclass: with `SearchRequest.limits` gone, nothing passes a value, so it was only built to read its default.
+- Make the read budget a `VFSConfig` setting (`AIFS_SEARCH_MAX_CONTENT_READS`): no story asks to tune it, and a setting can be added later without breaking anyone, while removing one would break callers.
 
 ### Decision: NoArtifactsWithoutCapability
 

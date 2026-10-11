@@ -215,6 +215,183 @@ Serves: backend-works-on-first-run
 - **WHEN** a file is written, copied, and rolled back
 - **THEN** the `search_meta` of each published version is an empty dict `{}`
 
+### Requirement: GuardedContentReader
+
+> Previously: the budget was named as the `max_content_reads` field of a `SearchLimits` value.
+
+The VFS SHALL provide a guarded `read_content` reader rather than a bare callable, used only by the brute-force fallback search path (REGEX when no `NativeTextSearch` capability is present); the native capability path performs zero blob reads and never uses the reader.
+The reader SHALL return the content of the **enumerated version** for a path (by its `content_hash`), never a later version, so verification is immune to writes that occur after enumeration.
+The reader SHALL enforce a read budget of 10 content reads (`max_content_reads`) as a hard ceiling, raising `ReadBudgetExceededError` when it is exceeded.
+The budget is a constant of the search layer; no caller or setting changes it.
+The reader SHALL refuse paths outside the permission-pruned scope.
+
+Serves: backend-works-on-first-run
+
+#### Scenario: ReadsEnumeratedVersionNotLatest
+
+- **GIVEN** a file enumerated for a brute-force search at version 5 (content_hash X)
+- **WHEN** a concurrent write creates version 6 (content_hash Y) and the path is then read for verification
+- **THEN** the reader returns version 5's content (X), not version 6's
+
+#### Scenario: BudgetCeilingEnforced
+
+- **GIVEN** the read budget `max_content_reads` of 10
+- **WHEN** an 11th content read is attempted
+- **THEN** the reader raises `ReadBudgetExceededError`
+
+#### Scenario: OutOfScopePathRefused
+
+- **GIVEN** a path not present in the request's permission-pruned `search_metas`
+- **WHEN** it is requested through the reader
+- **THEN** the read is refused
+
+### Requirement: SearchResultPaging
+
+> Previously: the brute-force read budget was named as the `max_content_reads` field of a `SearchLimits` value.
+
+`vfs.search` SHALL page per file-operations `CollectionPaging`.
+`vfs.search` SHALL accept `recursive` (default true); when it is false, only files directly under the scope SHALL be searched.
+A scope SHALL name a directory: a scope without a trailing slash SHALL be searched as the same path with one, for every search type.
+A scope without a trailing slash that names a file the principal may read SHALL be refused with `ValueError` naming the file and its directory, even when files also exist under that path as a directory.
+A scope that names a file the principal may not read SHALL be answered as a scope that holds nothing visible would be (access-control `InvisiblePruning`).
+A scope with a trailing slash SHALL NOT be refused for naming a file.
+Results SHALL be ordered by search type:
+
+- GLOB and FIND results SHALL be in ascending path order, as `ls` orders them.
+- REGEX results SHALL be in `grep -r` order: the order across files is unspecified, all matches for one path are contiguous, and the matches for one path are in ascending line order.
+- FULLTEXT results SHALL be in descending rank order.
+
+Work bound: a search SHALL NOT enumerate the scope in the application, and SHALL NOT read the current version or stored text of a file that is not a candidate for the page.
+The files or candidates a page examines SHALL be those from the cursor position up to the first result after the page (the look-ahead that decides whether more results follow), or to the end of the scope when none follows; a sparse query can therefore examine the rest of its scope to prove a page is the last.
+A page MAY also examine at most one internal batch past the look-ahead; the batch size depends only on the page limit, never on the size of the scope.
+Two costs are outside this bound and grow with the scope: the freshness check of `ColdIndexFailsLoud`, and the ranking of FULLTEXT candidates by the store.
+GLOB and FIND SHALL serve every page from metadata alone, on every store.
+REGEX and FULLTEXT SHALL meet the work bound on a store that exposes `NativeTextSearch`.
+On a store without `NativeTextSearch`, REGEX SHALL use the guarded brute-force path, reading visible files in path order within the read budget `max_content_reads` per page (`GuardedContentReader`):
+
+- when the budget runs out before the page holds any result, the search SHALL fail with `ReadBudgetExceededError`;
+- when the budget runs out during the look-ahead, after the page holds at least one result, the page SHALL be returned with a `next_cursor`, and the following page MAY be empty and last (file-operations `CollectionPaging`).
+
+On a store without `NativeTextSearch`, FULLTEXT SHALL fail with `SearchTypeUnsupportedError`.
+The freshness check SHALL cover the files the search examines (the visible scope, or only its direct files when `recursive` is false) and SHALL run on every page, so a straggler that appears while a caller pages SHALL fail the next page with `ReindexRequiredError`.
+A FULLTEXT cursor SHALL be accepted only while the index profile that served its page is still serving; after a profile change it SHALL be refused with `ValueError`.
+
+Serves: backend-works-on-first-run
+
+#### Scenario: RegexResultsPaged
+
+- **GIVEN** a regex query that matches 250 visible files and a page size of 100
+- **WHEN** a principal searches three times, passing each page's cursor to the next call
+- **THEN** pages of 100, 100, and 50 results are returned, every match appears exactly once, the matches for each path are contiguous and in ascending line order, and only the last page has a `next_cursor` of `None`
+
+#### Scenario: RankedResultsPageInRankOrder
+
+- **GIVEN** a FULLTEXT ANY query whose matches span two pages
+- **WHEN** the two pages are fetched
+- **THEN** every result on the first page ranks at or above every result on the second page
+
+#### Scenario: GlobAndFindPageInPathOrder
+
+- **GIVEN** 250 visible files that a GLOB pattern and a FIND predicate both select, on a store with and on a store without `NativeTextSearch`
+- **WHEN** a principal pages each search with a page size of 100
+- **THEN** each search returns 100, 100, and 50 results in ascending path order, each file exactly once
+
+#### Scenario: GlobPageWorkBounded
+
+- **GIVEN** 10,000 visible files under `/data/` that a GLOB pattern selects
+- **WHEN** a principal requests the first page with `limit=10`
+- **THEN** 10 results are returned, no file content is read, and the files examined to serve the page number on the order of the page, not 10,000
+
+#### Scenario: SparseGlobLastPageScansRest
+
+- **GIVEN** 10,000 visible files under `/data/` of which a GLOB pattern selects the first 10 in path order
+- **WHEN** a principal requests the first page with `limit=10`
+- **THEN** 10 results are returned with a `next_cursor` of `None`, and no file content is read
+
+#### Scenario: NonRecursiveFreshnessIgnoresDescendants
+
+- **GIVEN** fresh-indexed files directly under `/src/` and a straggler at `/src/sub/b.py`
+- **WHEN** a principal runs a REGEX search of `/src/` with `recursive=False`, and then with `recursive=True`
+- **THEN** the non-recursive search succeeds and the recursive search fails with `ReindexRequiredError`
+
+#### Scenario: RegexPageWorkBoundedByCandidates
+
+- **GIVEN** 10,000 fresh-indexed files, of which a regex with a mandatory literal admits 5 as candidates, on SQLite and on Postgres
+- **WHEN** a principal requests the first page with `limit=2`
+- **THEN** 2 results are returned, no blob is read, and the candidates examined and version records read to serve the page number on the order of the 5 candidates, not 10,000
+
+#### Scenario: RegexWithNoMatchEndsAtOnce
+
+- **GIVEN** fresh-indexed files none of which match a regex
+- **WHEN** a principal searches with that regex
+- **THEN** one page with no items and a `next_cursor` of `None` is returned
+
+#### Scenario: RegexMatchesSharedContentAcrossPages
+
+- **GIVEN** identical content at `/a.py` and `/b.py` that holds 3 matching lines, fresh-indexed, and a page size of 4
+- **WHEN** a principal pages a regex search that matches those lines
+- **THEN** the 6 matches are returned exactly once across two pages, and the matches for each path are contiguous and in ascending line order
+
+#### Scenario: NonRecursiveSearchLimitedToDirectFiles
+
+- **GIVEN** matching files at `/src/a.py` and `/src/sub/b.py`, on a store with and on a store without `NativeTextSearch`
+- **WHEN** a principal runs GLOB and REGEX searches of `/src/` with `recursive=False`
+- **THEN** only `/src/a.py` is returned
+
+#### Scenario: StragglerBetweenPagesFailsLoud
+
+- **GIVEN** a caller holding the `next_cursor` of the first page of a REGEX search, after which a version in scope becomes a straggler
+- **WHEN** the caller requests the next page
+- **THEN** the call fails with `ReindexRequiredError` and returns no partial page
+
+#### Scenario: FulltextSharedContentAcrossPages
+
+- **GIVEN** identical content at `/a.md`, `/b.md`, and `/c.md` that a FULLTEXT query matches, fresh-indexed, and a page size of 1
+- **WHEN** a principal pages the search to the end
+- **THEN** `/a.md`, `/b.md`, and `/c.md` are each returned exactly once, and the last page's `next_cursor` is `None`
+
+#### Scenario: RankedCursorRefusedAfterProfileChange
+
+- **GIVEN** a `next_cursor` from the first page of a FULLTEXT search served under profile P1
+- **WHEN** the serving profile changes to P2 and the cursor is passed to the next call
+- **THEN** the call raises `ValueError`
+
+#### Scenario: BruteForceRegexPageWithinBudget
+
+- **GIVEN** a store without `NativeTextSearch`, `max_content_reads` of 10, and 12 files in scope of which only the first in path order matches, on 5 lines
+- **WHEN** a principal runs a REGEX search with `limit=5` and then passes the returned `next_cursor`
+- **THEN** the first page holds the 5 matches and a non-`None` `next_cursor` after no more than 10 content reads, and the second page is empty with a `next_cursor` of `None`
+
+#### Scenario: BruteForceLookAheadFindsNextResult
+
+- **GIVEN** a store without `NativeTextSearch`, `max_content_reads` of 10, and 8 files in scope of which the first and the third in path order each match on one line
+- **WHEN** a principal runs a REGEX search with `limit=1` and pages it to the end
+- **THEN** the pages hold the first file's match and then the third file's match, and the second page's `next_cursor` is `None`
+
+#### Scenario: BruteForceRegexBudgetExceeded
+
+- **GIVEN** a store without `NativeTextSearch` and more than `max_content_reads` files in scope, none of which match
+- **WHEN** a principal runs a REGEX search
+- **THEN** it fails with `ReadBudgetExceededError`
+
+#### Scenario: UnslashedScopeIsADirectory
+
+- **GIVEN** files /src/a.py and /srcfoo/b.py that every search type matches
+- **WHEN** a principal searches scope /src with each search type
+- **THEN** each search returns /src/a.py and not /srcfoo/b.py, the same results as scope /src/
+
+#### Scenario: ScopeNamingReadableFileRefused
+
+- **GIVEN** a file /src/a.py the principal may read
+- **WHEN** the principal searches scope /src/a.py
+- **THEN** `ValueError` is raised, naming /src/a.py and its directory /src/
+
+#### Scenario: ScopeNamingHiddenFileLooksMissing
+
+- **GIVEN** a file /secret/plan.py the principal may not read
+- **WHEN** the principal searches scope /secret/plan.py, and separately scope /secret/nothing.py, which no file holds
+- **THEN** both searches return an empty last page, and neither raises
+
 ## REMOVED Requirements
 
 ### Requirement: PluggableSearchProviders

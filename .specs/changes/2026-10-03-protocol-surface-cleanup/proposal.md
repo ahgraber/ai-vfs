@@ -84,6 +84,8 @@ In build-dependency order.
 - **The permission check on `Session`** (decided with the user on 2026-10-11).
   `Session.require_permission(path, *, operation)` resolves `path` through `cwd` and calls `VFS.require_permission`; the FS-port's `mkdir` checks through it instead of reading `Session` internals.
   The name stays `require_permission`: it returns or raises the action's own error, and the package's `has_*` and `is_*` names return a bool (decision `SessionRequirePermission`).
+- **The brute-force read budget** (decided with the user on 2026-10-11).
+  A constant of 10 content reads per REGEX page on a store without `NativeTextSearch`, named `max_content_reads` in the specs; `SearchLimits` is removed, and no setting changes the budget (decision `BuiltinSearchBecomesPrivate`).
 - **Search provider seam.**
   Removed.
   A native index answers candidate queries over a whole scope without a file list, so it cannot satisfy `SearchProvider`, which filters a batch of files the caller lists; the default provider becomes internal to the search package.

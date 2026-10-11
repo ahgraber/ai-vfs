@@ -154,7 +154,7 @@ Serves: sandbox-calls-are-governed
 
 ### Requirement: ShellOperationsLayer
 
-> Previously: `ls(path, long=True)` read the page's current versions from the metadata store under the `Session`, and the grep of a file operand read the file's size the same way, both outside any VFS operation.
+> Previously: `ls(path, long=True)` read the page's current versions from the metadata store under the `Session`, and the grep of a file operand read the file's size the same way, both outside any VFS operation; the search read budget was named `SearchLimits`.
 
 The `FsOperations` shell wrappers SHALL implement the following dispatch:
 
@@ -181,7 +181,7 @@ When `max_result_items` reduced the page below the caller's `limit`, `truncated_
 A `next_cursor` passed back to the same verb with the same arguments SHALL continue from where the previous page ended.
 
 **Budget independence:** `ls`, `grep`, `find`, and `glob` each count as ONE operation against `ResourceLimits.max_operations` per call, including a call that continues from a cursor.
-Their internal blob I/O is governed exclusively by the search layer's own `SearchLimits` budget; it does not draw from `max_read_bytes`.
+Their internal blob I/O is governed exclusively by the search layer's own read budget (search `GuardedContentReader`); it does not draw from `max_read_bytes`.
 `max_read_bytes` governs only direct content reads (`cat`/`head`/`tail`, and `grep` of a file operand, which reads the whole file), not search-internal reads.
 
 Serves: sandbox-calls-are-governed

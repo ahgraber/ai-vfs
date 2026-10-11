@@ -26,7 +26,7 @@ from tests.vfs_world import admin_and_agent
 from vfs.errors import IndexUnavailableError, ReindexRequiredError
 from vfs.models import SearchArtifact, SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
-from vfs.search._types import SearchLimits
+from vfs.search._pipeline import MAX_CONTENT_READS
 from vfs.vfs import VFS
 
 # ---------------------------------------------------------------------------
@@ -590,7 +590,7 @@ class TestBinaryUnsupportedSkipsBudget:
         """
         ns, agent = await _setup_vfs(vfs_nts)
 
-        budget = SearchLimits().max_content_reads  # default 10
+        budget = MAX_CONTENT_READS
         # Write budget+1 binary files (each will have an 'unsupported' artifact after reindex).
         for i in range(budget + 1):
             await vfs_nts.write(ns.id, f"/binary{i:02d}.bin", b"\xff\xfe\x00binary", principal_id=agent.id)

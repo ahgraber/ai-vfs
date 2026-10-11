@@ -1334,7 +1334,7 @@ class VFS:
           every page first checks that the files it covers are freshly indexed and raises
           :class:`~vfs.errors.ReindexRequiredError` otherwise.
         - Without the capability, ``REGEX`` reads files in path order through the guarded
-          reader, at most ``SearchLimits().max_content_reads`` per page, and ``FULLTEXT``
+          reader, at most 10 per page, and ``FULLTEXT``
           raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
         require_canonical(scope)

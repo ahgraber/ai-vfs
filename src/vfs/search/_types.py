@@ -31,13 +31,6 @@ class SearchMetaEntry:
     is_deleted: bool = False
 
 
-@dataclass(frozen=True)
-class SearchLimits:
-    """Operational limits for a single search request."""
-
-    max_content_reads: int = 10
-
-
 @dataclass
 class SearchRequest:
     """Bundled inputs for one :class:`~vfs.search._builtin.BuiltinSearch` call.

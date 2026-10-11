@@ -18,12 +18,15 @@ from vfs.protocols.search import FindPredicates, NativeTextSearch
 from vfs.search._builtin import BuiltinSearch
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex
-from vfs.search._types import SearchLimits, SearchMetaEntry, SearchRequest
+from vfs.search._types import SearchMetaEntry, SearchRequest
 from vfs.search.reader import ContentReader
 
 #: Content candidates a native REGEX page verifies per store query.  Each candidate carries its
 #: whole indexed text, so this bounds the texts held in memory at once.
 _REGEX_CANDIDATE_BATCH: int = 64
+
+#: Content reads a brute-force REGEX page may spend on a store without ``NativeTextSearch``.
+MAX_CONTENT_READS: int = 10
 
 
 def _is_line_number(value: Any) -> bool:
@@ -276,8 +279,7 @@ class SearchPipeline:
             compile_line_regex(run.query)
         except RegexCompileError:
             return
-        max_reads = SearchLimits().max_content_reads
-        budget = max_reads
+        budget = MAX_CONTENT_READS
         after: str | None = None
         pending: list[tuple[FileMeta, VersionMeta]] = []
         if run.start is not None:
@@ -298,7 +300,7 @@ class SearchPipeline:
                 if budget == 0:
                     if not run.collected:
                         raise ReadBudgetExceededError(
-                            f"Content read budget ({max_reads}) exhausted before any "
+                            f"Content read budget ({MAX_CONTENT_READS}) exhausted before any "
                             f"match in scope {run.scope!r}; narrow the scope or the pattern."
                         )
                     run.stop_key = (last_read, None)
