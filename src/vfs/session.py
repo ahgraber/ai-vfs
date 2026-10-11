@@ -62,12 +62,22 @@ class Session:
         # The directory form aligns with grants, which store directory-style path prefixes.
         if not resolved.endswith("/"):
             resolved += "/"
+        # Check the stored form itself: resolving it again can change a path that starts with "//".
         await self._vfs.require_permission(
             self._namespace_id, resolved, principal_id=self._principal_id, operation="read"
         )
         self._cwd = resolved
 
     # --- VFS proxies — each resolves path args through cwd before delegating ---
+
+    async def require_permission(self, path: str, *, operation: str) -> None:
+        """Return when the session's principal may perform ``operation`` on ``path`` (resolved through cwd).
+
+        Raises the error the action itself would raise otherwise.
+        """
+        await self._vfs.require_permission(
+            self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id, operation=operation
+        )
 
     async def stat(self, path: str) -> FileStat:
         """Return the file record and current size for ``path``."""

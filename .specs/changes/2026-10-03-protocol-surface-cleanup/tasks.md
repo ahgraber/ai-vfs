@@ -217,6 +217,10 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 5.5 Run the carried-over session evidence and record the result: `tests/unit/test_session.py`, `tests/integration/test_session_operations.py` (`AllPathArgsResolved`, `CopyBothPathsResolved`, `SessionExecuteProxiesToVfs`, `FindPredicatesPassthrough`), `tests/unit/test_session.py::test_session_collections_return_page`.
   Result (2026-10-10): 43 passed, none skipped.
 - [x] 5.6 Scope `tests/unit/test_observability.py::TestOperationMetric` to the records of the operation under test: `vfs.execute` checks its `cwd` through `Session.cd`, which is now its own `require_permission` operation with its own metric record (decided with the user on 2026-10-10).
+- [x] 5.7 Test: `tests/unit/test_session.py::TestSessionRequirePermission` — a relative path reaches the VFS check resolved through `cwd` with the session's namespace and principal; a denial propagates; `operation` is keyword-only.
+  Evidences `SessionProxiesVFS` / `SessionRequirePermissionResolved`.
+- [x] 5.8 Add `Session.require_permission`; `SessionFsPort.mkdir` checks through it, and `Session.cd` checks the path it stores (design `SessionRequirePermission`, decided with the user on 2026-10-11).
+  Evidence: 5.7, `tests/unit/test_session.py::TestSessionRequirePermission::test_cd_checks_the_cwd_it_sets`, and the FS-port `mkdir` tests in `tests/unit/test_fs_port.py`.
 
 ## 6. Execution
 
@@ -288,7 +292,7 @@ Most span scenarios of this change are evidenced test-first in the group that pr
 ## 9. Documentation, release notes, and verification
 
 - [ ] 9.1 Update `CHANGELOG.md` Unreleased.
-  Added: `FileStat`, `VFS.stat_many` / `Session.stat_many`, `VFS.require_permission`, `RetryableTransactionError`, `close()` on both store protocols.
+  Added: `FileStat`, `VFS.stat_many` / `Session.stat_many`, `VFS.require_permission` / `Session.require_permission`, `RetryableTransactionError`, `close()` on both store protocols.
   Changed: `stat` returns `FileStat`; `resolve_execution_provider(name)`; `VFS.reindex(namespace_id, *, scope)` with the one-time restart of an interrupted reindex; keyword-only store protocol signatures (the design table); `visible_occurrences` and `count_search_stragglers` moved to `NativeTextSearch`; Postgres translates 40001/40P01; `move` retries on `RetryableTransactionError` and raises it on exhaustion; error messages name capabilities; `vfs.execute` checks `cwd` inside its span; `grant` refuses a path prefix in the trash prefix with `ValueError`; `rollback` of a trash entry and `vfs.execute` with a `cwd` in the trash raise `ValueError`; the trash-write `ValueError` says how to edit a deleted file; the trash root exists for every principal.
   Removed: the `SearchProvider` protocol and `DefaultSearchProvider`, `SearchRequest`, `SearchResponse`, `SearchMetaEntry`, `SearchLimits` as public names; `update_search_meta`; `ExecutionProvider.reset`; `VFSConfig.search_providers` and `execution_providers` (set variables now fail construction).
   Add a migration note per design § Migration Plan, and revise the existing Unreleased entries that describe `SearchProvider`, `DefaultSearchProvider.index()`, and the provider fallback of `reindex`.

@@ -179,13 +179,7 @@ class SessionFsPort:
         charged against the budget either way.
         """
         self._account()
-        session = self._session
-        await session._vfs.require_permission(
-            session._namespace_id,
-            dir_prefix(self._resolve(path)),
-            principal_id=session._principal_id,
-            operation="write",
-        )
+        await self._session.require_permission(dir_prefix(self._resolve(path)), operation="write")
 
     # --- Operations above the floor (no VFS equivalent) -----------------------
 

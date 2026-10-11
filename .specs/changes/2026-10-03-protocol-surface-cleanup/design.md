@@ -350,12 +350,31 @@ It also counts on the operation metrics as `require_permission`, including the `
 
 - Keep the private call and add a span in `Session`: `Session` would reach into private VFS state, the pattern this change removes.
 
+### Decision: SessionRequirePermission
+
+**Chosen:** `Session.require_permission(path, *, operation)` resolves `path` through `cwd` and calls `VFS.require_permission` with the session's namespace and principal.
+`SessionFsPort.mkdir` checks through it, so a caller outside `Session` has one supported way to ask whether an action is allowed (decided with the user on 2026-10-11).
+The name stays `require_permission` on both `VFS` and `Session`.
+`Session.cd` keeps calling `VFS.require_permission` on the path it has already resolved, like every other `Session` method, so the path it checks is the cwd it stores.
+
+**Rationale:** `SessionFsPort.mkdir` reached into `Session` internals to make the check; the method is the cwd-resolving proxy every other `Session` operation already is.
+`cd` does not call the proxy: `posixpath.normpath` keeps a leading `//`, so resolving `cd`'s stored form a second time can change it (`cd("//")` would check `/` and store `///`).
+The name says the method returns or raises: in this package `has_*`, `is_*`, and the store's `check_permission` return a bool, and this check raises the action's own error (`PermissionDeniedError`, `NotFoundError`, or the trash `ValueError` with its message), which a bool would drop.
+
+**Alternatives considered:**
+
+- `has_permission` or `is_permitted` returning a bool: easier for a yes/no preflight, but it loses why the action is refused, including the trash message.
+  A bool form can be added beside this method if a caller needs one.
+- `assert_has_permission`: suggests an `AssertionError` and a debug-only check.
+- `authorize`: the Pundit and Laravel name for a raising check, but next to `grant` it reads as giving access.
+
 ### Decision: SessionIdentityReachInsOutOfScope
 
-**Chosen:** `fs_ops._grep_file` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id`, and `SessionFsPort.mkdir` reads `session._vfs`, `session._namespace_id`, and `session._principal_id` to call `VFS.require_permission`.
+**Chosen:** `fs_ops` keeps reading `session._vfs._page_limit`, `session._namespace_id`, and `session._principal_id` to size and key the `grep` and `find` cursors.
 This change adds no public `Session` properties.
+`SessionFsPort.mkdir` does not reach in: it checks through `Session.require_permission` (decision `SessionRequirePermission`).
 
-**Rationale:** None of the three is a metadata or blob store call, so `ShellOperationsLayer` and `FsPortContract` do not forbid them.
+**Rationale:** None of these is a metadata or blob store call, so `ShellOperationsLayer` does not forbid them.
 The user has a separate, pending decision on public read-only `Session` properties; deciding it here would pre-empt that decision.
 That decision is a dependency for removing the remaining reach-ins, not for this change.
 
@@ -388,7 +407,7 @@ The probe tests the contract (no untraced store call) rather than the absence of
 
 ### Decision: FsPortMkdirChecksWrite
 
-**Chosen:** `SessionFsPort.mkdir` charges the operation budget, then calls `VFS.require_permission(namespace_id, dir_prefix(path), principal_id=..., operation="write")`, and creates nothing.
+**Chosen:** `SessionFsPort.mkdir` charges the operation budget, then checks `write` on `dir_prefix(path)` through `Session.require_permission` (decision `SessionRequirePermission`), and creates nothing.
 The just-bash adapter's denial wrapper turns the error into `mkdir: cannot create directory '<path>': Permission denied` for that command only.
 
 **Rationale:** Directories are implicit, so `mkdir` has nothing to store, but a silent success told an agent it could create files where it cannot.
@@ -520,6 +539,8 @@ The CHANGELOG's "protocol changes for third-party adapters" entry is written onc
 ```text
             Session (cwd)                     vfs.execution
    cd ──► VFS.require_permission       fs_ops / SessionFsPort
+   require_permission ─► VFS.require_permission
+                                        │ FS-port mkdir ─────────► Session.require_permission
    stat ─► VFS.stat ──────────────┐     │ cat/head/tail/grep-file ─► Session.stat
    stat_many ─► VFS.stat_many ───┐│     │ ls -l ─────────────────► Session.stat_many
                                  ││     │ FS-port read/stat ─────► Session.stat

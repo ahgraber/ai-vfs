@@ -164,6 +164,43 @@ class TestSessionCd:
         assert vfs.check_calls == [("principal-1", "ns-1", "/secret/", "read")]
 
 
+class TestSessionRequirePermission:
+    """SessionProxiesVFS — the permission check resolves through cwd and carries the session identity."""
+
+    @pytest.mark.asyncio
+    async def test_relative_path_resolved_through_cwd(self):
+        """SessionRequirePermissionResolved: a relative path reaches the VFS check resolved through cwd."""
+        vfs = _MockVFS()
+        session = Session(vfs, "ns-1", "principal-1")
+        await session.cd("/workspace/")
+        await session.require_permission("src/a.py", operation="write")
+        assert vfs.check_calls[-1] == ("principal-1", "ns-1", "/workspace/src/a.py", "write")
+        await session.require_permission("src/", operation="write")
+        assert vfs.check_calls[-1] == ("principal-1", "ns-1", "/workspace/src/", "write")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target", ["/workspace/", "src", "//", "//a/.."])
+    async def test_cd_checks_the_cwd_it_sets(self, target):
+        """CdOperation: the path cd checks is the cwd it stores, including spellings that start with '//'."""
+        vfs = _MockVFS()
+        session = Session(vfs, "ns-1", "principal-1")
+        await session.cd(target)
+        assert vfs.check_calls[-1][2] == session.pwd()
+
+    @pytest.mark.asyncio
+    async def test_denial_propagates(self):
+        vfs = _MockVFS(allow=False)
+        session = Session(vfs, "ns-1", "principal-1")
+        with pytest.raises(PermissionDeniedError):
+            await session.require_permission("/docs/", operation="admin")
+
+    @pytest.mark.asyncio
+    async def test_operation_is_keyword_only(self):
+        session = Session(_MockVFS(), "ns-1", "principal-1")
+        with pytest.raises(TypeError):
+            await session.require_permission("/docs/", "write")
+
+
 # --- Collections and iterate-all against a real VFS ---
 
 
