@@ -10,8 +10,9 @@ Architecture
   audited, and the host filesystem is never exposed. Operations with no VFS
   equivalent (``chmod``/``symlink``/``link``/``readlink``/``utimes``) fail their
   command with ``Operation not supported``.
-- Every builtin runs inside :class:`_ContainedCommand`, so a denied path or an
-  unsupported operation fails only the command that met it, as a missing path does,
+- Every builtin runs inside :class:`_ContainedCommand`, so a denied path, a path the VFS
+  refuses (such as a write into the trash), or an unsupported operation fails only the
+  command that met it, as a missing path does,
   even where the builtin itself catches only ``FileNotFoundError``.
 - ``grep``/``find``/``glob`` are overridden via ``commands=`` so they route to
   the VFS search index (``session.search``, reached through the shared
@@ -116,25 +117,22 @@ class _SandboxDeniedError(PermissionError):
         return "Permission denied"
 
 
-class _SandboxReadOnlyError(OSError):
-    """A path the VFS refuses outright (the trash prefix), raised into just-bash with the VFS's message."""
+class _SandboxRefusedError(OSError):
+    """A path the VFS refuses (``PathRefusedError``), raised into just-bash with the VFS's message."""
 
-    def __init__(self, path: str, message: str) -> None:
-        super().__init__(errno.EROFS, message, path)
+    def __init__(self, path: str, message: str, code: int = errno.EROFS) -> None:
+        super().__init__(code, message, path)
         self._message = message
 
     def __str__(self) -> str:
         return self._message
 
 
-class _SandboxUnsupportedError(OSError):
+class _SandboxUnsupportedError(_SandboxRefusedError):
     """A filesystem operation with no VFS equivalent, raised into just-bash as ``Operation not supported``."""
 
     def __init__(self, path: str) -> None:
-        super().__init__(errno.EOPNOTSUPP, "Operation not supported", path)
-
-    def __str__(self) -> str:
-        return "Operation not supported"
+        super().__init__(path, "Operation not supported", errno.EOPNOTSUPP)
 
 
 def _posix_file_errors(
@@ -142,13 +140,15 @@ def _posix_file_errors(
 ) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
     """Wrap a file-system call so a missing, denied, or trash path fails only the command that used it.
 
-    A missing path becomes ``FileNotFoundError``, a denied one :class:`_SandboxDeniedError`, and a
-    refused one (``PathRefusedError``; for these calls, a write into the trash)
-    :class:`_SandboxReadOnlyError` carrying the VFS's message; any other ``ValueError``
-    propagates unchanged; a builtin that does not catch the denial leaves it to
-    :class:`_ContainedCommand`.  Every other VFS
-    error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
-    ``_ends_run_on_vfs_error``, which would otherwise end the run on these errors first.
+    - A missing path becomes ``FileNotFoundError``.
+    - A denied path becomes :class:`_SandboxDeniedError`.
+    - A ``PathRefusedError`` (for these calls, a write or ``mkdir`` into the trash) becomes
+      :class:`_SandboxRefusedError` carrying the VFS's message.
+
+    A builtin that does not catch these leaves them to :class:`_ContainedCommand`.  Any other
+    error passes through: a VFS error ends the run (``_ends_run_on_vfs_error``), and so does
+    any other exception.  Apply it beneath ``_ends_run_on_vfs_error``, which would otherwise
+    end the run on these errors first.
     """
 
     @functools.wraps(method)
@@ -160,7 +160,7 @@ def _posix_file_errors(
         except PermissionDeniedError:
             raise _SandboxDeniedError(str(args[0])) from None
         except PathRefusedError as exc:
-            raise _SandboxReadOnlyError(str(args[0]), str(exc)) from None
+            raise _SandboxRefusedError(str(args[0]), str(exc)) from None
 
     return call
 
@@ -443,7 +443,7 @@ async def _paged_operands(
 class _ContainedCommand:
     """Run one builtin so a per-file error it does not catch fails only that command.
 
-    Many just-bash builtins catch only ``FileNotFoundError``; a denied or trash path or an
+    Many just-bash builtins catch only ``FileNotFoundError``; a denied or refused path or an
     unsupported operation escaping one would otherwise end the run.  The message has
     the form ``<command>: <path>: <reason>`` and the command exits 1.  A builtin that
     stops at the error loses the output of its later operands; one that catches the
@@ -457,7 +457,7 @@ class _ContainedCommand:
     async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
         try:
             return await self._command.execute(args, ctx)
-        except (_SandboxDeniedError, _SandboxReadOnlyError, _SandboxUnsupportedError) as exc:
+        except (_SandboxDeniedError, _SandboxRefusedError) as exc:
             return ExecResult(stderr=f"{self.name}: {exc.filename}: {exc.strerror}\n", exit_code=1)
 
 

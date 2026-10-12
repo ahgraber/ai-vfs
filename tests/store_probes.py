@@ -7,6 +7,7 @@ from typing import Any, Callable, get_protocol_members
 import pytest
 from sqlalchemy import update
 
+from vfs.errors import NotFoundError
 from vfs.models import AuditEvent
 from vfs.observability.tracing import _child_spans
 from vfs.protocols.blob import BlobStore
@@ -53,8 +54,6 @@ def record_not_found_operations(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> li
     An expected miss the sandbox asks about should go through ``lookup`` instead, so a test
     asserts this list stays empty; the error still reaches the caller.
     """
-    from vfs.errors import NotFoundError
-
     missed: list[str] = []
     for name in ("stat", "read"):
         original = getattr(vfs, name)

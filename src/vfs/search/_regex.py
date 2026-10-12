@@ -54,3 +54,11 @@ def compile_line_regex(pattern: str) -> CompiledLineRegex:
         return re2.compile(pattern, options=_OPTIONS)
     except re2.error as exc:
         raise RegexCompileError(str(exc)) from exc
+
+
+def matching_lines(text: str, compiled: CompiledLineRegex) -> list[tuple[int, str]]:
+    """Return ``(line number, line stripped of surrounding whitespace)`` for each line ``compiled`` matches.
+
+    Lines are numbered from 1; the stripped line is a match's ``match_context``.
+    """
+    return [(number, line.strip()) for number, line in enumerate(text.splitlines(), start=1) if compiled.search(line)]

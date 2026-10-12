@@ -55,7 +55,7 @@ class ContentReader:
         Raises
         ------
             PermissionDeniedError: ``path`` is not in the enumerated scope.
-            ReadBudgetExceededError: the ``max_content_reads`` ceiling has been reached.
+            ReadBudgetExceededError: the ``max_reads`` ceiling has been reached.
         """
         if path not in self._index:
             raise PermissionDeniedError(f"Path {path!r} is outside the search scope; read refused")

@@ -19,7 +19,7 @@ import blake3
 import setproctitle
 from ulid import ULID
 
-from vfs._paths import PathRefusedError, dir_prefix, in_trash, require_canonical
+from vfs._paths import TRASH_PREFIX, PathRefusedError, dir_prefix, in_trash, require_canonical
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -151,7 +151,7 @@ An attempt is repeated when another writer made a different version current afte
 read the file, took the same version number, or created the path first, and (write, copy,
 rollback) when GC fenced the content hash before publication.
 
-``stat`` and ``stat_many`` use the same budget to bound how many times they read a path whose
+``stat``, ``stat_many``, and ``lookup`` use the same budget to bound how many times they read a path whose
 record and current version disagree: a reader only needs to outlast the writers' own retries.
 """
 
@@ -444,9 +444,9 @@ class VFS:
         which entries exist. The trash root itself is readable by every principal; listing it
         shows only the entries the principal may read.
         """
-        if operation == "read" and path in ("/.trash", "/.trash/"):
+        if operation == "read" and dir_prefix(path) == TRASH_PREFIX:
             return
-        if path.startswith("/.trash/") and path.endswith("/") and operation == "read":
+        if in_trash(path) and path.endswith("/") and operation == "read":
             # A trash directory holds no record of its own; it is readable when it holds an
             # entry the principal may read.
             if not await self._has_visible_file_beneath(principal_id, namespace_id, path):
@@ -648,22 +648,28 @@ class VFS:
         """
         require_canonical(path)
         with self._op("stat", _op_attrs(namespace_id, path, principal_id)):
-            await self._require_perm(principal_id, namespace_id, path, "read")
-            stats = await self._current_stats(namespace_id, [path], readable=lambda _path, _meta: True)
-            if path not in stats:
-                raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            return stats[path]
+            return await self._file_stat(namespace_id, path, principal_id)
+
+    async def _file_stat(self, namespace_id: str, path: str, principal_id: str) -> FileStat:
+        """Return ``stat``'s result inside the caller's span; raises as ``stat`` does."""
+        await self._require_perm(principal_id, namespace_id, path, "read")
+        stats = await self._current_stats(namespace_id, [path], readable=lambda _path, _meta: True)
+        if path not in stats:
+            raise NotFoundError(f"File not found: {namespace_id}:{path}")
+        return stats[path]
 
     async def lookup(self, namespace_id: str, path: str, *, principal_id: str) -> FileStat | DirectoryEntry | None:
         """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``.
 
-        Absence is ``None``, not an error.  Without a trailing ``/`` a live file at ``path``
-        wins over a directory there; with one, only a directory is reported.  A file follows
-        ``stat``: a file the principal may not read raises ``PermissionDeniedError``, and a
-        trash path the principal may not use looks missing.  A deleted file is nothing.  A
-        directory is reported only when the principal may read a live file beneath it, and
-        the root and the trash root are directories for every principal.  A non-canonical path raises
-        ``ValueError`` before any storage access.
+        Absence the principal may observe is ``None``, not an error.  Without a trailing ``/``
+        a live file at ``path`` wins over a directory there; with one, only a directory is
+        reported.  A file follows ``stat``, except that a deleted file is nothing.  A path
+        without a trailing ``/`` that the principal may not read raises
+        ``PermissionDeniedError``, whether or not a file holds it, unless the principal may
+        read a directory at that path, which is then reported; a trash path the principal may
+        not use is ``None``.  A directory is reported only when the principal may read a live
+        file beneath it, and the root and the trash root are directories for every principal.
+        A non-canonical path raises ``ValueError`` before any storage access.
         """
         require_canonical(path)
         prefix = dir_prefix(path)
@@ -671,19 +677,19 @@ class VFS:
             denied: PermissionDeniedError | None = None
             if not path.endswith("/"):
                 try:
-                    await self._require_perm(principal_id, namespace_id, path, "read")
+                    file_stat = await self._file_stat(namespace_id, path, principal_id)
                 except NotFoundError:
-                    pass  # a trash path the principal may not use looks missing
+                    pass  # no file, or a trash path the principal may not use
                 except PermissionDeniedError as exc:
                     # The bare path may be denied while a directory beneath it is readable,
                     # as under a grant on "/proj/"; the directory answers, else the denial does.
                     denied = exc
                 else:
-                    stats = await self._current_stats(namespace_id, [path], readable=lambda _path, _meta: True)
-                    file_stat = stats.get(path)
-                    if file_stat is not None and not file_stat.is_deleted:
+                    if not file_stat.is_deleted:
                         return file_stat
-            if prefix in ("/", "/.trash/") or await self._has_visible_file_beneath(principal_id, namespace_id, prefix):
+            if prefix in ("/", TRASH_PREFIX) or await self._has_visible_file_beneath(
+                principal_id, namespace_id, prefix
+            ):
                 return DirectoryEntry(path=prefix)
             if denied is not None:
                 raise denied
@@ -695,7 +701,8 @@ class VFS:
         A path that is missing or that the principal may not read is absent, so the result
         tells the two apart no more than ``list`` does.  More than ``VFSConfig.page_max``
         paths, or a non-canonical path, raises ``ValueError`` before any storage access.
-        The principal's rules are read once, and the current versions in one batch.
+        The principal's rules are read once; each path costs one record read, and the current
+        versions are read in one batch.
         """
         if len(paths) > self._config.page_max:
             raise ValueError(f"stat_many accepts at most {self._config.page_max} paths, got {len(paths)}")
@@ -1101,7 +1108,7 @@ class VFS:
                 source_file = await self._meta.get_file(namespace_id, src)
                 # A trash entry is movable out even when tombstoned; it keeps
                 # its deleted state, and a later write to its new path revives it.
-                if source_file is None or (source_file.is_deleted and not src.startswith("/.trash/")):
+                if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
                     raise NotFoundError(f"Source not found: {namespace_id}:{src}")
                 occupant = await self._meta.get_file(namespace_id, dst)
                 lock_ids = [source_file.id]
@@ -1119,7 +1126,7 @@ class VFS:
                     plan.occupants = [(occupant.id, dst)]
                     trashed = await self._meta.displace_to_trash(occupant.id)
                     displaced.append((occupant.id, dst, trashed.path))
-                if src.startswith("/.trash/"):
+                if src.startswith(TRASH_PREFIX):
                     await self._meta.restore_from_trash(source_file.id, src, dst)
                 else:
                     await self._meta.rename_file(source_file.id, src, dst)
@@ -1147,7 +1154,7 @@ class VFS:
         displaced = []
         for file_id, former_path in plan.occupants:
             file = await self._meta.get_file_by_id(file_id)
-            if file is not None and file.path.startswith("/.trash/") and file.former_path == former_path:
+            if file is not None and file.path.startswith(TRASH_PREFIX) and file.former_path == former_path:
                 displaced.append((file_id, former_path, file.path))
         if moved or displaced:
             await audit_move(
@@ -1170,7 +1177,14 @@ class VFS:
         principal_id: str,
         replace: bool = False,
     ) -> VersionMeta:
-        """Rename a file or subtree without creating a version."""
+        """Rename a file or subtree without creating a version.
+
+        Raises ``ValueError`` before any storage access when ``src`` and ``dst`` are not both
+        files or both directories, when a directory would move into itself, when a trash
+        directory would move whole, or when ``dst`` is in the trash.  The store's transaction
+        is retried on ``RetryableTransactionError``, which reaches the caller only after the
+        last attempt fails.
+        """
         require_canonical(src)
         require_canonical(dst)
         _require_writable(dst)
@@ -1185,7 +1199,7 @@ class VFS:
             raise PathRefusedError(f"move destination is inside its own source: {src!r} -> {dst!r}")
         # A trash entry is governed by its former path, which a grants-only subtree check
         # cannot see, so entries leave the trash one file at a time.
-        if src.endswith("/") and src.startswith("/.trash/"):
+        if src.endswith("/") and src.startswith(TRASH_PREFIX):
             raise PathRefusedError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
         with self._op("move", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
             if src.endswith("/"):
@@ -1376,8 +1390,7 @@ class VFS:
           every page first checks that the files it covers are freshly indexed and raises
           :class:`~vfs.errors.ReindexRequiredError` otherwise.
         - Without the capability, ``REGEX`` reads files in path order through the guarded
-          reader, at most 10 per page, and ``FULLTEXT``
-          raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
+          reader, at most 10 per page, and ``FULLTEXT`` raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
         require_canonical(scope)
         named_path, scope = scope, dir_prefix(scope)
@@ -1442,7 +1455,7 @@ class VFS:
             return
         raise PathRefusedError(
             f"Search scope names the file {path!r}, not a directory; "
-            f"search its directory {posixpath.dirname(path).rstrip('/') + '/'!r} or read the file"
+            f"search its directory {dir_prefix(posixpath.dirname(path))!r} or read the file"
         )
 
     def _native_search_for(self, search_type: SearchType, query: str) -> NativeTextSearch | None:

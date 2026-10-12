@@ -50,7 +50,7 @@ class VFSConfig(BaseSettings):
         """Raise ``ValueError`` naming a removed setting that is passed or set in the environment."""
         variables = {name.upper() for name in os.environ}
         for name, reason in _REMOVED_SETTINGS.items():
-            variable = f"AIFS_{name.upper()}"
+            variable = f"{cls.model_config['env_prefix']}{name.upper()}"
             if (isinstance(data, dict) and name in data) or variable in variables:
                 raise ValueError(f"{name} was removed: {reason}; unset {variable} and pass no {name} argument")
         return data

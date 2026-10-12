@@ -18,7 +18,7 @@ import abc
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import posixpath
 from types import SimpleNamespace
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from vfs._paths import dir_prefix, in_trash, parent_key, require_canonical
+from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, parent_key, require_canonical
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import sql_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, RetryableTransactionError, VersionCollisionError
@@ -117,7 +117,7 @@ def _permission_path() -> Any:
     """
     return sa.case(
         (
-            sa.and_(path_startswith(files.c.path, "/.trash/"), files.c.former_path.is_not(None)),
+            sa.and_(path_startswith(files.c.path, TRASH_PREFIX), files.c.former_path.is_not(None)),
             files.c.former_path,
         ),
         else_=files.c.path,
@@ -132,6 +132,20 @@ class BaseSqlNativeTextSearch(abc.ABC):
 
     def __init__(self, store: BaseSqlMetadataStore) -> None:
         self._store = store
+
+    def _ready_artifact(self, params_hash: str, content_hash: str) -> SearchArtifact:
+        """Return the ``ready`` artifact that ``index_text`` reports for indexed text."""
+        return SearchArtifact(
+            status="ready",
+            schema_version=1,
+            provider_key=self.provider_key,
+            provider_version="2",
+            params_hash=params_hash,
+            content_hash=content_hash,
+            created_at=datetime.now(timezone.utc),
+            storage="external",
+            artifact_ref=f"{self.provider_key}:{params_hash}:{content_hash}",
+        )
 
     @abc.abstractmethod
     def _artifact_field(self, field: str) -> sa.ColumnElement:
@@ -466,7 +480,7 @@ class BaseSqlMetadataStore(abc.ABC):
             row = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
             if row is None:
                 raise ConflictError(f"file identity {file_id!r} does not exist")
-            trash_path = f"/.trash/{file_id}/{posixpath.basename(row.path)}"
+            trash_path = f"{TRASH_PREFIX}{file_id}/{posixpath.basename(row.path)}"
             await self._db.execute(
                 update(files)
                 .where(files.c.id == file_id, files.c.path == row.path)
@@ -507,7 +521,7 @@ class BaseSqlMetadataStore(abc.ABC):
         else:
             predicates.append(files.c.parent_path == parent_key(path_prefix))
         if not include_trash and not scope_is_trash:
-            predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+            predicates.append(sa.not_(path_startswith(files.c.path, TRASH_PREFIX)))
         if read_rules is not None:
             predicates.append(sql_visible_predicate(read_rules, _permission_path()))
         if after is not None:
@@ -544,8 +558,8 @@ class BaseSqlMetadataStore(abc.ABC):
             files.c.is_deleted == False,  # noqa: E712
             path_startswith(files.c.path, prefix),
         ]
-        if not include_trash and not prefix.startswith("/.trash/"):
-            predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+        if not include_trash and not prefix.startswith(TRASH_PREFIX):
+            predicates.append(sa.not_(path_startswith(files.c.path, TRASH_PREFIX)))
         if read_rules is not None:
             predicates.append(sql_visible_predicate(read_rules, _permission_path()))
         if after is not None:
@@ -630,7 +644,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if parent_path is not None:
             predicates.append(files.c.parent_path == parent_key(parent_path))
         if not in_trash(scope):
-            predicates.append(sa.not_(path_startswith(files.c.path, "/.trash/")))
+            predicates.append(sa.not_(path_startswith(files.c.path, TRASH_PREFIX)))
         if read_rules is not None:
             predicates.append(sql_visible_predicate(read_rules, _permission_path()))
         return predicates
@@ -797,7 +811,7 @@ class BaseSqlMetadataStore(abc.ABC):
             files.c.namespace_id == namespace_id,
             path_startswith(files.c.path, scope),
             files.c.is_deleted == False,  # noqa: E712
-            *([] if in_trash(scope) else [sa.not_(path_startswith(files.c.path, "/.trash/"))]),
+            *([] if in_trash(scope) else [sa.not_(path_startswith(files.c.path, TRASH_PREFIX))]),
         ]
         if after is not None:
             predicates.append(files.c.id > after)

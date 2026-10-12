@@ -39,7 +39,7 @@ from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from vfs._paths import dir_prefix, in_trash, parent_key, require_canonical
+from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, parent_key, require_canonical
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import mongo_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -63,6 +63,9 @@ from vfs.stores._gc_cursor import (
 
 #: Database name used when the URI path is empty (e.g. ``mongodb://localhost``).
 _DEFAULT_DB_NAME = "aifs"
+
+#: Matches every path in the trash prefix.
+_TRASH_REGEX = f"^{re.escape(TRASH_PREFIX)}"
 
 
 def _server_utc_iso(offset: timedelta = timedelta(0)) -> dict[str, Any]:
@@ -104,7 +107,7 @@ def _search_file_clauses(
     if parent_path is not None:
         clauses.append({"parent_path": parent_key(parent_path)})
     if not in_trash(scope):
-        clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+        clauses.append({"path": {"$not": {"$regex": _TRASH_REGEX}}})
     if read_rules is not None:
         clauses.append(_visible_files(read_rules))
     return clauses
@@ -116,7 +119,7 @@ def _visible_files(read_rules: list[Permission]) -> dict[str, Any]:
     A trash entry with a recorded former path is governed by it, every other file by its
     own path — the same per-row rule as the SQL adapter's ``_permission_path``.
     """
-    trash_with_former = {"path": {"$regex": "^/\\.trash/"}, "former_path": {"$type": "string"}}
+    trash_with_former = {"path": {"$regex": _TRASH_REGEX}, "former_path": {"$type": "string"}}
     return {
         "$or": [
             {"$and": [{"$nor": [trash_with_former]}, mongo_visible_predicate(read_rules, "path")]},
@@ -283,7 +286,7 @@ class MongoMetadataStore:
         doc = await self._db.files.find_one({"id": file_id})
         if doc is None:
             raise ConflictError(f"file identity {file_id!r} does not exist")
-        trash_path = f"/.trash/{file_id}/{posixpath.basename(doc['path'])}"
+        trash_path = f"{TRASH_PREFIX}{file_id}/{posixpath.basename(doc['path'])}"
         updated = await self._db.files.find_one_and_update(
             {"id": file_id, "path": doc["path"]},
             {
@@ -333,7 +336,7 @@ class MongoMetadataStore:
         else:
             query["parent_path"] = parent_key(path_prefix)
         if not include_trash and not in_trash(path_prefix):
-            query.setdefault("$and", []).append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+            query.setdefault("$and", []).append({"path": {"$not": {"$regex": _TRASH_REGEX}}})
         if read_rules is not None:
             query.setdefault("$and", []).append(_visible_files(read_rules))
         if after is not None:
@@ -356,8 +359,8 @@ class MongoMetadataStore:
         clauses: list[dict[str, Any]] = [
             {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(prefix)}"}}
         ]
-        if not include_trash and not prefix.startswith("/.trash/"):
-            clauses.append({"path": {"$not": {"$regex": "^/\\.trash/"}}})
+        if not include_trash and not prefix.startswith(TRASH_PREFIX):
+            clauses.append({"path": {"$not": {"$regex": _TRASH_REGEX}}})
         if read_rules is not None:
             clauses.append(_visible_files(read_rules))
         pipeline: list[dict[str, Any]] = [
@@ -531,7 +534,7 @@ class MongoMetadataStore:
         """Return live files in stable identity order for resumable reindexing."""
         path_match: dict[str, Any] = {"$regex": f"^{re.escape(scope)}"}
         if not in_trash(scope):
-            path_match["$not"] = {"$regex": "^/\\.trash/"}
+            path_match["$not"] = {"$regex": _TRASH_REGEX}
         query: dict[str, Any] = {"namespace_id": namespace_id, "path": path_match, "is_deleted": False}
         if after is not None:
             query["id"] = {"$gt": after}

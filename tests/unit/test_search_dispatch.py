@@ -423,7 +423,7 @@ class TestFindByNamePatternUnchanged:
     @pytest.mark.asyncio
     async def test_name_query_unchanged(self):
         """FindByNamePatternUnchanged: name-pattern find behaves as a plain name match."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -436,13 +436,13 @@ class TestFindByNamePatternUnchanged:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.py", "/sub/c.py"}
 
     @pytest.mark.asyncio
     async def test_find_predicates_name_matches_same_as_query(self):
         """FindByNamePatternUnchanged: find_predicates.name gives same results as query."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -457,7 +457,7 @@ class TestFindByNamePatternUnchanged:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(name="*.py"),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.py", "/sub/c.py"}
 
 
@@ -465,7 +465,7 @@ class TestFindBySizeRange:
     @pytest.mark.asyncio
     async def test_size_range_filters_entries(self):
         """FindBySizeRange: only entries within [size_min, size_max] are returned."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/small.txt", size=100),
             _entry("/medium.txt", size=5_000),
@@ -479,13 +479,13 @@ class TestFindBySizeRange:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(size_min=1_000, size_max=10_000),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/medium.txt"}
 
     @pytest.mark.asyncio
     async def test_size_min_only(self):
         """size_min alone excludes entries below the threshold."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
         req = SearchRequest(
             query="*",
@@ -495,13 +495,13 @@ class TestFindBySizeRange:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(size_min=500),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/b.txt"}
 
     @pytest.mark.asyncio
     async def test_size_max_only(self):
         """size_max alone excludes entries above the threshold."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
         req = SearchRequest(
             query="*",
@@ -511,13 +511,13 @@ class TestFindBySizeRange:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(size_max=500),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.txt"}
 
     @pytest.mark.asyncio
     async def test_size_min_boundary_is_inclusive(self):
         """Entries at the exact size_min boundary: ≥ is inclusive (min ≤ size ≤ max)."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [_entry("/a.txt", size=1_000), _entry("/b.txt", size=999)]
         req = SearchRequest(
             query="*",
@@ -527,7 +527,7 @@ class TestFindBySizeRange:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(size_min=1_000),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         # a.txt has size == size_min: should be included (not < size_min)
         assert {r.path for r in resp.results} == {"/a.txt"}
 
@@ -537,7 +537,7 @@ class TestFindByModifiedTime:
     async def test_mtime_after_filters_old_entries(self):
         """FindByModifiedTime: mtime_after returns only entries modified after the threshold."""
         now = utc_now()
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
             _entry("/yesterday.txt", updated_at=now - timedelta(days=1)),
@@ -552,7 +552,7 @@ class TestFindByModifiedTime:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(mtime_after=threshold),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         # Only /recent.txt is strictly after now-24h (yesterday is at exactly the threshold)
         assert {r.path for r in resp.results} == {"/recent.txt"}
 
@@ -560,7 +560,7 @@ class TestFindByModifiedTime:
     async def test_mtime_before_filters_recent_entries(self):
         """mtime_before returns only entries modified before the threshold."""
         now = utc_now()
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
             _entry("/old.txt", updated_at=now - timedelta(days=7)),
@@ -574,7 +574,7 @@ class TestFindByModifiedTime:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(mtime_before=threshold),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/old.txt"}
 
 
@@ -582,7 +582,7 @@ class TestFindByType:
     @pytest.mark.asyncio
     async def test_type_file_excludes_tombstones(self):
         """FindByType: type='file' returns only non-deleted entries."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
@@ -595,13 +595,13 @@ class TestFindByType:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(type="file"),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/live.py"}
 
     @pytest.mark.asyncio
     async def test_type_tombstone_excludes_live_entries(self):
         """FindByType: type='tombstone' returns only deleted entries."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
@@ -614,13 +614,13 @@ class TestFindByType:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(type="tombstone"),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/dead.py"}
 
     @pytest.mark.asyncio
     async def test_type_none_returns_all(self):
         """FindByType: type=None (default) includes both live and deleted entries."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
@@ -633,7 +633,7 @@ class TestFindByType:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(type=None),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/live.py", "/dead.py"}
 
 
@@ -641,7 +641,7 @@ class TestFindConjunctivePredicates:
     @pytest.mark.asyncio
     async def test_name_and_size_max(self):
         """FindConjunctivePredicates: name pattern AND size_max applied conjunctively."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         now = utc_now()
         entries = [
             _entry("/src/a.py", size=500, updated_at=now - timedelta(minutes=10)),
@@ -656,7 +656,7 @@ class TestFindConjunctivePredicates:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(name="*.py", size_max=10_000),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         # /src/a.py: *.py ✓, size 500 ≤ 10_000 ✓ → included
         # /src/b.py: *.py ✓, size 50_000 > 10_000 ✗ → excluded
         # /data/c.txt: *.py ✗ → excluded
@@ -665,7 +665,7 @@ class TestFindConjunctivePredicates:
     @pytest.mark.asyncio
     async def test_all_predicates_must_match(self):
         """All set predicates must match; one failing predicate excludes the entry."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         now = utc_now()
         entries = [
             # matches name and size but not mtime
@@ -683,13 +683,13 @@ class TestFindConjunctivePredicates:
             read_content=_noop_reader(entries),
             find_predicates=FindPredicates(name="*.py", size_max=500, mtime_after=now - timedelta(hours=12)),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/c.py"}
 
     @pytest.mark.asyncio
     async def test_no_predicates_returns_all(self):
         """find_predicates=None is a name query only."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -702,7 +702,7 @@ class TestFindConjunctivePredicates:
             read_content=_noop_reader(entries),
             find_predicates=None,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.py", "/b.txt"}
 
 

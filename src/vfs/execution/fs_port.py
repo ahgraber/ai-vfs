@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, NoReturn
 
 from vfs._paths import dir_prefix
 from vfs.errors import NotFoundError, ResourceLimitExceededError, UnsupportedOperationError
-from vfs.execution.fs_ops import _oversized
+from vfs.execution.fs_ops import _oversized, _oversized_message
 from vfs.models import DirectoryEntry
 from vfs.protocols.fs_port import FsStat
 from vfs.session import resolve_path
@@ -73,15 +73,12 @@ class SessionFsPort:
     async def _enforce_read_size(self, resolved: str) -> None:
         """Raise if the file at ``resolved`` exceeds ``max_read_bytes``.
 
-        Uses the size ``Session.stat`` reports (it enforces read permission and raises
-        ``NotFoundError`` when absent), so an oversized blob is never fetched into host memory.
+        Raises as ``Session.stat`` does for a missing or unreadable path; never fetches the blob.
         """
         if self._limits is None or self._limits.max_read_bytes is None:
             return
         if _oversized(await self._session.stat(resolved), self._limits.max_read_bytes):
-            raise ResourceLimitExceededError(
-                f"File exceeds max_read_bytes limit ({self._limits.max_read_bytes} bytes)"
-            )
+            raise ResourceLimitExceededError(_oversized_message(self._limits.max_read_bytes))
 
     def _enforce_write_size(self, data: bytes) -> None:
         """Raise if ``data`` exceeds ``max_write_bytes``."""

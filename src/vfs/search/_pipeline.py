@@ -17,7 +17,7 @@ from vfs.protocols.metadata import MetadataStore
 from vfs.protocols.search import FindPredicates, NativeTextSearch
 from vfs.search._builtin import BuiltinSearch
 from vfs.search._literal import mandatory_literal
-from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search._regex import RegexCompileError, compile_line_regex, matching_lines
 from vfs.search._types import SearchMetaEntry, SearchRequest
 from vfs.search.reader import ContentReader
 
@@ -190,7 +190,7 @@ def search_bind(
 class SearchPipeline:
     """Fill a :class:`SearchRun` from the metadata store, the blob store, and the built-in search.
 
-    Holds only the store references, so a caller builds one per search.
+    Cheap to build; a caller builds one per search.
     """
 
     def __init__(self, meta: MetadataStore, blob: BlobStore) -> None:
@@ -198,7 +198,7 @@ class SearchPipeline:
         self._blob = blob
         self._search = BuiltinSearch()
 
-    async def dispatch(self, nts: Any, run: SearchRun) -> None:
+    async def dispatch(self, nts: NativeTextSearch | None, run: SearchRun) -> None:
         """Fill ``run`` through the path its search type and the store's capability select."""
         if nts is not None:
             run.provider_key = nts.provider_key
@@ -321,7 +321,7 @@ class SearchPipeline:
                 return
             after = rows[-1][0].path
 
-    async def _search_native_regex(self, nts: Any, run: SearchRun) -> None:
+    async def _search_native_regex(self, nts: NativeTextSearch, run: SearchRun) -> None:
         """Serve REGEX from native candidates verified with RE2; key ``(content_hash, path, line)``.
 
         Candidates start inclusively at the cursor's content hash, so a cursor inside a
@@ -351,11 +351,7 @@ class SearchPipeline:
                 if content_hash == finished:
                     continue
                 finished = content_hash
-                matches = [
-                    (number, line.strip())
-                    for number, line in enumerate(text.splitlines(), start=1)
-                    if compiled.search(line)
-                ]
+                matches = matching_lines(text, compiled)
                 if not matches:
                     continue
 
@@ -383,7 +379,7 @@ class SearchPipeline:
                 return
             start_at = candidates[-1][0]
 
-    async def _search_fulltext(self, nts: Any, run: SearchRun) -> None:
+    async def _search_fulltext(self, nts: NativeTextSearch, run: SearchRun) -> None:
         """Serve FULLTEXT from store-ranked candidates; key ``(score, content_hash, path)``.
 
         Candidates start inclusively at the cursor's ``(score, content_hash)``, so a cursor
@@ -491,7 +487,7 @@ class SearchPipeline:
             for key, result in results_for(path, resumed[1]):
                 run.add(key, result)
 
-    async def _require_fresh_index(self, nts: Any, run: SearchRun) -> None:
+    async def _require_fresh_index(self, nts: NativeTextSearch, run: SearchRun) -> None:
         """Fail loud when a file this page covers lacks an identity-current index artifact.
 
         A fresh native index is authoritative; a stale one is repaired by ``vfs.reindex()``

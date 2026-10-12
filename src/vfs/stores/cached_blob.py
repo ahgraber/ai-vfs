@@ -69,8 +69,7 @@ class CachedBlobStore:
     async def close(self) -> None:
         """Close the wrapped store, then the disk cache.
 
-        The wrapped store goes first, so a remote store's connections are released while
-        the cache is still intact.
+        The cache is closed even when the wrapped store's ``close`` raises.
         """
         try:
             await self._inner.close()

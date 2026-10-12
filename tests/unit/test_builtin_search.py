@@ -20,7 +20,7 @@ from vfs.search.reader import ContentReader
 
 
 @pytest.fixture
-def provider():
+def builtin():
     return BuiltinSearch()
 
 
@@ -89,7 +89,7 @@ def _noop_reader(entries: list[SearchMetaEntry]) -> ContentReader:
 
 class TestGlobSearch:
     @pytest.mark.asyncio
-    async def test_non_recursive(self, provider):
+    async def test_non_recursive(self, builtin):
         entries = _entries_only(["/src/a.py", "/src/b.txt", "/src/sub/c.py"])
         req = SearchRequest(
             query="*.py",
@@ -98,11 +98,11 @@ class TestGlobSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/src/a.py"}
 
     @pytest.mark.asyncio
-    async def test_recursive_star_star(self, provider):
+    async def test_recursive_star_star(self, builtin):
         entries = _entries_only(["/src/a.py", "/src/b.txt", "/src/sub/c.py"])
         req = SearchRequest(
             query="**/*.py",
@@ -111,11 +111,11 @@ class TestGlobSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/src/a.py", "/src/sub/c.py"}
 
     @pytest.mark.asyncio
-    async def test_recursive_deeply_nested(self, provider):
+    async def test_recursive_deeply_nested(self, builtin):
         entries = _entries_only(["/src/a.py", "/src/pkg/b.py", "/src/pkg/sub/deep/c.py"])
         req = SearchRequest(
             query="**/*.py",
@@ -124,11 +124,11 @@ class TestGlobSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/src/a.py", "/src/pkg/b.py", "/src/pkg/sub/deep/c.py"}
 
     @pytest.mark.asyncio
-    async def test_directory_qualified_recursive(self, provider):
+    async def test_directory_qualified_recursive(self, builtin):
         """pkg/**/*.py must only match .py files under pkg/, not sibling dirs."""
         entries = _entries_only(["/src/a.py", "/src/pkg/b.py", "/src/pkg/sub/c.py", "/src/other/d.py"])
         req = SearchRequest(
@@ -138,11 +138,11 @@ class TestGlobSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/src/pkg/b.py", "/src/pkg/sub/c.py"}
 
     @pytest.mark.asyncio
-    async def test_non_recursive_excludes_nested(self, provider):
+    async def test_non_recursive_excludes_nested(self, builtin):
         """*.txt must not match files in subdirectories."""
         entries = _entries_only(["/a.txt", "/sub/b.txt"])
         req = SearchRequest(
@@ -152,11 +152,11 @@ class TestGlobSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.txt"}
 
     @pytest.mark.asyncio
-    async def test_scope_filtering(self, provider):
+    async def test_scope_filtering(self, builtin):
         """Glob only matches within the given scope."""
         entries = _entries_only(["/src/a.py", "/other/b.py"])
         req = SearchRequest(
@@ -166,11 +166,11 @@ class TestGlobSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/src/a.py"}
 
     @pytest.mark.asyncio
-    async def test_empty_candidates(self, provider):
+    async def test_empty_candidates(self, builtin):
         req = SearchRequest(
             query="*.py",
             scope="/",
@@ -178,7 +178,7 @@ class TestGlobSearch:
             search_metas=[],
             read_content=_noop_reader([]),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert resp.results == []
 
 
@@ -196,7 +196,7 @@ class TestGlobSearch:
         ("tests", set()),
     ],
 )
-async def test_directory_qualified_glob(provider, pattern, expected):
+async def test_directory_qualified_glob(builtin, pattern, expected):
     """DirectoryQualifiedGlob: a pattern matches the whole relative path, one segment per segment."""
     entries = _entries_only(["/src/tests/test_main.py", "/src/tests/unit/test_deep.py", "/src/main.py"])
     request = SearchRequest(
@@ -207,13 +207,13 @@ async def test_directory_qualified_glob(provider, pattern, expected):
         read_content=_noop_reader(entries),
     )
 
-    response = await provider.search(request)
+    response = await builtin.search(request)
 
     assert {result.path for result in response.results} == expected
 
 
 @pytest.mark.asyncio
-async def test_glob_with_many_double_stars_stays_polynomial(provider, monkeypatch):
+async def test_glob_with_many_double_stars_stays_polynomial(builtin, monkeypatch):
     """A pattern of many `**` segments against a deep path is decided without exponential backtracking.
 
     Each (path segment, pattern segment) pair is compared at most once, so the segment
@@ -245,7 +245,7 @@ async def test_glob_with_many_double_stars_stays_polynomial(provider, monkeypatc
             read_content=_noop_reader(entries),
         )
         comparisons, bound = 0, len(deep.strip("/").split("/")) * len(pattern.split("/"))
-        results[name] = [result.path for result in (await provider.search(request)).results]
+        results[name] = [result.path for result in (await builtin.search(request)).results]
 
     assert results == {"no-match": [], "match": [deep]}
 
@@ -257,7 +257,7 @@ async def test_glob_with_many_double_stars_stays_polynomial(provider, monkeypatc
 
 class TestFindSearch:
     @pytest.mark.asyncio
-    async def test_find_by_name(self, provider):
+    async def test_find_by_name(self, builtin):
         entries = _entries_only(["/a.py", "/b.txt", "/sub/c.py"])
         req = SearchRequest(
             query="*.py",
@@ -266,11 +266,11 @@ class TestFindSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.py", "/sub/c.py"}
 
     @pytest.mark.asyncio
-    async def test_find_respects_scope(self, provider):
+    async def test_find_respects_scope(self, builtin):
         entries = _entries_only(["/src/a.py", "/other/b.py", "/src/sub/c.py"])
         req = SearchRequest(
             query="*.py",
@@ -279,11 +279,11 @@ class TestFindSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/src/a.py", "/src/sub/c.py"}
 
     @pytest.mark.asyncio
-    async def test_find_matches_across_depths(self, provider):
+    async def test_find_matches_across_depths(self, builtin):
         """Find searches all depths within scope (unlike non-recursive glob)."""
         entries = _entries_only(["/a.txt", "/d1/b.txt", "/d1/d2/c.txt"])
         req = SearchRequest(
@@ -293,7 +293,7 @@ class TestFindSearch:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert {r.path for r in resp.results} == {"/a.txt", "/d1/b.txt", "/d1/d2/c.txt"}
 
 
@@ -304,7 +304,7 @@ class TestFindSearch:
 
 class TestRegexSearch:
     @pytest.mark.asyncio
-    async def test_single_match(self, provider):
+    async def test_single_match(self, builtin):
         """Exactly one match returned with correct line number and context."""
         entries, reader = _reader_for({"/src/main.py": b"line 1\nline 2\n# TODO: fix this\nline 4\n"})
         req = SearchRequest(
@@ -314,7 +314,7 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert len(resp.results) == 1
         assert resp.results[0] == SearchResult(
             path="/src/main.py",
@@ -324,7 +324,7 @@ class TestRegexSearch:
         )
 
     @pytest.mark.asyncio
-    async def test_multiple_matches_same_file(self, provider):
+    async def test_multiple_matches_same_file(self, builtin):
         entries, reader = _reader_for({"/a.py": b"TODO first\nclean\nTODO second\n"})
         req = SearchRequest(
             query="TODO",
@@ -333,13 +333,13 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert len(resp.results) == 2
         assert resp.results[0].line_number == 1
         assert resp.results[1].line_number == 3
 
     @pytest.mark.asyncio
-    async def test_multiple_files(self, provider):
+    async def test_multiple_files(self, builtin):
         entries, reader = _reader_for({"/a.py": b"match HERE\n", "/b.py": b"nothing\n"})
         req = SearchRequest(
             query="HERE",
@@ -348,12 +348,12 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert len(resp.results) == 1
         assert resp.results[0].path == "/a.py"
 
     @pytest.mark.asyncio
-    async def test_no_match(self, provider):
+    async def test_no_match(self, builtin):
         entries, reader = _reader_for({"/src/main.py": b"nothing here\n"})
         req = SearchRequest(
             query="NOTFOUND",
@@ -362,11 +362,11 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert resp.results == []
 
     @pytest.mark.asyncio
-    async def test_scope_filtering(self, provider):
+    async def test_scope_filtering(self, builtin):
         """Regex only searches files within scope."""
         entries, reader = _reader_for({"/src/a.py": b"match\n", "/other/b.py": b"match\n"})
         req = SearchRequest(
@@ -376,12 +376,12 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert len(resp.results) == 1
         assert resp.results[0].path == "/src/a.py"
 
     @pytest.mark.asyncio
-    async def test_zero_budget_raises(self, provider):
+    async def test_zero_budget_raises(self, builtin):
         """max_reads=0 raises ReadBudgetExceededError on the first in-scope file.
 
         Budget exhaustion fails loud; there is no graceful-degradation path.
@@ -395,10 +395,10 @@ class TestRegexSearch:
             read_content=reader,
         )
         with pytest.raises(ReadBudgetExceededError):
-            await provider.search(req)
+            await builtin.search(req)
 
     @pytest.mark.asyncio
-    async def test_empty_file(self, provider):
+    async def test_empty_file(self, builtin):
         entries, reader = _reader_for({"/a.py": b""})
         req = SearchRequest(
             query="anything",
@@ -407,11 +407,11 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert resp.results == []
 
     @pytest.mark.asyncio
-    async def test_binary_content_handled(self, provider):
+    async def test_binary_content_handled(self, builtin):
         """Non-UTF-8 bytes don't crash; replacement characters are used."""
         entries, reader = _reader_for({"/bin": b"\x80\x81\xff\n"})
         req = SearchRequest(
@@ -421,7 +421,7 @@ class TestRegexSearch:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         assert isinstance(resp.results, list)
 
 
@@ -445,7 +445,7 @@ class TestGlobProperties:
     @pytest.mark.asyncio
     async def test_non_recursive_never_returns_nested(self, paths: list[str]):
         """Non-recursive glob *.X must never return files with / in the relative path."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = _entries_only(paths)
         req = SearchRequest(
             query="*",
@@ -454,7 +454,7 @@ class TestGlobProperties:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         for r in resp.results:
             relative = r.path[1:]  # strip leading /
             assert "/" not in relative, f"Non-recursive glob returned nested path {r.path}"
@@ -464,7 +464,7 @@ class TestGlobProperties:
     @pytest.mark.asyncio
     async def test_recursive_is_superset_of_non_recursive(self, paths: list[str]):
         """**/* must return at least everything * returns for the same scope."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = _entries_only(paths)
         reader = _noop_reader(entries)
         non_rec_req = SearchRequest(
@@ -481,8 +481,8 @@ class TestGlobProperties:
             search_metas=entries,
             read_content=reader,
         )
-        non_rec = await provider.search(non_rec_req)
-        rec = await provider.search(rec_req)
+        non_rec = await builtin.search(non_rec_req)
+        rec = await builtin.search(rec_req)
         non_rec_paths = {r.path for r in non_rec.results}
         rec_paths = {r.path for r in rec.results}
         assert non_rec_paths <= rec_paths, f"Non-recursive results not a subset: {non_rec_paths - rec_paths}"
@@ -492,7 +492,7 @@ class TestGlobProperties:
     @pytest.mark.asyncio
     async def test_scope_containment(self, paths: list[str]):
         """All results must start with the scope prefix."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = _entries_only(paths)
         scope = "/src/"
         req = SearchRequest(
@@ -502,7 +502,7 @@ class TestGlobProperties:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         for r in resp.results:
             assert r.path.startswith(scope), f"{r.path} is outside scope {scope}"
 
@@ -513,7 +513,7 @@ class TestFindProperties:
     @pytest.mark.asyncio
     async def test_scope_containment(self, paths: list[str]):
         """Find results must be within scope."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         entries = _entries_only(paths)
         scope = "/src/"
         req = SearchRequest(
@@ -523,7 +523,7 @@ class TestFindProperties:
             search_metas=entries,
             read_content=_noop_reader(entries),
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         for r in resp.results:
             assert r.path.startswith(scope), f"{r.path} is outside scope {scope}"
 
@@ -540,7 +540,7 @@ class TestRegexProperties:
     @pytest.mark.asyncio
     async def test_line_numbers_are_valid(self, lines: list[str]):
         """Every returned line_number must be in [1, num_lines]."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         content = "\n".join(lines).encode()
         entries, reader = _reader_for({"/f.txt": content})
         req = SearchRequest(
@@ -550,7 +550,7 @@ class TestRegexProperties:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         num_lines = len(content.decode("utf-8", errors="replace").splitlines())
         for r in resp.results:
             assert r.line_number is not None, "regex result must have line_number"
@@ -567,7 +567,7 @@ class TestRegexProperties:
     @pytest.mark.asyncio
     async def test_match_context_contains_pattern(self, lines: list[str]):
         """Every match_context must actually contain the searched literal."""
-        provider = BuiltinSearch()
+        builtin = BuiltinSearch()
         content = "\n".join(lines).encode()
         entries, reader = _reader_for({"/f.txt": content})
         req = SearchRequest(
@@ -577,7 +577,7 @@ class TestRegexProperties:
             search_metas=entries,
             read_content=reader,
         )
-        resp = await provider.search(req)
+        resp = await builtin.search(req)
         for r in resp.results:
             assert r.match_context is not None, "regex result must have match_context"
             assert "abc" in r.match_context, f"match_context {r.match_context!r} doesn't contain 'abc'"

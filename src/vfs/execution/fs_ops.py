@@ -12,8 +12,7 @@ Behavior
   ``{"items", "next_cursor", "truncated_by"}``; the page holds at most
   ``min(limit, max_result_items)`` items, and a ``next_cursor`` passed back to the
   same verb continues the listing.
-- ``ls(long=True)`` sizes come from one ``Session.stat_many`` call for the files on
-  the page, so the lookup is a traced VFS operation.
+- ``ls(long=True)`` costs one batched stat per page.
 """
 
 from __future__ import annotations
@@ -34,8 +33,7 @@ from vfs.models import DirectoryEntry, FileStat, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
 from vfs.search._builtin import find_entry_matches
-from vfs.search._pipeline import search_entry
-from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search._regex import RegexCompileError, compile_line_regex, matching_lines
 from vfs.session import resolve_path
 
 if TYPE_CHECKING:
@@ -143,13 +141,18 @@ def _decode_raw(raw: bytes, max_read_bytes: int | None, path: str) -> str | dict
         _log.debug("read: oversized (%d bytes > %d limit) for %s", len(raw), max_read_bytes, path)
         return _error_response(
             "oversized_read",
-            f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)",
+            _oversized_message(max_read_bytes),
         )
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         _log.debug("read: binary content for %s", path)
         return _error_response("binary_content", "File content is not valid UTF-8")
+
+
+def _oversized_message(max_read_bytes: int) -> str:
+    """Return the error message for a read refused by ``max_read_bytes``."""
+    return f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)"
 
 
 def _oversized(file_stat: FileStat, max_read_bytes: int) -> bool:
@@ -177,7 +180,7 @@ async def _check_size_before_read(
     if _oversized(await session.stat(resolved), resource_limits.max_read_bytes):
         return _error_response(
             "oversized_read",
-            f"File exceeds max_read_bytes limit ({resource_limits.max_read_bytes} bytes)",
+            _oversized_message(resource_limits.max_read_bytes),
         )
     return None
 
@@ -320,8 +323,9 @@ async def _op_ls(
     """ls: one page of the files and child directories directly under ``path``, in name order.
 
     Each item has ``name``, ``path``, ``is_dir``, ``version_number``, and ``updated_at``
-    (``None`` for a directory, which has no version); ``long=True`` adds ``size`` from
-    one batched lookup of the page's files' current versions.
+    (``None`` for a directory, which has no version).  ``long=True`` adds the current
+    version's ``size`` (``None`` for a directory, or for a file deleted after the listing);
+    a row never mixes the fields of two files.
     """
     counter.check_and_increment()
     resolved = resolve_path(session.pwd(), path)
@@ -338,8 +342,7 @@ async def _op_ls(
     for child in page.items:
         is_dir = isinstance(child, DirectoryEntry)
         # A file can replace a listed path before the batched stat; the row then describes the
-        # file the stat found, so version, time, and size never come from two different files.
-        # A file deleted in between keeps its listed row, with no size.
+        # file the stat found.  A file deleted in between keeps its listed row.
         found = stats.get(child.path)
         record = found if found is not None and not found.is_deleted else child
         item: dict[str, Any] = {
@@ -419,17 +422,13 @@ async def _grep_file(
         after = key[0]
     max_read_bytes = resource_limits.max_read_bytes
     if max_read_bytes is not None and _oversized(file_stat, max_read_bytes):
-        raise ResourceLimitExceededError(f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)")
+        raise ResourceLimitExceededError(_oversized_message(max_read_bytes))
     try:
         compiled = compile_line_regex(pattern)
     except RegexCompileError:
         return _page_dict([], None, clamped)
     text = (await session.read(path)).decode("utf-8", errors="replace")
-    matches = [
-        (number, line)
-        for number, line in enumerate(text.splitlines(), start=1)
-        if number > after and compiled.search(line)
-    ]
+    matches = [(number, context) for number, context in matching_lines(text, compiled) if number > after]
     shown = matches[:size]
     next_cursor = encode_cursor("grep", bind, [shown[-1][0]]) if len(matches) > size else None
     results = [
@@ -437,9 +436,9 @@ async def _grep_file(
             path=path,
             version_number=file_stat.current_version_number,
             line_number=number,
-            match_context=line.strip(),
+            match_context=context,
         )
-        for number, line in shown
+        for number, context in shown
     ]
     return _page_dict([_match_item(result) for result in results], next_cursor, clamped)
 
@@ -475,10 +474,9 @@ async def _op_find(
         if cursor is not None:
             decode_cursor(cursor, "find", {"namespace": session._namespace_id, "path": resolved})
             raise ValueError("invalid cursor")
-        [version] = (await session.versions(resolved, limit=1)).items
-        entry = search_entry(file_stat, version)
-        matched = find_entry_matches(entry, query, find_preds)
-        items = [_match_item(SearchResult(path=resolved, version_number=version.version_number))] if matched else []
+        matched = find_entry_matches(file_stat, query, find_preds)
+        version_number = file_stat.current_version_number
+        items = [_match_item(SearchResult(path=resolved, version_number=version_number))] if matched else []
         return _page_dict(items, None, clamped)
     page = await session.search(
         query,

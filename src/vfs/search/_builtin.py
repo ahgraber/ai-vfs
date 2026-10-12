@@ -6,9 +6,9 @@ import fnmatch
 import functools
 from pathlib import PurePosixPath
 
-from vfs.models import SearchResult, SearchType
+from vfs.models import FileStat, SearchResult, SearchType
 from vfs.protocols.search import FindPredicates
-from vfs.search._regex import RegexCompileError, compile_line_regex
+from vfs.search._regex import RegexCompileError, compile_line_regex, matching_lines
 from vfs.search._types import SearchMetaEntry, SearchRequest, SearchResponse
 
 
@@ -35,7 +35,7 @@ def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
     return match(0, 0)
 
 
-def find_entry_matches(entry: SearchMetaEntry, query: str, find_predicates: FindPredicates | None) -> bool:
+def find_entry_matches(entry: SearchMetaEntry | FileStat, query: str, find_predicates: FindPredicates | None) -> bool:
     """Return whether ``entry`` meets a FIND search: its name matches the ``query`` glob and every predicate."""
     name = PurePosixPath(entry.path).name
     if not fnmatch.fnmatch(name, query):
@@ -65,18 +65,13 @@ class BuiltinSearch:
     async def search(self, request: SearchRequest) -> SearchResponse:
         """Search entries using glob, find, or regex strategy."""
         entries = request.search_metas
-        if not entries:
-            return SearchResponse()
-
         if request.search_type == SearchType.GLOB:
             return SearchResponse(results=self._glob_search(request.query, request.scope, entries))
-        elif request.search_type == SearchType.FIND:
+        if request.search_type == SearchType.FIND:
             return SearchResponse(
                 results=self._find_search(request.query, request.scope, entries, request.find_predicates)
             )
-        elif request.search_type == SearchType.REGEX:
-            return SearchResponse(results=await self._regex_search(request.query, request.scope, entries, request))
-        return SearchResponse()
+        return SearchResponse(results=await self._regex_search(request.query, request.scope, entries, request))
 
     def _glob_search(self, pattern: str, scope: str, entries: list[SearchMetaEntry]) -> list[SearchResult]:
         pattern_segments = pattern.split("/")
@@ -122,14 +117,13 @@ class BuiltinSearch:
             if not entry.path.startswith(scope):
                 continue
             content = await request.read_content.read(entry.path)
-            for line_num, line in enumerate(content.decode("utf-8", errors="replace").splitlines(), start=1):
-                if compiled.search(line):
-                    results.append(
-                        SearchResult(
-                            path=entry.path,
-                            version_number=entry.version_number,
-                            line_number=line_num,
-                            match_context=line.strip(),
-                        )
-                    )
+            results.extend(
+                SearchResult(
+                    path=entry.path,
+                    version_number=entry.version_number,
+                    line_number=line_num,
+                    match_context=context,
+                )
+                for line_num, context in matching_lines(content.decode("utf-8", errors="replace"), compiled)
+            )
         return results

@@ -62,9 +62,8 @@ class NativeTextSearch(Protocol):
     blob store.  Protect it accordingly: encryption at rest, least-privilege database
     roles, restricted backup, replica, and analytics access.  Text records are
     content-addressed, so one record is shared across namespaces at rest; namespace
-    isolation is enforced at the query boundary only.  GC deletes a text record when its
-    content hash has no remaining version references or its ``params_hash`` profile is
-    retired.
+    isolation is enforced at the query boundary only.  A text record is deleted when GC finds
+    its content hash unreferenced, or when its ``params_hash`` profile is retired.
 
     Attributes
     ----------
@@ -189,9 +188,8 @@ class NativeTextSearch(Protocol):
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:
-        """Delete text artifacts for orphaned content hashes or retired params-hash profiles.
+        """Delete the text records of ``content_hashes`` and of every ``retired_params_hashes`` profile.
 
-        Called by the GC sweep: ``content_hashes`` are hashes with no remaining version
-        references; ``retired_params_hashes`` are profiles whose params have changed.
+        ``content_hashes`` are hashes with no remaining version references.
         """
         ...

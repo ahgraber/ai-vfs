@@ -85,10 +85,11 @@ class OperationBudgetExceededError(VFSError):
 
 
 class ResourceLimitExceededError(VFSError):
-    """A single content read or write exceeded its ``ResourceLimits`` size cap.
+    """A single content read or write, or a whole-directory listing, exceeded its ``ResourceLimits`` cap.
 
     Raised by ``SessionFsPort`` when a native-mount read exceeds
-    ``ResourceLimits.max_read_bytes`` or a write exceeds ``max_write_bytes``.
+    ``ResourceLimits.max_read_bytes``, a write exceeds ``max_write_bytes``, or a
+    directory listing would hold more than ``max_result_items`` entries.
     Unlike the injected ``cat``/``head``/``tail`` verbs — which return a
     structured ``oversized_read`` result — the whole-file FS-port read/write
     surface must raise, since its contract returns raw ``bytes``/version numbers.

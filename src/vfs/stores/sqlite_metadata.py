@@ -118,18 +118,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
                     (self.provider_key, params_hash, content_hash, text),
                 )
 
-        artifact_ref = f"{self.provider_key}:{params_hash}:{content_hash}"
-        return SearchArtifact(
-            status="ready",
-            schema_version=1,
-            provider_key=self.provider_key,
-            provider_version="2",
-            params_hash=params_hash,
-            content_hash=content_hash,
-            created_at=datetime.now(timezone.utc),
-            storage="external",
-            artifact_ref=artifact_ref,
-        )
+        return self._ready_artifact(params_hash, content_hash)
 
     async def regex_candidates(
         self,

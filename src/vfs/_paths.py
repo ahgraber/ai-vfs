@@ -18,9 +18,13 @@ def require_canonical(path: str, name: str = "path") -> None:
         raise ValueError(f"{name} must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
 
 
+TRASH_PREFIX = "/.trash/"
+"""The reserved prefix that holds displaced files; it is also the trash root's directory form."""
+
+
 def in_trash(path: str) -> bool:
     """Return whether ``path`` is the reserved trash prefix ``/.trash`` or below it."""
-    return path == "/.trash" or path.startswith("/.trash/")
+    return dir_prefix(path).startswith(TRASH_PREFIX)
 
 
 class PathRefusedError(ValueError):
