@@ -350,7 +350,7 @@ Added on 2026-10-11 (design `OutcomesNotCallPaths`); it runs before the verifica
 
 Added on 2026-10-11 from the code review of this change; it runs before the verification tasks 9.5 to 9.10.
 
-- [x] 12.1 Test: `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run` (`cat` and `touch` on a trash path, and `mv`) — a store `ValueError` ends the run with `internal_error` and hides the store message; `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message` adds each of `move`'s own refusals, which still fail only the `mv` command.
+- [x] 12.1 Test: `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run` (`cat` and `touch` on a trash path, and `mv`) — a store `ValueError` ends the run with `internal_error` and hides the store message; `tests/unit/test_just_bash_provider.py::TestBashMove::test_mv_failure_is_a_nonzero_exit_with_message` adds each of `move`'s own refusals, which still fail only the `mv` command.
   Evidences execution `VfsExecuteErrorTranslation`.
 - [x] 12.2 Raise every refusal of an operation on well-formed paths (the trash refusals, `move`'s own refusals, a search scope that names a file) as one private `ValueError` subtype, and contain only that subtype in the just-bash adapter, its `touch`, and its `mv`.
 - [x] 12.3 Test: `tests/unit/test_fs_ops.py::test_ls_long_row_describes_one_file_when_the_path_is_replaced` — a file moved over a listed path before the batched stat gives a long-listing row whose version, time, and size come from one file; `::test_ls_long_row_of_a_file_deleted_before_the_sizes_keeps_the_listed_version` — a file deleted in that window keeps its listed row with no size.
@@ -377,3 +377,6 @@ Added on 2026-10-12 from the first `sdd-verify` run; it runs before task 9.10 ru
   Test: `tests/unit/test_permission_check.py::test_execute_check_requires_read_on_cwd`; `::test_check_matches_operation_decision` runs `execute` on a real provider so it reaches the run's `read` check.
 - [x] 14.2 Narrow file-operations `KeywordOnlyArguments` and the storage protocol rule to "every optional argument is keyword-only", replace scenario `PositionalGrantRefused` with an optional-argument scenario, and make `set_index_profile`'s `serving` and `accepted` keyword-only (design `KeywordOnlyStoreSignatures`, `KeywordOnlyVfsAndSessionArguments`).
   Test: `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` and `::test_store_signatures_match_protocol`.
+- [x] 14.3 State in execution `JustBashProvider` that a path the VFS refuses fails only its command, and add scenario `RefusedPathFailsOnlyItsCommand` (design `RefusedPathFailsOnlyItsCommand`).
+  Test: `tests/unit/test_just_bash_builtins.py::test_creating_in_the_trash_fails_only_its_command`; `tests/unit/test_just_bash_provider.py::TestBashMove::test_mv_failure_is_a_nonzero_exit_with_message`.
+- [x] 14.4 Record the tombstone search predicate as a known limitation owned by operation-journal (design `BuiltinSearchBecomesPrivate`).

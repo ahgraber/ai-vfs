@@ -96,6 +96,8 @@ In build-dependency order.
   Making required arguments keyword-only across the public API is left to a change of its own.
 - **What the `execute` check covers** (decided with the user on 2026-10-12).
   `require_permission` with `operation="execute"` also checks `read` on the path, because a run reads its `cwd`; a principal with `execute` and no `read` fails the check as it fails the run (decision `PublicRequirePermissionWrapsPrivateCheck`).
+- **A refused path in just-bash** (decided with the user on 2026-10-12).
+  A write into the trash or a directory moved into itself fails only the command that made it, with the VFS's message on stderr, as a missing or denied path does; every other `ValueError` ends the run (decision `RefusedPathFailsOnlyItsCommand`).
 - **The permission check on `Session`** (decided with the user on 2026-10-11).
   `Session.require_permission(path, *, operation)` resolves `path` through `cwd` and calls `VFS.require_permission`; the FS-port's `mkdir` checks through it instead of reading `Session` internals.
   The name stays `require_permission`: it returns or raises the action's own error, and the package's `has_*` and `is_*` names return a bool (decision `SessionRequirePermission`).

@@ -211,6 +211,7 @@ Resolved with the product owner on 2026-10-02.
 - **Finding deleted files.**
   The baseline search spec says FIND supports a live/tombstone type, and `FindPredicates(type="tombstone")` is accepted, but search enumerates only live files, so the filter always returns nothing.
   Options: (a) make it work, by enumerating deleted files in search or by answering from the journal, or (b) remove `"tombstone"` from `FindPredicates` and the search spec, a breaking change to a public type.
+  Today the `FindByType` scenario is evidenced only by a test of the private find function; under (a), its evidence goes through `VFS.search`.
 - **Undo of a delete in the trash.**
   file-operations `TrashPrefix` says a trash entry's content never changes, yet `delete` on a trash entry succeeds and publishes a tombstone version (access-control `TrashCheckMatchesRefusal`).
   Undoing that delete must publish a version at a trash path, which the write refusal for the trash prefix refuses, and which `UndoRequiresInversePermissions` ("write for a restored version") would also refuse.

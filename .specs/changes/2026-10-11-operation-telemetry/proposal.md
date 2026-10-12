@@ -150,6 +150,10 @@ The first edits `OTelSpansOnAllOperations` and adds `lookup`, which takes sandbo
 - **A public name for the refusal error.**
   protocol-surface-cleanup raises every refusal of an operation on well-formed paths (a write into the trash, a directory moved into itself, a search scope that names a file) as one `ValueError` subtype, `PathRefusedError`, in `vfs.errors`, not exported.
   Under `error.type` its class name becomes an observable value, so decide whether to export it under a stable name and list it in the guide.
+  Decide also whether it joins the `VFSError` hierarchy.
+  It is a `ValueError`, not a `VFSError`, so `VfsExecuteErrorTranslation` has no row for it: a Monty script that does not catch a refusal ends with `error_type="provider_error"` and the `ValueError` message, while every other uncaught VFS error gets its own `error_type`.
+  The just-bash adapter fails only the refusing command, so it reports no `error_type` for a refusal (execution `JustBashProvider`).
+  Library callers catch it today as `ValueError`; a class that is both a `VFSError` and a `ValueError` would keep them working.
 - **A refused variant in the coverage test.**
   `ArgumentErrorTraced` is evidenced by one `read` scenario.
   Give each coverage recipe a refused-argument variant that asserts one span with `error.type` set, so "the span covers the whole call" is checked for every traced method.

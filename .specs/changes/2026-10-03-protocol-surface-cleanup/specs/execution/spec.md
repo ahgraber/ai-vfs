@@ -366,6 +366,206 @@ Serves: examples-run-as-written
 - **WHEN** `vfs.execute(code, namespace_id, principal_id, "monty")` is called with the principal and provider name as positional arguments
 - **THEN** `TypeError` is raised and no provider is resolved
 
+### Requirement: JustBashProvider
+
+> Previously: the requirement named three file errors that fail only their command (a missing path, a denied path, an operation with no VFS equivalent) and ended the run on every other error, so it did not say what a path the VFS refuses does.
+
+The system SHALL provide a just-bash execution provider that runs bash over the governed VFS by injecting an FS-port-backed filesystem, so that bash builtins (`cat`, `ls`, pipes, redirection) operate on VFS files with the principal's permissions enforced.
+The provider SHALL replace the `grep`, `find`, and `glob` builtins so they resolve to the VFS search index — parity with the Monty search verbs — rather than brute-force file enumeration.
+The provider SHALL replace the `ls` builtin so it resolves to the injected `ls` verb: it lists files, dot-named files included, and child directories in name order, and `ls -l` adds sizes.
+`ls` of a path that is neither a visible file nor a prefix with a visible entry beneath it SHALL write `ls: cannot access '<path>': No such file or directory` to stderr and exit 2; `ls` of a visible file SHALL print that file.
+The `ls`, `grep`, `find`, and `glob` builtins SHALL write at most `max_result_items` results to stdout; when more results exist, each SHALL write exactly one stderr line of the form `<verb>: output truncated after <n> results; narrow the pattern or path`, SHALL set `ExecutionResult.output_truncated`, and SHALL exit with the status it would have had without truncation.
+These builtins SHALL accept no paging flags.
+The replaced builtins SHALL accept only these options, alone or combined as short flags, and each option listed as a no-op SHALL NOT change the output:
+
+| Builtin | Supported       | Accepted as no-ops |
+| ------- | --------------- | ------------------ |
+| `ls`    | `-l`            | `-1`, `-a`, `-A`   |
+| `grep`  | `-r`, `-R`      | `-n`, `-H`, `-E`   |
+| `find`  | `-name PATTERN` | none               |
+| `glob`  | none            | none               |
+
+Any other option SHALL make the builtin write `<verb>: unsupported option <option>; supported: <list>` to stderr and exit 2 without running the operation.
+An argument `--` SHALL end the options, so every later argument is an operand.
+`grep`, `find`, and `ls` SHALL process each path operand in turn, and relative operands and the `glob` scope SHALL resolve against the shell's current directory, including after a `cd` in the script.
+`grep PATTERN` with no path operand SHALL match the lines of its standard input (none when nothing was piped), printing each matching line and exiting 1 when none matches, as GNU `grep` does; with `-r` or `-R` and no path operand it SHALL search the current directory.
+Unlike GNU `grep`, which refuses a directory operand without `-r`, `grep` SHALL search a directory operand recursively whether or not `-r` is given, because agents address directories directly; POSIX leaves directory operands undefined.
+The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether the run succeeded or failed.
+When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
+`mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
+A file operation on a path that does not exist, or that the principal may not access, or that has no VFS equivalent, or that the VFS refuses for that path (a write into the trash, a directory moved into itself), SHALL fail only the command that made it, as in bash: the command writes its error message to stderr (`No such file or directory`, `Permission denied`, `Operation not supported`, or the VFS's refusal message) and exits non-zero, and the script continues.
+Every other VFS error SHALL end the run, and `vfs.execute` SHALL report it with its `VfsExecuteErrorTranslation` `error_type`.
+Where the provider cannot contain a per-file failure to one command, the run SHALL end with that error's `error_type`, never `"internal_error"`, and its `stderr` SHALL carry the error and the truncation notices and MAY omit the rest of its standard error.
+The error a command reports SHALL distinguish a denied path from a missing one.
+Every builtin SHALL perform its POSIX behavior on VFS files, or fail only its command with `Operation not supported`, except where this requirement states a deviation.
+`touch` SHALL create each missing file empty and leave an existing file unchanged; it SHALL refuse `-d`, `-t`, and `-r`, because the VFS derives a file's modification time from its versions.
+When a script runs to completion but exits non-zero, the provider SHALL return `ExecutionResult(success=False, error_type="nonzero_exit")` carrying the script's stderr in `error_message` (and stdout in `output`), so a failing command is not reported as a success.
+
+Serves: sandbox-calls-are-governed
+
+#### Scenario: BashCatReadsVfsFile
+
+- **GIVEN** a file exists in the VFS and the principal has read permission
+- **WHEN** sandboxed bash runs `cat /path`
+- **THEN** the VFS file's current content is produced on stdout
+
+#### Scenario: BashWritePersistsVersion
+
+- **GIVEN** the principal has write permission
+- **WHEN** sandboxed bash writes a file (e.g. redirection `> /path`)
+- **THEN** a new VFS version is created with the written content
+
+#### Scenario: GrepRoutesToSearchIndex
+
+- **GIVEN** a metadata store exposing the native search index and matching indexed files
+- **WHEN** sandboxed bash runs `grep PATTERN /scope`
+- **THEN** results come from the VFS search index (the overridden builtin), not brute-force
+  enumeration of every file
+
+#### Scenario: BashRespectsPermissions
+
+- **GIVEN** the principal lacks read permission on a path
+- **WHEN** sandboxed bash runs `cat` on that path
+- **THEN** `cat` writes `cat: <path>: Permission denied` to stderr and exits 1, the file's content is not produced, and the script continues; the bash provider does not bypass access control
+
+#### Scenario: MissingFileFailsOnlyItsCommand
+
+- **GIVEN** no file exists at `/p/missing.txt`
+- **WHEN** sandboxed bash runs `stat /p/missing.txt || echo gone`
+- **THEN** the run succeeds with `gone` on stdout and `stat: cannot stat '/p/missing.txt': No such file or directory` on stderr
+
+#### Scenario: EveryBuiltinFailsOnlyItsCommand
+
+- **GIVEN** a file the principal may not read, and a path with no file
+- **WHEN** sandboxed bash runs any builtin that takes a file operand on either path, followed by `echo after`
+- **THEN** the builtin fails or succeeds on its own, `after` is printed, the run succeeds, and no output names the principal, the namespace, or the file's content; for example `wc /secret/plan.txt` writes `wc: /secret/plan.txt: Permission denied` and exits 1
+
+#### Scenario: DeniedInputRedirectEndsTheRun
+
+- **GIVEN** a file the principal may not read
+- **WHEN** sandboxed bash runs `cat < /secret/plan.txt; echo after`
+- **THEN** the run fails with `error_type="permission_denied"` and `stderr` holding `bash: /secret/plan.txt: Permission denied`
+
+#### Scenario: AppendNeverReplacesAnUnreadableFile
+
+- **GIVEN** a file the principal may write but not read
+- **WHEN** sandboxed bash runs `echo x >> <file>`, `echo x | tee -a <file>`, or `touch <file>`, followed by `echo after`
+- **THEN** the command writes `Permission denied` and fails, `after` is printed, the run succeeds, and the file's content is unchanged
+
+#### Scenario: UnsupportedOperationFailsOnlyItsCommand
+
+- **GIVEN** a readable file `/p/a.txt`
+- **WHEN** sandboxed bash runs `chmod 644 /p/a.txt; echo after`
+- **THEN** `chmod` writes `chmod: changing permissions of '/p/a.txt': Operation not supported` and exits 1, and `after` is printed
+
+#### Scenario: RefusedPathFailsOnlyItsCommand
+
+- **GIVEN** a principal that may write `/`
+- **WHEN** sandboxed bash runs `mkdir /.trash/d; echo exit=$?; echo after`
+- **THEN** `mkdir` writes `mkdir: cannot create directory '/.trash/d':`, a space, and the VFS's refusal of a write into the trash, `exit=1` and `after` are printed, and the run succeeds
+
+#### Scenario: TouchCreatesOnlyMissingFiles
+
+- **GIVEN** an existing file `/p/a.txt` and no file at `/p/new.txt`
+- **WHEN** sandboxed bash runs `touch /p/a.txt /p/new.txt`
+- **THEN** `/p/new.txt` exists and is empty, `/p/a.txt` has no new version, and the command exits 0
+
+#### Scenario: BashNonZeroExitReportsFailure
+
+- **GIVEN** the principal has execute permission
+- **WHEN** sandboxed bash runs a script that writes to stderr and exits non-zero
+- **THEN** `ExecutionResult(success=False, error_type="nonzero_exit")` is returned with the stderr in `error_message`
+
+#### Scenario: BashMvRefusesOccupiedDestination
+
+- **GIVEN** live VFS files at `/a.md` and `/b.md`
+- **WHEN** sandboxed bash runs `mv /a.md /b.md`
+- **THEN** the command exits non-zero with a destination-exists message on stderr and both files are unchanged
+
+#### Scenario: BashMvForceReplaces
+
+- **GIVEN** live VFS files at `/a.md` (three versions) and `/b.md`
+- **WHEN** sandboxed bash runs `mv -f /a.md /b.md`
+- **THEN** `/b.md` is the file formerly at `/a.md` with its three versions, and the former `/b.md` is live at its trash path `/.trash/<id>/b.md`
+
+#### Scenario: BashLsShowsSubdirectoriesInNameOrder
+
+- **GIVEN** files `/p/b.txt`, `/p/a.txt`, and `/p/a/x.txt`
+- **WHEN** sandboxed bash runs `ls /p`
+- **THEN** stdout lists `a`, `a.txt`, and `b.txt` in that order
+
+#### Scenario: BashOutputTruncationNamed
+
+- **GIVEN** `max_result_items=10` and more than 10 results for each of `ls /p`, `grep PATTERN /p`, `find /p`, and `glob '**/*'`
+- **WHEN** sandboxed bash runs each command
+- **THEN** each writes 10 results to stdout and exactly one stderr line `<verb>: output truncated after 10 results; narrow the pattern or path`, and `grep`, `find`, and `glob` exit 0
+
+#### Scenario: BashOutputUntruncatedHasNoNotice
+
+- **GIVEN** `max_result_items=10` and 10 results for `grep PATTERN /p`
+- **WHEN** sandboxed bash runs the command
+- **THEN** it writes 10 results and nothing to stderr, and `ExecutionResult.output_truncated` is `False`
+
+#### Scenario: TruncationSurvivesPipeline
+
+- **GIVEN** `max_result_items=10` and 25 matches for `grep PATTERN /p`
+- **WHEN** `vfs.execute` runs `grep PATTERN /p | wc -l` with the just-bash provider
+- **THEN** the result has `success=True`, `output` holding `10`, `output_truncated=True`, and `stderr` holding the `grep` truncation notice
+
+#### Scenario: SwallowedListingRefusalFailsRun
+
+- **GIVEN** `max_result_items=3` and a directory `/big/` with four children
+- **WHEN** `vfs.execute` runs `du /big` with the just-bash provider
+- **THEN** the result has `success=False` and `error_type="budget_exceeded"`
+
+#### Scenario: UnsupportedOptionRejected
+
+- **GIVEN** files that `grep -i foo /p`, `grep -l foo /p`, `find /p -type d`, and `ls -R /p` would address
+- **WHEN** sandboxed bash runs each command
+- **THEN** each exits 2 with `<verb>: unsupported option <option>; supported: <list>` on stderr and writes nothing to stdout
+
+#### Scenario: NoOpOptionsAccepted
+
+- **GIVEN** files under `/p/`, including `/p/.env`
+- **WHEN** sandboxed bash runs `ls -la /p`, `ls -1A /p`, and `grep -rnE PATTERN /p`
+- **THEN** each succeeds; the `ls` output includes `.env` and matches `ls -l /p` and `ls /p` respectively, and the `grep` output matches `grep PATTERN /p`
+
+#### Scenario: LsMissingPath
+
+- **GIVEN** no file at `/nope` and no visible entry beneath `/nope/`, and a directory `/secret/` whose only files the principal may not read
+- **WHEN** sandboxed bash runs `ls /nope` and `ls /secret`
+- **THEN** each exits 2 with `ls: cannot access '<path>': No such file or directory` on stderr
+
+#### Scenario: LsOfFilePrintsFile
+
+- **GIVEN** a visible file `/p/a.txt`
+- **WHEN** sandboxed bash runs `ls /p/a.txt`
+- **THEN** stdout lists `/p/a.txt` and the exit status is 0
+
+#### Scenario: GrepFiltersPipedInput
+
+- **GIVEN** a file `/p/a.txt` holding the lines `alpha`, `needle one`, and `needle two`
+- **WHEN** sandboxed bash runs `cat /p/a.txt | grep needle`
+- **THEN** stdout is `needle one` and `needle two`, one per line, and the exit status is 0
+
+#### Scenario: GrepWithoutPathReadsInput
+
+- **GIVEN** a matching file `/w/a.txt` and a shell whose current directory is `/w/`
+- **WHEN** sandboxed bash runs `grep needle` with nothing piped, then `grep -r needle`
+- **THEN** the first writes nothing and exits 1, and the second writes the match in `/w/a.txt`
+
+#### Scenario: GrepAndFindEachOperand
+
+- **GIVEN** matching files under `/a/` and `/b/`
+- **WHEN** sandboxed bash runs `grep PATTERN /a /b` and `find /a /b`
+- **THEN** each command writes the results for `/a` followed by the results for `/b`
+
+#### Scenario: RelativeOperandsFollowShellCwd
+
+- **GIVEN** files `/w/sub/a.txt` and `/sub/decoy.txt`
+- **WHEN** sandboxed bash runs `cd /w && ls sub && grep PATTERN sub && find sub && glob 'sub/*'`
+- **THEN** every command addresses `/w/sub/` and none addresses `/sub/`
+
 ### Requirement: ExecutionProviderRegistry
 
 > Previously: `resolve_execution_provider(name, config)` took a configuration argument it never read, and `VFSConfig.execution_providers` accepted a provider list that no operation read.

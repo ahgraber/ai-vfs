@@ -229,6 +229,8 @@ The specs drop the names of the removed reader and request type without changing
 Deleted with the seam: `VFS._provider_search_meta` (writes use `{}` as the base manifest), `IndexMaintenance._index_with_provider`, the provider parameter of `IndexMaintenance`, and `instrument_calls(self._search, "search", SearchProvider)`.
 `_SEARCH_TYPES` stays as the dispatch table.
 The requirement `PluggableSearchProviders` is removed and `SearchDispatchByCapability` added, so tests and docstrings that cite the old name cite the new one.
+Known limitation (decided with the user on 2026-10-12): `FindSearchPredicates` keeps the baseline's live/tombstone type, but `VFS.search` lists only live files, so `type="tombstone"` matches nothing, and `FindByType` is evidenced only by a test of the private find function.
+The gap predates this change; whether to make the filter work or remove it belongs to the operation-journal change, whose proposal carries it.
 
 **Rationale:** A native index answers candidate queries over a whole scope; it cannot satisfy a protocol that filters a caller-listed batch, so the seam had one implementation and one dead hook (`index()` returned `None`).
 `NativeTextSearch` is the real extension point; keeping a second, unusable one misleads backend authors.
@@ -367,6 +369,23 @@ Running code is checked against `cwd`, and the trash root has no former path to 
 
 **Known limitation:** a rule in the trash prefix that holds `admin`, written to the store directly or left by earlier code, still counts toward `has_any_admin`, so `bootstrap_admin` stays closed for its namespace even if no other admin exists.
 The VFS has no revoke, and `grant` refuses the prefix, so only a direct store write removes such a rule.
+
+### Decision: RefusedPathFailsOnlyItsCommand
+
+**Chosen:** Every refusal of an operation on well-formed paths raises one private `ValueError` subtype, `PathRefusedError`: a write, `rollback`, grant, or run in the trash, the three refusals of `move`, and a search scope that names a file.
+In just-bash, a refused path fails only the command that used it, with the VFS's message on stderr, as a missing, denied, or unsupported path does (execution `JustBashProvider`, decided with the user on 2026-10-12).
+Every other `ValueError` still ends the run.
+
+**Rationale:** Each provider gives the script the errors it can act on in the script's own language.
+A Monty script receives every VFS error as an exception it can catch, and the refusal arrives there as `ValueError`.
+A bash script has no exception types, only a command's exit status and stderr, so the adapter splits errors in two: errors that bash reports for one file (`ENOENT`, `EACCES`, `EOPNOTSUPP`) fail that command, and errors that bash has no per-file form for (a conflict, an exhausted budget, a failed transaction) end the run, so `cmd || true` cannot hide them.
+A refused path belongs to the first group: bash reports a write to a read-only filesystem (`EROFS`) and a directory moved into itself (`EINVAL`) per file.
+One subtype lets the adapter contain exactly these refusals; a bare `ValueError` would also contain a decoding error or a programming error.
+
+**Alternatives considered:**
+
+- End the run on a refused path: a script that runs `mkdir` in the trash would stop, where bash would go on with the next command.
+- A new `VFSError` subclass: it changes the type that library callers catch for these refusals, and the error's public name belongs to the operation telemetry change, where its class name becomes an observable value.
 
 ### Decision: SessionUsesPublicVfsQueries
 
