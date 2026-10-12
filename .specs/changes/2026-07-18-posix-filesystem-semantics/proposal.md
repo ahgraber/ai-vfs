@@ -269,6 +269,21 @@ Notes:
   `UnsupportedOperationError` reaching `vfs.execute` from elsewhere (a Monty script) reports `error_type="unsupported"` (`2026-09-19-unified-paging`, `UnsupportedErrorType`).
 - Task carried over (decided with the user on 2026-10-09): re-parent the `Serves:` backlink of execution `VfsExecuteErrorTranslation`.
   `2026-09-19-unified-paging` tagged it `Serves: bounded-sandbox-output`, a weak fit kept for now; when this change defines its stories, point the requirement at the story that covers how sandbox errors reach callers.
+- **Directory access.**
+  "Access to a directory" means different things at different entry points.
+  With a principal whose only grant is read on `/d/a/` and files at `/d/a/x.txt` and `/d/b/y.txt`, `lookup("/d/")` reports a directory and `list_children("/d/")` shows `/d/a/`, but `cd /d/` and `require_permission("/d/", read)` raise `PermissionDeniedError`.
+  State one requirement for directory access, with these clauses:
+  1. A directory exists for a principal when it is `/` or `/.trash/`, or (until directory records) when a live file the principal may read lies beneath it; with directory records, when its record exists and is visible.
+  2. A principal may read a directory (`cd`, list, a `read` check) when its rules give read on the directory's path, or when the directory exists for it (the user's lean of 2026-10-12, and Q3's visibility rule); a directory it may not read looks missing (Q3: `NotFoundError` everywhere, so retire `CdPermissionDenied`).
+  3. An operation over a directory (a directory move) needs the operation on every path beneath; grants alone decide, so a refusal names no path beneath.
+     Directory copy follows Q3 instead: hidden files are skipped.
+  4. Any other operation at a directory path (`mkdir`, `rmdir`, `write`, `execute` on `cwd`, `admin` for a grant) is decided by the rules on that path, as for a file; `rmdir`'s emptiness and the `parents=False` missing-parent check are checks on data inside the operation, beside the existing refusal of a directory move whose members would land in the trash.
+- Questions the directory-access rule raises:
+  - After clause 2, a hidden directory is `None` from `lookup` while a denied file at a bare path still raises `PermissionDeniedError` (`LookupDeniedFileRaises`), so `lookup` on a denied path tells the caller whether a file is there; decide whether a denied file should also look missing.
+  - `stat` raises `PermissionDeniedError` on a denied path while `stat_many` omits it (`BatchedStatOmitsHiddenAndMissing`), and access-control `InvisiblePruning` says to "exclude unauthorized paths from list and stat results"; settle which reading holds once hidden directories look missing.
+  - The user's `mkdir` case: creating a directory before any file exists in it.
+    Directory records answer it; confirm that a directory created by `mkdir` is visible to its creator under clause 2.
+  - The new error classes for a file/directory mismatch need rows in the execute error table and in both sandbox adapters' per-command containment.
 - Upstream to track: just-bash issue #9 and its fix PR #11 (`dbreunig/just-bash-py`, both open as of 2026-10-07) report that commands catch only `FileNotFoundError`, `IsADirectoryError`, and `PermissionError`, so any other backend exception escapes `Bash.exec`.
   PR #11 adds one `except OSError` at the command boundary; if it lands, subclassing the VFS errors from `OSError` types would make every per-file VFS error an ordinary command failure.
 

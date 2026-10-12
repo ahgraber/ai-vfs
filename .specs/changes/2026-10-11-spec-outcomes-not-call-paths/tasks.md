@@ -8,7 +8,8 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 - [ ] 0.1 For every MODIFIED block in this change's deltas, diff the block's source text (this change's text minus its rewrites) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and re-apply this change's rewrite (design `WriteNowRecopyAfterSync`).
 - [ ] 0.2 Confirm each finding in the design's Finding inventory is either applied, superseded by the baseline, or listed as not a pin in the design; record the result here.
-- [ ] 0.3 Run `uv run --quiet <sdd skill>/scripts/check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-11-spec-outcomes-not-call-paths`.
+- [ ] 0.3 Add a MODIFIED access-control `PermissionCheck` that separates its two claims, without changing what it guarantees: the trash refusals raise before any storage access, while the check for a trash directory, like `cd` into it, depends on whether it holds an entry the principal may read, which needs storage.
+- [ ] 0.4 Run `uv run --quiet <sdd skill>/scripts/check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-11-spec-outcomes-not-call-paths`.
 
 ## 1. Storage
 

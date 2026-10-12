@@ -401,6 +401,8 @@ Naming the method made each refactor of the routing a spec change while the guar
 Real misses keep raising: `cat` of a missing file, `mv` of a missing source, and the POSIX error translation still see `NotFoundError` from `read` or `move`.
 Known limitation: just-bash implements `>>` and its file-descriptor redirections itself, by reading the target and treating `FileNotFoundError` as empty, so appending to a new file with `>>` still records one failed `vfs.read`; the adapter receives a plain read and cannot tell it from `cat` of a missing file.
 Removing it needs a change in just-bash, or a check before every sandbox read, which would add a `vfs.lookup` to each `cat`.
+Known limitation (accepted by the user on 2026-10-12): `lookup` and `list_children` report a directory when a readable file lies beneath it, while `cd` and `require_permission` with `read` decide by the rules on the directory's path, so a principal whose only grant is on `/d/a/` sees `/d/` and cannot `cd` into it.
+One definition of directory access belongs to the POSIX filesystem semantics change, which owns directories; its proposal carries the handover.
 
 **Rationale:** The sandbox asked what was at a path by calling `stat` and catching the miss, so every expected miss was a failed `vfs.stat` span and, under operation telemetry, an error measurement that buries real misses; a directory probe was also two operations, `stat` and `list`, where it is now one.
 `FileStat | DirectoryEntry | None` reuses the types `list_children` already mixes, so callers branch on the model type as they do there, and no new public type is added.

@@ -101,3 +101,12 @@ Research with source citations: `._scratch/monty-v1-config-research.md` (2026-10
 
 3. **Wall-clock bound and sandbox clock (2026-10-01): settled in `design.md`.**
    `vfs.execute`'s `wait_for` stays the wall-clock bound (`LimitMapping`), and the sandbox keeps pydantic-monty's default clock and entropy (`SandboxClockAndEntropy`).
+
+## Open Questions
+
+- **Containment of `DestinationExistsError`.**
+  After this change only a directory `mv` raises `DestinationExistsError` (`DirectoryMoveRefusalMessage`); keep it in the set of errors a sandbox adapter contains per command, beside the path refusals, missing paths, and denials.
+- **Provider lifetime in `execute`.**
+  `execute` takes its provider from the per-VFS cache keyed by provider name (`ProviderLifetimePerVfs`) instead of resolving a new one per call; keep the permission check on `cwd` ahead of first use, so a denied caller starts no pool.
+- **A sandbox rename is two operations.**
+  `RenameOverwritesInPlace` performs a `copy` and a `delete` for one charged sandbox call; operation-journal records them as two entries, so say so in this change's design.

@@ -205,3 +205,25 @@ Resolved with the product owner on 2026-10-02.
    Permission change: `admin` on its `path_prefix`.
    Execute outcome: the invoking principal or `admin` on `/`; never governed by `cwd`.
    Namespace creation and GC run: `admin` on `/`.
+
+## Open Questions
+
+- **Finding deleted files.**
+  The baseline search spec says FIND supports a live/tombstone type, and `FindPredicates(type="tombstone")` is accepted, but search enumerates only live files, so the filter always returns nothing.
+  Options: (a) make it work, by enumerating deleted files in search or by answering from the journal, or (b) remove `"tombstone"` from `FindPredicates` and the search spec, a breaking change to a public type.
+- **Undo of a delete in the trash.**
+  file-operations `TrashPrefix` says a trash entry's content never changes, yet `delete` on a trash entry succeeds and publishes a tombstone version (access-control `TrashCheckMatchesRefusal`).
+  Undoing that delete must publish a version at a trash path, which the write refusal for the trash prefix refuses, and which `UndoRequiresInversePermissions` ("write for a restored version") would also refuse.
+  Options: refuse `delete` in the trash like `write` and `rollback`, or authorize the undo by the entry's governing (former) path and publish through an internal step, as returning a displaced file to the trash already does.
+- **A refused `execute` writes no entry.**
+  An `execute` refused before dispatch (a bad `cwd`, a denied permission) starts no invocation; `InvocationCorrelation` implies it has no entry, but no requirement says so.
+  Add the sentence.
+- **`undo`'s permission per path.**
+  State `undo`'s permission in access-control `PermissionCheck` terms: the check decides, for each path the inverse operations name, as each inverse operation would.
+  The planned `2026-10-12-operation-access-plans` change builds each operation's checks as data; `undo`'s checks are then the composition of its inverse operations' checks, and the check-versus-action test covers `undo`.
+- **Entry visibility is a second kind of authorization.**
+  `HistoryQuery` decides an entry's visibility from every effect's governing path, and an effect-less entry from its authority (admin on `path_prefix`, the invoker or admin on `/`).
+  This needs storage and must run before `undo` evaluates any file-level check, so design it as a gate ahead of the file checks.
+- **A sandbox rename is two journal entries.**
+  `2026-10-01-monty-v1-migration` maps a sandbox rename onto an existing file to a `copy` and a `delete` (`RenameOverwritesInPlace`), so it is journaled as two entries, and undoing it is two undos.
+  State this where the journal describes what one entry covers.
