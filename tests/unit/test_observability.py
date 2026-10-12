@@ -717,6 +717,23 @@ class TestOperationCoverage:
         assert store_spans and all(s.parent.span_id == span.context.span_id for s in store_spans)
 
     @pytest.mark.asyncio
+    async def test_lookup_span(self, otel_vfs_instance):
+        """OTelSpansOnAllOperations: one vfs.lookup span with the operation attributes; its store calls are its children."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, "lookup", {"read", "write"})
+        await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=agent.id)
+        with captured_spans() as exporter:
+            await vfs.lookup(ns.id, "/docs/a.md", principal_id=agent.id)
+        [span] = spans_named(exporter, "vfs.lookup")
+        assert dict(span.attributes) == {
+            "vfs.namespace": ns.id,
+            "vfs.path": "/docs/a.md",
+            "vfs.principal_id": agent.id,
+        }
+        assert root_names(exporter) == ["vfs.lookup"]
+        assert children_of(exporter, span)
+
+    @pytest.mark.asyncio
     async def test_require_permission_span(self, otel_vfs_instance):
         """RequirePermissionSpan: one vfs.require_permission span; the permission lookup is its child."""
         vfs = otel_vfs_instance

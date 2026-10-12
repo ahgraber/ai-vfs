@@ -223,10 +223,14 @@ async def test_rollback_to_stale_profile_version_derives_fresh_artifact(vfs_nts,
     blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
     rolled_back = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
+    results = (
+        await vfs_nts.search(ns.id, "old", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+    ).items
 
     artifact = SearchArtifact.from_dict(rolled_back.search_meta[nts.provider_key])
     assert artifact.params_hash == "profile-v2"
     assert len(blob_reads) == 1
+    assert [result.path for result in results] == ["/file.txt"]
 
 
 @pytest.mark.asyncio

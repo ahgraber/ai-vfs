@@ -387,6 +387,36 @@ async def test_refused_call_costs_one_operation(world, command, stops_before_the
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [("readlink", ("/p/a.txt",)), ("utimes", ("/p/a.txt", 0.0, 0.0))],
+    ids=["readlink", "utimes"],
+)
+async def test_adapter_refuses_unreachable_operation_as_unsupported(world, method, args):
+    """SandboxCallsChargedOnEntry: the adapter refuses ``readlink`` and ``utimes`` through the FS-port, charged
+    one operation and reported as ``Operation not supported``.
+
+    No builtin reaches these on a regular file, so the test calls the adapter directly.
+    """
+    import errno
+
+    from vfs.execution.fs_ops import OperationCounter, RunDiagnostics
+    from vfs.execution.fs_port import SessionFsPort
+    from vfs.execution.just_bash_provider import _JustBashFs
+    from vfs.session import Session
+
+    vfs, ns, _admin, reader = world
+    counter = OperationCounter(10)
+    port = SessionFsPort(Session(vfs, ns.id, reader.id), ResourceLimits(max_operations=10), counter)
+    adapter = _JustBashFs(port, RunDiagnostics())
+
+    with pytest.raises(OSError) as refused:
+        await getattr(adapter, method)(*args)
+
+    assert (refused.value.errno, str(refused.value), counter.count) == (errno.EOPNOTSUPP, "Operation not supported", 1)
+
+
+@pytest.mark.asyncio
 async def test_touch_does_not_contain_a_value_error_outside_the_trash(world, monkeypatch):
     """The touch override reports only a refused trash path; any other ValueError ends the run."""
     from vfs.execution.fs_port import SessionFsPort

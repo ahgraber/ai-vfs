@@ -29,7 +29,7 @@ from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
-from tests.store_probes import record_audit_events
+from tests.store_probes import record_audit_events, record_store_calls
 from tests.vfs_world import self_admin
 
 from vfs.errors import (
@@ -890,6 +890,23 @@ async def test_execute_arguments_keyword_only(env):
         await vfs.execute("pass", ns.id, agent.id, "monty")
 
     resolve.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_non_canonical_cwd_refused_before_storage(env, monkeypatch):
+    """VfsExecutePermission: a non-canonical ``cwd`` raises ``ValueError`` before any store call or provider lookup."""
+    vfs, ns, _admin, agent = env
+    calls = record_store_calls(vfs, monkeypatch)
+    from vfs.execution import registry
+
+    with (
+        patch.object(registry, "resolve_execution_provider") as resolve,
+        pytest.raises(ValueError, match="canonical"),
+    ):
+        await vfs.execute("pass", ns.id, principal_id=agent.id, provider_name="monty", cwd="/x/../y/")
+
+    resolve.assert_not_called()
+    assert calls == []
 
 
 @pytest.mark.asyncio
