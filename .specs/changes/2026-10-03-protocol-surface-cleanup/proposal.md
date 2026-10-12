@@ -91,6 +91,8 @@ In build-dependency order.
   The requirements this change modifies name an internal method only where it is public API, a protocol member, or an observable name; six sentences that named a call path are restated as outcomes, and (decided with the user on 2026-10-12) execution `LsLongIncludesSize` states the cost of `ls -l` sizes as at most one `vfs.stat_many` operation per page instead of naming the session call; the remaining findings go to the change `2026-10-11-spec-outcomes-not-call-paths` (decision `OutcomesNotCallPaths`).
 - **The keyword-only rule for `VFS` and `Session`** (decided with the user on 2026-10-06).
   The rule shipped before this change without a spec sentence; this change states it in file-operations `KeywordOnlyArguments`, mirroring the store rule, so the specs show the signatures the library accepts (decision `KeywordOnlyVfsAndSessionArguments`).
+- **What the `execute` check covers** (decided with the user on 2026-10-12).
+  `require_permission` with `operation="execute"` also checks `read` on the path, because a run reads its `cwd`; a principal with `execute` and no `read` fails the check as it fails the run (decision `PublicRequirePermissionWrapsPrivateCheck`).
 - **The permission check on `Session`** (decided with the user on 2026-10-11).
   `Session.require_permission(path, *, operation)` resolves `path` through `cwd` and calls `VFS.require_permission`; the FS-port's `mkdir` checks through it instead of reading `Session` internals.
   The name stays `require_permission`: it returns or raises the action's own error, and the package's `has_*` and `is_*` names return a bool (decision `SessionRequirePermission`).

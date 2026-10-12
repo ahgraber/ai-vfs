@@ -144,11 +144,9 @@ The first edits `OTelSpansOnAllOperations` and adds `lookup`, which takes sandbo
   Today an `execute` run records two operations: its own `vfs.execute` span and a nested `vfs.require_permission` span, because the session it builds checks read on `cwd` through `cd`.
   The protocol-surface-cleanup decision of 2026-10-10 that produced this scoped the operation-metric tests; it did not decide that a run should be two operations.
   Under this change every `require_permission` call is a span and a histogram series, so the nested check inflates `require_permission` counts in every deployment.
-  Recommendation: `execute` checks `execute` and read on `cwd` once, inside its own span, and binds the session without a second check.
+  `require_permission(operation="execute")` already checks `execute` and then `read` on `cwd` (protocol-surface-cleanup, decided with the user on 2026-10-12).
+  Recommendation: `execute` makes that same two-grant check once, inside its own span, and binds the session without a second check.
   This is an observable change (span tree, metric series), so it needs a dated user decision.
-- **What `require_permission(operation="execute")` checks.**
-  It checks `execute` on `cwd` only, while the action also needs read on `cwd`; access-control `PermissionCheck` says the check decides as the action does.
-  Decide it with the item above: if the check carries both, the nested read check is a duplicate.
 - **A public name for the refusal error.**
   protocol-surface-cleanup raises every refusal of an operation on well-formed paths (a write into the trash, a directory moved into itself, a search scope that names a file) as one `ValueError` subtype, `PathRefusedError`, in `vfs.errors`, not exported.
   Under `error.type` its class name becomes an observable value, so decide whether to export it under a stable name and list it in the guide.

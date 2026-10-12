@@ -29,9 +29,8 @@ async def _operation_outcome(vfs, operation: str, namespace_id: str, principal_i
         "read": lambda: vfs.read(namespace_id, "/w/a.md", principal_id=principal_id),
         "write": lambda: vfs.write(namespace_id, "/w/a.md", b"new", principal_id=principal_id),
         "delete": lambda: vfs.delete(namespace_id, "/w/a.md", principal_id=principal_id),
-        # An unknown provider name is refused after the check, so it shows the check passed.
         "execute": lambda: vfs.execute(
-            "1", namespace_id, principal_id=principal_id, provider_name="none", cwd="/w/a.md"
+            "1", namespace_id, principal_id=principal_id, provider_name="monty", cwd="/w/a.md"
         ),
         "admin": lambda: vfs.grant(
             granter_id=principal_id,
@@ -45,8 +44,6 @@ async def _operation_outcome(vfs, operation: str, namespace_id: str, principal_i
         await calls[operation]()
     except (PermissionDeniedError, NotFoundError) as exc:
         return type(exc)
-    except ValueError as exc:
-        assert operation == "execute" and "Unknown execution provider" in str(exc), exc
     return None
 
 
@@ -55,7 +52,9 @@ async def _operation_outcome(vfs, operation: str, namespace_id: str, principal_i
 @pytest.mark.parametrize("operation", ["read", "write", "delete", "execute", "admin"])
 async def test_check_matches_operation_decision(vfs_no_audit, operation, granted):
     """CheckMatchesOperationDecision: the check raises what the operation raises, or nothing when it passes."""
-    grants = {"/w/": {operation}} if granted else {}
+    # A run reads its cwd, so granting execute alone would not let the run start.
+    needed = {operation, "read"} if operation == "execute" else {operation}
+    grants = {"/w/": needed} if granted else {}
     namespace, admin, principal = await admin_and_reader(
         vfs_no_audit,
         grants,
@@ -73,6 +72,20 @@ async def test_check_matches_operation_decision(vfs_no_audit, operation, granted
 
     assert checked == (None if granted else PermissionDeniedError)
     assert await _operation_outcome(vfs_no_audit, operation, namespace.id, principal.id) == checked
+
+
+@pytest.mark.asyncio
+async def test_execute_check_requires_read_on_cwd(vfs_no_audit):
+    """CheckMatchesOperationDecision: a run also reads its ``cwd``, so ``execute`` without ``read`` fails
+    the check as it fails the run."""
+    namespace, _admin, principal = await admin_and_reader(
+        vfs_no_audit, {"/w/": {"execute"}}, namespace_name="execute-only"
+    )
+
+    with pytest.raises(PermissionDeniedError):
+        await vfs_no_audit.require_permission(namespace.id, "/w/", principal_id=principal.id, operation="execute")
+    with pytest.raises(PermissionDeniedError):
+        await vfs_no_audit.execute("1", namespace.id, principal_id=principal.id, provider_name="monty", cwd="/w/")
 
 
 async def _displaced_secret(vfs):

@@ -31,7 +31,7 @@ Ladders to north star principle 2, "Trust is built in": a check that disagrees w
 **Out of scope:**
 
 - Instrumentation: operation-telemetry's `@traced` decorator owns the span and the metric; this change only supplies the checks inside the call.
-- What `execute` checks on `cwd`, and whether it records one operation or two: decided in operation-telemetry.
+- What `execute` checks on `cwd` (`execute`, then `read`) is decided in protocol-surface-cleanup; whether a run records one permission operation or two is decided in operation-telemetry.
 - The definition of directory access: posix-filesystem-semantics.
 - The journal: operation-journal composes `undo`'s checks from these builders.
 

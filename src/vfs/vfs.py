@@ -416,7 +416,8 @@ class VFS:
     async def require_permission(self, namespace_id: str, path: str, *, principal_id: str, operation: str) -> None:
         """Return when ``principal_id`` may perform ``operation`` on ``path``; raise the error an operation would.
 
-        The decision is the one a VFS operation of that type makes on that single path:
+        The decision is the one a VFS operation of that type makes on that single path, so
+        ``execute`` also needs ``read`` on ``path``, the run's ``cwd``:
         ``PermissionDeniedError``, or ``NotFoundError`` for a trash path the principal may not
         use or that no file holds.  ``write``, ``execute``, and ``admin`` on a trash path
         raise the ``ValueError`` that writing into the trash, running code there, and granting
@@ -434,6 +435,9 @@ class VFS:
             _require_grantable(path)
         with self._op("require_permission", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, operation)
+            if operation == "execute":
+                # A run also reads its cwd: execute binds its session there with cd, which checks read.
+                await self._require_perm(principal_id, namespace_id, dir_prefix(path), "read")
 
     async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.

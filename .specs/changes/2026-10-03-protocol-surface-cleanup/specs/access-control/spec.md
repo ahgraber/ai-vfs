@@ -27,6 +27,12 @@ Serves: sandbox-calls-are-governed, grants-mean-what-they-say
 - **WHEN** `require_permission` is called for `/workspace/a.md` with `operation="write"`, and `write` is called for the same path
 - **THEN** both raise `PermissionDeniedError`
 
+#### Scenario: ExecuteCheckNeedsReadOnCwd
+
+- **GIVEN** a principal with execute but not read on `/w/`
+- **WHEN** `require_permission` is called for `/w/` with `operation="execute"`, and `vfs.execute` is called with `cwd="/w/"`
+- **THEN** both raise `PermissionDeniedError`, because a run reads its `cwd`
+
 #### Scenario: HiddenTrashEntryCheckNotFound
 
 - **GIVEN** a file displaced from `/secret/plan.md` to `/.trash/<id>/plan.md`, a principal with read on `/` and a rule on `/secret/` that holds no operations, and a trash path `/.trash/<other-id>/plan.md` that no file holds

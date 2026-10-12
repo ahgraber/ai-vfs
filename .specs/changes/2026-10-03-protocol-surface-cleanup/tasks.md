@@ -368,3 +368,10 @@ Added on 2026-10-12 from the closing simplify and refactor audits; it runs befor
 - [x] 13.3 Move `PathRefusedError` to `vfs.errors`, not exported from `vfs`.
 - [x] 13.4 Report a failed store transaction in `vfs.execute` and to a sandbox script as "Transaction failed; retry" (design `RetryableTransactionErrorInExecuteTable`, decided with the user on 2026-10-12).
   Test: `tests/unit/test_execute.py::TestErrorTranslationTable::test_failed_transaction_is_not_reported_as_a_version_conflict` and `tests/unit/test_execute.py::test_sandbox_sees_a_failed_transaction_as_one_to_retry`.
+
+## 14. Verification fixes
+
+Added on 2026-10-12 from the first `sdd-verify` run; it runs before task 9.10 runs again.
+
+- [x] 14.1 Make `require_permission` with `execute` also check `read` on the path, as a run does on its `cwd` (design `PublicRequirePermissionWrapsPrivateCheck`); add access-control scenario `ExecuteCheckNeedsReadOnCwd`.
+  Test: `tests/unit/test_permission_check.py::test_execute_check_requires_read_on_cwd`; `::test_check_matches_operation_decision` runs `execute` on a real provider so it reaches the run's `read` check.

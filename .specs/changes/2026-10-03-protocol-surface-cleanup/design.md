@@ -317,8 +317,11 @@ The unit tests in `tests/unit/test_move.py` that inject an exception with `sqlst
 It refuses an `operation` outside `_OPERATION_TYPES = frozenset({"read", "write", "delete", "execute", "admin"})` with `ValueError` and a non-canonical `path` via `require_canonical`, both before any storage access.
 It then opens a `vfs.require_permission` span with `_op_attrs(namespace_id, path, principal_id)` and awaits `self._require_perm(...)`.
 `_require_perm` stays private, and every VFS operation keeps calling it inside its own span; decision `TrashGrantsRefused` adds the trash refusals and the trash root.
+For `execute`, it also checks `read` on the directory form of `path` after the `execute` check, because `vfs.execute` binds its session to `cwd` with `cd`, which checks `read` (verification finding, decided with the user on 2026-10-12).
 
-**Rationale:** Delegating to the same private check makes "its decision equals the decision the VFS operations make" true by construction; the public wrapper adds only validation and the span.
+**Rationale:** Delegating to the same private check makes "its decision equals the decision the VFS operations make" true by construction for every operation that checks one grant; the public wrapper adds only validation and the span.
+`execute` checks two grants, so the wrapper repeats the second; otherwise a principal with `execute` and no `read` passes the check and the run then refuses it.
+How many permission spans one run records stays with the operation telemetry change.
 
 **Alternatives considered:**
 
