@@ -300,11 +300,23 @@ class TestBashMove:
     @skip_no_just_bash
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "command",
-        ["mv /missing.txt /dst.txt", "mv /src.txt /.trash/x/src.txt"],
-        ids=["missing-source", "trash-destination"],
+        ("command", "message"),
+        [
+            ("mv /missing.txt /dst.txt", "No such file or directory"),
+            ("mv /src.txt /.trash/x/src.txt", "cannot be written to"),
+            ("mv /src.txt /d/", "both be directory prefixes"),
+            ("mv / /d/", "inside its own source"),
+            ("mv /.trash/x/ /d/", "one file at a time"),
+        ],
+        ids=[
+            "missing-source",
+            "trash-destination",
+            "file-onto-directory",
+            "directory-into-itself",
+            "trash-directory",
+        ],
     )
-    async def test_mv_failure_is_a_nonzero_exit_with_message(self, env, command):
+    async def test_mv_failure_is_a_nonzero_exit_with_message(self, env, command, message):
         vfs, ns, _, agent = env
         await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
 
@@ -313,6 +325,7 @@ class TestBashMove:
         assert result.success is True
         assert "exit=1" in (result.output or "")
         assert "mv:" in (result.stderr or "")
+        assert message in (result.stderr or "")
         assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
 
     @skip_no_just_bash

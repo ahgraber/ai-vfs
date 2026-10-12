@@ -499,6 +499,56 @@ async def test_ls_long_includes_size(otel_env, monkeypatch):
     assert outside == []
 
 
+@pytest.mark.asyncio
+async def test_ls_long_row_describes_one_file_when_the_path_is_replaced(otel_env, monkeypatch):
+    """LsLongIncludesSize: a file moved over a listed path between the listing and the sizes gives a row from one file."""
+    vfs_obj, session, ns, agent = otel_env
+    await vfs_obj.write(ns.id, "/workspace/x.txt", b"ten bytes!", principal_id=agent.id)
+    for content in (b"v1", b"v2", b"a hundred bytes".ljust(100, b".")):
+        await vfs_obj.write(ns.id, "/elsewhere/b.txt", content, principal_id=agent.id)
+    real_stat_many = session.stat_many
+
+    async def replace_then_stat(paths):
+        await vfs_obj.move(ns.id, "/elsewhere/b.txt", "/workspace/x.txt", principal_id=agent.id, replace=True)
+        return await real_stat_many(paths)
+
+    monkeypatch.setattr(session, "stat_many", replace_then_stat)
+
+    result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
+
+    current = await vfs_obj.stat(ns.id, "/workspace/x.txt", principal_id=agent.id)
+    [row] = result["items"]
+    assert (row["version_number"], row["updated_at"], row["size"]) == (
+        current.current_version_number,
+        current.updated_at,
+        100,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ls_long_row_of_a_file_deleted_before_the_sizes_keeps_the_listed_version(otel_env, monkeypatch):
+    """LsLongIncludesSize: a listed file deleted before the sizes shows its listed version, not the deletion, and no size."""
+    vfs_obj, session, ns, agent = otel_env
+    await vfs_obj.write(ns.id, "/workspace/x.txt", b"ten bytes!", principal_id=agent.id)
+    listed = await vfs_obj.stat(ns.id, "/workspace/x.txt", principal_id=agent.id)
+    real_stat_many = session.stat_many
+
+    async def delete_then_stat(paths):
+        await vfs_obj.delete(ns.id, "/workspace/x.txt", principal_id=agent.id)
+        return await real_stat_many(paths)
+
+    monkeypatch.setattr(session, "stat_many", delete_then_stat)
+
+    result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
+
+    [row] = result["items"]
+    assert (row["version_number"], row["updated_at"], row["size"]) == (
+        listed.current_version_number,
+        listed.updated_at,
+        None,
+    )
+
+
 class TestOversizedReadReturnsError:
     """ShellOperationsLayer/OversizedReadReturnsError."""
 

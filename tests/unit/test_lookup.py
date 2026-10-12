@@ -156,6 +156,23 @@ async def test_bare_path_denied_but_directory_readable_reports_the_directory(vfs
     assert await vfs.lookup(ns.id, "/proj/none", principal_id=reader.id) is None
     with pytest.raises(PermissionDeniedError):
         await vfs.lookup(ns.id, "/other", principal_id=reader.id)
+    with pytest.raises(PermissionDeniedError):
+        await vfs.lookup(ns.id, "/truly-missing", principal_id=reader.id)
+
+
+# TODO: remove this test when the POSIX filesystem semantics change makes a path either a file or
+# a directory, never both; the collision it covers then cannot exist.
+@pytest.mark.asyncio
+async def test_denied_file_over_a_readable_directory_reports_the_directory(vfs_no_audit):
+    """PathLookup: a file at /proj the principal may not read does not hide the readable directory /proj/."""
+    vfs = vfs_no_audit
+    ns, admin, reader = await admin_and_reader(vfs, {"/proj/": {"read"}}, namespace_name="lookup-collision")
+    await vfs.write(ns.id, "/proj", b"file", principal_id=admin.id)
+    await vfs.write(ns.id, "/proj/a.txt", b"a", principal_id=admin.id)
+
+    with pytest.raises(PermissionDeniedError):
+        await vfs.stat(ns.id, "/proj", principal_id=reader.id)
+    assert await vfs.lookup(ns.id, "/proj", principal_id=reader.id) == DirectoryEntry(path="/proj/")
 
 
 @pytest.mark.asyncio

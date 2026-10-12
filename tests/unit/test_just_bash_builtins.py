@@ -378,9 +378,10 @@ async def test_adapter_refuses_through_the_port(world, method, args):
     ("path", "error"),
     [
         ("/p/a.txt", ValueError("not a refusal")),
+        ("/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", ValueError("not a refusal")),
         ("/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.bin", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "not a refusal")),
     ],
-    ids=["outside-the-trash", "decode-error-in-the-trash"],
+    ids=["outside-the-trash", "in-the-trash", "decode-error-in-the-trash"],
 )
 async def test_value_error_that_is_not_a_refusal_is_not_contained(world, monkeypatch, path, error):
     """Only a refused trash path fails just its command; any other ValueError keeps its type."""
@@ -414,6 +415,35 @@ async def test_touch_does_not_contain_a_value_error_outside_the_trash(world, mon
     result = await _run(world, "touch /p/new.txt; echo after")
 
     assert (result.success, result.error_type) == (False, "internal_error")
+
+
+BACKEND_DIAGNOSTIC = "backend decode failed at /private/service/metadata.db"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("command", "method"),
+    [
+        ("cat /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", "read"),
+        ("touch /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", "stat"),
+        ("mv /p/a.txt /p/b.txt", "move"),
+    ],
+    ids=["cat-in-the-trash", "touch-in-the-trash", "mv"],
+)
+async def test_store_value_error_ends_the_run(world, monkeypatch, command, method):
+    """VfsExecuteErrorTranslation: a store ValueError is an internal error, not a refusal that fails one command."""
+    from vfs.execution.fs_port import SessionFsPort
+
+    async def broken(self, *args, **kwargs):
+        raise ValueError(BACKEND_DIAGNOSTIC)
+
+    monkeypatch.setattr(SessionFsPort, method, broken)
+
+    result = await _run(world, f"{command}; echo after")
+
+    assert (result.success, result.error_type) == (False, "internal_error")
+    assert "after" not in str(result.output)
+    assert BACKEND_DIAGNOSTIC not in f"{result.output}{result.stderr}{result.error_message}"
 
 
 @pytest.mark.asyncio

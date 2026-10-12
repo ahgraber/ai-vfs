@@ -43,7 +43,7 @@ from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 from just_bash.interpreter.errors import ExitError
 
-from vfs._paths import in_trash
+from vfs._paths import PathRefusedError
 from vfs.errors import (
     ConflictError,
     DestinationExistsError,
@@ -137,20 +137,16 @@ class _SandboxUnsupportedError(OSError):
         return "Operation not supported"
 
 
-def _is_trash_refusal(exc: ValueError, path: str) -> bool:
-    """Return whether ``exc`` is the VFS refusing ``path`` because it is in the trash prefix."""
-    return not isinstance(exc, UnicodeDecodeError) and in_trash(resolve_path("/", path))
-
-
 def _posix_file_errors(
     method: Callable[Concatenate[_S, _P], Awaitable[_R]],
 ) -> Callable[Concatenate[_S, _P], Awaitable[_R]]:
     """Wrap a file-system call so a missing, denied, or trash path fails only the command that used it.
 
     A missing path becomes ``FileNotFoundError``, a denied one :class:`_SandboxDeniedError`, and a
-    path in the trash, which the VFS refuses with ``ValueError``, :class:`_SandboxReadOnlyError`
-    carrying the VFS's message; any other ``ValueError``, including a decode error, propagates unchanged; a
-    builtin that does not catch the denial leaves it to :class:`_ContainedCommand`.  Every other VFS
+    refused one (``PathRefusedError``; for these calls, a write into the trash)
+    :class:`_SandboxReadOnlyError` carrying the VFS's message; any other ``ValueError``
+    propagates unchanged; a builtin that does not catch the denial leaves it to
+    :class:`_ContainedCommand`.  Every other VFS
     error still ends the run (see ``_ends_run_on_vfs_error``).  Apply it beneath
     ``_ends_run_on_vfs_error``, which would otherwise end the run on these errors first.
     """
@@ -163,11 +159,8 @@ def _posix_file_errors(
             raise FileNotFoundError("No such file or directory") from None
         except PermissionDeniedError:
             raise _SandboxDeniedError(str(args[0])) from None
-        except ValueError as exc:
-            path = str(args[0])
-            if not _is_trash_refusal(exc, path):
-                raise
-            raise _SandboxReadOnlyError(path, str(exc)) from None
+        except PathRefusedError as exc:
+            raise _SandboxReadOnlyError(str(args[0]), str(exc)) from None
 
     return call
 
@@ -498,9 +491,7 @@ class _TouchCommand:
                         await self._fs.write(path, b"")
             except PermissionDeniedError:
                 errors.append(f"touch: cannot touch '{operand}': Permission denied\n")
-            except ValueError as exc:
-                if not _is_trash_refusal(exc, path):
-                    raise
+            except PathRefusedError as exc:
                 errors.append(f"touch: cannot touch '{operand}': {exc}\n")
         return ExecResult(stderr="".join(errors), exit_code=1 if errors else 0)
 
@@ -677,7 +668,7 @@ class _MvCommand:
         cwd = ctx.cwd
         try:
             await self._fs.move(resolve_path(cwd, positional[0]), resolve_path(cwd, positional[1]), replace=replace)
-        except ValueError as exc:
+        except PathRefusedError as exc:
             return ExecResult(stderr=f"mv: {exc}\n", exit_code=1)
         except NotFoundError:
             return ExecResult(stderr=f"mv: cannot stat '{positional[0]}': No such file or directory\n", exit_code=1)

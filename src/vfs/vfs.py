@@ -19,7 +19,7 @@ import blake3
 import setproctitle
 from ulid import ULID
 
-from vfs._paths import dir_prefix, in_trash, require_canonical
+from vfs._paths import PathRefusedError, dir_prefix, in_trash, require_canonical
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -211,13 +211,13 @@ def _governing_path(path: str, meta: FileMeta) -> str:
 def _require_writable(path: str) -> None:
     """Reject a write to a path in the trash prefix, which holds only displaced files."""
     if in_trash(path):
-        raise ValueError(_TRASH_WRITE_REFUSAL)
+        raise PathRefusedError(_TRASH_WRITE_REFUSAL)
 
 
 def _require_runnable_cwd(cwd: str) -> None:
     """Reject a working directory in the trash prefix, which no ``execute`` grant can cover."""
     if in_trash(cwd):
-        raise ValueError(_TRASH_EXECUTE_REFUSAL)
+        raise PathRefusedError(_TRASH_EXECUTE_REFUSAL)
 
 
 def _require_grantable(path_prefix: str) -> None:
@@ -232,8 +232,8 @@ def _require_grantable(path_prefix: str) -> None:
     # An entry path ``/.trash/<id>/<name>`` splits into four or more segments ending in the name;
     # the trash root and an entry directory get the generic refusal.
     if len(segments) >= 4 and segments[-1]:
-        raise ValueError(f"{segments[-1]} is in the trash. {_TRASH_GRANT_ADVICE}")
-    raise ValueError(_TRASH_GRANT_REFUSAL)
+        raise PathRefusedError(f"{segments[-1]} is in the trash. {_TRASH_GRANT_ADVICE}")
+    raise PathRefusedError(_TRASH_GRANT_REFUSAL)
 
 
 def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
@@ -1175,18 +1175,18 @@ class VFS:
         require_canonical(dst)
         _require_writable(dst)
         if src.endswith("/") != dst.endswith("/"):
-            raise ValueError(
+            raise PathRefusedError(
                 "move source and destination must both be directory prefixes (ending in '/') "
                 f"or both be file paths: {src!r} -> {dst!r}"
             )
         # POSIX ``mv`` refuses this too; from ``/`` it would also carry ``/.trash/`` entries
         # out of the reserved prefix with their former paths still recorded.
         if src.endswith("/") and dst.startswith(src):
-            raise ValueError(f"move destination is inside its own source: {src!r} -> {dst!r}")
+            raise PathRefusedError(f"move destination is inside its own source: {src!r} -> {dst!r}")
         # A trash entry is governed by its former path, which a grants-only subtree check
         # cannot see, so entries leave the trash one file at a time.
         if src.endswith("/") and src.startswith("/.trash/"):
-            raise ValueError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
+            raise PathRefusedError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
         with self._op("move", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
             if src.endswith("/"):
                 await self._check_subtree_move_perm(principal_id, namespace_id, src, dst)
@@ -1440,7 +1440,7 @@ class VFS:
             await self._require_perm(principal_id, namespace_id, path, "read")
         except (PermissionDeniedError, NotFoundError):
             return
-        raise ValueError(
+        raise PathRefusedError(
             f"Search scope names the file {path!r}, not a directory; "
             f"search its directory {posixpath.dirname(path).rstrip('/') + '/'!r} or read the file"
         )

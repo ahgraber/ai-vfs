@@ -111,10 +111,11 @@ Serves: backend-works-on-first-run
 
 ### Requirement: PathLookup
 
-`VFS.lookup(namespace_id, path, *, principal_id)` and `Session.lookup(path)` SHALL report what is at `path` for the principal, without raising for absence: a `FileStat` when a live file is there, a `DirectoryEntry` when a directory is there, and `None` when nothing the principal may see is there.
+`VFS.lookup(namespace_id, path, *, principal_id)` and `Session.lookup(path)` SHALL report what is at `path` for the principal, without raising for absence: a `FileStat` when a live file is there, a `DirectoryEntry` when a directory is there, and `None` when nothing the principal may see is there, except where `stat`'s permission denial applies (below).
 A directory is at `path` when a live file's path lies beneath `path` in directory form; directories have no records of their own.
 A path without a trailing `/` SHALL report the file when a live file holds that path, and otherwise the directory when one is there; a path with a trailing `/` SHALL report only a directory.
 A file result SHALL follow `stat`: the same `FileStat`, and `PermissionDeniedError` where `stat` raises it; where `stat` raises `NotFoundError`, including a trash path the principal may not use, `lookup` SHALL return `None`.
+Where `stat` raises `PermissionDeniedError` for a path without a trailing `/`, whether or not a file holds the path, `lookup` SHALL report the directory when the principal may read one at that path, and otherwise SHALL raise that error rather than return `None`.
 A deleted file, whose current version is a tombstone, SHALL be reported as nothing, as `list` omits it.
 A directory SHALL be reported only when the principal may read at least one live file beneath it (access-control `InvisiblePruning`), so a directory that holds only files the principal may not read looks missing; the root `/` and the trash root `/.trash/` are directories for every principal (`TrashPrefix`).
 A non-canonical path SHALL raise `ValueError` before any permission check or storage access.
@@ -136,8 +137,8 @@ Serves: sandbox-calls-are-governed
 
 #### Scenario: LookupReportsNothing
 
-- **GIVEN** no file at or beneath `/missing`
-- **WHEN** a principal calls `lookup("/missing")`
+- **GIVEN** no file at or beneath `/missing`, and a principal with read permission on `/`
+- **WHEN** the principal calls `lookup("/missing")`
 - **THEN** the result is `None` and no error is raised
 
 #### Scenario: LookupDeletedFileIsNothing
@@ -157,6 +158,12 @@ Serves: sandbox-calls-are-governed
 - **GIVEN** the principal and file above, and no other file beneath `/secret/`
 - **WHEN** the principal calls `lookup("/secret/")`
 - **THEN** the result is `None`, the same as for a directory that does not exist
+
+#### Scenario: LookupDeniedPathWithReadableDirectory
+
+- **GIVEN** a file `/proj/a.txt`, and a principal whose only rule grants read on `/proj/`
+- **WHEN** the principal calls `lookup("/proj")` and `lookup("/elsewhere")`
+- **THEN** `lookup("/proj")` is a `DirectoryEntry` with path `/proj/`, and `lookup("/elsewhere")` raises `PermissionDeniedError`, as `stat` does
 
 #### Scenario: LookupHiddenTrashEntryIsNothing
 
@@ -184,6 +191,7 @@ Serves: sandbox-calls-are-governed
 
 #### Scenario: LookupNonCanonicalPathRefused
 
+- **GIVEN** any principal and namespace
 - **WHEN** a principal calls `lookup("/docs/../a.md")`
 - **THEN** `ValueError` is raised before any permission check or storage access
 

@@ -8,6 +8,7 @@
 > Priority raised by the user on 2026-10-11: a path can be both a file and a directory today (writing `/a`, then `/a/b`, succeeds), and preventing that needs the directory records this proposal designs.
 > The protocol-surface-cleanup change added `VFS.lookup` and `Session.lookup`, which return a `FileStat`, a `DirectoryEntry`, or `None`.
 > With directory records, this change revises `lookup`: a directory exists because it was created, not because a visible file lies beneath it; the rule that a file wins over a directory at the same path retires; and `DirectoryEntry` can carry the directory record's fields, so its name should be revisited (a `DirectoryStat` beside `FileStat`), which is free only before the first release.
+> When this change makes a path either a file or a directory, never both, remove the test `test_denied_file_over_a_readable_directory_reports_the_directory` in `tests/unit/test_lookup.py`: it pins `lookup`'s answer for a path that is both a file the principal may not read and a directory the principal may read beneath.
 
 ## Intent
 

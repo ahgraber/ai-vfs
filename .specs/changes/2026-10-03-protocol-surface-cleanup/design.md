@@ -394,7 +394,7 @@ A directory is reported only when the principal may read a live file beneath it,
 The root `/` and the trash root `/.trash/` are directories for every principal, as on POSIX, where `/` always exists (decided with the user on 2026-10-11); an empty namespace still has a root.
 Without a trailing slash a file wins over a directory at the same path; with one, only a directory is reported.
 Without a trailing slash, a path the principal may not read as a file can still be a directory the principal may read beneath (a grant on `/proj/` alone): `lookup` then reports the directory, and raises `stat`'s `PermissionDeniedError` only when no directory is visible there.
-This settles the case the requirement leaves open; the answer reveals nothing that `list` of the directory does not.
+The requirement states this case (`LookupDeniedPathWithReadableDirectory`); the answer reveals nothing that `list` of the directory does not.
 `lookup` uses the store calls `stat` and `list` already make, so it adds no store method.
 `FsPortContract` states the outcomes the FS-port guarantees (store calls only through `Session` operations, so each is permission-checked and traced; a probe miss is not a failed operation; a read of a missing file raises), not the `Session` method each FS-port operation calls (decided with the user on 2026-10-11).
 Naming the method made each refactor of the routing a spec change while the guarantee stayed the same.

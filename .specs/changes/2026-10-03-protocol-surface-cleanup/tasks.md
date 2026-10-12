@@ -340,3 +340,15 @@ Added on 2026-10-11 (design `OutcomesNotCallPaths`); it runs before the verifica
 - [x] 11.1 Test: `tests/unit/test_search_dispatch.py::test_brute_force_regex_never_reads_an_unreadable_file` — on a store without `NativeTextSearch`, a REGEX search over `/` reads no content of a file under a prefix the principal may not read, and returns only the readable match.
   Evidences search `GuardedContentReader` / `OutOfScopePathRefused`.
 - [x] 11.2 Restate as outcomes: the FS-port and `cat` read-size checks, how `vfs.execute` sets up a run and what a denied call does (execution `FsPortContract`, `ShellOperationsLayer`, `VfsExecutePermission`), where `session.execute` runs its checks (session `SessionProxiesVFS`), `PathLookup`'s store sentence (file-operations, evidenced by `tests/unit/test_lookup.py::test_lookup_works_on_a_store_with_only_the_protocol_members`), and `GuardedContentReader` with its three scenarios (search).
+
+## 12. Review fixes
+
+Added on 2026-10-11 from the code review of this change; it runs before the verification tasks 9.5 to 9.10.
+
+- [x] 12.1 Test: `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run` (`cat` and `touch` on a trash path, and `mv`) and the `in-the-trash` case of `::test_value_error_that_is_not_a_refusal_is_not_contained` — a store `ValueError` ends the run with `internal_error` and hides the store message; `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message` adds each of `move`'s own refusals, which still fail only the `mv` command.
+  Evidences execution `VfsExecuteErrorTranslation`.
+- [x] 12.2 Raise every refusal of an operation on well-formed paths (the trash refusals, `move`'s own refusals, a search scope that names a file) as one private `ValueError` subtype, and contain only that subtype in the just-bash adapter, its `touch`, and its `mv`.
+- [x] 12.3 Test: `tests/unit/test_fs_ops.py::test_ls_long_row_describes_one_file_when_the_path_is_replaced` — a file moved over a listed path before the batched stat gives a long-listing row whose version, time, and size come from one file; `::test_ls_long_row_of_a_file_deleted_before_the_sizes_keeps_the_listed_version` — a file deleted in that window keeps its listed row with no size.
+  Evidences execution `LsLongIncludesSize`.
+- [x] 12.4 Build each long-listing file row from the batched `FileStat` when it has a live one.
+- [x] 12.5 State in file-operations `PathLookup` that a bare path `stat` denies reports a directory the principal may read there and otherwise raises the denial, add scenario `LookupDeniedPathWithReadableDirectory`, and give `LookupReportsNothing` a read grant; test: `tests/unit/test_lookup.py::test_bare_path_denied_but_directory_readable_reports_the_directory` (adds a missing denied path) and `::test_denied_file_over_a_readable_directory_reports_the_directory`, which the POSIX filesystem semantics change removes.

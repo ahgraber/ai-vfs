@@ -329,23 +329,28 @@ async def _op_ls(
     prefix = dir_prefix(resolved)
     page_limit, clamped = _clamp(limit, max_result_items)
     page = await session.list_children(prefix, limit=page_limit, cursor=cursor)
-    sizes: dict[str, int] = {}
+    stats: dict[str, FileStat] = {}
     if long:
         files = [child.path for child in page.items if not isinstance(child, DirectoryEntry)]
         if files:
-            sizes = {path: stat.size for path, stat in (await session.stat_many(files)).items()}
+            stats = await session.stat_many(files)
     items = []
     for child in page.items:
         is_dir = isinstance(child, DirectoryEntry)
+        # A file can replace a listed path before the batched stat; the row then describes the
+        # file the stat found, so version, time, and size never come from two different files.
+        # A file deleted in between keeps its listed row, with no size.
+        found = stats.get(child.path)
+        record = found if found is not None and not found.is_deleted else child
         item: dict[str, Any] = {
             "name": posixpath.basename(child.path.rstrip("/")),
             "path": child.path,
             "is_dir": is_dir,
-            "version_number": None if is_dir else child.current_version_number,
-            "updated_at": None if is_dir else child.updated_at,
+            "version_number": None if is_dir else record.current_version_number,
+            "updated_at": None if is_dir else record.updated_at,
         }
         if long:
-            item["size"] = None if is_dir else sizes.get(child.path)
+            item["size"] = record.size if isinstance(record, FileStat) else None
         items.append(item)
     return _page_dict(items, page.next_cursor, clamped)
 
