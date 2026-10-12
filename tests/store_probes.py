@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, get_protocol_members
+from typing import Any, Callable
 
 import pytest
 from sqlalchemy import update
+from typing_extensions import get_protocol_members
 
 from vfs.models import AuditEvent
 from vfs.observability.tracing import _child_spans

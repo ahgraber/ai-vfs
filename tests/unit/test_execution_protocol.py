@@ -8,11 +8,11 @@ Covers:
 
 from __future__ import annotations
 
-from typing import get_protocol_members
 from unittest.mock import patch
 
 import pytest
 from tests.vfs_world import admin_and_agent
+from typing_extensions import get_protocol_members
 
 from vfs.errors import OperationBudgetExceededError, VFSError
 from vfs.execution import registry

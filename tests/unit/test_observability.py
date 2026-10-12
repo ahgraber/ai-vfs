@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import importlib.util
-from typing import get_protocol_members
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from tests.otel_capture import captured_spans, children_of, descends_from, root_names, spans_named
 from tests.store_probes import record_audit_events, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent
+from typing_extensions import get_protocol_members
 
 from vfs.models import AuditEvent
 from vfs.observability.audit import audit, audit_execute, audit_write

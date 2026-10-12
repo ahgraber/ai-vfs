@@ -6,11 +6,11 @@ import ast
 import importlib
 import inspect
 from pathlib import Path
-from typing import get_protocol_members
 
 import pytest
 from tests.protocol_only_stores import protocol_only_vfs
 from tests.vfs_world import self_admin
+from typing_extensions import get_protocol_members
 
 from vfs.models import SearchType
 from vfs.protocols.blob import BlobStore

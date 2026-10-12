@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import inspect
 from pathlib import Path
-from typing import Any, get_protocol_members
+from typing import Any
+
+from typing_extensions import get_protocol_members
 
 from vfs.config import VFSConfig
 from vfs.protocols.blob import BlobStore
