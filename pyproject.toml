@@ -89,6 +89,7 @@ test = [
     "pytest-subprocess>=1.5.3",
     "pytest-xdist>=3.8.0",
     "responses>=0.25.3",
+    "typing-extensions>=4.7",
 ]
 type = [
     "pandas-stubs~=2.1",

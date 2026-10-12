@@ -108,6 +108,7 @@ test = [
     { name = "pytest-subprocess" },
     { name = "pytest-xdist" },
     { name = "responses" },
+    { name = "typing-extensions" },
 ]
 type = [
     { name = "boto3-stubs" },
@@ -191,6 +192,7 @@ test = [
     { name = "pytest-subprocess", specifier = ">=1.5.3" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "responses", specifier = ">=0.25.3" },
+    { name = "typing-extensions", specifier = ">=4.7" },
 ]
 type = [
     { name = "boto3-stubs", specifier = "~=1.37" },
