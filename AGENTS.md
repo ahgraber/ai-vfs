@@ -83,6 +83,9 @@ For multi-step tasks, state a brief plan defining the step task and associated v
   No "previously…", "no longer…", "changed from…", or "renamed from…" — that history belongs in commit messages and changelogs.
   When editing, delete stale historical asides you encounter rather than preserving them.
 - Use type annotations where the language supports them.
+- Make parameters keyword-only.
+  A parameter may be positional only when the function takes a single argument, or requires only a single argument with the rest optional.
+  A function that replicates an existing interface with an identical signature (such as a shell command) may keep that interface's positional parameters.
 - Use structured logging where the project uses logging.
 - Run lint/format/test through project tooling when available; do not hand-format code.
 - Write tests for public behavior and regressions, not implementation details.
