@@ -98,6 +98,17 @@ class ResourceLimitExceededError(VFSError):
     """
 
 
+class PathRefusedError(ValueError):
+    """The VFS refusing an operation on well-formed paths for where they lie or what they name.
+
+    Examples are a write into the trash, a move of a directory into itself, and a search scope
+    that names a file; a malformed path or argument raises a plain ``ValueError``.  Callers see
+    a ``ValueError``; the sandbox matches this subtype so that a refusal fails only its command,
+    while any other ``ValueError``, such as one a store raises, ends the run.  It is not a
+    ``VFSError``, because callers catch refusals as ``ValueError``.
+    """
+
+
 class UnsupportedOperationError(VFSError):
     """A filesystem operation with no VFS equivalent was requested.
 

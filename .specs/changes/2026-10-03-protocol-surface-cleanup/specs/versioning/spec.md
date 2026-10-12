@@ -2,6 +2,34 @@
 
 ## MODIFIED Requirements
 
+### Requirement: DerivedIndexRebuild
+
+> Previously: the backfill scenario said "the guarded reader performs zero blob reads", naming a search component this change removes.
+
+When a metadata store gains a new **derived index representation** over text it already stores (e.g. the FULLTEXT word index added alongside the existing trigram index), the store SHALL build that representation from the content-addressed `search_text_artifacts.raw_text` at store initialization, without reading the blob store, without re-decoding content, and **without changing `params_hash`** (the stored text is tokenizer-independent and `params_hash` is shared across representations).
+The build SHALL be an **idempotent, crash-resumable anti-join** keyed on the full identity `(provider_key, params_hash, content_hash)` scoped to the active provider profile — inserting only content absent from the representation — so a re-run after an interrupted build inserts only what is missing and never produces duplicate rows.
+
+Because the freshness classifier reasons over the per-version artifact manifest (and the presence of a `raw_text` record), not the derived representation, fresh-result correctness for that representation SHALL depend on the rebuild completing before serving; an interrupted rebuild SHALL be completed by the resumable anti-join on the next initialization.
+The retrieval-behavior change MAY be signaled by bumping the informational `SearchArtifact.provider_version` (which does not participate in artifact usability); the rebuild, not the version field, is what makes the migration correct.
+
+Serves: examples-run-as-written
+
+#### Scenario: WordIndexBackfilledFromRawTextWithoutBlobReads
+
+- **GIVEN** existing `search_text_artifacts` rows (`raw_text` present) indexed before the
+  word representation existed
+- **WHEN** the SQLite store initializes and a FULLTEXT search over that content runs
+- **THEN** the word index is populated from `raw_text`, the search returns correct results,
+  and the search reads no blob (records remain fresh because `params_hash`
+  is unchanged)
+
+#### Scenario: DerivedIndexRebuildIsIdempotentAndResumable
+
+- **GIVEN** a store whose word index is partially built (some content present, some missing)
+- **WHEN** initialization runs the anti-join rebuild again
+- **THEN** only the missing `(provider_key, params_hash, content_hash)` rows are inserted, no
+  duplicate rows are created, and a FULLTEXT search returns no duplicate occurrences
+
 ### Requirement: ImmutableVersionHistory
 
 > Previously: the note named `update_search_meta`, a whole-manifest replace that no VFS operation calls, as the method that updates `search_meta`.

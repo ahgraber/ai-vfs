@@ -603,6 +603,41 @@ class TestErrorTranslationTable:
         assert result.error_type == "destination_exists"
         assert "MARKER_destination" not in (result.error_message or "")
 
+    @pytest.mark.asyncio
+    async def test_failed_transaction_is_not_reported_as_a_version_conflict(self, env):
+        """VfsExecuteErrorTranslation: a failed store transaction is a conflict whose message says to retry, not to re-read."""
+        from vfs.execution import registry
+
+        vfs, ns, admin, agent = env
+        await vfs.grant(
+            granter_id=admin.id,
+            target_principal_id=agent.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write", "delete", "execute"},
+        )
+        provider = FakeProvider(raise_exc=RetryableTransactionError("MARKER_retryable"))
+
+        with patch.object(registry, "resolve_execution_provider", return_value=provider):
+            result = await vfs.execute(
+                "pass",
+                ns.id,
+                principal_id=agent.id,
+                provider_name="fake",
+                resource_limits=ResourceLimits(timeout_seconds=5.0),
+            )
+
+        assert (result.error_type, result.error_message) == ("conflict", "Transaction failed; retry")
+
+
+def test_sandbox_sees_a_failed_transaction_as_one_to_retry():
+    """A sandbox script sees a failed store transaction with a message that says to retry, not to re-read."""
+    from vfs.execution.sandbox_errors import sandbox_view
+
+    seen = sandbox_view(RetryableTransactionError("serialization failure in namespace ns-1"))
+
+    assert (type(seen), str(seen)) == (RetryableTransactionError, "Transaction failed; retry")
+
 
 class TestTimeoutReturnsStructuredResult:
     """VfsExecuteErrorTranslation/TimeoutReturnsStructuredResult.

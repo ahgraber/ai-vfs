@@ -21,7 +21,7 @@ from tests.native_search_harness import NAMESPACE, native_search
 from ulid import ULID
 
 from vfs.models import SearchType
-from vfs.search._types import SearchMetaEntry, SearchRequest
+from vfs.search._types import SearchMetaEntry
 from vfs.stores.schema import files, search_text_artifacts, versions
 
 _FILLER_ROWS = 10_000
@@ -62,7 +62,6 @@ async def _seed(store, texts: list[str]) -> list[SearchMetaEntry]:
     ]
     entries = [
         SearchMetaEntry(
-            version_id=str(ULID()),
             path=f"/file-{index:05}.txt",
             content_hash=_hash(text),
             size=len(text),
@@ -71,24 +70,25 @@ async def _seed(store, texts: list[str]) -> list[SearchMetaEntry]:
         )
         for index, text in enumerate(texts)
     ]
+    version_ids = [str(ULID()) for _ in entries]
     file_rows = [
         {
-            "id": f"file-{entry.version_id}",
+            "id": f"file-{version_id}",
             "namespace_id": NAMESPACE,
             "path": entry.path,
             "parent_path": "/",
-            "current_version_id": entry.version_id,
+            "current_version_id": version_id,
             "current_version_number": 1,
             "created_at": now.isoformat(),
             "updated_at": now.isoformat(),
             "is_deleted": False,
         }
-        for entry in entries
+        for entry, version_id in zip(entries, version_ids)
     ]
     version_rows = [
         {
-            "id": entry.version_id,
-            "file_id": f"file-{entry.version_id}",
+            "id": version_id,
+            "file_id": f"file-{version_id}",
             "namespace_id": NAMESPACE,
             "version_number": 1,
             "content_hash": entry.content_hash,
@@ -98,7 +98,7 @@ async def _seed(store, texts: list[str]) -> list[SearchMetaEntry]:
             "is_tombstone": False,
             "search_meta": {},
         }
-        for entry in entries
+        for entry, version_id in zip(entries, version_ids)
     ]
     async with store._operation():
         await store._db.execute(sa.insert(search_text_artifacts), rows)
@@ -127,10 +127,6 @@ async def _explain(store, statement: str, parameters) -> dict:
     return (json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"]
 
 
-def _request(query: str, search_type: SearchType, entries: list[SearchMetaEntry]) -> SearchRequest:
-    return SearchRequest(query=query, scope="/", search_type=search_type, search_metas=entries, read_content=None)  # type: ignore[arg-type]
-
-
 @pytest.mark.asyncio
 async def test_regex_prune_reads_only_candidates(pg_store):
     """10 000 rows, 5 contain the pattern's literal: the prune reads about 5 rows, not 10 000."""
@@ -140,13 +136,13 @@ async def test_regex_prune_reads_only_candidates(pg_store):
     captured = _capture_artifact_statements(pg_store)
 
     response = await native_search(
-        pg_store.native_text_search(), _request(r"xyzzy \w+", SearchType.REGEX, entries), create_files=False
+        pg_store.native_text_search(), r"xyzzy \w+", SearchType.REGEX, entries, create_files=False
     )
 
     rows_read = 0
     for statement, parameters in captured:
         rows_read += (await _explain(pg_store, statement, parameters))["Actual Rows"]
-    assert len({result.path for result in response.results}) == _MATCHING_ROWS
+    assert len({result.path for result in response}) == _MATCHING_ROWS
     assert rows_read == _MATCHING_ROWS
 
 
@@ -159,12 +155,12 @@ async def test_fulltext_uses_tsvector_index(pg_store):
     captured = _capture_artifact_statements(pg_store)
 
     response = await native_search(
-        pg_store.native_text_search(), _request("quokka", SearchType.FULLTEXT, entries), create_files=False
+        pg_store.native_text_search(), "quokka", SearchType.FULLTEXT, entries, create_files=False
     )
 
     [(statement, parameters)] = captured
     plan = await _explain(pg_store, statement, parameters)
-    assert len(response.results) == _MATCHING_ROWS
+    assert len(response) == _MATCHING_ROWS
     assert "idx_sta_fulltext_simple" in json.dumps(plan)
 
 
@@ -187,7 +183,6 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
         str(ULID()), content_hash=content_hash, params_hash=new_profile, text="needle from the new extractor"
     )
     entry = SearchMetaEntry(
-        version_id=str(ULID()),
         path="/migrating.txt",
         content_hash=content_hash,
         size=1,
@@ -195,8 +190,8 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
         version_number=1,
     )
 
-    response = await native_search(nts, _request("needle", SearchType.REGEX, [entry]))
+    response = await native_search(nts, "needle", SearchType.REGEX, [entry])
 
-    assert [(result.path, result.match_context) for result in response.results] == [
+    assert [(result.path, result.match_context) for result in response] == [
         ("/migrating.txt", "needle from the new extractor")
     ]

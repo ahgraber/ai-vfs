@@ -44,11 +44,11 @@ from just_bash import Bash, ExecResult, FsStat
 from just_bash.commands import create_command_registry
 from just_bash.interpreter.errors import ExitError
 
-from vfs._paths import PathRefusedError
 from vfs.errors import (
     ConflictError,
     DestinationExistsError,
     NotFoundError,
+    PathRefusedError,
     PermissionDeniedError,
     UnsupportedOperationError,
     VFSError,

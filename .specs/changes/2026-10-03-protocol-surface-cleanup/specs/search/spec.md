@@ -9,7 +9,7 @@ Glob and find (metadata-only) SHALL always be served by the built-in search of t
 For regex and fulltext, when the active metadata store exposes the `NativeTextSearch` capability the VFS SHALL use it.
 When the store does not expose `NativeTextSearch`:
 
-- **REGEX**: falls back to the built-in brute-force search via the guarded reader; `max_content_reads` is enforced per page rather than issuing unbounded blob reads: a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`), and a page that spends it after a result ends with a `next_cursor` (`SearchResultPaging`).
+- **REGEX**: falls back to the built-in brute-force search; `max_content_reads` is enforced per page rather than issuing unbounded blob reads: a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`), and a page that spends it after a result ends with a `next_cursor` (`SearchResultPaging`).
 - **FULLTEXT**: raises `SearchTypeUnsupportedError` — no brute-force equivalent exists for unranked full-text search.
   The error message SHALL name the missing `NativeTextSearch` capability and SHALL NOT name a store class or a backend.
 
@@ -18,13 +18,13 @@ The metadata store's `NativeTextSearch` capability is the only extension point f
 
 The availability and representation per backend SHALL be:
 
-| Search type  | SQLite                                       | PostgreSQL                                | MongoDB                                         |
-| ------------ | -------------------------------------------- | ----------------------------------------- | ----------------------------------------------- |
-| **GLOB**     | metadata-only (built-in search)              | metadata-only                             | metadata-only                                   |
-| **FIND**     | metadata-only                                | metadata-only                             | metadata-only                                   |
-| **REGEX**    | native — trigram FTS5 (`search_fts`)         | native — `pg_trgm` GIN                    | brute-force via guarded reader (budget-bounded) |
-| **FULLTEXT** | native — `unicode61` word index, `ALL`/`ANY` | native — `'simple'` tsvector, `ALL`/`ANY` | unsupported (`SearchTypeUnsupportedError`)      |
-| **SEMANTIC** | unsupported (`ValueError`, future)           | unsupported (future)                      | unsupported (future)                            |
+| Search type  | SQLite                                       | PostgreSQL                                | MongoDB                                    |
+| ------------ | -------------------------------------------- | ----------------------------------------- | ------------------------------------------ |
+| **GLOB**     | metadata-only (built-in search)              | metadata-only                             | metadata-only                              |
+| **FIND**     | metadata-only                                | metadata-only                             | metadata-only                              |
+| **REGEX**    | native — trigram FTS5 (`search_fts`)         | native — `pg_trgm` GIN                    | brute-force (budget-bounded)               |
+| **FULLTEXT** | native — `unicode61` word index, `ALL`/`ANY` | native — `'simple'` tsvector, `ALL`/`ANY` | unsupported (`SearchTypeUnsupportedError`) |
+| **SEMANTIC** | unsupported (`ValueError`, future)           | unsupported (future)                      | unsupported (future)                       |
 
 GLOB and FIND never read the blob store on any backend.
 Native REGEX/FULLTEXT serve fresh artifacts with zero blob reads and fail loud (`ReindexRequiredError`) over a stale index rather than degrade (see `ColdIndexFailsLoud`).
@@ -51,7 +51,7 @@ Serves: backend-works-on-first-run, settings-mean-what-they-say
 
 - **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB standalone)
 - **WHEN** a regex search is requested
-- **THEN** the VFS serves it via bounded brute-force through the built-in search and the guarded reader; `max_content_reads` is enforced so a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`)
+- **THEN** the VFS serves it via bounded brute-force through the built-in search; `max_content_reads` is enforced so a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`)
 
 #### Scenario: FulltextUnsupportedWithoutNativeCapability
 
@@ -66,6 +66,46 @@ Serves: backend-works-on-first-run, settings-mean-what-they-say
 - **THEN** a `ValueError` is raised that names the search types the VFS serves
 
 ## MODIFIED Requirements
+
+### Requirement: FindSearchPredicates
+
+> Previously: predicates were carried by a `find_predicates` value on `SearchRequest`, a type this change makes private and then removes.
+
+The system SHALL support predicate-based metadata search matching on file name pattern, size range, modification time, and live/tombstone type.
+Predicates are carried by the typed `find_predicates` argument of `VFS.search`, whose fields are independently optional and combined conjunctively.
+Richer typing (mime / content classification) is out of scope.
+
+Serves: examples-run-as-written
+
+#### Scenario: FindByNamePattern
+
+- **GIVEN** files /src/main.py and /src/config.yaml
+- **WHEN** a principal searches with find predicate name="\*.py"
+- **THEN** only /src/main.py is returned
+
+#### Scenario: FindBySizeRange
+
+- **GIVEN** files with sizes 100, 5_000, and 50_000 bytes
+- **WHEN** a principal calls find with `size_min=1_000` and `size_max=10_000`
+- **THEN** only the 5_000-byte file is returned
+
+#### Scenario: FindByModifiedTime
+
+- **GIVEN** files written at t-2h, t-1d, and t-30d (t = now)
+- **WHEN** a principal calls find with `mtime_after = t-24h`
+- **THEN** only the t-2h file is returned
+
+#### Scenario: FindByType
+
+- **GIVEN** an existing live file and a tombstoned file
+- **WHEN** a principal calls find with `type="file"`
+- **THEN** only the live file is returned; the tombstone is excluded
+
+#### Scenario: FindConjunctivePredicates
+
+- **GIVEN** files /src/a.py (small, recent), /src/b.py (large, old), /data/c.txt (small, recent)
+- **WHEN** a principal calls find with `name="*.py"` AND `size_max=10_000`
+- **THEN** only /src/a.py is returned
 
 ### Requirement: NativeTextSearchCapability
 
@@ -100,8 +140,8 @@ Serves: backend-works-on-first-run
 
 - **GIVEN** 1000 fresh-indexed files where the query matches 5
 - **WHEN** a regex search runs
-- **THEN** the 5 matching files are returned and the guarded reader performs zero blob
-  reads (verification used the stored text)
+- **THEN** the 5 matching files are returned and the search reads no blob
+  (verification used the stored text)
 
 #### Scenario: StoredTextReadsBoundedByCandidates
 
@@ -266,7 +306,7 @@ A page MAY also examine at most one internal batch past the look-ahead; the batc
 Two costs are outside this bound and grow with the scope: the freshness check of `ColdIndexFailsLoud`, and the ranking of FULLTEXT candidates by the store.
 GLOB and FIND SHALL serve every page from metadata alone, on every store.
 REGEX and FULLTEXT SHALL meet the work bound on a store that exposes `NativeTextSearch`.
-On a store without `NativeTextSearch`, REGEX SHALL use the guarded brute-force path, reading visible files in path order within the read budget `max_content_reads` per page (`GuardedContentReader`):
+On a store without `NativeTextSearch`, REGEX SHALL use the brute-force path, reading visible files in path order within the read budget `max_content_reads` per page (`GuardedContentReader`):
 
 - when the budget runs out before the page holds any result, the search SHALL fail with `ReadBudgetExceededError`;
 - when the budget runs out during the look-ahead, after the page holds at least one result, the page SHALL be returned with a `next_cursor`, and the following page MAY be empty and last (file-operations `CollectionPaging`).

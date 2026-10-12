@@ -268,7 +268,7 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
     ``search_fts_words`` (``tokenize='unicode61'``) for FULLTEXT — and backfill the word
     table from stored ``raw_text``.  When the trigram tokenizer is available,
     :meth:`native_text_search` returns a live :class:`_SQLiteNativeTextSearch` capability;
-    otherwise it returns ``None`` and regex falls back to brute-force via the guarded reader.
+    otherwise it returns ``None`` and regex falls back to the brute-force search.
     """
 
     def __init__(self, db_path: str, *, pool_size: int = 1) -> None:

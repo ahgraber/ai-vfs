@@ -135,7 +135,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 2.19 Run the carried-over search evidence and record the result: `tests/unit/test_search_dispatch.py` (`TestNativeCapabilityServesRegex`, `TestGlobFindAlwaysAvailable`, `TestMongoRegexDeferred::test_regex_without_capability_uses_brute_force`), `tests/unit/test_native_text_search.py`, `tests/unit/test_cold_index_reindex.py`, `tests/unit/test_builtin_search.py`, `tests/unit/test_search_reader.py`, `tests/integration/test_vfs_search.py`.
   Result (2026-10-09): 261 passed, none skipped.
 - [x] 2.20 Replace `SearchLimits` with the constant `MAX_CONTENT_READS = 10` in `src/vfs/search/_pipeline.py`; name the budget `max_content_reads` in the `GuardedContentReader`, `SearchResultPaging`, and `ShellOperationsLayer` text (design `BuiltinSearchBecomesPrivate`, decided with the user on 2026-10-11).
-  Evidence (the budget is unchanged): `tests/unit/test_search_reader.py::TestBudgetCeilingEnforced` (`BudgetCeilingEnforced`), the `BruteForceRegexPageWithinBudget` and `BruteForceRegexBudgetExceeded` tests in `tests/unit/test_builtin_search.py`, and `tests/unit/test_cold_index_reindex.py::test_binary_files_beyond_budget_do_not_raise_after_reindex`.
+  Evidence (the budget is unchanged): the `BruteForceRegexPageWithinBudget` and `BruteForceRegexBudgetExceeded` (`BudgetCeilingEnforced`) tests in `tests/unit/test_builtin_search.py`, and `tests/unit/test_cold_index_reindex.py::test_binary_files_beyond_budget_do_not_raise_after_reindex`.
 
 ## 3. File operations
 
@@ -355,3 +355,14 @@ Added on 2026-10-11 from the code review of this change; it runs before the veri
   Evidences execution `LsLongIncludesSize`.
 - [x] 12.4 Build each long-listing file row from the batched `FileStat` when it has a live one.
 - [x] 12.5 State in file-operations `PathLookup` that a bare path `stat` denies reports a directory the principal may read there and otherwise raises the denial, add scenario `LookupDeniedPathWithReadableDirectory`, and give `LookupReportsNothing` a read grant; test: `tests/unit/test_lookup.py::test_bare_path_denied_but_directory_readable_reports_the_directory` (adds a missing denied path) and `::test_denied_file_over_a_readable_directory_reports_the_directory`, which the POSIX filesystem semantics change removes.
+
+## 13. Closing refactor
+
+Added on 2026-10-12 from the closing simplify and refactor audits; it runs before the verification tasks 9.9 and 9.10.
+
+- [x] 13.1 Apply the simplify audit's verified edits across `src/` and the tests (duplication, removal, naming, docstrings).
+- [x] 13.2 Replace the built-in search's request and response types and its content reader with plain functions called by the search pipeline; the pipeline reads each enumerated version's content and counts the read budget itself.
+  Test: `tests/unit/test_search_dispatch.py::test_brute_force_regex_reads_the_enumerated_version_not_a_later_one` evidences search `GuardedContentReader` / `ReadsEnumeratedVersionNotLatest`; `tests/unit/test_builtin_search.py::test_brute_force_budget_exceeded` evidences `BudgetCeilingEnforced`.
+- [x] 13.3 Move `PathRefusedError` to `vfs.errors`, not exported from `vfs`.
+- [x] 13.4 Report a failed store transaction in `vfs.execute` and to a sandbox script as "Transaction failed; retry" (design `RetryableTransactionErrorInExecuteTable`, decided with the user on 2026-10-12).
+  Test: `tests/unit/test_execute.py::TestErrorTranslationTable::test_failed_transaction_is_not_reported_as_a_version_conflict` and `tests/unit/test_execute.py::test_sandbox_sees_a_failed_transaction_as_one_to_retry`.

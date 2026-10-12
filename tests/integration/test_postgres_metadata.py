@@ -265,37 +265,15 @@ def _ch(text: str) -> str:
 
 
 def _search_meta_entry(path: str, content_hash: str):
-    """Build a minimal SearchMetaEntry for use in SearchRequest.search_metas."""
+    """Build a minimal SearchMetaEntry for the native-search harness."""
     from vfs.search._types import SearchMetaEntry
 
     return SearchMetaEntry(
-        version_id=str(ULID()),
         path=path,
         content_hash=content_hash,
         size=len(content_hash),
         updated_at=utc_now(),
         version_number=1,
-    )
-
-
-def _req(query: str, search_type: SearchType, entries: list, match_mode: FullTextMatchMode | None = None):
-    """Build a SearchRequest; read_content is None (Postgres NTS never calls it).
-
-    ``match_mode`` is omitted from the constructor when ``None`` so its default (``ALL``)
-    is exercised; pass an explicit mode to drive the ANY/ALL fulltext paths.
-    """
-    from vfs.search._types import SearchRequest
-
-    kwargs: dict = {}
-    if match_mode is not None:
-        kwargs["match_mode"] = match_mode
-    return SearchRequest(
-        query=query,
-        scope="/",
-        search_type=search_type,
-        search_metas=entries,
-        read_content=None,  # type: ignore[arg-type]
-        **kwargs,
     )
 
 
@@ -343,8 +321,8 @@ class TestPostgresNativeTextSearch:
 
         entries = [_search_meta_entry("/deploy.txt", ch_s3), _search_meta_entry("/archive.txt", ch_archive)]
         for mode in (FullTextMatchMode.ALL, FullTextMatchMode.ANY):
-            response = await native_search(nts, _req("s3", SearchType.FULLTEXT, entries, match_mode=mode))
-            assert {r.path for r in response.results} == {"/deploy.txt"}, (
+            response = await native_search(nts, "s3", SearchType.FULLTEXT, entries, mode=mode)
+            assert {r.path for r in response} == {"/deploy.txt"}, (
                 f"mode={mode}: 's3' must match only the document containing it"
             )
 
@@ -358,8 +336,8 @@ class TestPostgresNativeTextSearch:
         )
 
         entries = [_search_meta_entry("/cat.txt", ch)]
-        response = await native_search(nts, _req("cat", SearchType.FULLTEXT, entries))
-        assert response.results == [], "non-stemming 'simple' matches whole words — 'cat' must not match 'category'"
+        response = await native_search(nts, "cat", SearchType.FULLTEXT, entries)
+        assert response == [], "non-stemming 'simple' matches whole words — 'cat' must not match 'category'"
 
     @pytest.mark.asyncio
     async def test_two_derived_representations_single_write(self, pg_store):
@@ -373,10 +351,10 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="deploy to s3 bucket")
         entries = [_search_meta_entry("/deploy.txt", ch)]
 
-        regex = await native_search(nts, _req("deploy", SearchType.REGEX, entries))
-        fulltext = await native_search(nts, _req("s3", SearchType.FULLTEXT, entries))
-        assert {r.path for r in regex.results} == {"/deploy.txt"}, "REGEX must match after a single index_text"
-        assert {r.path for r in fulltext.results} == {"/deploy.txt"}, "FULLTEXT must match after the same index_text"
+        regex = await native_search(nts, "deploy", SearchType.REGEX, entries)
+        fulltext = await native_search(nts, "s3", SearchType.FULLTEXT, entries)
+        assert {r.path for r in regex} == {"/deploy.txt"}, "REGEX must match after a single index_text"
+        assert {r.path for r in fulltext} == {"/deploy.txt"}, "FULLTEXT must match after the same index_text"
 
     @pytest.mark.asyncio
     async def test_index_text_in_version_transaction(self, pg_store):
@@ -392,8 +370,8 @@ class TestPostgresNativeTextSearch:
                 )
                 raise RuntimeError("force rollback")
 
-        after = await native_search(nts, _req("rolled", SearchType.REGEX, entries))
-        assert after.results == [], "text artifact must not persist after the enclosing transaction rolls back"
+        after = await native_search(nts, "rolled", SearchType.REGEX, entries)
+        assert after == [], "text artifact must not persist after the enclosing transaction rolls back"
 
     @pytest.mark.asyncio
     async def test_regex_round_trip(self, pg_store):
@@ -414,9 +392,9 @@ class TestPostgresNativeTextSearch:
             _search_meta_entry("/b.txt", ch_b),
             _search_meta_entry("/c.txt", ch_c),
         ]
-        response = await native_search(nts, _req("foo", SearchType.REGEX, entries))
+        response = await native_search(nts, "foo", SearchType.REGEX, entries)
 
-        assert {r.path for r in response.results} == {"/a.txt"}
+        assert {r.path for r in response} == {"/a.txt"}
 
     @pytest.mark.asyncio
     async def test_fulltext_ranked_results(self, pg_store):
@@ -445,13 +423,13 @@ class TestPostgresNativeTextSearch:
             _search_meta_entry("/low.txt", ch_low),
             _search_meta_entry("/none.txt", ch_none),
         ]
-        response = await native_search(nts, _req("python", SearchType.FULLTEXT, entries))
+        response = await native_search(nts, "python", SearchType.FULLTEXT, entries)
 
-        paths = {r.path for r in response.results}
+        paths = {r.path for r in response}
         assert "/none.txt" not in paths, "document without the term 'python' must be excluded"
         assert {"/high.txt", "/low.txt"} <= paths
 
-        scores = {r.path: r.score for r in response.results}
+        scores = {r.path: r.score for r in response}
         if "/high.txt" in scores and "/low.txt" in scores:
             assert scores["/high.txt"] >= scores["/low.txt"], (
                 f"high-frequency doc score {scores['/high.txt']:.4f} must be >= "
@@ -474,11 +452,9 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket")
 
         entries = [_search_meta_entry("/one.txt", ch_one), _search_meta_entry("/both.txt", ch_both)]
-        response = await native_search(
-            nts, _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
-        )
+        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
 
-        paths = [r.path for r in response.results]
+        paths = [r.path for r in response]
         assert set(paths) == {"/one.txt", "/both.txt"}, "ANY mode must return the union of per-term matches"
         assert paths.index("/both.txt") < paths.index("/one.txt"), (
             f"both-terms doc must rank above one-term doc; got order {paths}"
@@ -498,11 +474,9 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket")
 
         entries = [_search_meta_entry("/one.txt", ch_one), _search_meta_entry("/both.txt", ch_both)]
-        response = await native_search(
-            nts, _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
-        )
+        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL)
 
-        assert {r.path for r in response.results} == {"/both.txt"}, "ALL mode must require every query term"
+        assert {r.path for r in response} == {"/both.txt"}, "ALL mode must require every query term"
 
     @pytest.mark.asyncio
     async def test_ranked_fulltext_any_mode(self, pg_store):
@@ -514,16 +488,14 @@ class TestPostgresNativeTextSearch:
         await nts.index_text(str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world")
 
         entries = [_search_meta_entry("/both.txt", ch_both), _search_meta_entry("/one.txt", ch_one)]
-        response = await native_search(
-            nts, _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
-        )
+        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
 
-        paths = [r.path for r in response.results]
+        paths = [r.path for r in response]
         assert set(paths) == {"/both.txt", "/one.txt"}
         assert paths.index("/both.txt") < paths.index("/one.txt"), (
             f"doc matching both terms must rank above doc matching one term; got {paths}"
         )
-        scores = {r.path: r.score for r in response.results}
+        scores = {r.path: r.score for r in response}
         assert scores["/both.txt"] >= scores["/one.txt"], (
             f"both-terms ts_rank {scores['/both.txt']:.4f} must be >= one-term {scores['/one.txt']:.4f}"
         )
@@ -543,15 +515,11 @@ class TestPostgresNativeTextSearch:
 
         entries = [_search_meta_entry("/hit.txt", ch_hit), _search_meta_entry("/miss.txt", ch_miss)]
 
-        any_resp = await native_search(
-            nts, _req("hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
-        )
-        all_resp = await native_search(
-            nts, _req("hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
-        )
+        any_resp = await native_search(nts, "hello", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
+        all_resp = await native_search(nts, "hello", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL)
 
-        assert {r.path for r in any_resp.results} == {"/hit.txt"}
-        assert {r.path for r in any_resp.results} == {r.path for r in all_resp.results}, (
+        assert {r.path for r in any_resp} == {"/hit.txt"}
+        assert {r.path for r in any_resp} == {r.path for r in all_resp}, (
             "single-term ANY must match single-term ALL result set"
         )
 
@@ -566,13 +534,13 @@ class TestPostgresNativeTextSearch:
 
         entries = [_search_meta_entry("/del.txt", ch)]
 
-        before = await native_search(nts, _req("delete", SearchType.REGEX, entries))
-        assert {r.path for r in before.results} == {"/del.txt"}, "must match before deletion"
+        before = await native_search(nts, "delete", SearchType.REGEX, entries)
+        assert {r.path for r in before} == {"/del.txt"}, "must match before deletion"
 
         await nts.delete_text_artifacts(content_hashes=[ch], retired_params_hashes=[])
 
-        after = await native_search(nts, _req("delete", SearchType.REGEX, entries))
-        assert after.results == [], "must return nothing after content-hash deletion"
+        after = await native_search(nts, "delete", SearchType.REGEX, entries)
+        assert after == [], "must return nothing after content-hash deletion"
 
     @pytest.mark.asyncio
     async def test_delete_text_artifacts_retired_params_hash(self, pg_store):
@@ -592,8 +560,8 @@ class TestPostgresNativeTextSearch:
 
         # After retirement, querying the NTS (which uses nts.params_hash) returns nothing for this ch.
         entries = [_search_meta_entry("/retired.txt", ch)]
-        after = await native_search(nts, _req("retiring", SearchType.REGEX, entries))
-        assert after.results == [], "retired-params records must be deleted"
+        after = await native_search(nts, "retiring", SearchType.REGEX, entries)
+        assert after == [], "retired-params records must be deleted"
 
     @pytest.mark.asyncio
     async def test_live_referenced_content_never_swept(self, pg_store, tmp_path):
@@ -639,8 +607,8 @@ class TestPostgresNativeTextSearch:
         assert await blob_store.get(content_hash) == content, "blob for a live-referenced hash must survive"
         # The text artifact must survive too — search still finds the content.
         entry = _search_meta_entry("/live.txt", content_hash)
-        resp = await native_search(nts, _req("keep", SearchType.REGEX, [entry]))
-        assert {r.path for r in resp.results} == {"/live.txt"}, "text artifact must survive GC"
+        resp = await native_search(nts, "keep", SearchType.REGEX, [entry])
+        assert {r.path for r in resp} == {"/live.txt"}, "text artifact must survive GC"
 
     @pytest.mark.asyncio
     async def test_result_set_equivalent_to_brute_force(self, pg_store):
@@ -684,8 +652,8 @@ class TestPostgresNativeTextSearch:
         ]
 
         for pattern in patterns:
-            response = await native_search(nts, _req(pattern, SearchType.REGEX, entries))
-            pg_paths = {r.path for r in response.results}
+            response = await native_search(nts, pattern, SearchType.REGEX, entries)
+            pg_paths = {r.path for r in response}
 
             brute_paths = {p for p, text in documents.items() if re.search(pattern, text)}
 
@@ -716,15 +684,15 @@ class TestPostgresNativeTextSearch:
             await sqlite_nts.index_text(str(ULID()), content_hash=ch, params_hash=sqlite_nts.params_hash, text=text)
             entries.append(_search_meta_entry(path, ch))
 
-        req = _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
-
         async with no_task_leaks(action="raise"):
-            pg_ft = await native_search(pg_nts, req)
-            sqlite_ft = await native_search(sqlite_nts, req)
+            pg_ft = await native_search(pg_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL)
+            sqlite_ft = await native_search(
+                sqlite_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL
+            )
 
-        assert {r.path for r in pg_ft.results} == {r.path for r in sqlite_ft.results} == {"/s3.txt"}, (
+        assert {r.path for r in pg_ft} == {r.path for r in sqlite_ft} == {"/s3.txt"}, (
             f"ALL-mode FULLTEXT path set must match across backends; "
-            f"pg={ {r.path for r in pg_ft.results} } sqlite={ {r.path for r in sqlite_ft.results} }"
+            f"pg={ {r.path for r in pg_ft} } sqlite={ {r.path for r in sqlite_ft} }"
         )
 
     @pytest.mark.asyncio
@@ -757,15 +725,15 @@ class TestPostgresNativeTextSearch:
             await sqlite_nts.index_text(str(ULID()), content_hash=ch, params_hash=sqlite_nts.params_hash, text=text)
             entries.append(_search_meta_entry(path, ch))
 
-        req = _req("hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
-
         # Act: run the same ANY-mode FULLTEXT query against both native backends.
         async with no_task_leaks(action="raise"):
-            pg_resp = await native_search(pg_nts, req)
-            sqlite_resp = await native_search(sqlite_nts, req)
+            pg_resp = await native_search(pg_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
+            sqlite_resp = await native_search(
+                sqlite_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY
+            )
 
-        pg_paths = [r.path for r in pg_resp.results]
-        sqlite_paths = [r.path for r in sqlite_resp.results]
+        pg_paths = [r.path for r in pg_resp]
+        sqlite_paths = [r.path for r in sqlite_resp]
         expected_union = {"/both.txt", "/hello.txt", "/s3.txt"}
 
         assert set(pg_paths) == set(sqlite_paths) == expected_union, (
@@ -810,9 +778,9 @@ class TestPostgresNativeTextSearch:
             path for path, text in documents.items() if any(compiled.search(line) for line in text.splitlines())
         }
 
-        response = await native_search(nts, _req(pattern, SearchType.REGEX, entries))
+        response = await native_search(nts, pattern, SearchType.REGEX, entries)
 
-        assert {result.path for result in response.results} == brute_force
+        assert {result.path for result in response} == brute_force
 
 
 # --- pooling, fail-closed startup, rename CAS, blob fence, indexes, moves ---

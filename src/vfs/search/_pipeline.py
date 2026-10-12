@@ -15,11 +15,10 @@ from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
 from vfs.protocols.search import FindPredicates, NativeTextSearch
-from vfs.search._builtin import BuiltinSearch
+from vfs.search._builtin import find_search, glob_search, regex_line_results
 from vfs.search._literal import mandatory_literal
 from vfs.search._regex import RegexCompileError, compile_line_regex, matching_lines
-from vfs.search._types import SearchMetaEntry, SearchRequest
-from vfs.search.reader import ContentReader
+from vfs.search._types import SearchMetaEntry
 
 #: Content candidates a native REGEX page verifies per store query.  Each candidate carries its
 #: whole indexed text, so this bounds the texts held in memory at once.
@@ -145,7 +144,6 @@ class SearchRun:
 def search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
     """Return the built-in search's entry for one visible file and its current version."""
     return SearchMetaEntry(
-        version_id=version.id,
         path=file.path,
         content_hash=version.content_hash,
         size=version.size,
@@ -196,7 +194,6 @@ class SearchPipeline:
     def __init__(self, meta: MetadataStore, blob: BlobStore) -> None:
         self._meta = meta
         self._blob = blob
-        self._search = BuiltinSearch()
 
     async def dispatch(self, nts: NativeTextSearch | None, run: SearchRun) -> None:
         """Fill ``run`` through the path its search type and the store's capability select."""
@@ -240,26 +237,17 @@ class SearchPipeline:
         )
         return rows[0] if rows and rows[0][0].path == path else None
 
-    def _search_request(self, run: SearchRun, entries: list[SearchMetaEntry], reader: ContentReader) -> SearchRequest:
-        return SearchRequest(
-            query=run.query,
-            scope=run.scope,
-            search_type=run.search_type,
-            search_metas=entries,
-            read_content=reader,
-            find_predicates=run.find_predicates,
-            match_mode=run.match_mode,
-        )
-
     async def _search_metadata(self, run: SearchRun) -> None:
         """Serve GLOB or FIND from path-ordered batches of visible files; key ``(path,)``."""
         after = run.start[0] if run.start else None
         while not run.full:
             rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, DEFAULT_PAGE_SIZE))
             entries = [search_entry(file, version) for file, version in rows]
-            reader = ContentReader(entries=entries, blob=self._blob, max_reads=0)
-            response = await self._search.search(self._search_request(run, entries, reader))
-            for result in response.results:
+            if run.search_type == SearchType.GLOB:
+                results = glob_search(entries, run.query, run.scope)
+            else:
+                results = find_search(entries, run.query, run.find_predicates)
+            for result in results:
                 run.add((result.path,), result)
             if not has_more:
                 return
@@ -276,7 +264,7 @@ class SearchPipeline:
         just before the look-ahead's file.
         """
         try:
-            compile_line_regex(run.query)
+            compiled = compile_line_regex(run.query)
         except RegexCompileError:
             return
         budget = MAX_CONTENT_READS
@@ -305,12 +293,13 @@ class SearchPipeline:
                         )
                     run.stop_key = (last_read, None)
                     return
-                entry = search_entry(file, version)
-                reader = ContentReader(entries=[entry], blob=self._blob, max_reads=budget)
-                response = await self._search.search(self._search_request(run, [entry], reader))
-                budget -= reader.reads_done
+                # Read the enumerated version by its immutable hash, so a concurrent write to
+                # the path cannot change what this page matches.
+                content = await self._blob.get(version.content_hash)
+                budget -= 1
                 previous_read, last_read = last_read, file.path
-                for result in response.results:
+                text = content.decode("utf-8", errors="replace")
+                for result in regex_line_results(search_entry(file, version), text, compiled):
                     run.add((result.path, result.line_number), result)
                 if run.full:
                     if run.collected[run.limit - 1][0][0] != file.path:

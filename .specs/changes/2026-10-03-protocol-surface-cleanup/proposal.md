@@ -65,6 +65,7 @@ In build-dependency order.
 
 - **Execution error table** (decided with the user on 2026-10-09).
   `RetryableTransactionError` gets its own row in `VfsExecuteErrorTranslation`, mapped to `"conflict"` like its parent `ConflictError`, so every VFS error class keeps a row.
+  Its message says "Transaction failed; retry" instead of the version-conflict advice to re-read (decided with the user on 2026-10-12).
 - **Retrying a failed transaction outside `move`** (decided with the user on 2026-10-09).
   `write`, `copy`, `rollback`, and `delete` do not retry `RetryableTransactionError`; it reaches the caller on the first failure.
   Only `move` retries it (`MoveRetriesRetryableTransactionError`); no story asks for more.

@@ -19,7 +19,7 @@ import blake3
 import setproctitle
 from ulid import ULID
 
-from vfs._paths import TRASH_PREFIX, PathRefusedError, dir_prefix, in_trash, require_canonical
+from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -28,6 +28,7 @@ from vfs.errors import (
     IndexUnavailableError,
     NotFoundError,
     OperationBudgetExceededError,
+    PathRefusedError,
     PermissionDeniedError,
     ReadBudgetExceededError,
     ReindexRequiredError,
@@ -1389,8 +1390,8 @@ class VFS:
         - ``REGEX`` / ``FULLTEXT``: the store's ``NativeTextSearch`` capability when present;
           every page first checks that the files it covers are freshly indexed and raises
           :class:`~vfs.errors.ReindexRequiredError` otherwise.
-        - Without the capability, ``REGEX`` reads files in path order through the guarded
-          reader, at most 10 per page, and ``FULLTEXT`` raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
+        - Without the capability, ``REGEX`` reads the files the principal may read in path
+          order, at most 10 per page, and ``FULLTEXT`` raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
         """
         require_canonical(scope)
         named_path, scope = scope, dir_prefix(scope)
@@ -1646,6 +1647,12 @@ class VFS:
                     success=False,
                     error_type="destination_exists",
                     error_message="Destination already exists",
+                )
+            except RetryableTransactionError:
+                result = ExecutionResult(
+                    success=False,
+                    error_type="conflict",
+                    error_message="Transaction failed; retry",
                 )
             except ConflictError:
                 result = ExecutionResult(

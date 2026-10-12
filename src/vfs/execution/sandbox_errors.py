@@ -7,12 +7,21 @@ show it these fixed messages instead and keep the original error for ``vfs.execu
 
 from __future__ import annotations
 
-from vfs.errors import ConflictError, DestinationExistsError, NotFoundError, PermissionDeniedError, VFSError
+from vfs.errors import (
+    ConflictError,
+    DestinationExistsError,
+    NotFoundError,
+    PermissionDeniedError,
+    RetryableTransactionError,
+    VFSError,
+)
 
+# First match wins, so a subclass precedes its parent.
 _SANDBOX_MESSAGES: tuple[tuple[type[VFSError], str], ...] = (
     (PermissionDeniedError, "Permission denied"),
     (NotFoundError, "No such file or directory"),
     (DestinationExistsError, "Destination already exists"),
+    (RetryableTransactionError, "Transaction failed; retry"),
     (ConflictError, "Conflict; re-read and retry"),
 )
 

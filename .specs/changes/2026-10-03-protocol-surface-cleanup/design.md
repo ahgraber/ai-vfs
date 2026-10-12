@@ -102,11 +102,17 @@ Because `transaction()` and `lock_files_for_update` both run inside `_operation(
 ### Decision: RetryableTransactionErrorInExecuteTable
 
 **Chosen:** `VfsExecuteErrorTranslation` lists `RetryableTransactionError` with `error_type` `"conflict"`.
-`vfs.execute` needs no code change: its `ConflictError` handler already catches the subclass.
+Its message is "Transaction failed; retry", in `vfs.execute`'s result and in the message a sandbox script sees, because a failed transaction is not a version conflict and re-reading does not help (decided with the user on 2026-10-12).
 Publishing operations other than `move` do not retry the error; `VFS._publish` passes it to the caller unchanged.
 
 **Rationale:** The requirement says every VFS error class has a row, and this change adds a class.
 A retry in the publish loop would answer no story; the user kept retries to `move` (proposal, Resolved Questions).
+The version-conflict message tells an agent to re-read before retrying, which helps when another version became current and does nothing for a serialization failure or a deadlock, where the same call can simply run again.
+
+**Alternatives considered:**
+
+- Keep the version-conflict message for the subclass: the advice is wrong for it, and an agent following it spends a read for nothing.
+- Give the subclass its own `error_type`: the table maps it to `"conflict"` like its parent, so a caller that handles conflicts handles it; only the message needs to differ.
 
 **Alternatives considered:**
 
@@ -208,24 +214,26 @@ One mapping keeps the journal's precedent and this change's two names in one pla
 ### Decision: BuiltinSearchBecomesPrivate
 
 **Chosen:** Remove the `SearchProvider` protocol.
-`DefaultSearchProvider` becomes `BuiltinSearch` in `vfs/search/_builtin.py`, without `index()` and `capabilities()`.
-`SearchRequest`, `SearchResponse`, and `SearchMetaEntry` move to `vfs/search/_types.py`; `vfs/search/reader.py` and `_pipeline.py` import from there.
+The built-in search is three functions in `vfs/search/_builtin.py`, called by the search pipeline: glob and find over a batch of enumerated entries, and the line matches of one file's text (decided with the user on 2026-10-12, in the closing refactor).
+The provider's request and response types and its content reader go with the seam: the pipeline reads each enumerated version's content by its content hash, and counts the read budget itself.
+`SearchMetaEntry` stays in `vfs/search/_types.py`.
+The specs drop the names of the removed reader and request type without changing a guarantee: the search delta's REGEX fallback text and scenarios, search `FindSearchPredicates` (predicates are the `find_predicates` argument of `VFS.search`), and versioning `DerivedIndexRebuild` ("the search reads no blob"); the review of the closing refactor found them (decided with the user on 2026-10-12).
 `SearchLimits` is replaced by the constant `MAX_CONTENT_READS = 10` in `_pipeline.py`, its only reader (decided with the user on 2026-10-11).
 `vfs/protocols/search.py` keeps `FindPredicates` (part of the public `search` signature) and `NativeTextSearch`.
 `vfs/search/default.py` is deleted.
-`SearchRequest` loses `limits`, which nothing reads; it keeps `match_mode`, which the built-in search ignores, because the native search test harness and the `FulltextMatchModeDefaultIsAll` tests build requests with it.
-`SearchPipeline(meta, blob)` constructs its own `BuiltinSearch`; `VFS` no longer holds `self._search`.
 Deleted with the seam: `VFS._provider_search_meta` (writes use `{}` as the base manifest), `IndexMaintenance._index_with_provider`, the provider parameter of `IndexMaintenance`, and `instrument_calls(self._search, "search", SearchProvider)`.
 `_SEARCH_TYPES` stays as the dispatch table.
 The requirement `PluggableSearchProviders` is removed and `SearchDispatchByCapability` added, so tests and docstrings that cite the old name cite the new one.
 
 **Rationale:** A native index answers candidate queries over a whole scope; it cannot satisfy a protocol that filters a caller-listed batch, so the seam had one implementation and one dead hook (`index()` returned `None`).
 `NativeTextSearch` is the real extension point; keeping a second, unusable one misleads backend authors.
+Without the seam, the request and response types and the per-batch reader had one producer and one consumer: every metadata batch built a reader that could not read, and the brute-force path built a one-entry reader per file to count one read.
+The pipeline already enumerates only the files the principal may read, by version, so reading by the enumerated content hash and counting reads there keep the same guarantees with one layer fewer.
 
 **Alternatives considered:**
 
 - Keep `SearchProvider` and consult `capabilities()` in dispatch: preserves a seam no planned provider can implement.
-- Collapse `BuiltinSearch` into module functions: a larger diff with no behavioral gain; the class can be flattened later.
+- Keep a private `BuiltinSearch` class with its request and response types: first chosen to keep the diff small; the closing audits found the envelope carried fields only a test harness read and a reader that never read for glob and find, so it was flattened before the change synced.
 - Keep `SearchLimits` as a one-field dataclass: with `SearchRequest.limits` gone, nothing passes a value, so it was only built to read its default.
 - Make the read budget a `VFSConfig` setting (`AIFS_SEARCH_MAX_CONTENT_READS`): no story asks to tune it, and a setting can be added later without breaking anyone, while removing one would break callers.
 
@@ -421,7 +429,7 @@ The collision rule only states how `lookup` answers while a path can be both a f
 
 **Chosen:** Requirements this change modifies state the outcome they protect, not the internal call that produces it (decided with the user on 2026-10-11).
 Six sentences that named a call path are restated: the FS-port read-size check and `cat`'s size check ("refused before any of its content is fetched"); how `vfs.execute` sets up a run (it checks read on `cwd`, runs the code on the named provider over the bound FS-port, and ends the run at `timeout`; a denied caller causes no code to run and no file to be touched); where `session.execute`'s checks run (it behaves as `vfs.execute` with the session's namespace, principal, and `cwd`); `PathLookup`'s store sentence (`lookup` needs no metadata store method beyond the protocol's required members, instead of naming the store calls `stat` and `list` make); and `GuardedContentReader`, which described the reader component and its request fields that this change made private and now states what a brute-force search reads.
-`OutOfScopePathRefused` becomes a search-level scenario, evidenced by `tests/unit/test_search_dispatch.py::test_brute_force_regex_never_reads_an_unreadable_file`; the reader-level tests still evidence the other `GuardedContentReader` scenarios.
+`OutOfScopePathRefused` becomes a search-level scenario, evidenced by `tests/unit/test_search_dispatch.py::test_brute_force_regex_never_reads_an_unreadable_file`; `ReadsEnumeratedVersionNotLatest` and `BudgetCeilingEnforced` are evidenced through `VFS.search` too (`test_brute_force_regex_reads_the_enumerated_version_not_a_later_one`, `test_brute_force_budget_exceeded`).
 The requirement names stay, so links and sync matching keep working.
 The other findings of the same audit, in the baseline and in this change's medium and low cases, move to the change `2026-10-11-spec-outcomes-not-call-paths`, which runs after this change syncs.
 
@@ -612,7 +620,7 @@ The CHANGELOG's "protocol changes for third-party adapters" entry is written onc
             ┌──────────────┬───────────────────┬──────────────────────┐
             ▼              ▼                   ▼                      ▼
      MetadataStore     BlobStore        SearchPipeline          IndexMaintenance
-     + close()         + close()        └─ BuiltinSearch (private: glob/find/
+     + close()         + close()        └─ built-in search (private: glob/find/
      keyword-only      Cached closes       brute-force regex)
      raises Retryable-   wrapped        └─ NativeTextSearch (optional capability)
      TransactionError                       + visible_occurrences

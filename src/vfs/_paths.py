@@ -27,16 +27,6 @@ def in_trash(path: str) -> bool:
     return dir_prefix(path).startswith(TRASH_PREFIX)
 
 
-class PathRefusedError(ValueError):
-    """The VFS refusing an operation on well-formed paths for where they lie or what they name.
-
-    Examples are a write into the trash, a move of a directory into itself, and a search scope
-    that names a file; a malformed path or argument raises a plain ``ValueError``.  Callers see a ``ValueError``; the sandbox matches this
-    subtype so that a refusal fails only its command, while any other ``ValueError``, such as
-    one a store raises, ends the run.
-    """
-
-
 def parent_key(directory: str) -> str:
     """Return the stored ``parent_path`` key for a directory: ``/src/`` and ``/src`` give ``/src``."""
     return directory.rstrip("/") or "/"

@@ -16,7 +16,7 @@ Find-predicates tests exercise the built-in search directly.
 
 Dispatch rule: absent a native capability (``native_text_search()`` returns None, as
 for MongoDB), fulltext raises SearchTypeUnsupportedError and regex falls back to the
-built-in brute-force search (guarded reader, succeeds within budget).
+built-in brute-force search (succeeds within its read budget).
 """
 
 from __future__ import annotations
@@ -45,9 +45,8 @@ from vfs.errors import SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.search import FindPredicates, NativeTextSearch
-from vfs.search._builtin import BuiltinSearch
-from vfs.search._types import SearchMetaEntry, SearchRequest
-from vfs.search.reader import ContentReader
+from vfs.search._builtin import find_search
+from vfs.search._types import SearchMetaEntry
 from vfs.vfs import VFS
 
 # ---------------------------------------------------------------------------
@@ -77,16 +76,6 @@ def _call_arguments(method, stub_method: AsyncMock) -> dict:
     return inspect.signature(method).bind(None, *call.args, **call.kwargs).arguments
 
 
-class _MockBlob:
-    """In-memory blob store keyed by content_hash."""
-
-    def __init__(self, data: dict[str, bytes]) -> None:
-        self._data = data
-
-    async def get(self, ch: str) -> bytes:
-        return self._data.get(ch, b"")
-
-
 def _entry(
     path: str,
     *,
@@ -97,7 +86,6 @@ def _entry(
 ) -> SearchMetaEntry:
     ch = hashlib.sha256(content).hexdigest()
     return SearchMetaEntry(
-        version_id=f"ver-{path}",
         path=path,
         content_hash=ch,
         size=size if size is not None else len(content),
@@ -105,31 +93,6 @@ def _entry(
         version_number=1,
         is_deleted=is_deleted,
     )
-
-
-def _noop_reader(entries: list[SearchMetaEntry]) -> ContentReader:
-    """Reader that raises immediately on any read attempt (for metadata-only tests)."""
-    return ContentReader(entries=entries, blob=_MockBlob({}), max_reads=0)
-
-
-def _reader_for(path_content: dict[str, bytes], max_reads: int = 100) -> tuple[list[SearchMetaEntry], ContentReader]:
-    entries: list[SearchMetaEntry] = []
-    blobs: dict[str, bytes] = {}
-    for path, content in path_content.items():
-        ch = hashlib.sha256(content).hexdigest()
-        blobs[ch] = content
-        entries.append(
-            SearchMetaEntry(
-                version_id=f"ver-{path}",
-                path=path,
-                content_hash=ch,
-                size=len(content),
-                updated_at=utc_now(),
-                version_number=1,
-            )
-        )
-    reader = ContentReader(entries=entries, blob=_MockBlob(blobs), max_reads=max_reads)
-    return entries, reader
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +326,7 @@ class TestMongoRegexDeferred:
     """Tests encoding the dispatch rule as implemented for a store with no native capability.
 
     Dispatch rule: absent native capability, fulltext → SearchTypeUnsupportedError;
-    regex → the built-in brute-force search (guarded reader).
+    regex → the built-in brute-force search.
     """
 
     @pytest.mark.asyncio
@@ -420,252 +383,131 @@ class TestMongoRegexDeferred:
 
 
 class TestFindByNamePatternUnchanged:
-    @pytest.mark.asyncio
-    async def test_name_query_unchanged(self):
+    def test_name_query_unchanged(self):
         """FindByNamePatternUnchanged: name-pattern find behaves as a plain name match."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
             _entry("/sub/c.py"),
         ]
-        req = SearchRequest(
-            query="*.py",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/a.py", "/sub/c.py"}
+        results = find_search(entries, "*.py", None)
+        assert {r.path for r in results} == {"/a.py", "/sub/c.py"}
 
-    @pytest.mark.asyncio
-    async def test_find_predicates_name_matches_same_as_query(self):
+    def test_find_predicates_name_matches_same_as_query(self):
         """FindByNamePatternUnchanged: find_predicates.name gives same results as query."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
             _entry("/sub/c.py"),
         ]
         # Use query="*" (match all) and filter by find_predicates.name
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(name="*.py"),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/a.py", "/sub/c.py"}
+        results = find_search(entries, "*", FindPredicates(name="*.py"))
+        assert {r.path for r in results} == {"/a.py", "/sub/c.py"}
 
 
 class TestFindBySizeRange:
-    @pytest.mark.asyncio
-    async def test_size_range_filters_entries(self):
+    def test_size_range_filters_entries(self):
         """FindBySizeRange: only entries within [size_min, size_max] are returned."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/small.txt", size=100),
             _entry("/medium.txt", size=5_000),
             _entry("/large.txt", size=50_000),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(size_min=1_000, size_max=10_000),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/medium.txt"}
+        results = find_search(entries, "*", FindPredicates(size_min=1_000, size_max=10_000))
+        assert {r.path for r in results} == {"/medium.txt"}
 
-    @pytest.mark.asyncio
-    async def test_size_min_only(self):
+    def test_size_min_only(self):
         """size_min alone excludes entries below the threshold."""
-        builtin = BuiltinSearch()
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(size_min=500),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/b.txt"}
+        results = find_search(entries, "*", FindPredicates(size_min=500))
+        assert {r.path for r in results} == {"/b.txt"}
 
-    @pytest.mark.asyncio
-    async def test_size_max_only(self):
+    def test_size_max_only(self):
         """size_max alone excludes entries above the threshold."""
-        builtin = BuiltinSearch()
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(size_max=500),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/a.txt"}
+        results = find_search(entries, "*", FindPredicates(size_max=500))
+        assert {r.path for r in results} == {"/a.txt"}
 
-    @pytest.mark.asyncio
-    async def test_size_min_boundary_is_inclusive(self):
+    def test_size_min_boundary_is_inclusive(self):
         """Entries at the exact size_min boundary: ≥ is inclusive (min ≤ size ≤ max)."""
-        builtin = BuiltinSearch()
         entries = [_entry("/a.txt", size=1_000), _entry("/b.txt", size=999)]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(size_min=1_000),
-        )
-        resp = await builtin.search(req)
+        results = find_search(entries, "*", FindPredicates(size_min=1_000))
         # a.txt has size == size_min: should be included (not < size_min)
-        assert {r.path for r in resp.results} == {"/a.txt"}
+        assert {r.path for r in results} == {"/a.txt"}
 
 
 class TestFindByModifiedTime:
-    @pytest.mark.asyncio
-    async def test_mtime_after_filters_old_entries(self):
+    def test_mtime_after_filters_old_entries(self):
         """FindByModifiedTime: mtime_after returns only entries modified after the threshold."""
         now = utc_now()
-        builtin = BuiltinSearch()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
             _entry("/yesterday.txt", updated_at=now - timedelta(days=1)),
             _entry("/old.txt", updated_at=now - timedelta(days=30)),
         ]
         threshold = now - timedelta(hours=24)
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(mtime_after=threshold),
-        )
-        resp = await builtin.search(req)
+        results = find_search(entries, "*", FindPredicates(mtime_after=threshold))
         # Only /recent.txt is strictly after now-24h (yesterday is at exactly the threshold)
-        assert {r.path for r in resp.results} == {"/recent.txt"}
+        assert {r.path for r in results} == {"/recent.txt"}
 
-    @pytest.mark.asyncio
-    async def test_mtime_before_filters_recent_entries(self):
+    def test_mtime_before_filters_recent_entries(self):
         """mtime_before returns only entries modified before the threshold."""
         now = utc_now()
-        builtin = BuiltinSearch()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
             _entry("/old.txt", updated_at=now - timedelta(days=7)),
         ]
         threshold = now - timedelta(hours=12)
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(mtime_before=threshold),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/old.txt"}
+        results = find_search(entries, "*", FindPredicates(mtime_before=threshold))
+        assert {r.path for r in results} == {"/old.txt"}
 
 
 class TestFindByType:
-    @pytest.mark.asyncio
-    async def test_type_file_excludes_tombstones(self):
+    def test_type_file_excludes_tombstones(self):
         """FindByType: type='file' returns only non-deleted entries."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(type="file"),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/live.py"}
+        results = find_search(entries, "*", FindPredicates(type="file"))
+        assert {r.path for r in results} == {"/live.py"}
 
-    @pytest.mark.asyncio
-    async def test_type_tombstone_excludes_live_entries(self):
+    def test_type_tombstone_excludes_live_entries(self):
         """FindByType: type='tombstone' returns only deleted entries."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(type="tombstone"),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/dead.py"}
+        results = find_search(entries, "*", FindPredicates(type="tombstone"))
+        assert {r.path for r in results} == {"/dead.py"}
 
-    @pytest.mark.asyncio
-    async def test_type_none_returns_all(self):
+    def test_type_none_returns_all(self):
         """FindByType: type=None (default) includes both live and deleted entries."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(type=None),
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/live.py", "/dead.py"}
+        results = find_search(entries, "*", FindPredicates(type=None))
+        assert {r.path for r in results} == {"/live.py", "/dead.py"}
 
 
 class TestFindConjunctivePredicates:
-    @pytest.mark.asyncio
-    async def test_name_and_size_max(self):
+    def test_name_and_size_max(self):
         """FindConjunctivePredicates: name pattern AND size_max applied conjunctively."""
-        builtin = BuiltinSearch()
         now = utc_now()
         entries = [
             _entry("/src/a.py", size=500, updated_at=now - timedelta(minutes=10)),
             _entry("/src/b.py", size=50_000, updated_at=now - timedelta(days=30)),
             _entry("/data/c.txt", size=500, updated_at=now - timedelta(minutes=10)),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(name="*.py", size_max=10_000),
-        )
-        resp = await builtin.search(req)
+        results = find_search(entries, "*", FindPredicates(name="*.py", size_max=10_000))
         # /src/a.py: *.py ✓, size 500 ≤ 10_000 ✓ → included
         # /src/b.py: *.py ✓, size 50_000 > 10_000 ✗ → excluded
         # /data/c.txt: *.py ✗ → excluded
-        assert {r.path for r in resp.results} == {"/src/a.py"}
+        assert {r.path for r in results} == {"/src/a.py"}
 
-    @pytest.mark.asyncio
-    async def test_all_predicates_must_match(self):
+    def test_all_predicates_must_match(self):
         """All set predicates must match; one failing predicate excludes the entry."""
-        builtin = BuiltinSearch()
         now = utc_now()
         entries = [
             # matches name and size but not mtime
@@ -675,35 +517,19 @@ class TestFindConjunctivePredicates:
             # matches all
             _entry("/c.py", size=100, updated_at=now - timedelta(hours=1)),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=FindPredicates(name="*.py", size_max=500, mtime_after=now - timedelta(hours=12)),
+        results = find_search(
+            entries, "*", FindPredicates(name="*.py", size_max=500, mtime_after=now - timedelta(hours=12))
         )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/c.py"}
+        assert {r.path for r in results} == {"/c.py"}
 
-    @pytest.mark.asyncio
-    async def test_no_predicates_returns_all(self):
+    def test_no_predicates_returns_all(self):
         """find_predicates=None is a name query only."""
-        builtin = BuiltinSearch()
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
         ]
-        req = SearchRequest(
-            query="*",
-            scope="/",
-            search_type=SearchType.FIND,
-            search_metas=entries,
-            read_content=_noop_reader(entries),
-            find_predicates=None,
-        )
-        resp = await builtin.search(req)
-        assert {r.path for r in resp.results} == {"/a.py", "/b.txt"}
+        results = find_search(entries, "*", None)
+        assert {r.path for r in results} == {"/a.py", "/b.txt"}
 
 
 # ---------------------------------------------------------------------------
@@ -1041,7 +867,7 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
             assert (sorted(found), len(pages) > 1) == (sorted(contents), True), search_type
 
         hashes = {blake3.blake3(content).hexdigest() for content in contents.values()}
-        assert set(blob_reads) == hashes, "the REGEX search read every file through the guarded reader"
+        assert set(blob_reads) == hashes, "the REGEX search read every file"
     finally:
         await vfs.close()
 
@@ -1062,3 +888,28 @@ async def test_brute_force_regex_never_reads_an_unreadable_file(vfs_no_audit, mo
 
     assert {hit.path for hit in page.items} == {"/open/y.txt"}
     assert hidden not in blob_reads
+
+
+@pytest.mark.asyncio
+async def test_brute_force_regex_reads_the_enumerated_version_not_a_later_one(vfs_no_audit, monkeypatch):
+    """ReadsEnumeratedVersionNotLatest: a write after enumeration does not change what the search reads."""
+    monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
+    ns, _, p = await _agent_with_read_write(vfs_no_audit)
+    await vfs_no_audit.write(ns.id, "/f.txt", b"needle old\n", principal_id=p.id)
+    original = vfs_no_audit._meta.list_search_files
+    wrote_after_enumeration = False
+
+    async def enumerate_then_write(*args, **kwargs):
+        nonlocal wrote_after_enumeration
+        rows = await original(*args, **kwargs)
+        if not wrote_after_enumeration:
+            wrote_after_enumeration = True
+            await vfs_no_audit.write(ns.id, "/f.txt", b"needle new\n", principal_id=p.id)
+        return rows
+
+    monkeypatch.setattr(vfs_no_audit._meta, "list_search_files", enumerate_then_write)
+
+    page = await vfs_no_audit.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+
+    assert wrote_after_enumeration
+    assert [(hit.path, hit.version_number, hit.match_context) for hit in page.items] == [("/f.txt", 1, "needle old")]

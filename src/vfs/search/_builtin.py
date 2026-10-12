@@ -1,4 +1,8 @@
-"""The VFS's built-in search: glob, find, and brute-force regex over a batch of files."""
+"""The VFS's built-in search: glob, find, and regex-line matching over files the pipeline enumerated.
+
+Every entry passed in comes from the store's scoped, permission-filtered enumeration, so
+these functions match without re-checking scope or access.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +10,10 @@ import fnmatch
 import functools
 from pathlib import PurePosixPath
 
-from vfs.models import FileStat, SearchResult, SearchType
+from vfs.models import FileStat, SearchResult
 from vfs.protocols.search import FindPredicates
-from vfs.search._regex import RegexCompileError, compile_line_regex, matching_lines
-from vfs.search._types import SearchMetaEntry, SearchRequest, SearchResponse
+from vfs.search._regex import CompiledLineRegex, matching_lines
+from vfs.search._types import SearchMetaEntry
 
 
 def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
@@ -54,76 +58,39 @@ def find_entry_matches(entry: SearchMetaEntry | FileStat, query: str, find_predi
     return all(checks)
 
 
-class BuiltinSearch:
-    """Glob, find, and regex over one batch of files the pipeline selected.
+def glob_search(entries: list[SearchMetaEntry], pattern: str, scope: str) -> list[SearchResult]:
+    """Return the entries whose path relative to ``scope`` matches the glob ``pattern``."""
+    pattern_segments = pattern.split("/")
+    return [
+        SearchResult(path=entry.path, version_number=entry.version_number)
+        for entry in entries
+        if _glob_matches(entry.path[len(scope) :].split("/"), pattern_segments)
+    ]
 
-    Glob and find are metadata-only (no blob reads).
-    Regex fetches content on demand via ``request.read_content``; budget and
-    scope enforcement are the reader's responsibility.
+
+def find_search(
+    entries: list[SearchMetaEntry], query: str, find_predicates: FindPredicates | None
+) -> list[SearchResult]:
+    """Return the entries whose name matches the ``query`` glob and every one of ``find_predicates``.
+
+    The predicates (name, size range, modification-time bounds, live/tombstone type) combine
+    conjunctively with each other and with the ``query`` name match.
     """
+    return [
+        SearchResult(path=entry.path, version_number=entry.version_number)
+        for entry in entries
+        if find_entry_matches(entry, query, find_predicates)
+    ]
 
-    async def search(self, request: SearchRequest) -> SearchResponse:
-        """Search entries using glob, find, or regex strategy."""
-        entries = request.search_metas
-        if request.search_type == SearchType.GLOB:
-            return SearchResponse(results=self._glob_search(request.query, request.scope, entries))
-        if request.search_type == SearchType.FIND:
-            return SearchResponse(
-                results=self._find_search(request.query, request.scope, entries, request.find_predicates)
-            )
-        return SearchResponse(results=await self._regex_search(request.query, request.scope, entries, request))
 
-    def _glob_search(self, pattern: str, scope: str, entries: list[SearchMetaEntry]) -> list[SearchResult]:
-        pattern_segments = pattern.split("/")
-        return [
-            SearchResult(path=entry.path, version_number=entry.version_number)
-            for entry in entries
-            if entry.path.startswith(scope) and _glob_matches(entry.path[len(scope) :].split("/"), pattern_segments)
-        ]
-
-    def _find_search(
-        self,
-        query: str,
-        scope: str,
-        entries: list[SearchMetaEntry],
-        find_predicates: FindPredicates | None = None,
-    ) -> list[SearchResult]:
-        """Match entries against the name query and optional find_predicates conjunctively.
-
-        The ``query`` is the primary name fnmatch pattern, always applied.
-        ``find_predicates`` supplies additional optional filters — name, size range,
-        modification-time bounds, and live/tombstone type — that are combined conjunctively
-        with each other and with the ``query`` name match.
-        """
-        return [
-            SearchResult(path=entry.path, version_number=entry.version_number)
-            for entry in entries
-            if entry.path.startswith(scope) and find_entry_matches(entry, query, find_predicates)
-        ]
-
-    async def _regex_search(
-        self,
-        pattern: str,
-        scope: str,
-        entries: list[SearchMetaEntry],
-        request: SearchRequest,
-    ) -> list[SearchResult]:
-        try:
-            compiled = compile_line_regex(pattern)
-        except RegexCompileError:
-            return []
-        results = []
-        for entry in entries:
-            if not entry.path.startswith(scope):
-                continue
-            content = await request.read_content.read(entry.path)
-            results.extend(
-                SearchResult(
-                    path=entry.path,
-                    version_number=entry.version_number,
-                    line_number=line_num,
-                    match_context=context,
-                )
-                for line_num, context in matching_lines(content.decode("utf-8", errors="replace"), compiled)
-            )
-        return results
+def regex_line_results(entry: SearchMetaEntry, text: str, compiled: CompiledLineRegex) -> list[SearchResult]:
+    """Return one result per line of ``entry``'s ``text`` that ``compiled`` matches, in line order."""
+    return [
+        SearchResult(
+            path=entry.path,
+            version_number=entry.version_number,
+            line_number=line_number,
+            match_context=context,
+        )
+        for line_number, context in matching_lines(text, compiled)
+    ]
