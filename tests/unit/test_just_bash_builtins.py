@@ -130,20 +130,31 @@ def test_every_builtin_is_classified():
     assert set(_registry()) == INVOCATIONS.keys() | NO_FILE_OPERAND.keys()
 
 
-@pytest_asyncio.fixture
-async def world(vfs_no_audit):
+async def _make_world(vfs):
     """A reader with full access under ``/`` except none on ``/denied/``, write-only ``/out/``, and read-only ``/ro/``."""
     from tests.vfs_world import admin_and_reader
 
     everything = {"read", "write", "delete", "execute"}
     ns, admin, reader = await admin_and_reader(
-        vfs_no_audit,
+        vfs,
         {"/": everything, "/denied/": set(), "/out/": {"write"}, "/ro/": {"read"}},
         namespace_name="builtins",
     )
     for path, content in (("/denied/plan.txt", SECRET), ("/out/log.txt", b"kept\n"), ("/p/a.txt", b"a\n")):
-        await vfs_no_audit.write(ns.id, path, content, principal_id=admin.id)
-    return vfs_no_audit, ns, admin, reader
+        await vfs.write(ns.id, path, content, principal_id=admin.id)
+    return vfs, ns, admin, reader
+
+
+@pytest_asyncio.fixture
+async def world(vfs_no_audit):
+    """``_make_world`` on a VFS without OTel."""
+    return await _make_world(vfs_no_audit)
+
+
+@pytest_asyncio.fixture
+async def otel_world(otel_vfs_instance):
+    """``_make_world`` on a VFS with OTel, so a test can read the operations' spans."""
+    return await _make_world(otel_vfs_instance)
 
 
 async def _run(world, code: str) -> ExecutionResult:
@@ -345,61 +356,34 @@ async def test_refused_operation_spends_budget(world):
     assert result.error_type == "budget_exceeded", result
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "args"),
-    [
-        ("chmod", ("/p/a.txt", 0o644)),
-        ("symlink", ("/p/a.txt", "/p/l")),
-        ("link", ("/p/a.txt", "/p/h")),
-        ("readlink", ("/p/a.txt",)),
-        ("utimes", ("/p/a.txt", 0.0, 0.0)),
-    ],
-)
-async def test_adapter_refuses_through_the_port(world, method, args):
-    """SandboxCallsChargedOnEntry: each operation with no VFS equivalent is refused by the FS-port, which charges one operation."""
-    from vfs.execution.fs_ops import OperationCounter, RunDiagnostics
-    from vfs.execution.fs_port import SessionFsPort
-    from vfs.execution.just_bash_provider import _JustBashFs, _SandboxUnsupportedError
-    from vfs.session import Session
-
+async def _smallest_budget(world, script: str) -> int:
+    """Return the smallest ``max_operations`` under which ``script`` runs without exceeding its budget."""
     vfs, ns, _admin, reader = world
-    counter = OperationCounter(10)
-    port = SessionFsPort(Session(vfs, ns.id, reader.id), ResourceLimits(max_operations=10), counter)
-
-    with pytest.raises(_SandboxUnsupportedError):
-        await getattr(_JustBashFs(port, RunDiagnostics()), method)(*args)
-
-    assert counter.count == 1
+    for budget in range(10):
+        result = await vfs.execute(
+            script,
+            ns.id,
+            principal_id=reader.id,
+            provider_name="just-bash",
+            resource_limits=ResourceLimits(max_operations=budget),
+        )
+        if result.error_type != "budget_exceeded":
+            return budget
+    raise AssertionError(f"{script!r} exceeds every budget tried")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("path", "error"),
-    [
-        ("/p/a.txt", ValueError("not a refusal")),
-        ("/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", ValueError("not a refusal")),
-        ("/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.bin", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "not a refusal")),
-    ],
-    ids=["outside-the-trash", "in-the-trash", "decode-error-in-the-trash"],
+    ("command", "stops_before_the_refusal"),
+    [("ln /p/a.txt /p/h", "ln /p/missing.txt /p/h"), ("chmod 644 /p/a.txt", "chmod 644 /p/missing.txt")],
+    ids=["link", "chmod"],
 )
-async def test_value_error_that_is_not_a_refusal_is_not_contained(world, monkeypatch, path, error):
-    """Only a refused trash path fails just its command; any other ValueError keeps its type."""
-    from vfs.execution.fs_ops import RunDiagnostics
-    from vfs.execution.fs_port import SessionFsPort
-    from vfs.execution.just_bash_provider import _JustBashFs
-    from vfs.session import Session
+async def test_refused_call_costs_one_operation(world, command, stops_before_the_refusal):
+    """SandboxCallsChargedOnEntry: a command reaching a refused call costs one operation more than one stopping before it.
 
-    vfs, ns, _admin, reader = world
-    port = SessionFsPort(Session(vfs, ns.id, reader.id))
-
-    async def broken(_path):
-        raise error
-
-    monkeypatch.setattr(port, "read", broken)
-
-    with pytest.raises(type(error), match="not a refusal"):
-        await _JustBashFs(port, RunDiagnostics()).read_file_bytes(path)
+    On a missing file the same command fails on its first lookup and never makes the refused call.
+    """
+    assert await _smallest_budget(world, command) == await _smallest_budget(world, stops_before_the_refusal) + 1
 
 
 @pytest.mark.asyncio
@@ -422,20 +406,26 @@ BACKEND_DIAGNOSTIC = "backend decode failed at /private/service/metadata.db"
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("command", "method"),
+    ("command", "method", "error"),
     [
-        ("cat /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", "read"),
-        ("touch /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", "stat"),
-        ("mv /p/a.txt /p/b.txt", "move"),
+        ("cat /p/a.txt", "read", ValueError(BACKEND_DIAGNOSTIC)),
+        ("cat /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", "read", ValueError(BACKEND_DIAGNOSTIC)),
+        (
+            "cat /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.bin",
+            "read",
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, BACKEND_DIAGNOSTIC),
+        ),
+        ("touch /.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/a.txt", "stat", ValueError(BACKEND_DIAGNOSTIC)),
+        ("mv /p/a.txt /p/b.txt", "move", ValueError(BACKEND_DIAGNOSTIC)),
     ],
-    ids=["cat-in-the-trash", "touch-in-the-trash", "mv"],
+    ids=["cat", "cat-in-the-trash", "cat-decode-error-in-the-trash", "touch-in-the-trash", "mv"],
 )
-async def test_store_value_error_ends_the_run(world, monkeypatch, command, method):
+async def test_store_value_error_ends_the_run(world, monkeypatch, command, method, error):
     """VfsExecuteErrorTranslation: a store ValueError is an internal error, not a refusal that fails one command."""
     from vfs.execution.fs_port import SessionFsPort
 
     async def broken(self, *args, **kwargs):
-        raise ValueError(BACKEND_DIAGNOSTIC)
+        raise error
 
     monkeypatch.setattr(SessionFsPort, method, broken)
 
@@ -447,25 +437,27 @@ async def test_store_value_error_ends_the_run(world, monkeypatch, command, metho
 
 
 @pytest.mark.asyncio
-async def test_type_probes_ask_without_a_failed_operation(world, monkeypatch):
-    """Type probes use lookup, so no stat or read raises NotFoundError for them.
+async def test_type_probes_ask_without_a_failed_operation(otel_world):
+    """FsPortProbeMissIsNotAnError: type probes of missing paths record no VFS operation span with error status.
 
     ``>>`` is left out: just-bash reads the target itself and treats a miss as empty, so
     appending to a new file still records one failed read (design ``PathLookup``).
     """
-    from tests.store_probes import record_not_found_operations
+    from opentelemetry.trace import StatusCode
+    from tests.otel_capture import captured_spans
 
-    vfs, _ns, _admin, _reader = world
-    missed = record_not_found_operations(vfs, monkeypatch)
     script = (
         "test -f /p/none.txt || echo no-file; test -d /p/none/ || echo no-dir; touch -c /p/none.txt; "
         "test -e /p/none.txt || echo none"
     )
 
-    result = await _run(world, script)
+    with captured_spans() as exporter:
+        result = await _run(otel_world, script)
 
+    operations = [span for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
     assert (result.success, result.output) == (True, "no-file\nno-dir\nnone\n"), result.stderr
-    assert missed == []
+    assert operations
+    assert [span.name for span in operations if span.status.status_code is StatusCode.ERROR] == []
 
 
 @pytest.mark.asyncio

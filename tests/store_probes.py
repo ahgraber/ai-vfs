@@ -7,7 +7,6 @@ from typing import Any, Callable, get_protocol_members
 import pytest
 from sqlalchemy import update
 
-from vfs.errors import NotFoundError
 from vfs.models import AuditEvent
 from vfs.observability.tracing import _child_spans
 from vfs.protocols.blob import BlobStore
@@ -46,27 +45,6 @@ def record_audit_events(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[Audit
 
     monkeypatch.setattr(vfs._meta, "append_audit_event", record_append)
     return events
-
-
-def record_not_found_operations(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record each ``stat`` or ``read`` on ``vfs`` that raises ``NotFoundError``, as ``"<operation> <path>"``.
-
-    An expected miss the sandbox asks about should go through ``lookup`` instead, so a test
-    asserts this list stays empty; the error still reaches the caller.
-    """
-    missed: list[str] = []
-    for name in ("stat", "read"):
-        original = getattr(vfs, name)
-
-        async def recorded(namespace_id, path, *args, _name=name, _original=original, **kwargs):
-            try:
-                return await _original(namespace_id, path, *args, **kwargs)
-            except NotFoundError:
-                missed.append(f"{_name} {path}")
-                raise
-
-        monkeypatch.setattr(vfs, name, recorded)
-    return missed
 
 
 def _on_store_calls(vfs: VFS, monkeypatch: pytest.MonkeyPatch, on_call: Callable[[str, bool], None]) -> None:

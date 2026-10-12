@@ -1586,13 +1586,11 @@ async def test_other_driver_error_not_translated(pg_store):
     """MetadataTransactions: a driver error other than a serialization failure or deadlock reaches the caller unchanged."""
     import sqlalchemy as sa
 
-    from vfs.errors import RetryableTransactionError
-
     with pytest.raises(sa.exc.DBAPIError) as raised:
         async with pg_store.transaction(), pg_store._operation():
             await pg_store._db.exec_driver_sql("SELECT * FROM no_such_table")
 
-    assert not isinstance(raised.value, RetryableTransactionError)
+    assert raised.value.orig.sqlstate == "42P01"  # undefined_table, the driver's own error
 
 
 @pytest.mark.asyncio

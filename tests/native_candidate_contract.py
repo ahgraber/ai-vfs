@@ -393,18 +393,32 @@ async def check_visible_occurrences_paged(store: Any) -> None:
 
 
 async def check_visible_occurrences_byte_order(store: Any) -> None:
-    """PathOrderIsByteOrder for the occurrences of one content hash, one entry per page."""
+    """Occurrences page in ``(content_hash, path)`` order, paths in byte order, one entry per page.
+
+    PathOrderIsByteOrder within one content hash.  The paths of the other two hashes sort
+    opposite to their hashes (``hu`` at the greatest path, ``hw`` at the least), so an order
+    or an ``after`` key on the path alone returns them in the wrong place or skips them.
+    """
     nts = store.native_text_search()
     for path in ("/v/a.txt", "/v/B.txt", "/v/_x.txt", "/v/é.txt"):
         await put_file(store, path, content_hash="hv")
+    await put_file(store, "/v/ü.txt", content_hash="hu")
+    await put_file(store, "/v/0.txt", content_hash="hw")
 
     pages = await walk_pages(
-        lambda **kw: nts.visible_occurrences(NS, scope="/v/", content_hashes=["hv"], **kw),
+        lambda **kw: nts.visible_occurrences(NS, scope="/v/", content_hashes=["hu", "hv", "hw"], **kw),
         lambda item: (item[1].content_hash, item[0].path),
         1,
     )
 
-    assert [meta.path for page in pages for meta, _ in page] == ["/v/B.txt", "/v/_x.txt", "/v/a.txt", "/v/é.txt"]
+    assert [(version.content_hash, meta.path) for page in pages for meta, version in page] == [
+        ("hu", "/v/ü.txt"),
+        ("hv", "/v/B.txt"),
+        ("hv", "/v/_x.txt"),
+        ("hv", "/v/a.txt"),
+        ("hv", "/v/é.txt"),
+        ("hw", "/v/0.txt"),
+    ]
 
 
 async def check_count_stragglers_respects_parent_path(store: Any) -> None:

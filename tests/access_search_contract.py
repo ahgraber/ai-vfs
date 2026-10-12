@@ -174,6 +174,20 @@ async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[Se
         }
 
         assert found == {former_path_reader.id: [trash_path], outsider.id: []}, search_type.value
+
+
+async def check_stored_trash_rule_hides_nothing_from_stat(vfs: VFS) -> None:
+    """StoredTrashRuleExposesNothing: a read rule on the trash prefix in the store does not let ``stat`` reach an entry.
+
+    The entry's former path decides; the outsider may not read it, so the entry looks missing.
+    """
+    namespace, admin = await self_admin(
+        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-stat-admin", namespace_name="trash-stat"
+    )
+    trash_path = await displace_secret(vfs, namespace=namespace, admin=admin, content=_CONTENT)
+    _former_path_reader, outsider = await secret_reader_and_outsider(vfs, namespace=namespace, admin=admin)
+    await store_rule(vfs, principal_id=outsider.id, namespace_id=namespace.id, prefix="/.trash/", operations={"read"})
+
     with pytest.raises(NotFoundError):
         await vfs.stat(namespace.id, trash_path, principal_id=outsider.id)
 

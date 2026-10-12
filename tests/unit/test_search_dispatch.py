@@ -112,24 +112,19 @@ async def _agent_with_read_write(vfs: VFS) -> tuple:
 
 class TestNativeCapabilityServesRegex:
     @pytest.mark.asyncio
-    async def test_regex_routed_to_native_capability(self, vfs_no_audit):
-        """NativeCapabilityServesRegex: regex dispatches to the capability's candidate query."""
-        ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        version = await vfs_no_audit.write(ns.id, "/src/a.py", b"hello world", principal_id=p.id)
-
-        # Mirror the real provider key and params hash, so the written version's artifact is
-        # identity-current and the per-page freshness check passes.
-        stub_nts = _stub_nts(vfs_no_audit._meta.native_text_search())
-        stub_nts.regex_candidates = AsyncMock(return_value=[(version.content_hash, "hello world")])
-        vfs_no_audit._meta.native_text_search = lambda: stub_nts
+    async def test_regex_over_fresh_artifacts_is_served_without_blob_reads(self, vfs_nts, monkeypatch):
+        """NativeCapabilityServesRegex: regex over fresh artifacts returns the match and reads no blob."""
+        ns, _, p = await _agent_with_read_write(vfs_nts)
+        await vfs_nts.write(ns.id, "/src/a.py", b"hello world", principal_id=p.id)
+        await vfs_nts.write(ns.id, "/src/b.py", b"goodbye", principal_id=p.id)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
 
         results = (
-            await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+            await vfs_nts.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
         ).items
 
-        stub_nts.regex_candidates.assert_called_once()
-        assert _call_arguments(NativeTextSearch.regex_candidates, stub_nts.regex_candidates)["literal"] == "hello"
-        assert [(r.path, r.line_number) for r in results] == [("/src/a.py", 1)]
+        assert [(r.path, r.line_number, r.match_context) for r in results] == [("/src/a.py", 1, "hello world")]
+        assert blob_reads == []
 
     @pytest.mark.asyncio
     async def test_fulltext_routed_to_native_capability(self, vfs_no_audit):
@@ -217,60 +212,27 @@ class TestNativeCapabilityServesRegex:
 
 class TestGlobFindAlwaysAvailable:
     @pytest.mark.asyncio
-    async def test_glob_available_without_native_capability(self, vfs_no_audit):
-        """GlobFindAlwaysAvailable: glob works regardless of the native capability."""
+    @pytest.mark.parametrize("native", [True, False], ids=["with-native-search", "without-native-search"])
+    @pytest.mark.parametrize(
+        ("search_type", "expected"),
+        [(SearchType.GLOB, ["/src/a.py"]), (SearchType.FIND, ["/src/a.py", "/src/sub/c.py"])],
+        ids=["glob", "find"],
+    )
+    async def test_glob_and_find_served_from_metadata_without_blob_reads(
+        self, vfs_no_audit, monkeypatch, native, search_type, expected
+    ):
+        """GlobFindAlwaysAvailable: with or without the native capability, glob and find return the matching paths and read no blob."""
+        if not native:
+            monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/src/a.py", b"x", principal_id=p.id)
-        await vfs_no_audit.write(ns.id, "/src/b.txt", b"x", principal_id=p.id)
+        for path in ("/src/a.py", "/src/b.txt", "/src/sub/c.py"):
+            await vfs_no_audit.write(ns.id, path, b"x", principal_id=p.id)
+        blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
 
-        results = (
-            await vfs_no_audit.search(ns.id, "*.py", scope="/src/", search_type=SearchType.GLOB, principal_id=p.id)
-        ).items
-        assert {r.path for r in results} == {"/src/a.py"}
+        page = await vfs_no_audit.search(ns.id, "*.py", scope="/src/", search_type=search_type, principal_id=p.id)
 
-    @pytest.mark.asyncio
-    async def test_find_available_without_native_capability(self, vfs_no_audit):
-        """GlobFindAlwaysAvailable: find works when native_text_search() returns None."""
-        ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/a.txt", b"x", principal_id=p.id)
-        await vfs_no_audit.write(ns.id, "/b.py", b"x", principal_id=p.id)
-
-        results = (
-            await vfs_no_audit.search(ns.id, "*.txt", scope="/", search_type=SearchType.FIND, principal_id=p.id)
-        ).items
-        assert {r.path for r in results} == {"/a.txt"}
-
-    @pytest.mark.asyncio
-    async def test_glob_not_routed_to_native_capability(self, vfs_no_audit):
-        """GlobFindAlwaysAvailable: glob never queries native candidates even when the capability is present."""
-        ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/a.py", b"x", principal_id=p.id)
-
-        stub_nts = MagicMock()
-        stub_nts.regex_candidates = AsyncMock(return_value=[])
-        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
-        vfs_no_audit._meta.native_text_search = lambda: stub_nts
-
-        await vfs_no_audit.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=p.id)
-
-        stub_nts.regex_candidates.assert_not_called()
-        stub_nts.fulltext_candidates.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_find_not_routed_to_native_capability(self, vfs_no_audit):
-        """GlobFindAlwaysAvailable: find never queries native candidates even when the capability is present."""
-        ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/a.py", b"x", principal_id=p.id)
-
-        stub_nts = MagicMock()
-        stub_nts.regex_candidates = AsyncMock(return_value=[])
-        stub_nts.fulltext_candidates = AsyncMock(return_value=[])
-        vfs_no_audit._meta.native_text_search = lambda: stub_nts
-
-        await vfs_no_audit.search(ns.id, "*.py", scope="/", search_type=SearchType.FIND, principal_id=p.id)
-
-        stub_nts.regex_candidates.assert_not_called()
-        stub_nts.fulltext_candidates.assert_not_called()
+        assert [r.path for r in page.items] == expected
+        assert blob_reads == []
 
 
 # ---------------------------------------------------------------------------
@@ -416,20 +378,20 @@ class TestFindBySizeRange:
         results = find_search(entries, "*", FindPredicates(size_min=1_000, size_max=10_000))
         assert {r.path for r in results} == {"/medium.txt"}
 
-    def test_size_min_only(self):
-        """size_min alone excludes entries below the threshold."""
+    def test_size_min_alone_excludes_smaller_files(self):
+        """FindBySizeRange: size_min alone excludes the files smaller than it."""
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
         results = find_search(entries, "*", FindPredicates(size_min=500))
         assert {r.path for r in results} == {"/b.txt"}
 
-    def test_size_max_only(self):
-        """size_max alone excludes entries above the threshold."""
+    def test_size_max_alone_excludes_larger_files(self):
+        """FindBySizeRange: size_max alone excludes the files larger than it."""
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
         results = find_search(entries, "*", FindPredicates(size_max=500))
         assert {r.path for r in results} == {"/a.txt"}
 
-    def test_size_min_boundary_is_inclusive(self):
-        """Entries at the exact size_min boundary: ≥ is inclusive (min ≤ size ≤ max)."""
+    def test_file_of_exactly_size_min_is_included(self):
+        """FindBySizeRange: a file whose size equals size_min is included (min ≤ size ≤ max)."""
         entries = [_entry("/a.txt", size=1_000), _entry("/b.txt", size=999)]
         results = find_search(entries, "*", FindPredicates(size_min=1_000))
         # a.txt has size == size_min: should be included (not < size_min)
@@ -451,7 +413,7 @@ class TestFindByModifiedTime:
         assert {r.path for r in results} == {"/recent.txt"}
 
     def test_mtime_before_filters_recent_entries(self):
-        """mtime_before returns only entries modified before the threshold."""
+        """FindByModifiedTime: mtime_before returns only entries modified before the threshold."""
         now = utc_now()
         entries = [
             _entry("/recent.txt", updated_at=now - timedelta(hours=2)),
@@ -492,7 +454,7 @@ class TestFindByType:
 
 
 class TestFindConjunctivePredicates:
-    def test_name_and_size_max(self):
+    def test_name_and_size_max_both_apply(self):
         """FindConjunctivePredicates: name pattern AND size_max applied conjunctively."""
         now = utc_now()
         entries = [
@@ -506,8 +468,8 @@ class TestFindConjunctivePredicates:
         # /data/c.txt: *.py ✗ → excluded
         assert {r.path for r in results} == {"/src/a.py"}
 
-    def test_all_predicates_must_match(self):
-        """All set predicates must match; one failing predicate excludes the entry."""
+    def test_one_failing_predicate_excludes_the_file(self):
+        """FindConjunctivePredicates: every set predicate must match; one failing predicate excludes the file."""
         now = utc_now()
         entries = [
             # matches name and size but not mtime
@@ -522,7 +484,7 @@ class TestFindConjunctivePredicates:
         )
         assert {r.path for r in results} == {"/c.py"}
 
-    def test_no_predicates_returns_all(self):
+    def test_no_predicates_matches_on_name_alone(self):
         """find_predicates=None is a name query only."""
         entries = [
             _entry("/a.py"),
@@ -584,6 +546,7 @@ async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
     assert len(page.items) == 10
     assert page.next_cursor is not None
     assert len(blob_reads) == 0
+    assert batch_sizes, "the page enumerated files through the store"
     assert sum(batch_sizes) <= DEFAULT_PAGE_SIZE
 
 
@@ -811,22 +774,28 @@ async def test_scope_naming_a_readable_file_is_refused_on_a_cursor_page(vfs_no_a
 
 
 @pytest.mark.asyncio
-async def test_argument_errors_precede_the_file_scope_refusal(vfs_no_audit, monkeypatch):
+@pytest.mark.parametrize(
+    ("search_type", "arguments", "error", "message"),
+    [
+        (SearchType.GLOB, {"limit": 0}, ValueError, "limit must be"),
+        (SearchType.GLOB, {"cursor": "not-a-cursor"}, ValueError, "invalid cursor"),
+        (SearchType.FULLTEXT, {}, SearchTypeUnsupportedError, None),
+    ],
+    ids=["bad-limit", "malformed-cursor", "unservable-search-type"],
+)
+async def test_argument_errors_precede_the_file_scope_refusal(
+    vfs_no_audit, monkeypatch, search_type, arguments, error, message
+):
     """A bad limit, a malformed cursor, or an unservable search type is reported before the scope is checked for a file."""
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
     await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+    if search_type is SearchType.FULLTEXT:
+        monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
 
-    with pytest.raises(ValueError, match="limit must be"):
+    with pytest.raises(error, match=message):
         await vfs_no_audit.search(
-            ns.id, "*", scope="/src/a.py", search_type=SearchType.GLOB, principal_id=p.id, limit=0
+            ns.id, "x", scope="/src/a.py", search_type=search_type, principal_id=p.id, **arguments
         )
-    with pytest.raises(ValueError, match="invalid cursor"):
-        await vfs_no_audit.search(
-            ns.id, "*", scope="/src/a.py", search_type=SearchType.GLOB, principal_id=p.id, cursor="not-a-cursor"
-        )
-    monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
-    with pytest.raises(SearchTypeUnsupportedError):
-        await vfs_no_audit.search(ns.id, "x", scope="/src/a.py", search_type=SearchType.FULLTEXT, principal_id=p.id)
 
 
 def test_builtin_search_is_not_a_public_seam():
@@ -845,8 +814,16 @@ def test_builtin_search_is_not_a_public_seam():
 
 
 @pytest.mark.asyncio
-async def test_store_without_capability_needs_no_native_operations(tmp_path, monkeypatch):
-    """StoreWithoutCapabilityNeedsNoNativeOperations: GLOB, FIND, and REGEX page to the end over a protocol-only store."""
+@pytest.mark.parametrize(
+    ("search_type", "query"),
+    [(SearchType.GLOB, "*.py"), (SearchType.FIND, "*.py"), (SearchType.REGEX, "needle")],
+    ids=["glob", "find", "regex"],
+)
+async def test_store_without_capability_needs_no_native_operations(tmp_path, monkeypatch, search_type, query):
+    """StoreWithoutCapabilityNeedsNoNativeOperations: GLOB, FIND, and REGEX page to the end over a protocol-only store.
+
+    REGEX, served by brute force, reads every file's blob.
+    """
     import blake3
     from tests.protocol_only_stores import protocol_only_vfs
 
@@ -858,16 +835,15 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
             await vfs.write(ns.id, path, content, principal_id=p.id)
         blob_reads = count_blob_reads(vfs, monkeypatch)
 
-        for search_type, query in ((SearchType.GLOB, "*.py"), (SearchType.FIND, "*.py"), (SearchType.REGEX, "needle")):
-            pages, _ = await paging_properties.page_all(
-                functools.partial(vfs.search, ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id),
-                2,
-            )
-            found = [result.path for page in pages for result in page.items]
-            assert (sorted(found), len(pages) > 1) == (sorted(contents), True), search_type
+        pages, _ = await paging_properties.page_all(
+            functools.partial(vfs.search, ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id),
+            2,
+        )
 
-        hashes = {blake3.blake3(content).hexdigest() for content in contents.values()}
-        assert set(blob_reads) == hashes, "the REGEX search read every file"
+        found = [result.path for page in pages for result in page.items]
+        assert (sorted(found), len(pages) > 1) == (sorted(contents), True)
+        if search_type is SearchType.REGEX:
+            assert set(blob_reads) == {blake3.blake3(content).hexdigest() for content in contents.values()}
     finally:
         await vfs.close()
 

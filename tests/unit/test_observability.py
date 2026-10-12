@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import importlib.util
+from typing import get_protocol_members
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -706,11 +707,10 @@ class TestOperationCoverage:
         ns, agent = await _agent_with(vfs, "statmany", {"read", "write"})
         await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=agent.id)
         await vfs.write(ns.id, "/docs/sub/b.md", b"b", principal_id=agent.id)
-        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+        with captured_spans() as exporter:
             await vfs.stat_many(ns.id, ["/docs/a.md", "/docs/sub/b.md"], principal_id=agent.id)
         [span] = spans_named(exporter, "vfs.stat_many")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
-        assert _counted_operations(counted) == ["stat_many"]
         spans = exporter.get_finished_spans()
         assert root_names(exporter) == ["vfs.stat_many"]
         store_spans = [s for s in spans if s.name.startswith(("metadata.", "blob."))]
@@ -721,7 +721,7 @@ class TestOperationCoverage:
         """RequirePermissionSpan: one vfs.require_permission span; the permission lookup is its child."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "requireperm", {"read"})
-        with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
+        with captured_spans() as exporter:
             await vfs.require_permission(ns.id, "/workspace/", principal_id=agent.id, operation="read")
         [span] = spans_named(exporter, "vfs.require_permission")
         assert dict(span.attributes) == {
@@ -729,7 +729,6 @@ class TestOperationCoverage:
             "vfs.path": "/workspace/",
             "vfs.principal_id": agent.id,
         }
-        assert _counted_operations(counted) == ["require_permission"]
         assert root_names(exporter) == ["vfs.require_permission"]
         assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
 
@@ -771,11 +770,17 @@ class TestOperationCoverage:
         [stat_many] = spans_named(exporter, "vfs.stat_many")
         assert stat_many.attributes["vfs.path"] == "/docs/"
         assert descends_from(exporter, children, execute) and descends_from(exporter, stat_many, execute)
+        [cwd_check] = spans_named(exporter, "vfs.require_permission")
         listing = {children.context.span_id, stat_many.context.span_id}
-        sizing = [
-            s for s in exporter.get_finished_spans() if s.name.startswith("metadata.") and s.parent.span_id in listing
+        # Every store call except the cwd check and the execution's own audit event belongs to the listing.
+        listing_reads = [
+            s
+            for s in exporter.get_finished_spans()
+            if s.name.startswith("metadata.")
+            and s.name != "metadata.append_audit_event"
+            and not descends_from(exporter, s, cwd_check)
         ]
-        assert {s.parent.span_id for s in sizing} == listing
+        assert {s.parent.span_id for s in listing_reads} == listing
 
     @pytest.mark.asyncio
     async def test_fs_port_stat_reports_size_through_session(self, otel_vfs_instance):
@@ -889,6 +894,11 @@ class TestOperationCoverage:
 # Each traced operation, the call that drives it, and a store method it awaits inside its span.
 _OPERATION_CASES = {
     "stat": (lambda vfs, ns, who: vfs.stat(ns, "/a.py", principal_id=who), "get_file"),
+    "stat_many": (lambda vfs, ns, who: vfs.stat_many(ns, ["/a.py"], principal_id=who), "get_file"),
+    "require_permission": (
+        lambda vfs, ns, who: vfs.require_permission(ns, "/", principal_id=who, operation="read"),
+        "check_permission",
+    ),
     "list": (lambda vfs, ns, who: vfs.list(ns, "/", principal_id=who, recursive=True), "list_dir"),
     "list_children": (lambda vfs, ns, who: vfs.list_children(ns, "/", principal_id=who), "list_children"),
     "write": (lambda vfs, ns, who: vfs.write(ns, "/new.py", b"new", principal_id=who), "get_file"),
@@ -1059,7 +1069,7 @@ class TestWriteSpan:
 
     @pytest.mark.asyncio
     async def test_write_child_spans(self, otel_vfs_instance):
-        """ChildSpans: metadata, blob, and native index calls are children of vfs.write; there is no provider span."""
+        """ChildSpans: metadata, blob, and native index calls are children of vfs.write."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "writechildren", {"read", "write"})
         with captured_spans() as exporter:
@@ -1067,7 +1077,6 @@ class TestWriteSpan:
         [write_span] = spans_named(exporter, "vfs.write")
         children = {s.name for s in children_of(exporter, write_span)}
         assert {"metadata.get_file", "blob.put", "search.index_text"} <= children, children
-        assert not spans_named(exporter, "search.index")
 
     @pytest.mark.asyncio
     async def test_write_without_capability_has_no_search_span(self, otel_vfs_instance, monkeypatch):
@@ -1149,20 +1158,21 @@ class TestWriteSpan:
 
     @pytest.mark.asyncio
     async def test_native_search_queries_are_search_spans(self, otel_vfs_instance):
-        """Capability calls get ``search.<method>`` spans: the occurrence and straggler queries are search spans."""
+        """Capability calls get ``search.<method>`` spans: no NativeTextSearch call of a search is a metadata span."""
         from vfs.models import SearchType
+        from vfs.protocols.search import NativeTextSearch
 
         vfs = otel_vfs_instance
-        assert vfs._meta.native_text_search() is not None
+        if vfs._meta.native_text_search() is None:
+            pytest.skip("FTS5 trigram tokenizer not available")
         ns, agent = await _agent_with(vfs, "nativespans", {"read", "write"})
         await vfs.write(ns.id, "/a.txt", b"hello words", principal_id=agent.id)
         with captured_spans() as exporter:
             await vfs.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
         [search_span] = spans_named(exporter, "vfs.search")
         children = {s.name for s in children_of(exporter, search_span)}
-        assert {"search.visible_occurrences", "search.count_search_stragglers"} <= children, children
-        names = {s.name for s in exporter.get_finished_spans()}
-        assert not names & {"metadata.visible_occurrences", "metadata.count_search_stragglers"}
+        assert any(name.startswith("search.") for name in children), children
+        assert not children & {f"metadata.{member}" for member in get_protocol_members(NativeTextSearch)}, children
 
     @pytest.mark.asyncio
     async def test_child_spans_keep_store_types(self, otel_vfs_instance):

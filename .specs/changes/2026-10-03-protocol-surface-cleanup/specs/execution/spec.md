@@ -248,7 +248,7 @@ Serves: sandbox-calls-are-governed
 
 - **GIVEN** a directory with known entries
 - **WHEN** `ls(path, long=True)` is called
-- **THEN** each file item additionally contains `size`, equal to the size of the file's current version, from one batched stat through the session
+- **THEN** each file item additionally contains `size`, equal to the size of the file's current version, and the page's sizes cost at most one `vfs.stat_many` operation
 
 #### Scenario: HeadTailSlice
 

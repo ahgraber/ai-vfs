@@ -339,6 +339,14 @@ async def test_trash_search_visibility_follows_former_path(backend_vfs):
 
 
 @pytest.mark.asyncio
+async def test_stored_trash_rule_hides_nothing_from_stat(backend_vfs):
+    """StoredTrashRuleExposesNothing for ``stat`` on the server backends."""
+    _backend, vfs = backend_vfs
+
+    await access_search_contract.check_stored_trash_rule_hides_nothing_from_stat(vfs)
+
+
+@pytest.mark.asyncio
 async def test_scope_is_a_directory(backend_vfs):
     """UnslashedScopeIsADirectory and ScopeNamingReadableFileRefused on the server backends."""
     backend, vfs = backend_vfs

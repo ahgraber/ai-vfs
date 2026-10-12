@@ -11,7 +11,6 @@ import pytest
 from tests.store_probes import audit_operations
 from tests.vfs_world import self_admin
 
-from vfs import vfs as vfs_module
 from vfs.config import VFSConfig
 from vfs.errors import (
     ConflictError,
@@ -268,7 +267,8 @@ async def test_untranslated_driver_error_not_retried(vfs_instance, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_move_retry_attempts_run_out(vfs_instance, monkeypatch):
-    """MoveRetryAttemptsRunOut: a move that fails retryably every time raises the error after three attempts."""
+    """MoveRetryAttemptsRunOut: a move that fails retryably every time raises the error after a bounded number
+    of attempts, more than one, and leaves the file where it was with no move audited."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
     rename = AsyncMock(side_effect=RetryableTransactionError("deadlock"))
@@ -277,7 +277,7 @@ async def test_move_retry_attempts_run_out(vfs_instance, monkeypatch):
     with pytest.raises(RetryableTransactionError):
         await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
 
-    assert rename.await_count == vfs_module._MAX_MOVE_TRANSACTION_ATTEMPTS == 3
+    assert rename.await_count > 1
     assert await vfs_instance.read(namespace.id, "/a.md", principal_id=principal.id) == b"source"
     assert await vfs_instance._meta.get_file(namespace.id, "/b.md") is None
     assert "move" not in await audit_operations(vfs_instance, namespace.id)

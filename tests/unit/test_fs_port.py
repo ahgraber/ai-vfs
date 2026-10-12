@@ -10,12 +10,10 @@ Covers `FsPortContract`:
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
 import pytest
 import pytest_asyncio
 from tests.otel_capture import captured_spans
-from tests.store_probes import record_audit_events, record_store_calls_outside_operations
+from tests.store_probes import count_blob_reads, record_audit_events, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import (
@@ -244,10 +242,11 @@ class TestFsPortResourceGovernance:
         vfs, _ns, _agent, session = otel_session_env
         await SessionFsPort(session).write("/big.txt", b"x" * 100)
         limited = SessionFsPort(session, ResourceLimits(max_read_bytes=10))
+        reads = count_blob_reads(vfs, monkeypatch)
         outside = record_store_calls_outside_operations(vfs, monkeypatch)
-        with patch.object(session, "read", wraps=session.read) as read_spy, pytest.raises(ResourceLimitExceededError):
+        with pytest.raises(ResourceLimitExceededError):
             await limited.read("/big.txt")
-        read_spy.assert_not_called()
+        assert reads == []
         assert outside == []
 
     @pytest.mark.asyncio

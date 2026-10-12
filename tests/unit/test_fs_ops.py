@@ -25,11 +25,11 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime
-from unittest.mock import AsyncMock
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
+from tests.otel_capture import captured_spans, spans_named
 from tests.store_probes import count_blob_reads, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
@@ -479,23 +479,20 @@ async def test_ls_structured_output(env):
 
 @pytest.mark.asyncio
 async def test_ls_long_includes_size(otel_env, monkeypatch):
-    """LsLongIncludesSize: each file carries its current version's size from one batched stat through the session."""
+    """LsLongIncludesSize: each file carries its current version's size, and the page's sizes cost one vfs.stat_many."""
     vfs_obj, session, ns, agent = otel_env
     await vfs_obj.write(ns.id, "/workspace/hello.txt", b"first", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/hello.txt", b"hello world", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/b.txt", b"bb", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/sub/c.txt", b"c", principal_id=agent.id)
-    stat_many = AsyncMock(wraps=session.stat_many)
-    monkeypatch.setattr(session, "stat_many", stat_many)
     outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
 
-    result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
+    with captured_spans() as exporter:
+        result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
 
     sizes = {entry["path"]: entry["size"] for entry in result["items"]}
     assert sizes == {"/workspace/b.txt": 2, "/workspace/hello.txt": 11, "/workspace/sub/": None}
-    assert [sorted(call.args[0]) for call in stat_many.await_args_list] == [
-        ["/workspace/b.txt", "/workspace/hello.txt"]
-    ]
+    assert len(spans_named(exporter, "vfs.stat_many")) == 1
     assert outside == []
 
 
@@ -554,8 +551,8 @@ class TestOversizedReadReturnsError:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("verb", ["cat", "head", "tail"])
-    async def test_read_verbs_refuse_oversized_files_through_stat(self, otel_env, monkeypatch, verb):
-        """The size check is a stat through the session, and no content is read."""
+    async def test_read_verbs_refuse_oversized_files_before_content_is_read(self, otel_env, monkeypatch, verb):
+        """An oversized file is refused with oversized_read before any of its content is read."""
         vfs_obj, session, ns, agent = otel_env
         await vfs_obj.write(ns.id, "/big.txt", b"line\n" * 100, principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=100))
@@ -855,76 +852,6 @@ class TestLsSynthesizesDirectories:
 
         assert {entry["path"] for entry in result["items"]} == {"/tree/top.txt", "/tree/a/"}
         assert [name for name, _ in calls] == ["list_children"]
-
-
-# ---------------------------------------------------------------------------
-# max_read_bytes enforced before blob fetch
-# ---------------------------------------------------------------------------
-
-
-class TestOversizedStatBeforeRead:
-    """max_read_bytes check must short-circuit before session.read is called.
-
-    A file over the limit is never fetched into host memory.  This test instruments
-    session.read with a counting wrapper and asserts it is never invoked.
-    """
-
-    @pytest.mark.asyncio
-    async def test_cat_does_not_call_read_when_oversized(self, env):
-        """cat returns oversized_read error WITHOUT calling session.read."""
-        vfs_obj, session, ns, agent = env
-
-        content = b"x" * 500
-        await vfs_obj.write(ns.id, "/big.txt", content, principal_id=agent.id)
-
-        read_call_count = 0
-        original_read = session.read
-
-        async def _counting_read(path, **kwargs):
-            nonlocal read_call_count
-            read_call_count += 1
-            return await original_read(path, **kwargs)
-
-        session.read = _counting_read
-
-        limits = ResourceLimits(max_read_bytes=100)
-        fs_ops = fs_operations_for(session, limits)
-
-        result = await fs_ops.cat("/big.txt")
-
-        assert result["error"] is not None
-        assert result["error"]["code"] == "oversized_read"
-        assert read_call_count == 0, (
-            f"session.read was called {read_call_count} time(s); "
-            "it must not be called when the stat-based pre-check fires"
-        )
-
-    @pytest.mark.asyncio
-    async def test_head_does_not_call_read_when_oversized(self, env):
-        """head returns oversized_read error WITHOUT calling session.read."""
-        vfs_obj, session, ns, agent = env
-
-        content = b"line\n" * 200  # 1000 bytes
-        await vfs_obj.write(ns.id, "/big.txt", content, principal_id=agent.id)
-
-        read_call_count = 0
-        original_read = session.read
-
-        async def _counting_read(path, **kwargs):
-            nonlocal read_call_count
-            read_call_count += 1
-            return await original_read(path, **kwargs)
-
-        session.read = _counting_read
-
-        limits = ResourceLimits(max_read_bytes=50)
-        fs_ops = fs_operations_for(session, limits)
-
-        result = await fs_ops.head("/big.txt", 5)
-
-        assert result["error"] is not None
-        assert result["error"]["code"] == "oversized_read"
-        assert read_call_count == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1343,7 +1270,7 @@ async def test_glob_in_path(env):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "verb",
-    ["cd", "pwd", "cat", "head", "tail", "ls", "ls-long", "grep-directory", "grep-file", "find", "glob", "write"],
+    ["cd", "cat", "head", "tail", "ls", "ls-long", "grep-directory", "grep-file", "find", "glob", "write"],
 )
 async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, verb):
     """ShellOperationsLayer: every store call a verb causes is made inside a VFS operation."""
@@ -1353,7 +1280,6 @@ async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, 
     fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=1000))
     calls = {
         "cd": lambda: fs_ops.cd("/d/"),
-        "pwd": lambda: fs_ops.pwd(),
         "cat": lambda: fs_ops.cat("/d/a.txt"),
         "head": lambda: fs_ops.head("/d/a.txt", 1),
         "tail": lambda: fs_ops.tail("/d/a.txt", 1),
@@ -1373,14 +1299,15 @@ async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_ls_long_of_directories_only_makes_no_size_lookup(env, monkeypatch):
-    """LsLongIncludesSize: a page with no files needs no sizes, so no batched stat is made."""
-    vfs_obj, session, ns, agent = env
+async def test_ls_long_of_directories_only_makes_no_size_lookup(otel_env):
+    """LsLongIncludesSize: a page with no files has no sizes, so it costs no vfs.stat_many operation."""
+    vfs_obj, session, ns, agent = otel_env
     await vfs_obj.write(ns.id, "/top/sub/a.txt", b"a", principal_id=agent.id)
-    stat_many = AsyncMock(wraps=session.stat_many)
-    monkeypatch.setattr(session, "stat_many", stat_many)
 
-    result = await fs_operations_for(session, ResourceLimits()).ls("/top/", long=True)
+    with captured_spans() as exporter:
+        result = await fs_operations_for(session, ResourceLimits()).ls("/top/", long=True)
 
+    operations = [span.name for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
     assert [(item["path"], item["size"]) for item in result["items"]] == [("/top/sub/", None)]
-    assert stat_many.await_count == 0
+    assert operations  # the listing was traced, so the absence below is observed
+    assert "vfs.stat_many" not in operations

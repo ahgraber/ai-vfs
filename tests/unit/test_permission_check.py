@@ -13,7 +13,7 @@ from vfs.errors import NotFoundError, PermissionDeniedError
 
 @pytest.mark.asyncio
 async def test_permitted_check_returns_none(vfs_no_audit):
-    """PermittedCheckReturns."""
+    """PermittedCheckReturns: a principal with read on ``/workspace/`` passes the read check, which returns ``None``."""
     namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/workspace/": {"read"}}, namespace_name="ok")
 
     result = await vfs_no_audit.require_permission(
@@ -170,18 +170,28 @@ async def test_trash_check_refuses_as_the_operation_does(vfs_no_audit, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["read", "delete"])
-async def test_trash_check_passes_where_the_operation_works(vfs_no_audit, operation):
-    """Reading and deleting a trash entry work for a holder of the former path, and the check passes."""
+async def test_trash_read_check_passes_where_read_works(vfs_no_audit):
+    """CheckMatchesOperationDecision: for a holder of the former path, the read check on a trash entry
+    passes and reading the entry returns its content."""
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
 
     assert (
-        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation=operation)
+        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation="read")
         is None
     )
-    if operation == "read":
-        assert await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id) == b"secret"
-    else:
-        await vfs_no_audit.delete(namespace.id, trash_path, principal_id=admin.id)
-        with pytest.raises(NotFoundError):
-            await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id)
+    assert await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id) == b"secret"
+
+
+@pytest.mark.asyncio
+async def test_trash_delete_check_passes_where_delete_works(vfs_no_audit):
+    """CheckMatchesOperationDecision: for a holder of the former path, the delete check on a trash entry
+    passes and deleting the entry removes it."""
+    namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
+
+    assert (
+        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation="delete")
+        is None
+    )
+    await vfs_no_audit.delete(namespace.id, trash_path, principal_id=admin.id)
+    with pytest.raises(NotFoundError):
+        await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id)

@@ -630,13 +630,26 @@ class TestErrorTranslationTable:
         assert (result.error_type, result.error_message) == ("conflict", "Transaction failed; retry")
 
 
-def test_sandbox_sees_a_failed_transaction_as_one_to_retry():
-    """A sandbox script sees a failed store transaction with a message that says to retry, not to re-read."""
-    from vfs.execution.sandbox_errors import sandbox_view
+@pytest.mark.asyncio
+@pytest.mark.skipif(importlib.util.find_spec("pydantic_monty") is None, reason="pydantic-monty not installed")
+async def test_sandbox_sees_a_failed_transaction_as_one_to_retry(vfs_instance, monkeypatch):
+    """A sandbox script that catches a failed store transaction sees a message that says to retry, not to re-read."""
+    ns, admin = await self_admin(
+        vfs_instance, {"read", "write", "execute"}, admin_name="admin", namespace_name="retry-view"
+    )
+    await vfs_instance.write(ns.id, "/a.txt", b"a", principal_id=admin.id)
 
-    seen = sandbox_view(RetryableTransactionError("serialization failure in namespace ns-1"))
+    async def failed_transaction(self, *args, **kwargs):
+        raise RetryableTransactionError(f"serialization failure in namespace {ns.id}")
 
-    assert (type(seen), str(seen)) == (RetryableTransactionError, "Transaction failed; retry")
+    monkeypatch.setattr(Session, "read", failed_transaction)
+    code = (
+        "from pathlib import Path\ntry:\n    r = Path('/a.txt').read_text()\nexcept Exception as e:\n    r = str(e)\nr"
+    )
+
+    result = await vfs_instance.execute(code, ns.id, principal_id=admin.id, provider_name="monty")
+
+    assert (result.success, result.output) == (True, "Transaction failed; retry"), result
 
 
 class TestTimeoutReturnsStructuredResult:

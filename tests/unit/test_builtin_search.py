@@ -47,11 +47,13 @@ def _paths(results: list[SearchResult]) -> set[str]:
 
 
 class TestGlobSearch:
-    def test_non_recursive(self):
+    def test_non_recursive_glob_matches_only_the_scope_level(self):
+        """NonRecursiveGlob: `*.py` returns the scope's direct `.py` file, not a nested one."""
         entries = _entries_only(["/src/a.py", "/src/b.txt", "/src/sub/c.py"])
         assert _paths(glob_search(entries, "*.py", "/src/")) == {"/src/a.py"}
 
-    def test_recursive_star_star(self):
+    def test_double_star_glob_matches_every_depth(self):
+        """RecursiveGlob: `**/*.py` returns the `.py` files at every depth under the scope."""
         entries = _entries_only(["/src/a.py", "/src/b.txt", "/src/sub/c.py"])
         assert _paths(glob_search(entries, "**/*.py", "/src/")) == {"/src/a.py", "/src/sub/c.py"}
 
@@ -73,7 +75,8 @@ class TestGlobSearch:
         entries = _entries_only(["/a.txt", "/sub/b.txt"])
         assert _paths(glob_search(entries, "*.txt", "/")) == {"/a.txt"}
 
-    def test_empty_candidates(self):
+    def test_glob_over_no_files_returns_nothing(self):
+        """A glob over an empty file list returns no results."""
         assert glob_search([], "*.py", "/") == []
 
 
@@ -119,12 +122,15 @@ def test_glob_with_many_double_stars_stays_polynomial(monkeypatch):
         return original_fnmatchcase(name, pattern)
 
     monkeypatch.setattr(fnmatch, "fnmatchcase", count_comparison)
-    results = {}
+    results, counted = {}, {}
     for name, pattern in {"no-match": "**/" * 12 + "nomatch", "match": "**/d3/**/a.py"}.items():
         comparisons, bound = 0, len(deep.strip("/").split("/")) * len(pattern.split("/"))
         results[name] = [result.path for result in glob_search(entries, pattern, "/")]
+        counted[name] = comparisons
 
     assert results == {"no-match": [], "match": [deep]}
+    # The bound guards only while matching goes through the counted comparison.
+    assert counted["match"] > 0
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +139,8 @@ def test_glob_with_many_double_stars_stays_polynomial(monkeypatch):
 
 
 class TestFindSearch:
-    def test_find_by_name(self):
+    def test_find_returns_files_whose_name_matches(self):
+        """FindByNamePattern: only the files whose name matches `*.py` are returned, at any depth."""
         entries = _entries_only(["/a.py", "/b.txt", "/sub/c.py"])
         assert _paths(find_search(entries, "*.py", None)) == {"/a.py", "/sub/c.py"}
 
@@ -165,14 +172,17 @@ class TestRegexSearch:
         results = _regex("TODO", {"/a.py": "TODO first\nclean\nTODO second\n"})
         assert [r.line_number for r in results] == [1, 3]
 
-    def test_multiple_files(self):
+    def test_regex_returns_only_the_matching_file(self):
+        """GrepMatchesContent: of two files, only the one containing the pattern is returned."""
         results = _regex("HERE", {"/a.py": "match HERE\n", "/b.py": "nothing\n"})
         assert [r.path for r in results] == ["/a.py"]
 
-    def test_no_match(self):
+    def test_regex_without_a_match_returns_nothing(self):
+        """GrepNoMatch: a pattern no line contains returns no results."""
         assert _regex("NOTFOUND", {"/src/main.py": "nothing here\n"}) == []
 
-    def test_empty_file(self):
+    def test_regex_over_an_empty_file_returns_nothing(self):
+        """GrepNoMatch: an empty file has no line to match."""
         assert _regex("anything", {"/a.py": ""}) == []
 
 
@@ -209,36 +219,39 @@ class TestGlobProperties:
         assert non_rec_paths <= rec_paths, f"Non-recursive results not a subset: {non_rec_paths - rec_paths}"
 
 
+# Strategy: line text that can never contain the literal "abc" by chance (no "c", and no
+# character that `str.splitlines` treats as a line break).
+_filler = st.text(alphabet=st.characters(categories=("L", "N", "P", "Zs"), exclude_characters="c"), max_size=20)
+# Strategy: lines, each with a flag saying whether "abc" is inserted into it; at least one is.
+_lines_with_literal = st.lists(
+    st.tuples(_filler, st.booleans(), _filler).map(
+        lambda parts: (parts[0] + ("abc" if parts[1] else "") + parts[2], parts[1])
+    ),
+    min_size=1,
+    max_size=20,
+).filter(lambda lines: any(has_literal for _, has_literal in lines))
+
+
 class TestRegexProperties:
     @settings(max_examples=30)
-    @given(
-        lines=st.lists(
-            st.text(alphabet=st.characters(categories=("L", "N", "P", "Z")), min_size=0, max_size=40),
-            min_size=1,
-            max_size=20,
-        ),
-    )
-    def test_line_numbers_are_valid(self, lines: list[str]):
-        """Every returned line_number must be in [1, num_lines]."""
-        text = "\n".join(lines)
-        num_lines = len(text.splitlines())
-        for r in _regex("a", {"/f.txt": text}):
-            assert r.line_number is not None, "regex result must have line_number"
-            assert 1 <= r.line_number <= num_lines, f"line_number {r.line_number} out of range [1, {num_lines}]"
+    @given(lines=_lines_with_literal)
+    def test_line_numbers_are_the_lines_containing_the_literal(self, lines: list[tuple[str, bool]]):
+        """GrepMatchesContent: the results are exactly the lines containing the literal, by line number."""
+        results = _regex("abc", {"/f.txt": "\n".join(line for line, _ in lines)})
+
+        expected = [number for number, (_, has_literal) in enumerate(lines, start=1) if has_literal]
+        assert [r.line_number for r in results] == expected
 
     @settings(max_examples=30)
-    @given(
-        lines=st.lists(
-            st.text(alphabet=st.characters(categories=("L", "N", "P", "Z")), min_size=0, max_size=40),
-            min_size=1,
-            max_size=20,
-        ),
-    )
-    def test_match_context_contains_pattern(self, lines: list[str]):
-        """Every match_context must actually contain the searched literal."""
-        for r in _regex("abc", {"/f.txt": "\n".join(lines)}):
-            assert r.match_context is not None, "regex result must have match_context"
-            assert "abc" in r.match_context, f"match_context {r.match_context!r} doesn't contain 'abc'"
+    @given(lines=_lines_with_literal)
+    def test_match_context_is_the_matching_line(self, lines: list[tuple[str, bool]]):
+        """GrepMatchesContent: each result's match_context is its stripped line, which contains the literal."""
+        results = _regex("abc", {"/f.txt": "\n".join(line for line, _ in lines)})
+
+        assert results, "every drawn example has a line containing the literal"
+        for r in results:
+            assert r.match_context == lines[r.line_number - 1][0].strip()
+            assert "abc" in r.match_context
 
 
 # ---------------------------------------------------------------------------
@@ -465,25 +478,16 @@ async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_
 
 
 @pytest.mark.asyncio
-async def test_brute_force_invalid_pattern_selects_and_reads_no_files(brute_force_vfs, monkeypatch):
-    """A pattern RE2 cannot compile matches nothing, without selecting or reading any file."""
+async def test_brute_force_invalid_pattern_matches_nothing_and_reads_no_file(brute_force_vfs):
+    """RegexContentSearch: a pattern RE2 cannot compile matches nothing, in one final page, reading no file."""
     vfs, ns_id, principal_id = brute_force_vfs
     await _write_numbered(vfs, ns_id, principal_id, [b"needle"] * 3)
     vfs.blob_reads.clear()
-    selections = []
-    original = vfs._meta.list_search_files
-
-    async def spy(*args, **kwargs):
-        selections.append(args)
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(vfs._meta, "list_search_files", spy)
 
     page = await vfs.search(ns_id, "needle(", scope="/", search_type=SearchType.REGEX, principal_id=principal_id)
 
     assert page.items == []
     assert page.next_cursor is None
-    assert selections == []
     assert vfs.blob_reads == []
 
 

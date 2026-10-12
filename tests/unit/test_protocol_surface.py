@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
 import inspect
 from pathlib import Path
-import re
 from typing import get_protocol_members
 
 import pytest
 from tests.protocol_only_stores import protocol_only_vfs
 from tests.vfs_world import self_admin
 
+from vfs.models import SearchType
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
 from vfs.protocols.search import NativeTextSearch
 
-_SRC = Path(__file__).resolve().parents[2] / "src" / "vfs"
-
 
 def test_metadata_protocol_members():
+    """MetadataStoreProtocol: the protocol declares ``close`` and leaves the native-search-only queries to
+    ``NativeTextSearch``."""
     members = get_protocol_members(MetadataStore)
     assert "close" in members
     assert {"update_search_meta", "visible_occurrences", "count_search_stragglers"}.isdisjoint(members)
@@ -27,47 +28,93 @@ def test_metadata_protocol_members():
 
 
 def test_blob_protocol_declares_close():
+    """BlobStoreProtocol: the protocol declares an async ``close``."""
     assert "close" in get_protocol_members(BlobStore)
     assert inspect.iscoroutinefunction(BlobStore.close)
 
 
 @pytest.mark.asyncio
 async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
+    """MinimalAdapterRunsEndToEnd: a store with only the protocol members serves write, read, list, GLOB, FIND, and REGEX search, move,
+    delete, GC, and reindex, and its ``close()`` runs once when the VFS closes."""
     vfs = await protocol_only_vfs(tmp_path)
     store = vfs._meta
-    namespace, principal = await self_admin(vfs, {"read", "write", "delete"}, admin_name="admin", namespace_name="ns")
-    ns, pid = namespace.id, principal.id
+    try:
+        namespace, principal = await self_admin(
+            vfs, {"read", "write", "delete"}, admin_name="admin", namespace_name="ns"
+        )
+        ns, pid = namespace.id, principal.id
 
-    await vfs.write(ns, "/src/a.py", b"import os\n", principal_id=pid)
-    await vfs.write(ns, "/src/b.py", b"print('x')\n", principal_id=pid)
-    assert await vfs.read(ns, "/src/a.py", principal_id=pid) == b"import os\n"
-    assert [f.path for f in (await vfs.list(ns, "/src/", principal_id=pid)).items] == ["/src/a.py", "/src/b.py"]
-    assert len((await vfs.list_children(ns, "/", principal_id=pid)).items) == 1
-    await vfs.move(ns, "/src/a.py", "/src/c.py", principal_id=pid)
-    await vfs.delete(ns, "/src/b.py", principal_id=pid)
-    await vfs.run_gc()
-    assert await vfs.reindex(ns) == 0
-    await vfs.close()
+        await vfs.write(ns, "/src/a.py", b"import os\n", principal_id=pid)
+        await vfs.write(ns, "/src/b.py", b"print('x')\n", principal_id=pid)
+        assert await vfs.read(ns, "/src/a.py", principal_id=pid) == b"import os\n"
+        assert [f.path for f in (await vfs.list(ns, "/src/", principal_id=pid)).items] == ["/src/a.py", "/src/b.py"]
+        assert len((await vfs.list_children(ns, "/", principal_id=pid)).items) == 1
+        searches = {
+            search_type: [
+                (r.path, r.line_number)
+                for r in (await vfs.search(ns, query, scope="/src/", search_type=search_type, principal_id=pid)).items
+            ]
+            for search_type, query in (
+                (SearchType.GLOB, "*.py"),
+                (SearchType.FIND, "a.*"),
+                (SearchType.REGEX, "import"),
+            )
+        }
+        assert searches == {
+            SearchType.GLOB: [("/src/a.py", None), ("/src/b.py", None)],
+            SearchType.FIND: [("/src/a.py", None)],
+            SearchType.REGEX: [("/src/a.py", 1)],
+        }
+        await vfs.move(ns, "/src/a.py", "/src/c.py", principal_id=pid)
+        await vfs.delete(ns, "/src/b.py", principal_id=pid)
+        await vfs.run_gc()
+        assert await vfs.reindex(ns) == 0
+    finally:
+        await vfs.close()
 
     assert store.close_calls == 1
 
 
+_METADATA_RECEIVERS = {"self._meta", "meta_store"}
+"""The expressions through which VFS code outside the stores reaches its metadata store."""
+
+
+def _metadata_store_calls() -> set[str]:
+    """Return the method names called on a metadata store receiver anywhere in ``vfs`` outside the stores and protocols.
+
+    Parses the installed package, so only real calls count: a name in a docstring or comment, or a call on
+    another object, does not.
+    """
+    import vfs
+
+    root = Path(vfs.__file__).parent
+    called: set[str] = set()
+    for path in root.rglob("*.py"):
+        if path.relative_to(root).parts[0] in {"stores", "protocols"}:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and ast.unparse(node.func.value) in _METADATA_RECEIVERS
+            ):
+                called.add(node.func.attr)
+    return called
+
+
 def test_every_metadata_protocol_method_has_a_vfs_caller():
-    """Every member is called somewhere in the VFS outside the stores and the protocols.
+    """MetadataStoreProtocol: the protocol declares no method that no VFS operation calls, so every member
+    is called on the metadata store somewhere in the VFS outside the stores and the protocols.
 
     ``BlobStore`` is not checked: its streaming placeholders are specified without a caller.
     """
-    sources = "\n".join(
-        path.read_text()
-        for path in _SRC.rglob("*.py")
-        if path.relative_to(_SRC).parts[0] not in {"stores", "protocols"}
-    )
-    uncalled = sorted(name for name in get_protocol_members(MetadataStore) if not re.search(rf"\.{name}\(", sources))
-    assert uncalled == []
+    assert sorted(get_protocol_members(MetadataStore) - _metadata_store_calls()) == []
 
 
 @pytest.mark.asyncio
 async def test_protocol_only_blob_store_closed_with_vfs(tmp_path):
+    """ThirdPartyBlobStoreClosed: a blob store with only the protocol members is closed once with the VFS."""
     vfs = await protocol_only_vfs(tmp_path)
     blob = vfs._blob
     await vfs.close()
@@ -220,20 +267,32 @@ _NATIVE_SEARCH_SHAPES = {
 }
 
 
-@pytest.mark.parametrize(
-    "capability",
-    [
-        NativeTextSearch,
-        ("vfs.stores.sqlite_metadata", "_SQLiteNativeTextSearch"),
-        ("vfs.stores.postgres_metadata", "_PostgresNativeTextSearch"),
-    ],
-    ids=["protocol", "sqlite", "postgres"],
-)
-def test_native_text_search_keyword_only_parameters(capability):
-    """NativeTextSearchCapability: only the leading identity argument of each operation is positional."""
-    if isinstance(capability, tuple):
-        try:
-            capability = getattr(importlib.import_module(capability[0]), capability[1])
-        except ImportError as exc:
-            pytest.skip(f"{capability[0]} needs an extra that is not installed: {exc}")
-    assert {name: _shape(getattr(capability, name)) for name in _NATIVE_SEARCH_SHAPES} == _NATIVE_SEARCH_SHAPES
+def _native_search_shapes(capability) -> dict[str, str]:
+    return {name: _shape(getattr(capability, name)) for name in _NATIVE_SEARCH_SHAPES}
+
+
+def test_native_text_search_protocol_keyword_only_parameters():
+    """NativeTextSearchCapability: only the leading identity argument of each protocol operation is positional."""
+    assert _native_search_shapes(NativeTextSearch) == _NATIVE_SEARCH_SHAPES
+
+
+@pytest.mark.asyncio
+async def test_sqlite_native_text_search_keyword_only_parameters(vfs_no_audit):
+    """NativeTextSearchCapability: the SQLite store's capability keeps only the leading identity argument positional."""
+    capability = vfs_no_audit._meta.native_text_search()
+    if capability is None:
+        pytest.skip("this SQLite build has no FTS5, so the store offers no native text search")
+    assert _native_search_shapes(type(capability)) == _NATIVE_SEARCH_SHAPES
+
+
+def test_postgres_native_text_search_keyword_only_parameters():
+    """NativeTextSearchCapability: the PostgreSQL store's capability keeps only the leading identity argument positional.
+
+    The store opens no connection until ``initialize``, so its capability is read without a database.
+    """
+    try:
+        from vfs.stores.postgres_metadata import PostgresMetadataStore
+    except ImportError as exc:
+        pytest.skip(f"vfs.stores.postgres_metadata needs an extra that is not installed: {exc}")
+    capability = PostgresMetadataStore("postgresql://localhost/vfs").native_text_search()
+    assert _native_search_shapes(type(capability)) == _NATIVE_SEARCH_SHAPES

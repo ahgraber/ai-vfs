@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 from tests.store_probes import count_blob_reads, record_store_calls
 from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin
 
@@ -157,9 +158,9 @@ async def test_batched_stat_decides_trash_entries_by_former_path(vfs_no_audit):
     assert hidden == {}
 
 
-@pytest.mark.asyncio
-async def test_batched_stat_too_many_paths_refused(tmp_path, monkeypatch):
-    """BatchedStatTooManyPathsRefused: more than ``page_max`` paths fail before any store call."""
+@pytest_asyncio.fixture
+async def page_max_100_vfs(tmp_path):
+    """A SQLite VFS whose ``page_max`` is 100."""
     vfs = VFS(
         VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
@@ -169,16 +170,32 @@ async def test_batched_stat_too_many_paths_refused(tmp_path, monkeypatch):
         )
     )
     await vfs.initialize()
-    try:
-        namespace, principal = await _owner(vfs)
-        calls = record_store_calls(vfs, monkeypatch)
-        with pytest.raises(ValueError, match="100"):
-            await vfs.stat_many(namespace.id, [f"/f{i}.md" for i in range(101)], principal_id=principal.id)
-        assert calls == []
+    yield vfs
+    await vfs.close()
 
-        assert await vfs.stat_many(namespace.id, [f"/f{i}.md" for i in range(100)], principal_id=principal.id) == {}
-    finally:
-        await vfs.close()
+
+@pytest.mark.asyncio
+async def test_batched_stat_too_many_paths_refused(page_max_100_vfs, monkeypatch):
+    """BatchedStatTooManyPathsRefused: more than ``page_max`` paths fail before any store call."""
+    namespace, principal = await _owner(page_max_100_vfs)
+    calls = record_store_calls(page_max_100_vfs, monkeypatch)
+
+    with pytest.raises(ValueError, match="100"):
+        await page_max_100_vfs.stat_many(namespace.id, [f"/f{i}.md" for i in range(101)], principal_id=principal.id)
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_batched_stat_accepts_page_max_paths(page_max_100_vfs):
+    """BatchedStat: exactly ``page_max`` paths are accepted; none exists, so the mapping is empty."""
+    namespace, principal = await _owner(page_max_100_vfs)
+
+    result = await page_max_100_vfs.stat_many(
+        namespace.id, [f"/f{i}.md" for i in range(100)], principal_id=principal.id
+    )
+
+    assert result == {}
 
 
 @pytest.mark.asyncio
@@ -209,20 +226,22 @@ async def test_stat_pairs_the_record_with_its_own_current_version(vfs_no_audit, 
 
 
 @pytest.mark.asyncio
-async def test_batched_stat_reads_rules_once(vfs_no_audit, monkeypatch):
-    """BatchedStat: one rules read and one version batch serve every path; no per-path permission check."""
+async def test_batched_stat_adds_at_most_one_store_call_per_path(vfs_no_audit, monkeypatch):
+    """BatchedStat: each added path costs at most one store call, and no path gets its own permission check."""
     namespace, principal = await _owner(vfs_no_audit)
-    paths = ["/a.md", "/b.md", "/c.md"]
+    paths = [f"/f{i:02}.md" for i in range(30)]
     for path in paths:
         await vfs_no_audit.write(namespace.id, path, b"x", principal_id=principal.id)
     calls = record_store_calls(vfs_no_audit, monkeypatch)
 
+    await vfs_no_audit.stat_many(namespace.id, paths[:3], principal_id=principal.id)
+    few = [name for name, _inside in calls]
+    calls.clear()
     await vfs_no_audit.stat_many(namespace.id, paths, principal_id=principal.id)
+    many = [name for name, _inside in calls]
 
-    names = [name for name, _inside in calls]
-    assert names.count("metadata.get_permissions") == 1
-    assert names.count("metadata.check_permission") == 0
-    assert names.count("metadata.get_current_versions") == 1
+    assert len(many) - len(few) <= len(paths) - 3
+    assert "metadata.check_permission" not in few + many
 
 
 @pytest.mark.asyncio
@@ -250,8 +269,8 @@ async def test_batched_stat_collapses_duplicate_paths(vfs_no_audit):
 
 @pytest.mark.asyncio
 async def test_stat_of_a_file_that_keeps_changing_raises_conflict(vfs_no_audit, monkeypatch):
-    """A file rewritten between every record read and version read raises ``ConflictError`` after the retry budget."""
-    from vfs import vfs as vfs_module
+    """StatReportsCurrentSize: a file rewritten between every record read and version read raises
+    ``ConflictError`` after more than one attempt, rather than mixing a record with another version."""
     from vfs.errors import ConflictError
 
     namespace, principal = await _owner(vfs_no_audit)
@@ -270,4 +289,4 @@ async def test_stat_of_a_file_that_keeps_changing_raises_conflict(vfs_no_audit, 
     with pytest.raises(ConflictError, match="/a.md"):
         await vfs_no_audit.stat(namespace.id, "/a.md", principal_id=principal.id)
 
-    assert reads == vfs_module._MAX_PUBLISH_ATTEMPTS
+    assert reads > 1

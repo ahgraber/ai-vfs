@@ -144,12 +144,25 @@ class TestRemovedSettings:
 
 
 def test_every_setting_is_read():
-    """PydanticSettingsConfig: every setting is read by the VFS, so none is accepted and ignored."""
+    """PydanticSettingsConfig: every setting is read by the VFS, so none is accepted and ignored.
+
+    A setting counts as read when the source accesses it as an attribute of a name ending
+    in ``config`` (``config.x``, ``self._config.x``); comments and docstrings do not count.
+    """
+    import ast
     from pathlib import Path
 
     from vfs.config import VFSConfig
 
+    def base_name(node: ast.expr) -> str:
+        return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+
     src = Path(__file__).resolve().parents[2] / "src" / "vfs"
-    sources = "\n".join(path.read_text() for path in src.rglob("*.py"))
-    unread = sorted(name for name in VFSConfig.model_fields if f"config.{name}" not in sources)
+    read = {
+        node.attr
+        for path in src.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Attribute) and base_name(node.value).endswith("config")
+    }
+    unread = sorted(name for name in VFSConfig.model_fields if name not in read)
     assert unread == []

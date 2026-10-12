@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -148,18 +148,43 @@ class TestCachedBlobStore:
 
 
 @pytest.mark.asyncio
-async def test_close_closes_wrapped_store_then_cache(tmp_path):
-    """Closing the cache layer closes the wrapped store first, then the disk cache (``BlobStoreProtocol``)."""
-    order: list[str] = []
+async def test_close_closes_wrapped_store_and_cache(tmp_path):
+    """CacheLayerClosesWrappedStore: closing the cache layer closes both the wrapped store and the disk cache."""
     inner = AsyncMock()
-    inner.close = AsyncMock(side_effect=lambda: order.append("inner"))
     store = CachedBlobStore(inner, str(tmp_path / "cache-close"), max_size_mb=10)
-    real_cache_close = store._cache.close
+    # The disk cache reopens lazily, so its state cannot show a close; count the call instead.
+    store._cache.close = MagicMock(wraps=store._cache.close)
 
-    def close_cache() -> None:
-        order.append("cache")
-        real_cache_close()
-
-    store._cache.close = close_cache
     await store.close()
-    assert order == ["inner", "cache"]
+
+    assert (inner.close.await_count, store._cache.close.call_count) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_vfs_close_closes_cached_local_store_and_cache(tmp_path):
+    """CacheLayerClosesWrappedStore: closing a VFS over a cached local blob store closes the wrapped store and the disk cache."""
+    from vfs.config import VFSConfig
+    from vfs.stores.local_blob import LocalFSBlobStore
+    from vfs.vfs import VFS
+
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
+            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            blob_cache_enabled=True,
+            blob_cache_dir=str(tmp_path / "cache"),
+            otel_enabled=False,
+        )
+    )
+    await vfs.initialize()
+    cache_layer = vfs._blob
+    assert isinstance(cache_layer, CachedBlobStore)
+    assert isinstance(cache_layer._inner, LocalFSBlobStore)
+    # Neither the local store nor the disk cache shows a close in its state; count the calls instead.
+    inner_close = AsyncMock(wraps=cache_layer._inner.close)
+    cache_layer._inner.close = inner_close
+    cache_layer._cache.close = MagicMock(wraps=cache_layer._cache.close)
+
+    await vfs.close()
+
+    assert (inner_close.await_count, cache_layer._cache.close.call_count) == (1, 1)

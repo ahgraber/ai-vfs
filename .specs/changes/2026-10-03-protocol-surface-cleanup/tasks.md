@@ -30,7 +30,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Evidences `MetadataStoreProtocol` / `StoreClosedWithVfs`.
 - [x] 1.9 Test: `tests/unit/test_local_blob.py::test_close_has_no_effect` — no error, blobs under the base path unchanged.
   Evidences `BlobStoreProtocol` / `LocalStoreCloseHasNoEffect`.
-- [x] 1.10 Test: `tests/unit/test_cached_blob.py::test_close_closes_wrapped_store_then_cache` — `await CachedBlobStore.close()` closes the wrapped store, then the disk cache.
+- [x] 1.10 Test: `tests/unit/test_cached_blob.py::test_close_closes_wrapped_store_and_cache` — `await CachedBlobStore.close()` closes the wrapped store and the disk cache; `::test_vfs_close_closes_cached_local_store_and_cache` — the same through `VFS.close()`.
   `VFS.close` reaching a protocol-only blob store is `tests/unit/test_protocol_surface.py::test_protocol_only_blob_store_closed_with_vfs`; delete `test_close_calls_sync_inner_close` (a synchronous `close` no longer satisfies the protocol; design `TestsRemovedWithTheirBehavior`).
   Evidences `BlobStoreProtocol` (closing a wrapping store closes the wrapped store).
 - [x] 1.11 Test: `tests/integration/test_s3_blob.py::test_vfs_close_closes_cached_s3_store` — a VFS over the compose S3 endpoint with the cache enabled; after `VFS.close()` the cache layer and the `S3BlobStore` are closed.
@@ -43,7 +43,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
   Change `native_candidate_contract.check_straggler_between_pages_fails_loud` to import `set_search_meta` from `tests/store_probes.py`.
   Replace the other `update_search_meta` test sites with the helper: `tests/unit/test_native_text_search.py` (~1166), `tests/unit/test_cold_index_reindex.py` (58, 284), `tests/integration/test_vfs_versioning.py` (125-126), `tests/integration/test_postgres_metadata.py` (~1191).
   Run those tests before the next task; they must pass unchanged in outcome (design `RemoveUpdateSearchMetaWithTestHelper`).
-- [x] 1.15 Remove `update_search_meta` from `MetadataStore`, `BaseSqlMetadataStore`, and `MongoMetadataStore`; delete `tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres `update_search_meta` round-trip test.
+- [x] 1.15 Remove `update_search_meta` from `MetadataStore`, `BaseSqlMetadataStore`, and `MongoMetadataStore`; delete `tests/unit/test_sqlite_metadata.py::test_update_search_meta`.
   Evidence: 1.3, 1.7.
   The Postgres suite had no `update_search_meta` round-trip test, so only the SQLite test was deleted.
 - [x] 1.16 Test (passes on arrival): `store_collection_contract.check_artifact_update_keeps_other_provider_keys`, run by `tests/unit/test_sqlite_metadata.py::test_artifact_update_keeps_other_provider_keys`, `tests/integration/test_postgres_metadata.py::test_artifact_update_keeps_other_provider_keys`, and `tests/integration/test_mongo_metadata.py::test_artifact_update_keeps_other_provider_keys` — a version holding artifacts under keys A and B keeps B unchanged after A is updated.
@@ -129,7 +129,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 2.14 Remove `VFS._search`, `VFS._provider_search_meta`, and `instrument_calls(self._search, "search", SearchProvider)`; start `write` from `search_meta = {}`; make `SearchPipeline(meta, blob)` construct `BuiltinSearch`; remove the provider parameter of `IndexMaintenance` and delete `_index_with_provider`.
 - [x] 2.15 Make `IndexMaintenance.propagate_search_meta` return `{}` when the store has no `NativeTextSearch` (design `NoArtifactsWithoutCapability`).
 - [x] 2.16 Reword the FULLTEXT-unsupported message and the unknown-search-type `ValueError` in `VFS._native_search_for` (design `CapabilityNamedErrors`).
-- [x] 2.17 Test: `tests/unit/test_protocol_surface.py::test_native_text_search_keyword_only_parameters` — the parameter kinds of `NativeTextSearch` and of the SQLite and Postgres capability classes match the table in design `KeywordOnlyStoreSignatures`, whose `index_text` row is `version_id, *, content_hash, params_hash, text`.
+- [x] 2.17 Test: `tests/unit/test_protocol_surface.py::test_native_text_search_protocol_keyword_only_parameters`, `::test_sqlite_native_text_search_keyword_only_parameters`, and `::test_postgres_native_text_search_keyword_only_parameters` — the parameter kinds of `NativeTextSearch` and of the SQLite and Postgres capability classes match the table in design `KeywordOnlyStoreSignatures`, whose `index_text` row is `version_id, *, content_hash, params_hash, text`.
   Evidences `NativeTextSearchCapability` (keyword-only rule).
 - [x] 2.18 Make every `NativeTextSearch` argument after the leading identity argument keyword-only (protocol, SQLite, Postgres, test fakes) and update every call site in `src/` and `tests/` (about 48 `index_text` test calls).
 - [x] 2.19 Run the carried-over search evidence and record the result: `tests/unit/test_search_dispatch.py` (`TestNativeCapabilityServesRegex`, `TestGlobFindAlwaysAvailable`, `TestMongoRegexDeferred::test_regex_without_capability_uses_brute_force`), `tests/unit/test_native_text_search.py`, `tests/unit/test_cold_index_reindex.py`, `tests/unit/test_builtin_search.py`, `tests/unit/test_search_reader.py`, `tests/integration/test_vfs_search.py`.
@@ -154,7 +154,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 3.7 Add `FileStat(FileMeta)` with `size: int` to `src/vfs/models.py`; make `VFS.stat` read the size through `get_current_versions` and return `FileStat`; annotate `Session.stat` as returning `FileStat` (design `FileStatSubtypeFromCurrentVersion`).
 - [x] 3.15a Pair each `stat` and `stat_many` record with its own current version: read the path again when they disagree, and raise `ConflictError` after `_MAX_PUBLISH_ATTEMPTS` reads.
   Tests in `tests/unit/test_stat.py`: `test_stat_pairs_the_record_with_its_own_current_version` (both operations; a write between the two reads) and `test_stat_of_a_file_that_keeps_changing_raises_conflict`.
-  Also `test_batched_stat_reads_rules_once`, `test_batched_stat_refuses_a_non_canonical_path`, `test_batched_stat_collapses_duplicate_paths`, and `tests/integration/test_mongo_metadata.py::test_stat_reports_sizes_on_mongo`.
+  Also `test_batched_stat_adds_at_most_one_store_call_per_path`, `test_batched_stat_refuses_a_non_canonical_path`, `test_batched_stat_collapses_duplicate_paths`, and `tests/integration/test_mongo_metadata.py::test_stat_reports_sizes_on_mongo`.
   Evidences `StatReportsCurrentSize` ("every other field equals the file record") and `BatchedStat` (consistency write-site).
 - [x] 3.8 Test: `tests/unit/test_stat.py::test_batched_stat_matches_stat` — three readable files; each entry equals `stat`; zero blob reads.
   Evidences `BatchedStat` / `BatchedStatMatchesStat`.
@@ -199,7 +199,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 4.8 Run the carried-over access-control evidence and record the result: `tests/unit/test_execute.py` (`ExecutePermissionEnforced`, `ExecuteRequiresPermission`, `ExecuteCwdDenied`), `tests/integration/test_vfs_access_control.py`, `tests/unit/test_permission_aggregate.py`.
   Result (2026-10-09): 87 passed, none skipped.
 - [x] 4.9 Test: `tests/unit/test_trash.py::test_grant_on_trash_refused_before_any_check` — `/.trash`, `/.trash/`, `/.trash/<id>/`, and `/.trash/<id>/plan.md` raise `ValueError` with the approved messages for a granter with admin and one without, the store-call probe records no call, and no permission is stored; `test_grant_beside_trash_accepted` — `/.trashy/`, `/x/.trash/`, `/.Trash/` are stored.
-- [x] 4.10 Test: `tests/unit/test_permission_check.py::test_trash_check_refuses_as_the_operation_does` — `write` (against `write` and `rollback`), `execute`, and `admin` on a trash entry raise the actions' `ValueError` and message with no store call; `test_trash_check_passes_where_the_operation_works` — `read` and `delete` pass and the actions succeed.
+- [x] 4.10 Test: `tests/unit/test_permission_check.py::test_trash_check_refuses_as_the_operation_does` — `write` (against `write` and `rollback`), `execute`, and `admin` on a trash entry raise the actions' `ValueError` and message with no store call; `::test_trash_read_check_passes_where_read_works` and `::test_trash_delete_check_passes_where_delete_works` — `read` and `delete` pass and the actions succeed.
 - [x] 4.11 Test: `tests/unit/test_trash.py::test_trash_root_exists_for_every_principal` — a principal with no permissions can `cd` into an empty `/.trash/`, `require_permission(read)` passes on `/.trash/` and `/.trash`, and its child listing is empty; `test_subtree_move_ignores_rules_in_trash` — a rule stored on `/.trash/` does not refuse a move of `/a/` to `/`.
 - [x] 4.12 Test: the trash-write refusal tests in `tests/unit/test_trash.py` match the new message.
 - [x] 4.13 Rework the trash fixtures that granted on `/.trash/` to `tests/vfs_world.py::secret_reader_and_outsider` (read on `/`, nothing on `/secret/`): `tests/unit/test_trash.py`, `tests/unit/test_permission_check.py`, `tests/unit/test_stat.py`, `tests/unit/test_search_dispatch.py`, `tests/access_search_contract.py`.
@@ -236,7 +236,7 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 6.5 Drop the `config` parameter of `resolve_execution_provider` and its `noqa`; call it with the name only from `VFS.execute`.
 - [x] 6.6 Test (passes on arrival): `tests/unit/test_execute.py::test_execute_arguments_keyword_only` — `vfs.execute(code, ns, principal_id_value, "monty")` raises `TypeError` and no provider is resolved.
   Evidences `VfsExecutePermission` / `ExecuteArgumentsKeywordOnly`.
-- [x] 6.7 Test: `tests/unit/test_fs_ops.py::TestOversizedReadReturnsError::test_read_verbs_refuse_oversized_files_through_stat` parametrized over `cat`, `head`, `tail` — a file over `max_read_bytes` returns the structured `oversized_read` error, no blob read occurs, and the probe records no call.
+- [x] 6.7 Test: `tests/unit/test_fs_ops.py::TestOversizedReadReturnsError::test_read_verbs_refuse_oversized_files_before_content_is_read` parametrized over `cat`, `head`, `tail` — a file over `max_read_bytes` returns the structured `oversized_read` error, no blob read occurs, and the probe records no call.
   Evidences `ShellOperationsLayer` / `OversizedReadReturnsError` (`_check_size_before_read` write-site).
 - [x] 6.8 Test: extend `tests/unit/test_fs_ops.py::test_grep_file_operand_over_max_read_bytes_is_refused` — `ResourceLimitExceededError` before the content is read, and the probe records no call.
   Evidences `ShellOperationsLayer` / `GrepFileOperandOversizedRefused` (`_grep_file` write-site).
@@ -268,9 +268,9 @@ Each test task names the test as `file::name` and the requirement or scenario it
 - [x] 6.22 Test: `tests/unit/test_observability.py::test_search_reads_stores_only_inside_its_operation` parametrized over REGEX and FULLTEXT — the store-call probe records no call.
   Found by 6.14: `grep` of a directory looked up the native capability before the `vfs.search` span opened.
 - [x] 6.23 Open the `vfs.search` span before the capability lookup, the FULLTEXT index-profile read, and the cursor decoding (design `SearchSpanCoversCapabilityLookup`).
-- [x] 6.24 Test: `tests/unit/test_just_bash_builtins.py::test_creating_in_the_trash_fails_only_its_command` over `mkdir`, `touch`, and `split` — each fails with the trash message and the run continues; `::test_value_error_that_is_not_a_refusal_is_not_contained` and `::test_touch_does_not_contain_a_value_error_outside_the_trash` — any other `ValueError`, including a decode error in the trash, keeps its type; make the just-bash adapter turn a refused trash path (`ValueError`) into a failure of its command only.
+- [x] 6.24 Test: `tests/unit/test_just_bash_builtins.py::test_creating_in_the_trash_fails_only_its_command` over `mkdir`, `touch`, and `split` — each fails with the trash message and the run continues; `::test_store_value_error_ends_the_run` and `::test_touch_does_not_contain_a_value_error_outside_the_trash` — any other `ValueError`, including a decode error in the trash, ends the run; make the just-bash adapter turn a refused trash path (`ValueError`) into a failure of its command only.
 - [x] 6.25 Test: `tests/unit/test_execute.py::test_cwd_read_denial_raises_before_the_provider_runs` — `execute` without `read` on `cwd` raises `PermissionDeniedError`, the provider never runs, and no execute audit event is written (`ExecuteSessionSetupInsideExecuteSpan`).
-- [x] 6.26 Test: `tests/unit/test_fs_port.py::test_each_port_method_charges_the_shared_budget` covers `symlink`, `readlink`, `chmod`, and `utime`; `::test_mkdir_without_write_refused_and_charged`; `tests/unit/test_just_bash_builtins.py::test_refused_operation_spends_budget` (`ln -s`, the scenario) and `::test_adapter_refuses_through_the_port` over `chmod`, `symlink`, `link`, `readlink`, `utimes` — each is refused by the FS-port and charges one operation (`SandboxCallsChargedOnEntry`).
+- [x] 6.26 Test: `tests/unit/test_fs_port.py::test_each_port_method_charges_the_shared_budget` covers `symlink`, `readlink`, `chmod`, and `utime`; `::test_mkdir_without_write_refused_and_charged`; `tests/unit/test_just_bash_builtins.py::test_refused_operation_spends_budget` (`ln -s`, the scenario) and `::test_refused_call_costs_one_operation` over `ln` (hard link) and `chmod` — each is refused by the FS-port and charges one operation; just-bash cannot reach `readlink` or `utimes` on a regular file, so the FS-port test covers them (`SandboxCallsChargedOnEntry`).
 - [x] 6.27 Charge `mkdir` and the unsupported FS-port operations on entry, declare the unsupported operations on `FsPort`, and refuse just-bash's `chmod`, `symlink`, `link`, `readlink`, and `utimes` through the FS-port (design `SandboxCallsChargedOnEntry`).
 
 ## 7. Versioning
@@ -314,8 +314,10 @@ Most span scenarios of this change are evidenced test-first in the group that pr
   2026-10-12 at ca617c4, Postgres and Mongo up: 287 passed, 7 skipped (S3 tests; `rustfs` not started).
 - [x] 9.7 Run `prek run --all-files` and `uv run ruff check --no-fix`.
   2026-10-12 at ca617c4: both clean.
-- [ ] 9.8 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
-- [ ] 9.9 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes, including the deletions listed in design `TestsRemovedWithTheirBehavior`.
+- [x] 9.8 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
+  2026-10-12: simplify fix pass (five lenses) and the refactor items the user approved; see group 13.
+- [x] 9.9 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes, including the deletions listed in design `TestsRemovedWithTheirBehavior`. 2026-10-12: three area audits; every should-fix and nit the user approved is fixed, each new failure check proved against a broken copy of the code, and the fixes reviewed (13 mutation claims re-run).
+  Execution `LsLongIncludesSize` is restated as an outcome (decided with the user on 2026-10-12).
 - [ ] 9.10 Run `sdd-verify` for this change.
 - [x] 9.11 Record the four commits that landed this change's surface before it was applied, so `sdd-verify` can attribute them (decided with the user on 2026-10-09): `927bfb6` (remove the unused hard delete and the unread search-entry field), `1334e4b` (keyword-only VFS and Session arguments), `279bfe6` (remove `get_search_meta_batch` from the metadata store protocol), and `6cfaf17` (`cd` into a trash directory that holds an entry the principal may read).
   For each, mark the tasks it already satisfies and add the spec sentence it needs to this change's deltas.
@@ -348,13 +350,13 @@ Added on 2026-10-11 (design `OutcomesNotCallPaths`); it runs before the verifica
 
 Added on 2026-10-11 from the code review of this change; it runs before the verification tasks 9.5 to 9.10.
 
-- [x] 12.1 Test: `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run` (`cat` and `touch` on a trash path, and `mv`) and the `in-the-trash` case of `::test_value_error_that_is_not_a_refusal_is_not_contained` — a store `ValueError` ends the run with `internal_error` and hides the store message; `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message` adds each of `move`'s own refusals, which still fail only the `mv` command.
+- [x] 12.1 Test: `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run` (`cat` and `touch` on a trash path, and `mv`) — a store `ValueError` ends the run with `internal_error` and hides the store message; `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message` adds each of `move`'s own refusals, which still fail only the `mv` command.
   Evidences execution `VfsExecuteErrorTranslation`.
 - [x] 12.2 Raise every refusal of an operation on well-formed paths (the trash refusals, `move`'s own refusals, a search scope that names a file) as one private `ValueError` subtype, and contain only that subtype in the just-bash adapter, its `touch`, and its `mv`.
 - [x] 12.3 Test: `tests/unit/test_fs_ops.py::test_ls_long_row_describes_one_file_when_the_path_is_replaced` — a file moved over a listed path before the batched stat gives a long-listing row whose version, time, and size come from one file; `::test_ls_long_row_of_a_file_deleted_before_the_sizes_keeps_the_listed_version` — a file deleted in that window keeps its listed row with no size.
   Evidences execution `LsLongIncludesSize`.
 - [x] 12.4 Build each long-listing file row from the batched `FileStat` when it has a live one.
-- [x] 12.5 State in file-operations `PathLookup` that a bare path `stat` denies reports a directory the principal may read there and otherwise raises the denial, add scenario `LookupDeniedPathWithReadableDirectory`, and give `LookupReportsNothing` a read grant; test: `tests/unit/test_lookup.py::test_bare_path_denied_but_directory_readable_reports_the_directory` (adds a missing denied path) and `::test_denied_file_over_a_readable_directory_reports_the_directory`, which the POSIX filesystem semantics change removes.
+- [x] 12.5 State in file-operations `PathLookup` that a bare path `stat` denies reports a directory the principal may read there and otherwise raises the denial, add scenario `LookupDeniedPathWithReadableDirectory`, and give `LookupReportsNothing` a read grant; test: `tests/unit/test_lookup.py::test_lookup_denied_path_with_readable_directory` and `::test_lookup_miss_beneath_a_readable_directory_is_nothing` and `::test_denied_file_over_a_readable_directory_reports_the_directory`, which the POSIX filesystem semantics change removes.
 
 ## 13. Closing refactor
 

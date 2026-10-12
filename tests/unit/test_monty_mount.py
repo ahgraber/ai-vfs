@@ -269,15 +269,20 @@ async def test_native_iterdir_refusal_caught_by_code_is_handled(env):
 
 @skip_no_monty
 @pytest.mark.asyncio
-async def test_opening_a_new_file_for_append_asks_without_a_failed_read(env, monkeypatch):
-    """Opening a new file for append asks through lookup, so no stat or read raises NotFoundError."""
-    from tests.store_probes import record_not_found_operations
+async def test_opening_a_new_file_for_append_asks_without_a_failed_read(otel_vfs_instance):
+    """FsPortProbeMissIsNotAnError: opening a new file for append records no VFS operation span with error status."""
+    from opentelemetry.trace import StatusCode
+    from tests.otel_capture import captured_spans
+    from tests.vfs_world import admin_and_agent
 
-    vfs, ns, _admin, agent = env
-    missed = record_not_found_operations(vfs, monkeypatch)
+    vfs = otel_vfs_instance
+    ns, _admin, agent = await admin_and_agent(vfs, {"read", "write", "execute"}, namespace_name="append-probe")
     code = "f = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27x\x27)\nf = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27y\x27)\nopen(\x27/ws/new.txt\x27).read()"
 
-    result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+    with captured_spans() as exporter:
+        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
 
+    operations = [span for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
     assert (result.success, result.output) == (True, "xy"), result.error_message
-    assert missed == []
+    assert operations
+    assert [span.name for span in operations if span.status.status_code is StatusCode.ERROR] == []

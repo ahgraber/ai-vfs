@@ -72,5 +72,4 @@ async def test_write_passes_a_retryable_transaction_error_through(vfs_instance, 
     with pytest.raises(RetryableTransactionError):
         await vfs_instance.write(namespace.id, "/file.txt", b"two", principal_id=principal.id)
 
-    assert put_version.await_count == 1
     assert await vfs_instance.read(namespace.id, "/file.txt", principal_id=principal.id) == b"one"

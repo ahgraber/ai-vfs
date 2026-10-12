@@ -46,7 +46,7 @@ Closing the wrapped store inside the cache layer keeps the knowledge of what the
 ### Decision: RemoveUpdateSearchMetaWithTestHelper
 
 **Chosen:** Remove `update_search_meta` from the protocol, `BaseSqlMetadataStore`, and `MongoMetadataStore`.
-Delete its direct tests (`tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres equivalent).
+Delete its direct test (`tests/unit/test_sqlite_metadata.py::test_update_search_meta`).
 The eight test sites that use it to make stragglers or malformed manifests call a test-only helper, `set_search_meta(store, version_id, search_meta)`, in `tests/store_probes.py`.
 The helper writes the `versions.search_meta` column through the store's SQLAlchemy connection; MongoDB has no native text search, so no MongoDB test makes a straggler.
 The shared check `native_candidate_contract.check_straggler_between_pages_fails_loud` imports the helper from `tests/store_probes.py`.
@@ -431,6 +431,7 @@ The collision rule only states how `lookup` answers while a path can be both a f
 Six sentences that named a call path are restated: the FS-port read-size check and `cat`'s size check ("refused before any of its content is fetched"); how `vfs.execute` sets up a run (it checks read on `cwd`, runs the code on the named provider over the bound FS-port, and ends the run at `timeout`; a denied caller causes no code to run and no file to be touched); where `session.execute`'s checks run (it behaves as `vfs.execute` with the session's namespace, principal, and `cwd`); `PathLookup`'s store sentence (`lookup` needs no metadata store method beyond the protocol's required members, instead of naming the store calls `stat` and `list` make); and `GuardedContentReader`, which described the reader component and its request fields that this change made private and now states what a brute-force search reads.
 `OutOfScopePathRefused` becomes a search-level scenario, evidenced by `tests/unit/test_search_dispatch.py::test_brute_force_regex_never_reads_an_unreadable_file`; `ReadsEnumeratedVersionNotLatest` and `BudgetCeilingEnforced` are evidenced through `VFS.search` too (`test_brute_force_regex_reads_the_enumerated_version_not_a_later_one`, `test_brute_force_budget_exceeded`).
 The requirement names stay, so links and sync matching keep working.
+The test-quality audit found one more: execution `LsLongIncludesSize` said the sizes come "from one batched stat through the session"; it now says the page's sizes cost at most one `vfs.stat_many` operation, an observable span the tests count (decided with the user on 2026-10-12).
 The other findings of the same audit, in the baseline and in this change's medium and low cases, move to the change `2026-10-11-spec-outcomes-not-call-paths`, which runs after this change syncs.
 
 **Rationale:** A sentence that names the call path changes with every refactor that keeps the behavior; the sizes-through-`stat`, then `stat_many`, then `lookup` history in this change is the example.
@@ -574,7 +575,7 @@ Span tests for new operations are written in the group that adds the operation, 
 
 **Chosen:** The following tests are deleted, not rewritten, because the behavior they test is removed by a spec delta in this change:
 
-- `tests/unit/test_sqlite_metadata.py::test_update_search_meta` and the Postgres `update_search_meta` round-trip test.
+- `tests/unit/test_sqlite_metadata.py::test_update_search_meta`.
 - `tests/unit/test_default_search.py::test_conforms_to_protocol`, `test_capabilities`, `test_index_returns_none`.
 - `tests/unit/test_search_envelope.py::TestDefaultProviderProtocol` (`test_index_returns_none`, and the two tests of the provider request and response shape): they test `SearchProviderProtocol`; `tests/unit/test_builtin_search.py` keeps the glob and find behavior.
 - `tests/unit/test_write_failure_paths.py::test_write_rejects_a_provider_that_returns_the_wrong_type`.
