@@ -124,7 +124,9 @@ The version-conflict message tells an agent to re-read before retrying, which he
 **Chosen:** Apply the keyword-only rule that `VFS` and `Session` follow to `MetadataStore` and `BlobStore`.
 The leading identity arguments stay positional: the arguments that name the record a method reads or writes.
 A source-and-destination pair (`rename_file`, `rename_prefix`, `restore_from_trash`) stays positional, following `VFS.move(namespace_id, src, dst)` and `VFS.copy`.
-Every other optional argument, and every non-identity argument with the same type as an adjacent argument, becomes keyword-only:
+Every other optional argument, and every non-identity argument with the same type as an adjacent argument, becomes keyword-only.
+The spec states only the part every signature below meets and that a stricter rule would keep: every optional argument is keyword-only (storage `MetadataStoreProtocol`, `BlobStoreProtocol`; decided with the user on 2026-10-12).
+The wider rule stays a design convention, because its two clauses (identity arguments positional, swappable arguments keyword-only) contradict each other for a source-and-destination pair.
 
 | Method                                      | Signature after this change                         |
 | ------------------------------------------- | --------------------------------------------------- |
@@ -140,9 +142,10 @@ Every other optional argument, and every non-identity argument with the same typ
 | `release_gc_lease`                          | `(name, *, owner)`                                  |
 | `set_gc_cursor`                             | `(name, *, cursor)`                                 |
 | `set_reindex_cursor`                        | `(key, *, cursor)`                                  |
+| `set_index_profile`                         | `(provider_key, *, serving, accepted)`              |
 
 `get_permissions(principal_id, namespace_id)` and `update_search_artifact(version_id, provider_key, artifact)` keep their signatures: every argument names the record (a permission set is keyed by principal and namespace; an artifact by version and provider key).
-`set_index_profile(provider_key, serving, accepted)` keeps its signature: `serving` and `accepted` have different types, so a swap fails.
+`set_index_profile` makes `serving` keyword-only because it is a string beside the string `provider_key`: a swap would write the profile under a wrong key without an error (verification finding, decided with the user on 2026-10-12); `accepted` follows it.
 `BlobStore` methods keep their signatures; none has an optional argument or an adjacent argument of the same type.
 `NativeTextSearch` carries the rule too (search `NativeTextSearchCapability`): its leading identity argument stays positional and every other argument becomes keyword-only:
 
@@ -170,7 +173,9 @@ Treating source/destination pairs as identity keeps the store consistent with th
 
 ### Decision: KeywordOnlyVfsAndSessionArguments
 
-**Chosen:** State the keyword-only rule that public `VFS` and `Session` methods already follow as the file-operations requirement `KeywordOnlyArguments`, worded like the store rule.
+**Chosen:** State the keyword-only rule that public `VFS` and `Session` methods already follow as the file-operations requirement `KeywordOnlyArguments`, worded like the store rule: every optional argument is keyword-only.
+The requirement first also said that only the arguments naming what a method acts on are positional and that an argument a caller can exchange with its neighbor is keyword-only; those clauses contradict each other for `move(namespace_id, src, dst)`, so the user narrowed the requirement to optional arguments (decided with the user on 2026-10-12).
+Making required arguments keyword-only across the public API is a breaking change for every caller, so it belongs to a change of its own.
 `tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` pins the parameter kinds of every public method of both classes.
 The behavior shipped before this change; the requirement and the test record it (decided with the user on 2026-10-06).
 

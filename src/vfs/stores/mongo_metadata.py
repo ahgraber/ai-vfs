@@ -969,7 +969,7 @@ class MongoMetadataStore:
             return None
         return doc["serving_params_hash"], set(doc["accepted_params_hashes"])
 
-    async def set_index_profile(self, provider_key: str, serving: str, accepted: set[str]) -> None:
+    async def set_index_profile(self, provider_key: str, *, serving: str, accepted: set[str]) -> None:
         """Persist serving and accepted hashes for a provider."""
         await self._db.index_profiles.update_one(
             {"provider_key": provider_key},

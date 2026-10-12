@@ -201,7 +201,7 @@ class TestSessionRequirePermission:
 
     @pytest.mark.asyncio
     async def test_operation_is_keyword_only(self):
-        """KeywordOnlyArguments: ``Session.require_permission`` refuses ``operation`` passed positionally."""
+        """SessionProxiesVFS: ``Session.require_permission(path, *, operation)`` refuses ``operation`` passed positionally."""
         session = Session(_MockVFS(), "ns-1", "principal-1")
         with pytest.raises(TypeError):
             await session.require_permission("/docs/", "write")

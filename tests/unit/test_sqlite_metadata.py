@@ -867,10 +867,10 @@ class TestBlobRegistryAndCoordination:
 
     @pytest.mark.asyncio
     async def test_index_profile_serving_and_accepted_round_trip(self, sqlite_store):
-        await sqlite_store.set_index_profile("provider", "new", {"new", "old"})
+        await sqlite_store.set_index_profile("provider", serving="new", accepted={"new", "old"})
         assert await sqlite_store.get_index_profile("provider") == ("new", {"new", "old"})
 
-        await sqlite_store.set_index_profile("provider", "new", {"new"})
+        await sqlite_store.set_index_profile("provider", serving="new", accepted={"new"})
         assert await sqlite_store.get_index_profile("provider") == ("new", {"new"})
 
     @pytest.mark.asyncio

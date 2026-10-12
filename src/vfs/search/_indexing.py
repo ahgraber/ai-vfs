@@ -182,14 +182,16 @@ class IndexMaintenance:
         _, serving, accepted = await self._require_profile(provider_key)
         # The accepted set holds only previously serving profiles still honored; readers add
         # the serving profile themselves, so an empty set means no migration is in progress.
-        await self._meta.set_index_profile(provider_key, new_params_hash, (accepted | {serving}) - {new_params_hash})
+        await self._meta.set_index_profile(
+            provider_key, serving=new_params_hash, accepted=(accepted | {serving}) - {new_params_hash}
+        )
 
     async def retire_profile(self, provider_key: str, params_hash: str) -> None:
         """Retire a non-serving profile and sweep its derived text artifacts."""
         nts, serving, accepted = await self._require_profile(provider_key)
         if params_hash == serving:
             raise ValueError("cannot retire the serving index profile")
-        await self._meta.set_index_profile(provider_key, serving, accepted - {params_hash})
+        await self._meta.set_index_profile(provider_key, serving=serving, accepted=accepted - {params_hash})
         await nts.delete_text_artifacts(content_hashes=[], retired_params_hashes=[params_hash])
 
     async def _require_profile(self, provider_key: str) -> tuple[NativeTextSearch, str, set[str]]:

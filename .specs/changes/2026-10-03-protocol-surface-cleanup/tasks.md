@@ -324,7 +324,7 @@ Most span scenarios of this change are evidenced test-first in the group that pr
   Result (2026-10-11): no task of this change corresponds to these commits.
   `927bfb6` and `279bfe6` need no spec sentence: the baseline never required `delete_file` or `get_search_meta_batch`, and `SearchMetaEntry` is internal after this change.
   `6cfaf17` is covered by session `CdIntoTrashDirectoryWithReadableEntry` and `CdIntoHiddenTrashDirectoryLooksMissing`.
-  `1334e4b` gets file-operations `KeywordOnlyArguments` (scenarios `PositionalOptionalArgumentRefused`, `PositionalGrantRefused`), evidenced by `tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` (design `KeywordOnlyVfsAndSessionArguments`).
+  `1334e4b` gets file-operations `KeywordOnlyArguments` (scenario `PositionalOptionalArgumentRefused`), evidenced by `tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` (design `KeywordOnlyVfsAndSessionArguments`).
 
 ## 10. Path lookup
 
@@ -375,3 +375,5 @@ Added on 2026-10-12 from the first `sdd-verify` run; it runs before task 9.10 ru
 
 - [x] 14.1 Make `require_permission` with `execute` also check `read` on the path, as a run does on its `cwd` (design `PublicRequirePermissionWrapsPrivateCheck`); add access-control scenario `ExecuteCheckNeedsReadOnCwd`.
   Test: `tests/unit/test_permission_check.py::test_execute_check_requires_read_on_cwd`; `::test_check_matches_operation_decision` runs `execute` on a real provider so it reaches the run's `read` check.
+- [x] 14.2 Narrow file-operations `KeywordOnlyArguments` and the storage protocol rule to "every optional argument is keyword-only", replace scenario `PositionalGrantRefused` with an optional-argument scenario, and make `set_index_profile`'s `serving` and `accepted` keyword-only (design `KeywordOnlyStoreSignatures`, `KeywordOnlyVfsAndSessionArguments`).
+  Test: `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` and `::test_store_signatures_match_protocol`.

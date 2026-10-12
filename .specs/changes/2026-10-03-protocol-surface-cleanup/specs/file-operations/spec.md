@@ -197,22 +197,15 @@ Serves: sandbox-calls-are-governed
 
 ### Requirement: KeywordOnlyArguments
 
-Only the leading identity arguments of a public `VFS` or `Session` method SHALL be positional: the arguments that name what the method acts on, such as the namespace, the path or the source and destination paths, the content to write, the version to roll back to, the code to run, or the search query.
-An optional argument, and an argument that a caller can exchange with an adjacent argument without an error, SHALL be keyword-only.
+Every optional argument of a public `VFS` or `Session` method SHALL be keyword-only, so a caller names each option it sets.
 
 Serves: examples-run-as-written
 
 #### Scenario: PositionalOptionalArgumentRefused
 
-- **GIVEN** a VFS and a principal with read permission on `/a.md`
-- **WHEN** the principal calls `vfs.read(namespace_id, "/a.md", principal_id)` with `principal_id` passed positionally
+- **GIVEN** a VFS and a principal with read permission on `/a.md`, which has two versions
+- **WHEN** the principal calls `vfs.read(namespace_id, "/a.md", 1, principal_id=principal_id)` with the optional `version_number` passed positionally
 - **THEN** the call raises `TypeError` and reads nothing
-
-#### Scenario: PositionalGrantRefused
-
-- **GIVEN** an admin of a namespace
-- **WHEN** the admin calls `vfs.grant(admin_id, agent_id, namespace_id, "/", {"read"})` with every argument positional
-- **THEN** the call raises `TypeError` and writes no permission rule
 
 ## MODIFIED Requirements
 

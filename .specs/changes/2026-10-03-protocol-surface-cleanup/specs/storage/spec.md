@@ -12,7 +12,7 @@ The protocol SHALL declare every method the VFS calls on a metadata store, and S
 A method that only native text search uses SHALL belong to the optional `NativeTextSearch` capability (search `NativeTextSearchCapability`), not to this protocol.
 A search artifact update SHALL replace the artifact of one provider key on one version and SHALL keep the artifacts of all other provider keys on that version.
 `close()` SHALL release the connections and other resources that the store holds; when the VFS is closed, it SHALL close its metadata store.
-Only the leading identity arguments of a protocol method SHALL be positional; an optional argument, and an argument that a caller can exchange with an adjacent argument without an error, SHALL be keyword-only.
+Every optional argument of a protocol method SHALL be keyword-only.
 The protocol spans two backend families — **relational** (SQLite, Postgres, and any other RDBMS) and **document** (MongoDB-wire stores, including Azure Cosmos DB for MongoDB) — and is defined at the **weakest common denominator** of the two, so any backend in either family is substitutable behind it (see `MetadataTransactions`, `MetadataCASSemantics`).
 The shipped exemplar adapters are SQLite, Postgres, and MongoDB; each round-trips files and versions identically and persists the extensible `search_meta` and `detail` fields as backend-native structures (JSON for SQLite, JSONB for Postgres, subdocuments for document stores).
 
@@ -131,7 +131,7 @@ The system SHALL define a BlobStore protocol with put, get, delete, exists metho
 `close()` SHALL release the connections and other resources that the store holds; an adapter that holds none SHALL provide a `close()` that has no effect.
 Closing a blob store that wraps another blob store (`BlobCaching`) SHALL close the wrapped store.
 When the VFS is closed, it SHALL close its blob store.
-Only the leading identity arguments of a protocol method SHALL be positional; an optional argument, and an argument that a caller can exchange with an adjacent argument without an error, SHALL be keyword-only.
+Every optional argument of a protocol method SHALL be keyword-only.
 The protocol SHALL be satisfied by the local FS and S3 adapters, each storing and returning blob bytes verbatim under content-hash keys.
 
 Serves: backend-works-on-first-run

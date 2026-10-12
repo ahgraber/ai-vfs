@@ -266,7 +266,7 @@ async def check_candidates_limited_to_parent_path(store: Any) -> None:
 async def check_candidates_prefer_serving_profile_and_accept_previous(store: Any) -> None:
     """MigrationInProgressServesBothProfiles at store level: one row per content, serving text first."""
     nts = store.native_text_search()
-    await store.set_index_profile(nts.provider_key, "p2", {"p1", "p2"})
+    await store.set_index_profile(nts.provider_key, serving="p2", accepted={"p1", "p2"})
     await _index(store, "/m/both.txt", "c-both", "needle previous", params_hash="p1")
     await nts.index_text(str(ULID()), content_hash="c-both", params_hash="p2", text="needle serving")
     await _index(store, "/m/old.txt", "c-old", "needle previous", params_hash="p1")
@@ -292,7 +292,8 @@ async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
     ]
     for profile, expected in steps:
         if profile is not None:
-            await store.set_index_profile(nts.provider_key, *profile)
+            serving, accepted_before = profile
+            await store.set_index_profile(nts.provider_key, serving=serving, accepted=accepted_before)
         accepted = await nts.accepted_params_hashes()
         assert isinstance(accepted, set), f"after profile {profile}"
         assert accepted == expected, f"after profile {profile}"

@@ -169,7 +169,7 @@ def test_store_signatures_match_protocol(class_name):
 
 
 def test_protocol_keyword_only_parameters():
-    """The keyword-only rule on the store protocols: only the leading identity arguments are positional."""
+    """MetadataStoreProtocol, BlobStoreProtocol: optional arguments are keyword-only; the exact signatures are pinned."""
     expected = {
         "get_version": "file_id, *, version_number",
         "check_permission": "principal_id, namespace_id, path, *, operation",
@@ -187,7 +187,7 @@ def test_protocol_keyword_only_parameters():
         "set_reindex_cursor": "key, *, cursor",
         "get_permissions": "principal_id, namespace_id",
         "update_search_artifact": "version_id, provider_key, artifact",
-        "set_index_profile": "provider_key, serving, accepted",
+        "set_index_profile": "provider_key, *, serving, accepted",
         "rename_file": "file_id, src_path, dst_path",
         "rename_prefix": "namespace_id, src_prefix, dst_prefix",
         "restore_from_trash": "file_id, src_path, dst_path",
@@ -202,7 +202,7 @@ def test_protocol_keyword_only_parameters():
 
 
 def test_vfs_and_session_keyword_only_parameters():
-    """KeywordOnlyArguments: only the leading identity arguments of a public VFS or Session method are positional."""
+    """KeywordOnlyArguments: optional arguments of public VFS and Session methods are keyword-only; the exact signatures are pinned."""
     from vfs.session import Session
     from vfs.vfs import VFS
 

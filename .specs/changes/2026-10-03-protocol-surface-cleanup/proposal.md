@@ -91,6 +91,9 @@ In build-dependency order.
   The requirements this change modifies name an internal method only where it is public API, a protocol member, or an observable name; six sentences that named a call path are restated as outcomes, and (decided with the user on 2026-10-12) execution `LsLongIncludesSize` states the cost of `ls -l` sizes as at most one `vfs.stat_many` operation per page instead of naming the session call; the remaining findings go to the change `2026-10-11-spec-outcomes-not-call-paths` (decision `OutcomesNotCallPaths`).
 - **The keyword-only rule for `VFS` and `Session`** (decided with the user on 2026-10-06).
   The rule shipped before this change without a spec sentence; this change states it in file-operations `KeywordOnlyArguments`, mirroring the store rule, so the specs show the signatures the library accepts (decision `KeywordOnlyVfsAndSessionArguments`).
+  The user narrowed both rules to "every optional argument is keyword-only" on 2026-10-12: the wider wording contradicted itself for a source-and-destination pair.
+  `list_reclaimable_versions` takes `namespace_id` keyword-only (versioning `TierBasedRetention`), as the store signature table approved with this proposal lists, and `set_index_profile` takes `serving` and `accepted` keyword-only, so a swap with `provider_key` raises instead of writing a wrong profile (decision `KeywordOnlyStoreSignatures`, decided with the user on 2026-10-12).
+  Making required arguments keyword-only across the public API is left to a change of its own.
 - **What the `execute` check covers** (decided with the user on 2026-10-12).
   `require_permission` with `operation="execute"` also checks `read` on the path, because a run reads its `cwd`; a principal with `execute` and no `read` fails the check as it fails the run (decision `PublicRequirePermissionWrapsPrivateCheck`).
 - **The permission check on `Session`** (decided with the user on 2026-10-11).

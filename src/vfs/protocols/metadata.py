@@ -373,7 +373,7 @@ class MetadataStore(Protocol):
         """Return serving and accepted parameter hashes for a provider."""
         ...
 
-    async def set_index_profile(self, provider_key: str, serving: str, accepted: set[str]) -> None:
+    async def set_index_profile(self, provider_key: str, *, serving: str, accepted: set[str]) -> None:
         """Persist serving and accepted parameter hashes for a provider."""
         ...
 

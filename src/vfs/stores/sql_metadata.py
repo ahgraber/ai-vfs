@@ -1296,7 +1296,7 @@ class BaseSqlMetadataStore(abc.ABC):
             return None
         return row.serving_params_hash, set(row.accepted_params_hashes)
 
-    async def set_index_profile(self, provider_key: str, serving: str, accepted: set[str]) -> None:
+    async def set_index_profile(self, provider_key: str, *, serving: str, accepted: set[str]) -> None:
         """Persist the serving and accepted parameter hashes for a provider."""
         values = {
             "provider_key": provider_key,
