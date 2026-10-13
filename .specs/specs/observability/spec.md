@@ -6,13 +6,14 @@
 
 ### Requirement: OTelSpansOnAllOperations
 
-The system SHALL create an OTel span for every VFS operation (read, write, delete, stat, list, list_children, search, versions, rollback, copy, move, execute) and for every maintenance run (gc, reindex).
+The system SHALL create an OTel span for every VFS operation (read, write, delete, stat, stat_many, lookup, require_permission, list, list_children, search, versions, rollback, copy, move, execute) and for every maintenance run (gc, reindex).
 Operation spans SHALL carry the attributes vfs.namespace, vfs.path, and vfs.principal_id.
+A stat_many span SHALL carry vfs.path as the common directory prefix of the requested paths.
 A gc span SHALL carry vfs.namespace when the run is limited to one namespace; a reindex span SHALL carry vfs.namespace and vfs.path (the reindexed scope).
 The `vfs.execute` span SHALL be the parent of the spans created by the file operations the executed code performs, so the invocation and its inner operations form one trace.
-Each call an operation makes to the metadata store, the blob store, or a search provider while its span is open SHALL create a child span of that span, named `metadata.<method>`, `blob.<method>`, or `search.<method>`, so that every backend produces the same trace shape.
+Each call an operation makes to the metadata store, the blob store, or the metadata store's `NativeTextSearch` capability while its span is open SHALL create a child span of that span, named `metadata.<method>`, `blob.<method>`, or `search.<method>`, so that every backend produces the same trace shape.
 A maintenance run SHALL create no child spans, so that a run over many files stays one span.
-A store or provider call made outside any operation or maintenance span SHALL create no span.
+A store or capability call made outside any operation or maintenance span SHALL create no span.
 
 #### Scenario: WriteSpanAttributes
 
@@ -22,8 +23,8 @@ A store or provider call made outside any operation or maintenance span SHALL cr
 
 #### Scenario: ChildSpans
 
-- **GIVEN** a write operation executes
-- **WHEN** sub-operations occur (metadata.get_file, blob.put, and the search indexing call)
+- **GIVEN** a write operation executes on a metadata store that exposes `NativeTextSearch`
+- **WHEN** sub-operations occur (metadata.get_file, blob.put, and the search indexing call search.index_text)
 - **THEN** each sub-operation is a child span of the vfs.write span
 
 #### Scenario: ChildSpansSameOnEveryBackend
@@ -31,6 +32,12 @@ A store or provider call made outside any operation or maintenance span SHALL cr
 - **GIVEN** OTel is configured and the metadata store is SQLite, PostgreSQL, or MongoDB
 - **WHEN** a write operation completes
 - **THEN** a child span named "metadata.get_file" and a child span named "blob.put" exist under the "vfs.write" span
+
+#### Scenario: WriteWithoutCapabilityHasNoSearchSpan
+
+- **GIVEN** OTel is configured and a metadata store without `NativeTextSearch`
+- **WHEN** a write operation completes
+- **THEN** no child span of the "vfs.write" span has a name that starts with "search."
 
 #### Scenario: CopySpan
 
@@ -91,6 +98,24 @@ A store or provider call made outside any operation or maintenance span SHALL cr
 - **GIVEN** OTel is configured and executed bash code runs `ls /docs/`
 - **WHEN** the execution completes
 - **THEN** a "vfs.list_children" span is a descendant of the "vfs.execute" span
+
+#### Scenario: ExecuteLongListingSpans
+
+- **GIVEN** OTel is configured and executed bash code runs `ls -l /docs/` over a directory with files
+- **WHEN** the execution completes
+- **THEN** a "vfs.list_children" span and a "vfs.stat_many" span carrying vfs.path "/docs/" are descendants of the "vfs.execute" span, and each "metadata.\*" span of the listing is a child of one of them
+
+#### Scenario: StatManySpan
+
+- **GIVEN** OTel is configured
+- **WHEN** a stat_many call for `/docs/a.md` and `/docs/sub/b.md` completes
+- **THEN** a span named "vfs.stat_many" exists carrying vfs.namespace, vfs.path = "/docs/", and vfs.principal_id attributes
+
+#### Scenario: RequirePermissionSpan
+
+- **GIVEN** OTel is configured
+- **WHEN** a require_permission call for `/workspace/` completes
+- **THEN** a span named "vfs.require_permission" exists carrying vfs.namespace, vfs.path = "/workspace/", and vfs.principal_id attributes, and the permission lookup is its child span
 
 ### Requirement: OTelMetrics
 

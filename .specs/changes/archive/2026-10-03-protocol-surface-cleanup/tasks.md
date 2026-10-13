@@ -318,7 +318,7 @@ Most span scenarios of this change are evidenced test-first in the group that pr
   2026-10-12: simplify fix pass (five lenses) and the refactor items the user approved; see group 13.
 - [x] 9.9 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes, including the deletions listed in design `TestsRemovedWithTheirBehavior`. 2026-10-12: three area audits; every should-fix and nit the user approved is fixed, each new failure check proved against a broken copy of the code, and the fixes reviewed (13 mutation claims re-run).
   Execution `LsLongIncludesSize` is restated as an outcome (decided with the user on 2026-10-12).
-- [ ] 9.10 Run `sdd-verify` for this change.
+- [x] 9.10 Run `sdd-verify` for this change.
 - [x] 9.11 Record the four commits that landed this change's surface before it was applied, so `sdd-verify` can attribute them (decided with the user on 2026-10-09): `927bfb6` (remove the unused hard delete and the unread search-entry field), `1334e4b` (keyword-only VFS and Session arguments), `279bfe6` (remove `get_search_meta_batch` from the metadata store protocol), and `6cfaf17` (`cd` into a trash directory that holds an entry the principal may read).
   For each, mark the tasks it already satisfies and add the spec sentence it needs to this change's deltas.
   Result (2026-10-11): no task of this change corresponds to these commits.

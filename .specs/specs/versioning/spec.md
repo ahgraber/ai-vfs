@@ -11,8 +11,8 @@ No version record's content fields (version_number, content_hash, size, created_
 Only GC MAY delete version records per the retention policy.
 
 > **Note:** `search_meta` is explicitly exempt from this immutability contract.
-> It is a mutable, provider-populated indexing field updated by `update_search_meta`
-> and the `SearchMetaReindex` operation below. All other fields are immutable.
+> It is a mutable indexing field, updated one provider key at a time by `update_search_artifact`
+> (storage `MetadataStoreProtocol`) and by the `SearchMetaReindex` operation below. All other fields are immutable.
 
 #### Scenario: VersionsNeverMutated
 
@@ -157,7 +157,7 @@ Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-Non
 > retention path is conformant; tier evaluation is additive.
 
 The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file_id, *, after=None) -> AsyncIterator[VersionMeta]`, a coarse enumerator yielding a file's non-tombstone versions after `after` in deterministic order (`created_at`, then `version_number`).
-`list_reclaimable_versions(policy, namespace_id=None, *, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
+`list_reclaimable_versions(policy, *, namespace_id=None, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
 
 > **Cross-adapter conformance (conditional).** The pure tier evaluator is the single source
 > of truth; an adapter is conformant when, given the same version set, it yields the
@@ -204,10 +204,12 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file
 ### Requirement: SearchMetaReindex
 
 The system SHALL provide a reindex operation that backfills search metadata for files written before native text search was activated or whose `params_hash` is not the serving profile (storage `IndexProfileRecord`).
+The operation SHALL be `vfs.reindex(namespace_id, *, scope="/")` and SHALL take no provider argument: the index it repairs is the store's `NativeTextSearch` capability.
+On a store without `NativeTextSearch`, reindex SHALL change no version and SHALL report 0 versions updated.
 An artifact under an accepted previous profile stays fresh for search, but reindex SHALL rewrite it under the serving profile, so that after a reindex the previous profile can be retired without leaving stragglers.
 Native text search SHALL NOT trigger **content/metadata** backfill itself: it SHALL NOT read the blob store, call `index_text`, or create `search_meta` artifacts on its own.
 The search path SHALL NOT write — there is no query-time lazy backfill; a stale or cold index fails loud (`ReindexRequiredError`) and `reindex` is the remedy.
-`reindex` SHALL be resumable: an interrupted reindex, when re-run over the same scope, SHALL continue from the last completed unit and SHALL NOT repeat completed units.
+`reindex` SHALL be resumable: an interrupted reindex, when re-run over the same namespace and scope, SHALL continue from the last completed unit and SHALL NOT repeat completed units.
 
 Rebuilding a **derived index representation** from the already-stored, content-addressed
 `raw_text` (see versioning `DerivedIndexRebuild`) is distinct from the above and is permitted:
@@ -267,6 +269,18 @@ A move creates no version and leaves the file's current artifact in place, so a 
 - **WHEN** a search runs and fails loud, and the operator then runs `reindex`
 - **THEN** the index is repaired by `reindex` alone; the failed search wrote nothing, and a second search before reindex still fails loud
 
+#### Scenario: ReindexWithoutCapabilityChangesNothing
+
+- **GIVEN** a metadata store without `NativeTextSearch` and files in scope
+- **WHEN** reindex runs over that scope
+- **THEN** it reports 0 versions updated, and every version's `search_meta` is unchanged
+
+#### Scenario: ReindexTakesNoProviderArgument
+
+- **GIVEN** any metadata store
+- **WHEN** `vfs.reindex(namespace_id, provider_name="default", scope="/")` is called
+- **THEN** `TypeError` is raised and no version changes
+
 ### Requirement: DerivedIndexRebuild
 
 When a metadata store gains a new **derived index representation** over text it already stores (e.g. the FULLTEXT word index added alongside the existing trigram index), the store SHALL build that representation from the content-addressed `search_text_artifacts.raw_text` at store initialization, without reading the blob store, without re-decoding content, and **without changing `params_hash`** (the stored text is tokenizer-independent and `params_hash` is shared across representations).
@@ -281,7 +295,7 @@ The retrieval-behavior change MAY be signaled by bumping the informational `Sear
   word representation existed
 - **WHEN** the SQLite store initializes and a FULLTEXT search over that content runs
 - **THEN** the word index is populated from `raw_text`, the search returns correct results,
-  and the guarded reader performs zero blob reads (records remain fresh because `params_hash`
+  and the search reads no blob (records remain fresh because `params_hash`
   is unchanged)
 
 #### Scenario: DerivedIndexRebuildIsIdempotentAndResumable

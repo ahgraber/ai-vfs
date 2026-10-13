@@ -35,7 +35,7 @@ A pattern without `**` therefore matches only files at the depth its segments na
 ### Requirement: FindSearchPredicates
 
 The system SHALL support predicate-based metadata search matching on file name pattern, size range, modification time, and live/tombstone type.
-Predicates are carried by a typed `find_predicates` value on `SearchRequest` whose fields are independently optional and combined conjunctively.
+Predicates are carried by the typed `find_predicates` argument of `VFS.search`, whose fields are independently optional and combined conjunctively.
 Richer typing (mime / content classification) is out of scope.
 
 #### Scenario: FindByNamePattern
@@ -95,97 +95,11 @@ This engine SHALL be used uniformly across every backend's in-process verificati
 - **WHEN** a principal (or sandboxed `grep`) searches with that pattern
 - **THEN** the search completes in linear time without blocking, returning no match — it does not hang
 
-### Requirement: PluggableSearchProviders
-
-The system SHALL dispatch each search by capability.
-Glob and find (metadata-only) SHALL always be served by the `DefaultSearchProvider`.
-For regex and fulltext, when the active metadata store exposes the `NativeTextSearch` capability the VFS SHALL use it.
-When the store does not expose `NativeTextSearch`:
-
-- **REGEX**: falls back to `DefaultSearchProvider` brute-force via the guarded reader; `max_content_reads` is enforced per page rather than issuing unbounded blob reads: a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`), and a page that spends it after a result ends with a `next_cursor` (`SearchResultPaging`).
-- **FULLTEXT**: raises `SearchTypeUnsupportedError` — no brute-force equivalent exists for unranked full-text search.
-
-The availability and representation per backend SHALL be:
-
-| Search type  | SQLite                                       | PostgreSQL                                | MongoDB                                         |
-| ------------ | -------------------------------------------- | ----------------------------------------- | ----------------------------------------------- |
-| **GLOB**     | metadata-only (`DefaultSearchProvider`)      | metadata-only                             | metadata-only                                   |
-| **FIND**     | metadata-only                                | metadata-only                             | metadata-only                                   |
-| **REGEX**    | native — trigram FTS5 (`search_fts`)         | native — `pg_trgm` GIN                    | brute-force via guarded reader (budget-bounded) |
-| **FULLTEXT** | native — `unicode61` word index, `ALL`/`ANY` | native — `'simple'` tsvector, `ALL`/`ANY` | unsupported (`SearchTypeUnsupportedError`)      |
-| **SEMANTIC** | unsupported (`ValueError`, future)           | unsupported (future)                      | unsupported (future)                            |
-
-GLOB and FIND never read the blob store on any backend.
-Native REGEX/FULLTEXT serve fresh artifacts with zero blob reads and fail loud (`ReindexRequiredError`) over a stale index rather than degrade (see `ColdIndexFailsLoud`).
-FULLTEXT `match_mode` (default `ALL`) applies only where FULLTEXT is supported (see `FulltextMatchMode`).
-The MongoDB column is the general "no `NativeTextSearch` capability" behavior; any store lacking the capability dispatches identically.
-A provider SHALL be handed the visible files of a search a bounded batch at a time, never the whole scope in one call (`SearchResultPaging`).
-
-> **Deferred:** Semantic search is deferred to a future change.
-
-#### Scenario: NativeCapabilityServesRegex
-
-- **GIVEN** a metadata store exposing `NativeTextSearch`
-- **WHEN** a regex search is requested
-- **THEN** the VFS serves it through the store's `NativeTextSearch` capability (verification against stored text, no blob reads for fresh artifacts)
-
-#### Scenario: GlobFindAlwaysAvailable
-
-- **GIVEN** any metadata backend (with or without `NativeTextSearch`)
-- **WHEN** a glob or find search is requested
-- **THEN** the `DefaultSearchProvider` serves it from metadata, with no blob reads
-
-#### Scenario: RegexFallbackToBruteForce
-
-- **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB standalone)
-- **WHEN** a regex search is requested
-- **THEN** the VFS serves it via bounded brute-force through the `DefaultSearchProvider` + guarded reader; `max_content_reads` is enforced so a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`)
-
-#### Scenario: FulltextUnsupportedWithoutNativeCapability
-
-- **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB)
-- **WHEN** a fulltext search is requested
-- **THEN** the search raises `SearchTypeUnsupportedError`
-
-#### Scenario: UnknownCapabilityRejected
-
-- **GIVEN** the active provider does not declare the SEMANTIC capability
-- **WHEN** a principal requests a semantic search
-- **THEN** a `ValueError` is raised indicating no provider supports the requested search type
-
-#### Scenario: ProviderNeverReceivesWholeScope
-
-- **GIVEN** 10,000 visible files in scope on a store without `NativeTextSearch`
-- **WHEN** a GLOB search requests one page with `limit=10`
-- **THEN** no single provider call receives more than a bounded batch of the visible files
-
-### Requirement: SearchProviderProtocol
-
-The `SearchProvider.search()` method SHALL accept a `SearchRequest` and return a
-`SearchResponse`. `SearchRequest` SHALL carry the query, scope, search type, permission-pruned
-`search_metas` (current-version entries for one batch of visible files in scope, in path order), a guarded `read_content` reader,
-`SearchLimits` (the `max_content_reads` ceiling), a `find_predicates` value, and an optional
-`match_mode` (`FullTextMatchMode`, default `ALL`) that applies only to FULLTEXT and is ignored
-for other search types (see `FulltextMatchMode`).
-`SearchProvider.search()` SHALL return the results for the files in `search_metas` only.
-`SearchProvider.index()` SHALL return a `SearchArtifact | None` (None for no-op providers).
-
-#### Scenario: DefaultProviderMigratedToRequest
-
-- **GIVEN** the default provider (glob, find)
-- **WHEN** `search` is called with a `SearchRequest`
-- **THEN** it serves glob/find from `search_metas` (metadata only) and returns a `SearchResponse`
-
-#### Scenario: IndexReturnsArtifactOrNone
-
-- **GIVEN** a metadata store exposing `NativeTextSearch` and the default provider
-- **WHEN** a file is written
-- **THEN** native indexing produces a `ready` `SearchArtifact` and the default provider's `index` returns `None`
-
 ### Requirement: SearchMetadataExtensible
 
 The system SHALL store search artifacts per version in a standard manifest field (JSON/JSONB in SQL, subdocument in NoSQL) mapping provider keys to `SearchArtifact` envelopes.
 Native text search SHALL store its searchable text in a content-addressed index record and reference it via an `external` artifact rather than embedding text in `search_meta`.
+On a store without `NativeTextSearch`, the `search_meta` of every version that a write, copy, or rollback publishes SHALL be empty.
 
 #### Scenario: ManifestReferencesExternalTextRecord
 
@@ -195,9 +109,9 @@ Native text search SHALL store its searchable text in a content-addressed index 
 
 #### Scenario: EmptySearchMetaByDefault
 
-- **GIVEN** only the default provider is active (no `NativeTextSearch`)
-- **WHEN** a file is written
-- **THEN** search_meta is an empty dict `{}`
+- **GIVEN** a metadata store without `NativeTextSearch`
+- **WHEN** a file is written, copied, and rolled back
+- **THEN** the `search_meta` of each published version is an empty dict `{}`
 
 ### Requirement: SearchArtifactEnvelope
 
@@ -234,36 +148,40 @@ The provider owns the `payload`/`artifact_ref` contents; the VFS reasons only ov
 
 ### Requirement: GuardedContentReader
 
-The VFS SHALL provide a guarded `read_content` reader rather than a bare callable, used only by the brute-force fallback search path (REGEX when no `NativeTextSearch` capability is present); the native capability path performs zero blob reads and never uses the reader.
-The reader SHALL return the content of the **enumerated version** for a path (by its `content_hash`), never a later version, so verification is immune to writes that occur after enumeration.
-The reader SHALL enforce `SearchLimits.max_content_reads` as a hard ceiling, raising `ReadBudgetExceededError` when it is exceeded.
-The reader SHALL refuse paths outside the permission-pruned scope.
+Only the brute-force search path (REGEX on a store without `NativeTextSearch`) SHALL read file content; a search served by the native capability SHALL read no blob.
+A brute-force search SHALL read the content of the version it enumerated for a path, never a later version, so its results are not affected by writes after enumeration.
+It SHALL read at most 10 file contents per page (`max_content_reads`), and SHALL raise `ReadBudgetExceededError` when a page needs more before it holds a result (`SearchResultPaging`); no caller or setting changes the budget.
+It SHALL read only files the principal may read within the search scope.
 
 #### Scenario: ReadsEnumeratedVersionNotLatest
 
 - **GIVEN** a file enumerated for a brute-force search at version 5 (content_hash X)
 - **WHEN** a concurrent write creates version 6 (content_hash Y) and the path is then read for verification
-- **THEN** the reader returns version 5's content (X), not version 6's
+- **THEN** the search reads version 5's content (X), not version 6's
 
 #### Scenario: BudgetCeilingEnforced
 
-- **GIVEN** `SearchLimits.max_content_reads = 10`
-- **WHEN** an 11th content read is attempted
-- **THEN** the reader raises `ReadBudgetExceededError`
+- **GIVEN** the read budget `max_content_reads` of 10
+- **WHEN** a page needs an 11th content read before it holds a result
+- **THEN** the search raises `ReadBudgetExceededError`
 
 #### Scenario: OutOfScopePathRefused
 
-- **GIVEN** a path not present in the request's permission-pruned `search_metas`
-- **WHEN** it is requested through the reader
-- **THEN** the read is refused
+- **GIVEN** a file in the search scope that the principal may not read, and a REGEX search on a store without `NativeTextSearch`
+- **WHEN** the search runs
+- **THEN** that file's content is never read and it appears in no result
 
 ### Requirement: NativeTextSearchCapability
 
-The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, an accepted-profile query (`accepted_params_hashes`), and `delete_text_artifacts` operations.
+The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, a visible-occurrence query, a straggler count, an accepted-profile query (`accepted_params_hashes`), and `delete_text_artifacts` operations.
+These operations SHALL belong to the capability only; the mandatory MetadataStore protocol SHALL NOT require them (storage `MetadataStoreProtocol`).
+Only the leading identity argument of a capability operation SHALL be positional (the version for `index_text`, the namespace for the candidate and occurrence queries); every other argument SHALL be keyword-only, so that two arguments of the same type cannot be exchanged without an error.
 The capability SHALL store searchable text keyed by `(provider_key, params_hash, content_hash)` — content is the searchable document; a file version is an occurrence of that content at a path.
 The capability SHALL match content using the representation appropriate to the search type — **trigram** for REGEX, **word tokens** for FULLTEXT (see `FulltextWordRepresentation`) — and, for FULLTEXT, according to the `match_mode` of the search (see `FulltextMatchMode`).
 The candidate queries SHALL return only content that has at least one visible, current occurrence in the search's scope, a bounded batch or page at a time (storage `NativeTextSearchStorage`).
-The VFS SHALL expand each matching content through the visible current versions that reference it (storage `MetadataStoreProtocol`), emitting one result per visible occurrence with the occurrence's path and version number; result identity SHALL come from the visible version, never from fields stored on the text record.
+The visible-occurrence query SHALL return, for a set of content hashes, the visible live files in the search's scope whose current version holds one of those hashes; it SHALL accept a page bound and an opaque position, SHALL return entries in a stable order from that position, SHALL report whether more entries follow the page, and its page bound SHALL count visible entries (access-control `InvisiblePruning`).
+The straggler count SHALL equal the number of visible live files in the search's scope whose current version is a straggler (`SearchArtifactEnvelope`).
+The VFS SHALL expand each matching content through the visible current versions that reference it (the visible-occurrence query), emitting one result per visible occurrence with the occurrence's path and version number; result identity SHALL come from the visible version, never from fields stored on the text record.
 For fresh artifacts (`ready`, current, record present), verification SHALL run against the stored text and SHALL NOT read the blob store.
 The stored text read to serve a query SHALL be bounded by the candidate set the query selects from the derived representation, not by the number of files in scope: a query whose pattern selects few candidates reads few text records regardless of scope size.
 For the same exact REGEX query and mode, the capability SHALL return the same set of matching paths as the brute-force baseline.
@@ -282,8 +200,8 @@ For portable terms over fresh-indexed content (whole words both tokenizers segme
 
 - **GIVEN** 1000 fresh-indexed files where the query matches 5
 - **WHEN** a regex search runs
-- **THEN** the 5 matching files are returned and the guarded reader performs zero blob
-  reads (verification used the stored text)
+- **THEN** the 5 matching files are returned and the search reads no blob
+  (verification used the stored text)
 
 #### Scenario: StoredTextReadsBoundedByCandidates
 
@@ -356,6 +274,24 @@ For portable terms over fresh-indexed content (whole words both tokenizers segme
 - **GIVEN** content that a REGEX literal matches, held only by files in another namespace and by files under a prefix the principal may not read
 - **WHEN** the principal runs the REGEX search over its own scope
 - **THEN** the candidate query returns none of that content, and the search returns no results
+
+#### Scenario: VisibleOccurrencesPaged
+
+- **GIVEN** identical content at 250 visible paths and at 50 paths the principal may not read, on SQLite and on Postgres, and a page bound of 100
+- **WHEN** the visible occurrences of that content are read page by page, each page starting at the position the previous page returned
+- **THEN** the pages hold 100, 100, and 50 visible occurrences with no duplicates or gaps and no hidden path, and only the last page reports that no more entries follow
+
+#### Scenario: StragglerCountMatchesFreshness
+
+- **GIVEN** visible live files in scope of which two have fresh `ready` artifacts, one has no artifact, one has an artifact whose `content_hash` has drifted, one has an artifact under a profile that is not accepted, and one has an identity-current `unsupported` artifact, on SQLite and on Postgres
+- **WHEN** the stragglers in that scope are counted
+- **THEN** the count is 3
+
+#### Scenario: StoreWithoutCapabilityNeedsNoNativeOperations
+
+- **GIVEN** a metadata store that implements the MetadataStore protocol, implements none of the `NativeTextSearch` operations, and whose `native_text_search()` returns `None`
+- **WHEN** a principal runs GLOB, FIND, and REGEX searches over it and pages each to its last page
+- **THEN** every search completes, and the REGEX search is served by the built-in brute-force search
 
 ### Requirement: ColdIndexFailsLoud
 
@@ -504,7 +440,7 @@ A page MAY also examine at most one internal batch past the look-ahead; the batc
 Two costs are outside this bound and grow with the scope: the freshness check of `ColdIndexFailsLoud`, and the ranking of FULLTEXT candidates by the store.
 GLOB and FIND SHALL serve every page from metadata alone, on every store.
 REGEX and FULLTEXT SHALL meet the work bound on a store that exposes `NativeTextSearch`.
-On a store without `NativeTextSearch`, REGEX SHALL use the guarded brute-force path, reading visible files in path order within a read budget of `SearchLimits.max_content_reads` per page (`GuardedContentReader`):
+On a store without `NativeTextSearch`, REGEX SHALL use the brute-force path, reading visible files in path order within the read budget `max_content_reads` per page (`GuardedContentReader`):
 
 - when the budget runs out before the page holds any result, the search SHALL fail with `ReadBudgetExceededError`;
 - when the budget runs out during the look-ahead, after the page holds at least one result, the page SHALL be returned with a `next_cursor`, and the following page MAY be empty and last (file-operations `CollectionPaging`).
@@ -605,7 +541,7 @@ A FULLTEXT cursor SHALL be accepted only while the index profile that served its
 
 #### Scenario: BruteForceRegexBudgetExceeded
 
-- **GIVEN** a store without `NativeTextSearch` and more than `SearchLimits.max_content_reads` files in scope, none of which match
+- **GIVEN** a store without `NativeTextSearch` and more than `max_content_reads` files in scope, none of which match
 - **WHEN** a principal runs a REGEX search
 - **THEN** it fails with `ReadBudgetExceededError`
 
@@ -626,3 +562,64 @@ A FULLTEXT cursor SHALL be accepted only while the index profile that served its
 - **GIVEN** a file /secret/plan.py the principal may not read
 - **WHEN** the principal searches scope /secret/plan.py, and separately scope /secret/nothing.py, which no file holds
 - **THEN** both searches return an empty last page, and neither raises
+
+### Requirement: SearchDispatchByCapability
+
+The system SHALL dispatch each search by capability.
+Glob and find (metadata-only) SHALL always be served by the built-in search of the VFS.
+For regex and fulltext, when the active metadata store exposes the `NativeTextSearch` capability the VFS SHALL use it.
+When the store does not expose `NativeTextSearch`:
+
+- **REGEX**: falls back to the built-in brute-force search; `max_content_reads` is enforced per page rather than issuing unbounded blob reads: a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`), and a page that spends it after a result ends with a `next_cursor` (`SearchResultPaging`).
+- **FULLTEXT**: raises `SearchTypeUnsupportedError` — no brute-force equivalent exists for unranked full-text search.
+  The error message SHALL name the missing `NativeTextSearch` capability and SHALL NOT name a store class or a backend.
+
+The built-in search is internal to the VFS: it is not a public protocol, and no setting or argument selects a search implementation by name.
+The metadata store's `NativeTextSearch` capability is the only extension point for REGEX and FULLTEXT search.
+
+The availability and representation per backend SHALL be:
+
+| Search type  | SQLite                                       | PostgreSQL                                | MongoDB                                    |
+| ------------ | -------------------------------------------- | ----------------------------------------- | ------------------------------------------ |
+| **GLOB**     | metadata-only (built-in search)              | metadata-only                             | metadata-only                              |
+| **FIND**     | metadata-only                                | metadata-only                             | metadata-only                              |
+| **REGEX**    | native — trigram FTS5 (`search_fts`)         | native — `pg_trgm` GIN                    | brute-force (budget-bounded)               |
+| **FULLTEXT** | native — `unicode61` word index, `ALL`/`ANY` | native — `'simple'` tsvector, `ALL`/`ANY` | unsupported (`SearchTypeUnsupportedError`) |
+| **SEMANTIC** | unsupported (`ValueError`, future)           | unsupported (future)                      | unsupported (future)                       |
+
+GLOB and FIND never read the blob store on any backend.
+Native REGEX/FULLTEXT serve fresh artifacts with zero blob reads and fail loud (`ReindexRequiredError`) over a stale index rather than degrade (see `ColdIndexFailsLoud`).
+FULLTEXT `match_mode` (default `ALL`) applies only where FULLTEXT is supported (see `FulltextMatchMode`).
+The MongoDB column is the general "no `NativeTextSearch` capability" behavior; any store lacking the capability dispatches identically.
+
+> **Deferred:** Semantic search is deferred to a future change.
+
+#### Scenario: NativeCapabilityServesRegex
+
+- **GIVEN** a metadata store exposing `NativeTextSearch`
+- **WHEN** a regex search is requested
+- **THEN** the VFS serves it through the store's `NativeTextSearch` capability (verification against stored text, no blob reads for fresh artifacts)
+
+#### Scenario: GlobFindAlwaysAvailable
+
+- **GIVEN** any metadata backend (with or without `NativeTextSearch`)
+- **WHEN** a glob or find search is requested
+- **THEN** the built-in search serves it from metadata, with no blob reads
+
+#### Scenario: RegexFallbackToBruteForce
+
+- **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB standalone)
+- **WHEN** a regex search is requested
+- **THEN** the VFS serves it via bounded brute-force through the built-in search; `max_content_reads` is enforced so a page that spends the budget before it finds a result fails loud (`ReadBudgetExceededError`)
+
+#### Scenario: FulltextUnsupportedWithoutNativeCapability
+
+- **GIVEN** a metadata store without `NativeTextSearch` (e.g. MongoDB)
+- **WHEN** a fulltext search is requested
+- **THEN** the search raises `SearchTypeUnsupportedError` whose message names `NativeTextSearch` and names no store class and no backend (no `MongoMetadataStore`, SQLite, or PostgreSQL)
+
+#### Scenario: UnknownCapabilityRejected
+
+- **GIVEN** any metadata store
+- **WHEN** a principal requests a semantic search
+- **THEN** a `ValueError` is raised that names the search types the VFS serves
