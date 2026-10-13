@@ -30,7 +30,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests.otel_capture import captured_spans, spans_named
-from tests.store_probes import count_blob_reads, record_store_calls_outside_operations
+from tests.store_probes import count_blob_reads, record_store_calls, record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent, admin_and_reader
 
 from vfs.errors import OperationBudgetExceededError, ReindexRequiredError, ResourceLimitExceededError
@@ -112,11 +112,11 @@ def test_fs_operations_fields_are_shell_verbs_and_diagnostics_only():
 
 
 class TestRelativePathResolved:
-    """FsOperationsFactory/RelativePathResolved: relative paths resolved via session.cwd."""
+    """FsOperationsFactory/RelativePathResolved: a relative path resolves against the session's current directory."""
 
     @pytest.mark.asyncio
     async def test_cat_relative_path(self, env):
-        """cat("utils.py") on session with cwd="/src/" calls read("/src/utils.py")."""
+        """cat("utils.py") in a session at "/src/" returns the content of "/src/utils.py"."""
         vfs_obj, session, ns, agent = env
 
         content = b"def hello(): pass\n"
@@ -149,7 +149,7 @@ _VERB_CALLS = {
 
 
 class TestBudgetExceededOnOverflow:
-    """FsOperationsRateLimiting/BudgetExceededOnOverflow."""
+    """FsOperationsFactory/BudgetExceededOnOverflow."""
 
     @pytest.mark.asyncio
     async def test_1001st_call_raises(self, env):
@@ -167,15 +167,19 @@ class TestBudgetExceededOnOverflow:
             await fs_ops.pwd()
 
     @pytest.mark.asyncio
-    async def test_budget_enforced_before_underlying_op(self, env):
-        """Counter raises BEFORE the VFS operation so no side-effects occur."""
-        vfs_obj, session, ns, agent = env
+    async def test_budget_exceeded_before_the_file_is_read(self, otel_env, monkeypatch):
+        """BudgetExceededOnOverflow: a verb over budget raises before it reads anything from the stores."""
+        vfs_obj, session, ns, agent = otel_env
+        await vfs_obj.write(ns.id, "/file.txt", b"hi", principal_id=agent.id)
+        fs_ops = fs_operations_for(session, ResourceLimits(max_operations=1))
+        await fs_ops.cat("/file.txt")
+        calls = record_store_calls(vfs_obj, monkeypatch)
 
-        limits = ResourceLimits(max_operations=0)
-        fs_ops = fs_operations_for(session, limits)
+        with captured_spans() as exporter, pytest.raises(OperationBudgetExceededError):
+            await fs_ops.cat("/file.txt")
 
-        with pytest.raises(OperationBudgetExceededError):
-            await fs_ops.pwd()
+        assert calls == []
+        assert spans_named(exporter, "vfs.read") == []
 
     def test_every_shell_verb_has_a_budget_case(self):
         verbs = {item.name for item in dataclasses.fields(FsOperations)} - {"diagnostics"}
@@ -222,7 +226,7 @@ class TestGrepDispatchesToSearch:
 
     @pytest.mark.asyncio
     async def test_grep_returns_matching_results(self, env):
-        """grep(pattern, path) invokes REGEX search and returns matching hits."""
+        """grep(pattern, path) returns the lines a REGEX search of the path matches."""
         vfs_obj, session, ns, agent = env
 
         await vfs_obj.write(ns.id, "/src/match.py", b"def hello(): pass\n", principal_id=agent.id)

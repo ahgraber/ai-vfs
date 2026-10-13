@@ -751,7 +751,7 @@ class TestOperationCoverage:
 
     @pytest.mark.asyncio
     async def test_ls_long_metadata_reads_traced(self, otel_vfs_instance):
-        """LsLongMetadataReadsTraced: the sizes come from a vfs.stat_many inside vfs.execute."""
+        """LsLongMetadataReadsTraced: every store call of ls -l is made inside a VFS operation within vfs.execute."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "lslong", {"read", "write", "execute"})
         await vfs.write(ns.id, "/docs/a.md", b"aa", principal_id=agent.id)
@@ -762,13 +762,13 @@ class TestOperationCoverage:
         )
 
         [execute] = spans_named(exporter, "vfs.execute")
-        [stat_many] = [s for s in window if s.name == "vfs.stat_many"]
         operations = [s for s in window if s.name.startswith("vfs.")]
+        store_calls = [s for s in window if s.name.startswith("metadata.")]
         assert [item["size"] for item in listing["items"]] == [2, 3]
-        assert descends_from(exporter, stat_many, execute)
-        assert all(
-            any(descends_from(exporter, s, op) for op in operations) for s in window if s.name.startswith("metadata.")
-        )
+        assert store_calls
+        for call in store_calls:
+            holding = [op for op in operations if descends_from(exporter, call, op)]
+            assert holding and all(descends_from(exporter, op, execute) for op in holding)
 
     @pytest.mark.asyncio
     @pytest.mark.skipif(importlib.util.find_spec("just_bash") is None, reason="just-bash not installed")

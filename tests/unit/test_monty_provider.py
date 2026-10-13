@@ -17,6 +17,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 
 import pytest
@@ -210,7 +211,7 @@ class TestMontyInternalTimeoutProducesProviderError:
 
 
 class TestGrepBridgesAsyncSearch:
-    """Monty sandbox code calls grep(...) and results reach session.search.
+    """Monty sandbox code calls grep(...) and gets the search results back.
 
     Native text search (SQLite FTS5 trigram) may be unavailable; the test then accepts
     a search_unavailable error instead of results.
@@ -236,6 +237,50 @@ class TestGrepBridgesAsyncSearch:
         assert set(result.output) == {"items", "next_cursor", "truncated_by"}
         assert [item["path"] for item in result.output["items"]] == ["/workspace/hello.py"]
         assert result.output["next_cursor"] is None
+
+    @skip_no_monty
+    @pytest.mark.asyncio
+    async def test_host_event_loop_runs_during_grep(self, env, monkeypatch):
+        """GrepBridgesAsyncSearch: while the sandbox's grep waits on the search, the host event loop keeps running."""
+        from pyleak import no_task_leaks
+
+        vfs, ns, admin, agent = env
+        await vfs.write(ns.id, "/workspace/hello.py", b"hello", principal_id=agent.id)
+        ticks = 0
+        ticks_during_search: list[int] = []
+        original_search = vfs.search
+
+        async def slow_search(*args, **kwargs):
+            start = ticks
+            await asyncio.sleep(0.2)
+            ticks_during_search.append(ticks - start)
+            return await original_search(*args, **kwargs)
+
+        async def heartbeat() -> None:
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        monkeypatch.setattr(vfs, "search", slow_search)
+        async with no_task_leaks(action="raise"):
+            hb_task = asyncio.create_task(heartbeat())
+            try:
+                result = await vfs.execute(
+                    "await grep('hello', '/workspace/')",
+                    ns.id,
+                    principal_id=agent.id,
+                    provider_name="monty",
+                    resource_limits=ResourceLimits(timeout_seconds=10.0),
+                )
+            finally:
+                hb_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await hb_task
+
+        assert result.success is True, result
+        [during] = ticks_during_search
+        assert during >= 2
 
 
 # ---------------------------------------------------------------------------

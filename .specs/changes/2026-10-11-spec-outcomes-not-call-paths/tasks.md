@@ -62,18 +62,25 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 5. Execution
 
-- [ ] 5.1 No test change: `tests/unit/test_fs_ops.py::test_ls_long_includes_size` and its empty-page case already assert the sizes, that no store call is made outside a VFS operation, and the per-page cost bound of at most one `vfs.stat_many` operation (decided with the user on 2026-10-12); they run in the group's test run.
+- [x] 5.1 No test change: `tests/unit/test_fs_ops.py::test_ls_long_includes_size` and its empty-page case already assert the sizes, that no store call is made outside a VFS operation, and the per-page cost bound of at most one `vfs.stat_many` operation (decided with the user on 2026-10-12); they run in the group's test run.
   Evidences `ShellOperationsLayer` / `LsLongIncludesSize`.
-- [ ] 5.2 Test: `tests/unit/test_observability.py::test_ls_long_metadata_reads_traced` — assert that every `vfs.*` span holding a `metadata.*` call descends from `vfs.execute`.
+- [x] 5.2 Test: `tests/unit/test_observability.py::test_ls_long_metadata_reads_traced` — assert that every `vfs.*` span holding a `metadata.*` call descends from `vfs.execute`.
   Evidences `ShellOperationsLayer` / `LsLongMetadataReadsTraced`.
-- [ ] 5.3 Test: `tests/unit/test_execute.py::TestExecuteCwdDenied` — add that no code runs (the provider records no call) and no file is touched.
+  Result: the test no longer requires a `vfs.stat_many` span; each store call of the listing must sit inside a VFS operation span that descends from `vfs.execute`.
+- [x] 5.3 Test: `tests/unit/test_execute.py::TestExecuteCwdDenied` — add that no code runs (the provider records no call) and no file is touched.
   Evidences `VfsExecutePermission` / `ExecuteCwdDenied`.
-- [ ] 5.4 Test: `tests/unit/test_monty_provider.py::TestGrepBridgesAsyncSearch` — add a heartbeat task, as in the event-loop heartbeat test, so the scenario's "host event loop keeps running during the call" is asserted.
+  Result: the test uses a provider that records the call and writes `/ran.txt` if it runs, shared with the access-control denied-run test; both fail when the provider runs before the permission check.
+- [x] 5.4 Test: `tests/unit/test_monty_provider.py::TestGrepBridgesAsyncSearch` — add a heartbeat task, as in the event-loop heartbeat test, so the scenario's "host event loop keeps running during the call" is asserted.
   Evidences `MontyProviderIntegration` / `GrepBridgesAsyncSearch`.
-- [ ] 5.5 Test: `tests/unit/test_fs_ops.py::TestBudgetExceededOnOverflow` — exhaust the budget, then call a verb that reads a file, and assert `OperationBudgetExceededError` with no file read (no blob read and no `vfs.read` span); the current test uses `pwd`, which performs no VFS operation.
+  Result: `test_host_event_loop_runs_during_grep` delays the search by 0.2 s and counts heartbeat ticks during it; it fails when the provider waits for the verb by blocking the host thread (for example, running it on a worker-thread loop).
+- [x] 5.5 Test: `tests/unit/test_fs_ops.py::TestBudgetExceededOnOverflow` — exhaust the budget, then call a verb that reads a file, and assert `OperationBudgetExceededError` with no file read (no blob read and no `vfs.read` span); the current test uses `pwd`, which performs no VFS operation.
   Evidences `FsOperationsFactory` / `BudgetExceededOnOverflow`.
-- [ ] 5.6 Reword the docstrings that name the route in `tests/unit/test_fs_ops.py::TestRelativePathResolved`, `::TestGrepDispatchesToSearch`, and `tests/unit/test_execute.py::TestUnknownProviderRejected`, `tests/unit/test_execution_registry.py::TestUnknownProviderRejected`; in `tests/unit/test_execute.py::TestUnknownProviderRejected`, replace the `Session.__init__` probe with the outcome: the error names the unknown provider and no code runs.
-- [ ] 5.7 Run `tests/unit/test_fs_ops.py`, `tests/unit/test_fs_port.py`, `tests/unit/test_execute.py`, `tests/unit/test_monty_provider.py`, `tests/unit/test_monty_mount.py`, `tests/unit/test_just_bash_builtins.py`; record the result.
+  Result: `test_budget_exceeded_before_the_file_is_read` calls `cat` past a budget of one and asserts no store call and no `vfs.read` span; it fails when the read verbs charge after reading.
+- [x] 5.6 Reword the docstrings that name the route in `tests/unit/test_fs_ops.py::TestRelativePathResolved`, `::TestGrepDispatchesToSearch`, and `tests/unit/test_execute.py::TestUnknownProviderRejected`, `tests/unit/test_execution_registry.py::TestUnknownProviderRejected`; in `tests/unit/test_execute.py::TestUnknownProviderRejected`, replace the `Session.__init__` probe with the outcome: the error names the unknown provider and no code runs.
+  Result: the probe test is deleted; with an unknown provider no code can run, and `test_unknown_provider_raises_value_error` already asserts that the error names the provider.
+  The registry test's docstring already stated the outcome.
+- [x] 5.7 Run `tests/unit/test_fs_ops.py`, `tests/unit/test_fs_port.py`, `tests/unit/test_execute.py`, `tests/unit/test_monty_provider.py`, `tests/unit/test_monty_mount.py`, `tests/unit/test_just_bash_builtins.py`; record the result.
+  Result (2026-10-13): with `tests/unit/test_execution_registry.py` and `tests/unit/test_observability.py`, 517 passed; none skipped.
 
 ## 6. Observability
 

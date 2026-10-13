@@ -88,6 +88,22 @@ class FakeProvider:
         return ExecutionCapabilities(supports_async=True, language="python", tier="fake")
 
 
+class WritingProvider(FakeProvider):
+    """A FakeProvider whose run records the call and then writes ``/ran.txt``, so a run that happens is visible."""
+
+    async def execute(self, code: str, fs_ops: Any, fs_port: Any, resource_limits: ResourceLimits) -> ExecutionResult:
+        result = await super().execute(code, fs_ops, fs_port, resource_limits)
+        await fs_ops.write("/ran.txt", b"ran")
+        return result
+
+
+async def assert_nothing_ran(vfs: Any, namespace_id: str, provider: WritingProvider, *, principal_id: str) -> None:
+    """Assert that ``provider`` never ran: it recorded no call and ``/ran.txt`` does not exist."""
+    assert provider.execute_calls == []
+    with pytest.raises(NotFoundError):
+        await vfs.stat(namespace_id, "/ran.txt", principal_id=principal_id)
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -153,11 +169,11 @@ class TestExecuteRequiresPermission:
         """A denied run never resolves the provider, so an unknown or unavailable one is never loaded."""
         vfs, ns, admin, agent = env
 
-        construction_calls: list = []
+        resolution_calls: list = []
 
         class RecordingProvider(FakeProvider):
             def __init__(self):
-                construction_calls.append(True)
+                resolution_calls.append(True)
                 super().__init__()
 
         from vfs.execution import registry
@@ -177,19 +193,12 @@ class TestExecuteRequiresPermission:
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
             )
 
-        assert construction_calls == [], "Provider must NOT be constructed when permission is denied"
+        assert resolution_calls == [], "Provider must NOT be resolved when permission is denied"
 
     @pytest.mark.asyncio
     async def test_denied_run_runs_no_code_and_writes_nothing(self, env):
         """A denied run executes no code and lands no write."""
         vfs, ns, admin, agent = env
-
-        class WritingProvider(FakeProvider):
-            async def execute(self, code, fs_ops, fs_port, resource_limits):
-                result = await super().execute(code, fs_ops, fs_port, resource_limits)
-                await fs_ops.write("/ran.txt", b"ran")
-                return result
-
         provider = WritingProvider()
         from vfs.execution import registry
 
@@ -205,9 +214,7 @@ class TestExecuteRequiresPermission:
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
             )
 
-        assert provider.execute_calls == []
-        with pytest.raises(NotFoundError):
-            await vfs.stat(ns.id, "/ran.txt", principal_id=agent.id)
+        await assert_nothing_ran(vfs, ns.id, provider, principal_id=agent.id)
 
 
 class TestExecuteCwdDenied:
@@ -218,6 +225,7 @@ class TestExecuteCwdDenied:
 
     @pytest.mark.asyncio
     async def test_execute_on_ungranted_cwd_raises(self, env):
+        """A run in a cwd without execute raises before any code runs or any file is touched."""
         vfs, ns, admin, agent = env
         await vfs.grant(
             granter_id=admin.id,
@@ -227,7 +235,7 @@ class TestExecuteCwdDenied:
             operations={"execute"},
         )
 
-        provider = FakeProvider()
+        provider = WritingProvider()
 
         from vfs.execution import registry
 
@@ -244,7 +252,7 @@ class TestExecuteCwdDenied:
                 cwd="/",
             )
 
-        assert provider.execute_calls == []
+        await assert_nothing_ran(vfs, ns.id, provider, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_execute_on_granted_cwd_succeeds(self, env):
@@ -385,10 +393,9 @@ class TestExecuteAudited:
 class TestUnknownProviderRejected:
     """ExecutionProviderRegistry/UnknownProviderRejected.
 
-    ValueError raised BEFORE session construction (but AFTER the permission check).
-    A principal with execute permission on the cwd gets ValueError for an unknown
-    provider.  A principal WITHOUT execute permission gets PermissionDeniedError
-    (the permission check precedes provider resolution).
+    A principal with execute permission on the cwd gets a ValueError naming the unknown
+    provider.  A principal without it gets PermissionDeniedError, because the permission
+    check comes before the provider is resolved.
     """
 
     @pytest.mark.asyncio
@@ -414,42 +421,10 @@ class TestUnknownProviderRejected:
             )
 
     @pytest.mark.asyncio
-    async def test_unknown_provider_raised_before_session(self, env):
-        """ValueError from unknown provider fires before Session is constructed."""
-        vfs, ns, admin, agent = env
-        # Grant execute so the permission check passes; then the unknown provider
-        # name triggers ValueError before any Session is constructed.
-        await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
-            namespace_id=ns.id,
-            path_prefix="/",
-            operations={"execute"},
-        )
-
-        session_inits: list = []
-        original_init = Session.__init__
-
-        def _tracking_init(self, *args, **kwargs):
-            session_inits.append(True)
-            original_init(self, *args, **kwargs)
-
-        with patch.object(Session, "__init__", _tracking_init), pytest.raises(ValueError):
-            await vfs.execute(
-                "pass",
-                ns.id,
-                principal_id=agent.id,
-                provider_name="nonexistent",
-                resource_limits=ResourceLimits(timeout_seconds=5.0),
-            )
-
-        assert session_inits == [], "Session must not be constructed before provider resolution"
-
-    @pytest.mark.asyncio
     async def test_no_execute_perm_raises_permission_denied_before_value_error(self, env):
         """PermissionDeniedError fires before ValueError for unknown provider.
 
-        The permission check precedes provider construction.
+        The permission check precedes provider resolution.
         An unprivileged caller gets PermissionDeniedError, not ValueError,
         even if the provider name is invalid.
         """
