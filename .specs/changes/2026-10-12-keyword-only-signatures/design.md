@@ -1,0 +1,192 @@
+# Design: Keyword-only signatures
+
+## Context
+
+The `AGENTS.md` rule makes parameters keyword-only, and the user decided on 2026-10-12 that it covers internal functions as well as the public surface.
+The baseline makes only optional arguments keyword-only.
+
+An adversarial review on 2026-10-12 tested a stricter draft line (every argument keyword-only once a function requires two).
+It found that line stricter than Python practice, uneven across sibling methods, and costly where swaps already fail at the call.
+The user chose the line in `OneLeadingPositional` instead.
+
+The package is at version `0.1.0` and has no release, so a breaking change needs no deprecation schedule.
+The project runs no type checker, so the test suite is the main way to find a call that still passes values by position.
+
+Six of the delta requirements are copies of the text that spec-outcomes-not-call-paths writes: `OperationGranularity`, `SessionProxiesVFS`, `ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, and `VfsExecutePermission`.
+That change has not been applied, so its text can still change before it syncs.
+
+## Decisions
+
+### Decision: OneLeadingPositional
+
+**Chosen:** A function or method takes at most one positional parameter, its first; every other parameter is keyword-only.
+The first parameter may be required or optional.
+
+**Rationale:** This is the common Python form for a verb with options, such as `subprocess.run(args, *, ...)` and `json.dumps(obj, *, ...)`.
+Every method then has one predictable call form: only the first value may be unnamed.
+It closes the silent swaps this codebase has, because every swappable pair has its second member after the first position: `move` and `copy` (`src`, `dst`), and the store's `rename_file`, `rename_prefix`, and `restore_from_trash`. ruff `PLR0917` with `max-positional-args = 1` checks exactly this line, so no project code is needed to enforce it (`RuffChecksTheRule`).
+
+**Alternatives considered:**
+
+- Every argument keyword-only once a function requires two (the first draft): `session.write(path=..., content=...)` and `vfs.create_namespace(display_name=..., created_by=...)` while `session.read("/a.md")` and `vfs.create_principal("admin", ...)` stay positional; the call form depends on whether the second parameter has a default, and the rule needs a bespoke check because ruff counts positional parameters only.
+- A role-based line (the subject positional, any parameter that could be swapped with a neighbor keyword-only): needs a judgment per method about which swaps are refused, and the same judgment led to a contradiction for `move(namespace_id, src, dst)` in the protocol-surface-cleanup change.
+- Keep optional-only and add keyword-only for the known pairs: smallest change, but leaves no rule a reviewer can apply to new code.
+
+### Decision: VfsLeadsWithThePath
+
+**Chosen:** Each `VFS` method that a `Session` method mirrors takes as its first parameter the argument the `Session` method takes first (the path, the source path, the query, or the code), and takes `namespace_id` and `principal_id` by keyword: `read(path, *, namespace_id, principal_id, version_number=None)`, `move(src, *, dst, namespace_id, principal_id, replace=False)`.
+
+**Rationale:** Under `OneLeadingPositional`, the first parameter is the one a caller may leave unnamed, so it should be the value the call is about.
+A namespace is context, like the principal; the path names what the call acts on.
+With the path first, `vfs.read("/a.md", namespace_id=ns, principal_id=p)` and `session.read("/a.md")` read the same way.
+The reorder cannot rebind an old call silently: an old call passes the namespace first and the path second, by position or by name, so it either has two positional values or gives `path` two values, and both raise `TypeError`.
+
+**Alternatives considered:**
+
+- Keep the namespace first: `vfs.read(ns, path="/a.md", principal_id=p)` leaves the least informative value unnamed and keeps two call forms for one operation.
+
+### Decision: StoresKeepTheirOrder
+
+**Chosen:** Store protocol methods keep their parameter order; the first parameter stays positional and the rest become keyword-only, for example `get_file(namespace_id, *, path)` and `rename_file(file_id, *, src_path, dst_path)`.
+The VFS passes every argument after the first by name.
+The `NativeTextSearch` capability already has this shape and does not change.
+
+**Rationale:** Store authors are few, and the VFS is the only caller, so a reorder would cost every adapter and buy no readability at call sites that users never write.
+Passing by name from the VFS gives the store-author story its outcome: an adapter with the protocol's names receives each value under its name.
+
+**Alternatives considered:**
+
+- Reorder store methods to lead with the path, like `VFS`: more churn in three adapters for no caller-visible gain.
+- Require only that the VFS passes by name, and leave adapters free to declare positional parameters: weaker than the rule the rest of the package follows, and the shipped adapters are pinned to the protocol's parameter kinds by `test_store_signatures_match_protocol`.
+
+### Decision: ExemptionByCaller
+
+**Chosen:** A function whose caller is code this project does not own keeps the signature that caller uses.
+This covers:
+
+- Python data-model methods that the interpreter calls (`__exit__`, `__eq__`, `__getitem__`).
+- The just-bash filesystem interface (`_JustBashFs`) and command objects (`execute(args, ctx)`), which just-bash calls.
+- The Monty `AbstractOS` adapter (`MontyVfsOS`), which pydantic-monty calls.
+- The verbs injected into the sandbox (`grep(pattern, path)`, `head(path, n)`), which sandboxed code calls and which replicate shell commands.
+- The demo's pydantic-ai tools, which pydantic-ai calls with `ctx` first.
+- Callbacks registered with a third-party library, such as SQLAlchemy event listeners and OpenTelemetry hooks.
+- pytest test functions and fixtures, which pytest calls by name.
+
+Each exempt function carries `# noqa: PLR0917` on its `def` line.
+A class constructor that this project's code calls follows the rule, including the constructors of exception classes.
+The user approved this wording on 2026-10-12, and `AGENTS.md` states it.
+
+**Rationale:** The question a reviewer can answer is who writes the call: if this project writes it, the call can name its values.
+The `noqa` comment puts the exemption next to the signature it exempts.
+
+**Alternatives considered:**
+
+- The earlier wording ("replicates an existing interface with an identical signature"): leaves dunders, fixtures, and library callbacks to judgment on each review.
+
+### Decision: RuffChecksTheRule
+
+**Chosen:** A second hook in `.pre-commit-config.yaml`, under the pinned `ruff-pre-commit` repository, runs `ruff check --no-fix --preview --select PLR0917` with `lint.pylint.max-positional-args = 1` over `src/vfs` and `demo/backend`.
+`.ruff.toml` keeps `preview = false`, so preview affects no other rule.
+The hook's comment states that the check is low urgency and that the project reassesses it if meeting it becomes a burden (decided with the user on 2026-10-12).
+
+**Rationale:** The rule is a style preference for internal functions and a spec contract only on the public surface, which its own tests pin (file-operations `KeywordOnlyArguments`).
+The check stops new code from drifting without project code to maintain.
+The `ruff-pre-commit` revision pins the ruff version, so a change to the preview rule reaches the project only through a deliberate version bump.
+If the check becomes a burden, for example if `noqa` comments keep spreading or changes wait on it for reasons no reviewer would raise, removing the hook loses only the check on internal functions.
+
+**Alternatives considered:**
+
+- An `ast`-based test with a list of exempt functions: needed only for the first draft's line, which ruff cannot express.
+- No check: the rule depends on review alone, and 270 functions show how far code drifts without one.
+
+### Decision: RuleStatedOnce
+
+**Chosen:** file-operations `KeywordOnlyArguments` states the rule, the public surface, and the `VFS`-mirrors-`Session` shape.
+The storage and execution protocol requirements refer to it.
+A requirement that only cites a method (`BatchedStat`, `PathLookup`, `PermissionCheck`, `HumanFriendlyNames`) drops its restated signature.
+A requirement that defines a protocol member (`ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, `TierBasedRetention`, `VfsExecutePermission`) shows the new form.
+
+**Rationale:** One statement of the rule cannot drift between capabilities, and a restated signature in a citing requirement goes stale when the code changes.
+
+**Alternatives considered:**
+
+- Repeat the rule in each capability: four copies to keep in step.
+
+### Decision: KeywordOnlyDataclasses
+
+**Chosen:** Every dataclass in `src/vfs` and `demo/backend` declares `kw_only=True`.
+pydantic models already accept keyword arguments only, so they do not change.
+
+**Rationale:** A dataclass constructor takes one parameter per field, and a field reordering would change the meaning of a positional construction such as `ResourceLimits(30.0, None, 1000)`.
+`kw_only=True` is stricter than the rule (it leaves no positional field), which suits data, and Python 3.11 (the project's minimum) supports it.
+
+**Alternatives considered:**
+
+- A hand-written `__init__` that keeps the first field positional: code to maintain for one unnamed value.
+
+### Decision: NoDeprecationShims
+
+**Chosen:** Change each signature in place, with no wrapper that accepts the old positional form.
+
+**Rationale:** No release exists, so there are no external callers to migrate gradually, and `AGENTS.md` requires a deprecation schedule only after the first MINOR release.
+
+**Alternatives considered:**
+
+- A decorator that accepts positional calls with a `DeprecationWarning`: needed only after a release.
+
+### Decision: CopiedTextRecheckedAtStart
+
+**Chosen:** The requirements that spec-outcomes-not-call-paths rewords are copied from its delta files, not from the baseline.
+The first task compares each copy with the synced baseline and copies again any requirement whose text changed.
+
+**Rationale:** The proposal can be written before that change is applied, and the check at the start of apply catches any edit that spec-outcomes-not-call-paths makes during its own apply.
+
+**Alternatives considered:**
+
+- Write the deltas after the sync: delays the proposal for no gain, because the check is needed in either case.
+
+### Decision: CallSitesFoundByTestsAndOneTypeCheck
+
+**Chosen:** The test suite finds the call sites it executes.
+For Python the tests do not execute (notebooks, branches without a test), a one-time type-checker run (`uvx ty check src demo/backend notebooks`) reports each call that passes a keyword-only argument by position.
+Markdown examples in the docs site are searched by hand.
+The type checker is not added to the project's tooling.
+
+**Rationale:** A positional call into a keyword-only function fails only when it runs, and a type checker reports these calls without running them.
+
+**Alternatives considered:**
+
+- Add a type checker to the project's tooling: a separate decision with its own cost in annotation fixes.
+- Rely on `grep`: misses indirect calls such as `asyncio.to_thread(func, a, b)` and `functools.partial`.
+
+## Architecture
+
+The groups follow the call graph, from the protocols that other code calls to the callers at the edge.
+Each group updates its own call sites and tests, so the suite passes after each group.
+
+```text
+dataclasses (models, paging, execution results and limits)
+  └─ storage protocols and stores (MetadataStore, BlobStore, retention queries)
+       └─ search pipeline (internal functions; the capability keeps its shape)
+            └─ VFS (path first) and its internal helpers (access, gc, observability)
+                 └─ Session and resolve_path
+                      └─ execution (ExecutionProvider, FS-port, fs_operations_for, providers)
+                           └─ demo backend, notebooks, docs
+                                └─ PLR0917 hook
+```
+
+## Risks
+
+- **A call that the tests do not execute still passes values by position.**
+  Mitigation: the one-time type-checker run (`CallSitesFoundByTestsAndOneTypeCheck`), running each notebook, and the integration and `isolate` suites.
+- **An indirect caller passes positional values**, such as `asyncio.to_thread(func, a, b)` or `functools.partial`.
+  Mitigation: nine such sites exist in `src/vfs` and `demo/backend`; a task reviews each one.
+- **The demo agent's tool descriptions or prompts show `VFS` calls in the old order.**
+  Mitigation: a task searches the demo's prompt and docstring text.
+- **Parameter names become part of the public contract while some are inconsistent** (`Session.write(path, content)` against `FsPort.write(path, data)`; `path_prefix` on `list` against `path` on `lookup`; `after` on store pagers against `cursor` on `VFS` pagers).
+  A later rename breaks callers.
+  Mitigation: the CHANGELOG entry says so; renaming is a separate decision that is cheapest before the first release.
+- **A preview rule changes between ruff releases.**
+  Mitigation: the `ruff-pre-commit` revision pins the version; a bump that changes the rule shows up as new hook failures in the bump's own commit.
+- **A third-party store or provider written against the old protocols fails on its first call.**
+  Mitigation: the CHANGELOG entry gives the migration, and the package has no release.

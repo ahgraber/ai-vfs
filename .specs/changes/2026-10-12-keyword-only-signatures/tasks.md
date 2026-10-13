@@ -1,0 +1,110 @@
+# Tasks: Keyword-only signatures
+
+Prerequisite: `2026-10-11-spec-outcomes-not-call-paths` is synced and archived.
+Each group is one commit, and the full unit suite passes after each group.
+A test that pins a signature shape changes with the signature, because this change's deltas change the contract it evidences.
+
+## 0. Recopy after the earlier sync
+
+- [ ] 0.1 For each MODIFIED block copied from spec-outcomes-not-call-paths (`OperationGranularity`, `SessionProxiesVFS`, `ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, `VfsExecutePermission`), diff the block's source text (this change's text minus its edits) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and apply this change's edits again (design `CopiedTextRecheckedAtStart`).
+- [ ] 0.2 Search the synced baseline for call examples and restated signatures that pass a second value by position or put the namespace before the path in a `VFS` call, and add a MODIFIED block for each one that this change's deltas do not cover.
+- [ ] 0.3 Run `check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-12-keyword-only-signatures`.
+
+## 1. Dataclasses
+
+- [ ] 1.1 Add `kw_only=True` to every `@dataclass` in `src/vfs` and `demo/backend` (16 classes, including `ExecutionResult`, `ExecutionCapabilities`, `ResourceLimits`, `FsOperations`, `SearchArtifact`, and `Page`), and update each construction that passes fields by position (design `KeywordOnlyDataclasses`).
+- [ ] 1.2 Test: `tests/unit/test_protocol_surface.py::test_exported_dataclasses_refuse_positional_fields` — constructing each exported dataclass with a positional field raises `TypeError`.
+  Evidences file-operations `KeywordOnlyArguments` for class constructors.
+
+## 2. Storage and retention queries
+
+- [ ] 2.1 Make every `MetadataStore` protocol method keep its first parameter positional and take the rest by keyword in `src/vfs/protocols/metadata.py`, including `get_file(namespace_id, *, path)`, `rename_file(file_id, *, src_path, dst_path)`, `check_permission(principal_id, *, namespace_id, path, operation)`, and `iter_versions_for_gc(namespace_id, *, file_id, after=None)` (design `StoresKeepTheirOrder`).
+- [ ] 2.2 Make `BlobStore.put(content_hash, *, data)` and `put_stream(content_hash, *, stream)` in `src/vfs/protocols/blob.py`.
+- [ ] 2.3 Change the SQLite, Postgres, Mongo, and shared SQL metadata stores (`sqlite_metadata.py`, `postgres_metadata.py`, `mongo_metadata.py`, `sql_metadata.py`, `schema.py`, `_gc_cursor.py`) to the protocol's signatures, and make their internal helpers follow the rule.
+- [ ] 2.4 Change the local, S3, and cached blob stores (`local_blob.py`, `s3_blob.py`, `cached_blob.py`) to the protocol's signatures.
+  Leave the `asyncio.to_thread` calls into the disk cache unchanged, because the cache library owns those signatures.
+- [ ] 2.5 Update every call to a store method in `src/vfs` (VFS, GC, search, access) to pass every argument after the first by name.
+- [ ] 2.6 Update the protocol-only test stores in `tests/protocol_only_stores.py` and the shared contract helpers (`store_collection_contract.py`, `store_builders.py`, `store_probes.py`, `publish_contract.py`) to the new signatures and calls.
+- [ ] 2.7 Test: rewrite `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` to pin the new `MetadataStore` and `BlobStore` shapes.
+  Evidences storage `MetadataStoreProtocol`, `BlobStoreProtocol`, and versioning `TierBasedRetention`.
+- [ ] 2.8 Test: add `SecondArgumentByName` (`get_file(N, "/a.md")` raises `TypeError`; `get_file(N, path="/a.md")` returns the file) and keep `OptionalArgumentIsKeywordOnly`, on SQLite in `tests/unit/test_sqlite_metadata.py` and on Postgres and MongoDB in `tests/integration/test_postgres_metadata.py` and `tests/integration/test_mongo_metadata.py`.
+- [ ] 2.9 Test: add `BlobPutDataByName` for the local store in `tests/unit/test_local_blob.py` and the S3 store in `tests/integration/test_s3_blob.py`, and change `S3AdapterRoundTrip` to `put(content_hash, data=data)`.
+- [ ] 2.10 Test: in `tests/unit/test_protocol_surface.py`, the minimal third-party store in `MinimalAdapterRunsEndToEnd` declares every parameter after the first keyword-only, and the run raises no `TypeError`.
+  Evidences that the VFS passes every argument after the first by name, and story `store-contract-by-name`.
+- [ ] 2.11 Test: `tests/unit/test_gc.py` — tier-based retention runs over `iter_versions_for_gc(namespace_id, file_id=...)` on SQLite.
+  Evidences versioning `TierBasedRetention`.
+
+## 3. Search pipeline
+
+- [ ] 3.1 Make the internal functions in `src/vfs/search/` (`_pipeline.py`, `_indexing.py`, `_builtin.py`, `_regex.py`, `_literal.py`) follow the rule, and update their callers.
+  The `NativeTextSearch` protocol and its implementations already follow the rule and do not change.
+- [ ] 3.2 Run `tests/unit/test_protocol_surface.py` and the native search tests; the `_NATIVE_SEARCH_SHAPES` pins stay unchanged.
+
+## 4. VFS
+
+- [ ] 4.1 Reorder each `VFS` method that a `Session` method mirrors so the path, source path, query, or code comes first, with `namespace_id` and `principal_id` keyword-only, and make every other parameter after the first keyword-only, in `src/vfs/vfs.py` (design `VfsLeadsWithThePath`).
+- [ ] 4.2 Make the internal functions and methods in `src/vfs/vfs.py`, `src/vfs/access/`, `src/vfs/gc.py`, `src/vfs/paging.py`, `src/vfs/_paths.py`, and `src/vfs/observability/` follow the rule, and update their callers.
+- [ ] 4.3 Update every `VFS` call in `src/` and `tests/` to the new order and named arguments.
+- [ ] 4.4 Test: rewrite the `VFS` half of `tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` to pin the new shapes.
+  Evidences file-operations `KeywordOnlyArguments`, `BatchedStat`, `PathLookup`, and access-control `PermissionCheck`, `HumanFriendlyNames`.
+- [ ] 4.5 Test: `SecondArgumentRefusedByPosition` — `vfs.move("/a.md", "/b.md", namespace_id=..., principal_id=...)` raises `TypeError`, both paths are unchanged, and no audit event is recorded.
+  Evidences file-operations `KeywordOnlyArguments` and story `calls-name-their-values`.
+- [ ] 4.6 Test: `NamespaceRefusedByPosition` — `vfs.read(namespace_id, "/a.md", principal_id=...)` raises `TypeError` and reads nothing.
+- [ ] 4.7 Test: update `tests/unit/test_permission_check.py` (`PermittedCheckReturns`) and the `OperationGranularity` execute test in `tests/unit/test_execute.py` to the calls their scenarios show.
+
+## 5. Session
+
+- [ ] 5.1 Make `Session` follow the rule in `src/vfs/session.py`: the constructor takes `vfs` first and `namespace_id` and `principal_id` by keyword; `write`, `copy`, `move`, and `rollback` take their second argument by keyword; `resolve_path(cwd, *, path)` takes `path` by keyword.
+- [ ] 5.2 Update every `Session` and `resolve_path` call in `src/` and `tests/` to the new forms.
+- [ ] 5.3 Test: rewrite the `Session` half of `test_vfs_and_session_keyword_only_parameters` to pin the new shapes.
+  Evidences session `SessionProxiesVFS`.
+- [ ] 5.4 Test: add `LeadingArgumentByPosition`, `PositionalOptionalArgumentRefused` (`session.read("/a.md", 1)`), `VfsAndSessionShareLeadingArgument`, and `ConstructorArgumentsByName` to `tests/unit/test_session.py`.
+  Evidences file-operations `KeywordOnlyArguments`.
+- [ ] 5.5 Test: change the copy test in `tests/unit/test_session.py` to `CopyBothPathsResolved`'s call, `session.copy("a.py", dst="../archive/a.py")`.
+
+## 6. Execution
+
+- [ ] 6.1 Make `ExecutionProvider.execute(code, *, fs_ops, fs_port, resource_limits)` in `src/vfs/protocols/execution.py`, and change the Monty and just-bash providers and the call in `vfs.execute` to match.
+- [ ] 6.2 Make every `FsPort` method follow the rule in `src/vfs/protocols/fs_port.py` and `src/vfs/execution/fs_port.py` (`write(path, *, data)`, `move(src, *, dst, replace=False)`), and change the calls in `monty_os.py` and `just_bash_provider.py` to name every argument after the first.
+- [ ] 6.3 Make `fs_operations_for(session, *, resource_limits)` and the internal functions in `src/vfs/execution/` follow the rule.
+  Leave the injected verbs, `MontyVfsOS`, `_JustBashFs`, and the just-bash command classes unchanged, each with `# noqa: PLR0917` (design `ExemptionByCaller`).
+- [ ] 6.4 Test: `tests/unit/test_execute.py::test_execute_arguments_keyword_only` — `vfs.execute(code, namespace_id, principal_id=..., provider_name="monty")` raises `TypeError` and resolves no provider; update the other execute tests to the new calls.
+  Evidences execution `VfsExecutePermission`.
+- [ ] 6.5 Test: `ProviderReceivesArgumentsByName` — a registered test provider whose `execute` declares `fs_ops`, `fs_port`, and `resource_limits` keyword-only runs through `vfs.execute` and returns its result.
+  Evidences execution `ExecutionProtocol` and story `store-contract-by-name`.
+- [ ] 6.6 Test: `FsPortMoveDestinationByName` in `tests/unit/test_fs_port.py` — `move("/a.md", "/b.md")` raises `TypeError` and moves nothing; update the FS-port move tests to `move("/a.md", dst="/b.md")`.
+  Evidences execution `FsPortContract`.
+- [ ] 6.7 Test: update the factory tests to `fs_operations_for(session, resource_limits=...)`.
+  Evidences execution `FsOperationsFactory`.
+- [ ] 6.8 Run the `isolate` suite (`uv run pytest -m isolate`) and the just-bash tests; record the result.
+
+## 7. Demo backend
+
+- [ ] 7.1 Make the functions in `demo/backend/` follow the rule, and update their calls to `VFS`, `Session`, and their own helpers.
+  Mark the pydantic-ai tools, which pydantic-ai calls with `ctx` first, with `# noqa: PLR0917`.
+- [ ] 7.2 Search the demo agent's tool docstrings and prompt text for `VFS` calls in the old order or with a positional second value, and rewrite each one.
+- [ ] 7.3 Run `uv run pytest demo/tests`; record the result.
+
+## 8. Notebooks and documentation
+
+- [ ] 8.1 Run the type checker once over Python the tests do not cover (`uvx ty check src demo/backend notebooks`), and fix each reported call that passes a keyword-only argument by position (design `CallSitesFoundByTestsAndOneTypeCheck`).
+- [ ] 8.2 Update the calls in `notebooks/01_vfs_tour.py`, `02_remote_backends.py`, `03_pydantic_ai_codemode.py`, and `langgraph_smoke.py`, and run each notebook that needs no external service.
+- [ ] 8.3 Search the docs site pages and `notebooks/README.md` for call examples, and update each one.
+- [ ] 8.4 Update docstrings in `src/vfs` and `demo/backend` that show a call in the old form.
+
+## 9. Enforcement
+
+- [ ] 9.1 Add a second hook under the `ruff-pre-commit` repository in `.pre-commit-config.yaml`: `ruff check --no-fix --preview --select PLR0917 --config 'lint.pylint.max-positional-args=1'`, limited to `src/vfs` and `demo/backend` (design `RuffChecksTheRule`).
+  Its comment states that the check is low urgency, that the rule is a style preference for internal functions, and that the project reassesses the hook if meeting it becomes a burden.
+- [ ] 9.2 Add `# noqa: PLR0917` to each exempt function the hook reports (data-model methods and the functions in design `ExemptionByCaller`), and fix every other function it reports.
+- [ ] 9.3 Run `prek run --all-files`; the new hook passes.
+
+## 10. Changelog
+
+- [ ] 10.1 Add a breaking-change entry under `[Unreleased]` in `CHANGELOG.md`: the rule, the new `VFS` order (path first, `namespace_id` and `principal_id` by keyword), the `Session` and constructor call forms, and the migration for store and provider authors (first parameter positional, the rest keyword-only with the protocol's names).
+
+## 11. Verification
+
+- [ ] 11.1 Run `uv run pytest -n auto`, and the integration suite through `podman compose`; record the results.
+- [ ] 11.2 Run `prek run --all-files` and `uv run ruff check --no-fix`; record the results.
+- [ ] 11.3 Run `sdd-verify` on this change.

@@ -84,8 +84,9 @@ For multi-step tasks, state a brief plan defining the step task and associated v
   When editing, delete stale historical asides you encounter rather than preserving them.
 - Use type annotations where the language supports them.
 - Make parameters keyword-only.
-  A parameter may be positional only when the function takes a single argument, or requires only a single argument with the rest optional.
-  A function that replicates an existing interface with an identical signature (such as a shell command) may keep that interface's positional parameters.
+  A function may take at most one positional parameter, its first; make every other parameter keyword-only.
+  In a new signature, put first the value the call acts on (a path, a query, the code to run), and pass context such as a namespace or principal by keyword.
+  A function whose caller is code this project does not own (the Python data model, a third-party library, a sandbox runtime, or pytest) keeps the signature that caller uses.
 - Use structured logging where the project uses logging.
 - Run lint/format/test through project tooling when available; do not hand-format code.
 - Write tests for public behavior and regressions, not implementation details.
