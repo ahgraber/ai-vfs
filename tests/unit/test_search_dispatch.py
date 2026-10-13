@@ -3,7 +3,8 @@
 Covers:
   SearchDispatchByCapability/NativeCapabilityServesRegex
   SearchDispatchByCapability/GlobFindAlwaysAvailable
-  SearchDispatchByCapability/MongoRegexDeferred
+  SearchDispatchByCapability/RegexFallbackToBruteForce
+  SearchDispatchByCapability/FulltextUnsupportedWithoutNativeCapability
   FindSearchPredicates/FindByNamePatternUnchanged
   FindSearchPredicates/FindBySizeRange
   FindSearchPredicates/FindByModifiedTime
@@ -11,7 +12,7 @@ Covers:
   FindSearchPredicates/FindConjunctivePredicates
 
 Dispatch tests (NativeCapabilityServesRegex, GlobFindAlwaysAvailable,
-MongoRegexDeferred) go through the full VFS backed by a SQLite file in tmp_path.
+RegexFallbackToBruteForce, FulltextUnsupportedWithoutNativeCapability) go through the full VFS backed by a SQLite file in tmp_path.
 Find-predicates tests exercise the built-in search directly.
 
 Dispatch rule: absent a native capability (``native_text_search()`` returns None, as
@@ -293,7 +294,7 @@ class TestMongoRegexDeferred:
 
     @pytest.mark.asyncio
     async def test_fulltext_without_capability_raises_unsupported(self, vfs_no_audit):
-        """MongoRegexDeferred: fulltext raises SearchTypeUnsupportedError when no capability.
+        """FulltextUnsupportedWithoutNativeCapability: fulltext raises SearchTypeUnsupportedError when no capability.
 
         Simulates a no-capability backend (e.g. MongoDB) by patching native_text_search()
         to return None on an otherwise-live VFS instance.
@@ -312,7 +313,7 @@ class TestMongoRegexDeferred:
 
     @pytest.mark.asyncio
     async def test_regex_without_capability_uses_brute_force(self, vfs_no_audit):
-        """MongoRegexDeferred: regex falls back to brute-force when no native capability.
+        """RegexFallbackToBruteForce: without the native capability, a regex search returns its matches by brute force.
 
         Simulates a no-capability backend by patching native_text_search() to return None.
         """

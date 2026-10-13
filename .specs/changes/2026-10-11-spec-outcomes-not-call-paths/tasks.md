@@ -41,7 +41,9 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 3. Search
 
-- [ ] 3.1 Run the search evidence: `tests/unit/test_builtin_search.py`, `tests/unit/test_native_text_search.py`, `tests/unit/test_search_dispatch.py`, `tests/integration/test_postgres_metadata.py`; no assertion changes (the changed scenario already asserts the outcome); record the result.
+- [x] 3.1 Run the search evidence: `tests/unit/test_builtin_search.py`, `tests/unit/test_native_text_search.py`, `tests/unit/test_search_dispatch.py`, `tests/integration/test_postgres_metadata.py`; no assertion changes (the delta changes no scenario, only the REGEX cell of the availability table); record the result.
+  Result (2026-10-13): 289 passed, none skipped.
+  `test_regex_without_capability_uses_brute_force` and `test_brute_force_budget_exceeded` are the existing evidence for the unchanged `RegexFallbackToBruteForce`; the no-capability tests named `MongoRegexDeferred`, which no spec holds, and now name their scenarios.
 
 ## 4. Session
 

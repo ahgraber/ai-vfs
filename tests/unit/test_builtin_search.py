@@ -342,7 +342,7 @@ async def test_brute_force_look_ahead_finds_next_result(brute_force_vfs):
 
 @pytest.mark.asyncio
 async def test_brute_force_budget_exceeded(brute_force_vfs):
-    """BruteForceRegexBudgetExceeded, BudgetCeilingEnforced: 11 non-matching files exceed the budget after 10 reads."""
+    """BruteForceRegexBudgetExceeded, BudgetCeilingEnforced, RegexFallbackToBruteForce: 11 non-matching files exceed the budget after 10 reads."""
     vfs, ns_id, principal_id = brute_force_vfs
     await _write_numbered(vfs, ns_id, principal_id, [f"plain {i}".encode() for i in range(11)])
     vfs.blob_reads.clear()
