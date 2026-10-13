@@ -176,7 +176,7 @@ class TestSessionRequirePermission:
         the path resolved against cwd, for the session's namespace and principal."""
         namespace, _, reader = await admin_and_reader(
             vfs_no_audit,
-            {"/workspace/": {"read"}, "/workspace/src/": {"read", "write"}},
+            {"/workspace/": {"read"}, "/workspace/src/": {"read", "write"}, "/workspace/src/b.py": set()},
             namespace_name="relative-check",
         )
         session = Session(vfs_no_audit, namespace.id, reader.id)
@@ -186,6 +186,9 @@ class TestSessionRequirePermission:
         await vfs_no_audit.require_permission(namespace.id, resolved, principal_id=reader.id, operation="write")
         with pytest.raises(PermissionDeniedError):
             await session.require_permission("a.py", operation="write")
+        # A file whose rule differs from its directory's: the check decides on the file itself.
+        with pytest.raises(PermissionDeniedError):
+            await session.require_permission("src/b.py", operation="write")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("target", ["/workspace/", "src", "//", "//a/.."])

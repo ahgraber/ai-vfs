@@ -13,7 +13,7 @@ import pytest_asyncio
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import migrated_database
 from tests.otel_capture import captured_spans, children_of, spans_named
-from tests.store_probes import record_store_calls_outside_operations
+from tests.store_probes import assert_store_calls_traced, record_store_calls
 from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
@@ -46,7 +46,7 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
     """
     ns, _, agent = await admin_and_agent(backend_vfs, {"read", "write"}, namespace_name="otel-backend")
     native_search = backend_vfs._meta.native_text_search() is not None
-    outside = record_store_calls_outside_operations(backend_vfs, monkeypatch)
+    calls = record_store_calls(backend_vfs, monkeypatch)
     with captured_spans() as exporter:
         await backend_vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
     [write_span] = spans_named(exporter, "vfs.write")
@@ -56,4 +56,5 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
         expected.add("search.index_text")
     assert any(name.startswith("metadata.") for name in children), children
     assert expected <= children, children
-    assert outside == []
+    assert [name for name, inside in calls if not inside] == []
+    assert_store_calls_traced(calls, exporter.get_finished_spans())

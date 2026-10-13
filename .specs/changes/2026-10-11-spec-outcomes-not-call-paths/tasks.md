@@ -102,3 +102,8 @@ A test that already asserts the outcome needs no change beyond its docstring.
 - [ ] 7.2 Run `prek run --all-files` and `uv run ruff check --no-fix`.
 - [ ] 7.3 Grep this change's deltas for the patterns in `AGENTS.md` "Outcomes, not call paths" (a private symbol, "via `…`", "through `…`", "is invoked", a module path) and confirm each remaining hit is public API, a protocol member, or an observable name.
 - [ ] 7.4 Run `sdd-verify` for this change.
+- [x] 7.5 Code review by a second harness (Codex) of the change's commits and the observability group; fix its findings.
+  Result (2026-10-13): three findings, all fixed.
+  The trace tests inspected only the spans that exist, so a store call that lost its span passed them; they now record the store calls and require one span per traced call made inside an operation (`assert_store_calls_traced`), and fail when the span of `get_file`, `check_permission`, or `list_dir` is dropped.
+  The session permission test could not tell a file from its directory; a file rule that differs from its directory's now fails a check made on the directory.
+  The event-loop test required exactly one search call; it now requires at least one, with ticks during each.

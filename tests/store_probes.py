@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+import inspect
 from typing import Any, Callable
 
 import pytest
@@ -72,6 +74,25 @@ def record_store_calls(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[tuple[
     calls: list[tuple[str, bool]] = []
     _on_store_calls(vfs, monkeypatch, lambda name, inside: calls.append((name, inside)))
     return calls
+
+
+def assert_store_calls_traced(calls: list[tuple[str, bool]], spans: Any) -> None:
+    """Assert that every traced store call in ``calls`` made inside an operation produced its own span.
+
+    ``calls`` comes from :func:`record_store_calls`; ``spans`` are the finished spans of the same
+    window.  Only coroutine protocol methods are traced, so the comparison counts those alone.
+    The check derives the expected span names from the calls that happened, so an operation may
+    change which store methods it uses without changing the test.
+    """
+    traced = {
+        f"{prefix}.{name}"
+        for prefix, protocol in (("metadata", MetadataStore), ("blob", BlobStore))
+        for name in get_protocol_members(protocol)
+        if inspect.iscoroutinefunction(getattr(protocol, name, None))
+    }
+    expected = Counter(name for name, inside in calls if inside and name in traced)
+    emitted = Counter(span.name for span in spans if span.name in traced)
+    assert expected == emitted, (expected, emitted)
 
 
 def record_store_calls_outside_operations(vfs: VFS, monkeypatch: pytest.MonkeyPatch) -> list[str]:

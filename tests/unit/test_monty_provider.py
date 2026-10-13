@@ -279,8 +279,8 @@ class TestGrepBridgesAsyncSearch:
                     await hb_task
 
         assert result.success is True, result
-        [during] = ticks_during_search
-        assert during >= 2
+        assert ticks_during_search
+        assert all(during >= 2 for during in ticks_during_search), ticks_during_search
 
 
 # ---------------------------------------------------------------------------
