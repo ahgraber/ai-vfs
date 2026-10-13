@@ -1,5 +1,10 @@
 # File Operations — Spec
 
+## Purpose
+
+Files are the source of truth for an agent's work, so every change to one is kept as a version and stays safe under concurrent writers.
+This capability defines how files are written, read, looked up, listed, copied, moved, and deleted by path within a namespace, how content is stored by its hash, how a file keeps its identity when it moves, what the trash holds, and how collections are paged.
+
 ## Requirements
 
 ### Requirement: ContentAddressedStorage

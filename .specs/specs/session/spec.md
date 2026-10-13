@@ -1,5 +1,10 @@
 # Session — Spec
 
+## Purpose
+
+Agents and sandboxes work as a shell user does: in one place, with relative paths.
+This capability defines the session that binds one principal and one namespace to a current working directory, path resolution that cannot leave the namespace root, `cd` and `pwd`, and the session's proxies to the VFS operations.
+
 ## Requirements
 
 ### Requirement: CWDState

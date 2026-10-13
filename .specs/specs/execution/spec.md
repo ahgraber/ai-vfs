@@ -1,18 +1,18 @@
 # Execution — Spec
 
+## Purpose
+
+Agents work by writing code, and that code must reach files only as the principal running it could.
+This capability covers the execution provider protocol, the FS-port and shell verbs that are a sandbox's only access to files, `vfs.execute` with its permission check, resource limits, and error translation, the Monty and just-bash providers, and the provider registry.
+
 ## Requirements
 
 ### Requirement: ExecutionProtocol
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
-`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code
-string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the
-session-backed filesystem a provider mounts as the sandbox's native filesystem), and a
-`ResourceLimits` value, and SHALL return an `ExecutionResult`.
-(End-to-end timeout is enforced by `vfs.execute` via `asyncio.wait_for`; providers may use
-`resource_limits.timeout_seconds` as a secondary inner limit.)
-`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language,
-tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
+`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
+(End-to-end timeout is enforced by `vfs.execute` via `asyncio.wait_for`; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
+`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.

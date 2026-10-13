@@ -2,6 +2,11 @@
 
 > **Why (trust thesis):** the append-only audit log is the _accountability_ facet of `NORTH-STAR.md` principle 2 (trust) — every agent state-change is attributable after the fact. The rationale lives in the north star; this spec is the contract.
 
+## Purpose
+
+An operator must be able to answer what an agent did, both while it runs and after the session ends.
+This capability covers OpenTelemetry spans, metrics, and context propagation for every operation, correct operation when OpenTelemetry is disabled, and the append-only audit log of state changes with its trace correlation.
+
 ## Requirements
 
 ### Requirement: OTelSpansOnAllOperations

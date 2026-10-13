@@ -2,6 +2,11 @@
 
 > **Why (trust thesis):** immutable history and rollback are the _reversibility_ facet of `NORTH-STAR.md` principle 2 (trust) — an agent's bad write is always recoverable. The rationale lives in the north star; this spec is the contract.
 
+## Purpose
+
+An agent's bad write must always be recoverable, and history must not grow without bound.
+This capability covers immutable versions, rollback as a new version, history queries, retention policies and tiers, version garbage collection, and keeping each version's search data current through reindex and derived index rebuilds.
+
 ## Requirements
 
 ### Requirement: ImmutableVersionHistory

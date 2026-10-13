@@ -1,5 +1,10 @@
 # Search — Spec
 
+## Purpose
+
+Agents find files by name, by metadata, and by content, and a search must never reveal a file the principal may not read.
+This capability covers the GLOB, FIND, REGEX, and FULLTEXT search types, the optional native text index and dispatch by store capability, bounded content reads where no index exists, failing loud on a stale index, the per-version search artifact, and result paging.
+
 ## Requirements
 
 ### Requirement: GlobSearch

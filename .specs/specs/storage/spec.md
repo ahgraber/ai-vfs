@@ -1,5 +1,10 @@
 # Storage — Spec
 
+## Purpose
+
+The same workspace runs on SQLite and local files in development and on a relational or document database with S3-compatible object storage in production.
+This capability defines the metadata and blob store protocols at what every backend can guarantee, and covers transactions, compare-and-swap, store selection by URI, settings, blob layout and caching, native text search storage, and the records that garbage collection and reindexing rely on.
+
 ## Requirements
 
 ### Requirement: MetadataStoreProtocol

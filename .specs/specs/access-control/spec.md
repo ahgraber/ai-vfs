@@ -2,6 +2,11 @@
 
 > **Why (trust thesis):** default-deny, path-prefix permissions, and invisible pruning are the _isolation_ facet of `NORTH-STAR.md` principle 2 (trust) — they make delegating write access to a non-deterministic agent defensible. The rationale lives in the north star; this spec is the contract.
 
+## Purpose
+
+An agent given write access to a workspace must reach only what the operator granted, and must not learn what lies outside that grant.
+This capability covers default deny, path-prefix permissions, invisible pruning, the namespace boundary, the operation types, permission granting, a permission check that answers as the operation would, and human-friendly names for identifiers.
+
 ## Requirements
 
 ### Requirement: DefaultDeny
