@@ -45,6 +45,7 @@ class TestSessionProxiesVFS:
 
     @pytest.mark.asyncio
     async def test_session_list_relative(self, vfs_instance):
+        """AllPathArgsResolved: a relative listing returns the files under the path resolved against cwd."""
         session, ns_id, p_id = await _setup_session(vfs_instance)
         for path in ("/workspace/src/a.py", "/workspace/src/b.py"):
             await vfs_instance.write(ns_id, path, b"x", principal_id=p_id)
@@ -77,6 +78,7 @@ class TestSessionProxiesVFS:
 
     @pytest.mark.asyncio
     async def test_session_copy_relative_both(self, vfs_instance):
+        """CopyBothPathsResolved: both relative paths of a copy resolve against cwd."""
         session, ns_id, p_id = await _setup_session(vfs_instance)
         await vfs_instance.write(ns_id, "/workspace/a.py", b"data", principal_id=p_id)
         await session.copy("a.py", "../archive/a.py")

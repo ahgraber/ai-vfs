@@ -47,16 +47,18 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 4. Session
 
-- [ ] 4.1 Test: `tests/unit/test_session.py::TestSessionRequirePermission::test_relative_path_resolved_through_cwd` — run against a real VFS with a grant only under `/workspace/src/`, and assert the relative check passes there and fails elsewhere, instead of reading the fake's recorded arguments.
+- [x] 4.1 Test: `tests/unit/test_session.py::TestSessionRequirePermission::test_relative_path_resolved_through_cwd` — run against a real VFS with a grant only under `/workspace/src/`, and assert the relative check passes there and fails elsewhere, instead of reading the fake's recorded arguments.
   Evidences `SessionProxiesVFS` / `SessionRequirePermissionResolved`.
-- [ ] 4.2 Test: `tests/unit/test_execute.py::TestSessionExecuteProxiesToVfs` — assert the result of a real run (the execute audit event's principal and `cwd`, or the sandbox's working directory) instead of the arguments captured by a patched `vfs.execute`.
+- [x] 4.2 Test: `tests/unit/test_execute.py::TestSessionExecuteProxiesToVfs` — assert the result of a real run (the execute audit event's principal and `cwd`, or the sandbox's working directory) instead of the arguments captured by a patched `vfs.execute`.
   Evidences `SessionProxiesVFS` / `SessionExecuteProxiesToVfs`.
-- [ ] 4.3 Test: `tests/unit/test_execute.py::TestFindPredicatesPassthrough` — compare `session.search` results with `find_predicates` against a corpus with matching and non-matching files, instead of checking the forwarded object.
+- [x] 4.3 Test: `tests/unit/test_execute.py::TestFindPredicatesPassthrough` — compare `session.search` results with `find_predicates` against a corpus with matching and non-matching files, instead of checking the forwarded object.
   Evidences `SessionSearch` / `FindPredicatesPassthrough`.
-- [ ] 4.4 Test: `tests/unit/test_observability.py::test_cd_traced` — find the operation span by its `vfs.path`, and assert every metadata store call of the check is its child, without naming the span or the store method.
+- [x] 4.4 Test: `tests/unit/test_observability.py::test_cd_traced` — find the operation span by its `vfs.path`, and assert every metadata store call of the check is its child, without naming the span or the store method.
   Evidences `CdOperation` / `CdTraced`.
-- [ ] 4.5 Tag `tests/integration/test_session_operations.py::test_session_list_relative` (`AllPathArgsResolved`) and `::test_session_copy_relative_both` (`CopyBothPathsResolved`) with their scenarios; reword the `tests/unit/test_lookup.py::test_session_lookup_resolved_through_cwd` docstring.
-- [ ] 4.6 Run `tests/unit/test_session.py`, `tests/unit/test_execute.py`, `tests/integration/test_session_operations.py`; record the result.
+  Result: the test asserts that the operation span is the only root and that each store span is a child of it, or of the store span whose method made the call (the store's own permission check makes a nested store call).
+- [x] 4.5 Tag `tests/integration/test_session_operations.py::test_session_list_relative` (`AllPathArgsResolved`) and `::test_session_copy_relative_both` (`CopyBothPathsResolved`) with their scenarios; reword the `tests/unit/test_lookup.py::test_session_lookup_resolved_through_cwd` docstring.
+- [x] 4.6 Run `tests/unit/test_session.py`, `tests/unit/test_execute.py`, `tests/integration/test_session_operations.py`; record the result.
+  Result (2026-10-13): with `tests/unit/test_observability.py` and `tests/unit/test_lookup.py`, 221 passed; none skipped.
 
 ## 5. Execution
 

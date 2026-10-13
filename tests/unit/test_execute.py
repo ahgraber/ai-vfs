@@ -717,14 +717,27 @@ class TestExecutePermissionStorable:
 
 
 class TestSessionExecuteProxiesToVfs:
-    """SessionProxy/SessionExecuteProxiesToVfs.
+    """SessionProxiesVFS/SessionExecuteProxiesToVfs.
 
-    session.execute delegates to vfs.execute with the session's namespace_id,
-    principal_id, and current cwd.
+    session.execute runs as vfs.execute does for the session's namespace, principal, and
+    current cwd; the run's execute audit event records all three.
     """
 
+    @staticmethod
+    async def _run(session, vfs, monkeypatch) -> list:
+        """Run a no-op through ``session`` on a fake provider; return the execute audit events."""
+        vfs._config.audit_log_enabled = True
+        events = record_audit_events(vfs, monkeypatch)
+        from vfs.execution import registry
+
+        provider = FakeProvider()
+        with patch.object(registry, "resolve_execution_provider", return_value=provider):
+            result = await session.execute("pass", provider_name="fake", resource_limits=ResourceLimits())
+        assert result.success and len(provider.execute_calls) == 1
+        return [e for e in events if e.operation == "execute"]
+
     @pytest.mark.asyncio
-    async def test_session_execute_passes_namespace_principal_cwd(self, env):
+    async def test_session_execute_runs_with_namespace_principal_cwd(self, env, monkeypatch):
         vfs, ns, admin, agent = env
         await vfs.grant(
             granter_id=admin.id,
@@ -733,40 +746,16 @@ class TestSessionExecuteProxiesToVfs:
             path_prefix="/workspace/",
             operations={"execute", "read"},
         )
-
         session = Session(vfs, ns.id, agent.id)
         await session.cd("/workspace/")
 
-        execute_calls: list[dict] = []
-        original_execute = vfs.execute
+        [event] = await self._run(session, vfs, monkeypatch)
 
-        async def _tracking_execute(code, namespace_id, principal_id, provider_name, **kwargs):
-            execute_calls.append(
-                {
-                    "code": code,
-                    "namespace_id": namespace_id,
-                    "principal_id": principal_id,
-                    "provider_name": provider_name,
-                    "cwd": kwargs.get("cwd"),
-                }
-            )
-            return ExecutionResult(success=True, output="tracked")
-
-        vfs.execute = _tracking_execute
-        try:
-            await session.execute("pass", provider_name="fake", resource_limits=ResourceLimits())
-        finally:
-            vfs.execute = original_execute
-
-        assert len(execute_calls) == 1
-        call = execute_calls[0]
-        assert call["namespace_id"] == ns.id
-        assert call["principal_id"] == agent.id
-        assert call["cwd"] == "/workspace/"
+        assert (event.namespace_id, event.principal_id, event.path) == (ns.id, agent.id, "/workspace/")
 
     @pytest.mark.asyncio
-    async def test_session_execute_passes_current_cwd(self, env):
-        """cwd passed to vfs.execute is the session's CURRENT cwd at call time."""
+    async def test_session_execute_uses_current_cwd(self, env, monkeypatch):
+        """The run uses the session's cwd at call time, not the cwd it had when created."""
         vfs, ns, admin, agent = env
         await vfs.grant(
             granter_id=admin.id,
@@ -775,87 +764,62 @@ class TestSessionExecuteProxiesToVfs:
             path_prefix="/",
             operations={"execute", "read"},
         )
-        await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
-            namespace_id=ns.id,
-            path_prefix="/data/",
-            operations={"execute", "read"},
-        )
-
         session = Session(vfs, ns.id, agent.id)
         await session.cd("/data/")
 
-        cwd_at_dispatch: list[str] = []
-        original_execute = vfs.execute
+        [event] = await self._run(session, vfs, monkeypatch)
 
-        async def _capture_cwd(code, namespace_id, principal_id, provider_name, **kwargs):
-            cwd_at_dispatch.append(kwargs.get("cwd", "/"))
-            return ExecutionResult(success=True, output=None)
-
-        vfs.execute = _capture_cwd
-        try:
-            await session.execute("pass", provider_name="fake")
-        finally:
-            vfs.execute = original_execute
-
-        assert cwd_at_dispatch == ["/data/"]
+        assert event.path == "/data/"
 
 
 class TestFindPredicatesPassthrough:
     """SessionSearch/FindPredicatesPassthrough.
 
-    session.search forwards find_predicates to vfs.search unchanged.
+    find_predicates selects the same files through the session as through vfs.search.
     """
 
+    @staticmethod
+    async def _search_both(vfs, ns, agent, search_type, find_predicates) -> tuple[set[str], set[str]]:
+        """Return the paths a search finds through a session and through the VFS."""
+        session = Session(vfs, ns.id, agent.id)
+        through_session = await session.search(
+            "*", scope="/", search_type=search_type, find_predicates=find_predicates
+        )
+        through_vfs = await vfs.search(
+            ns.id, "*", scope="/", search_type=search_type, principal_id=agent.id, find_predicates=find_predicates
+        )
+        return {r.path for r in through_session.items}, {r.path for r in through_vfs.items}
+
+    @staticmethod
+    async def _write_corpus(vfs, ns, agent) -> None:
+        for path in ("/a.py", "/b.txt", "/src/c.py"):
+            await vfs.write(ns.id, path, b"x", principal_id=agent.id)
+
     @pytest.mark.asyncio
-    async def test_find_predicates_forwarded(self, env):
+    async def test_find_predicates_select_the_same_files(self, env):
         from vfs.models import SearchType
         from vfs.protocols.search import FindPredicates
 
         vfs, ns, admin, agent = env
-        session = Session(vfs, ns.id, agent.id)
+        await self._write_corpus(vfs, ns, agent)
 
-        captured: list[dict] = []
-        original_search = vfs.search
+        through_session, through_vfs = await self._search_both(
+            vfs, ns, agent, SearchType.FIND, FindPredicates(name="*.py")
+        )
 
-        async def _capture_search(namespace_id, query, scope, search_type, **kwargs):
-            captured.append(kwargs)
-            return []
-
-        vfs.search = _capture_search
-        try:
-            pred = FindPredicates(name="*.py")
-            await session.search("*", scope="/", search_type=SearchType.FIND, find_predicates=pred)
-        finally:
-            vfs.search = original_search
-
-        assert len(captured) == 1
-        assert captured[0].get("find_predicates") is pred
+        assert through_session == through_vfs == {"/a.py", "/src/c.py"}
 
     @pytest.mark.asyncio
-    async def test_find_predicates_none_forwarded(self, env):
-        """find_predicates=None is forwarded as None (not omitted)."""
+    async def test_no_find_predicates_select_the_same_files(self, env):
+        """Without find_predicates, the session and the VFS return the same files."""
         from vfs.models import SearchType
 
         vfs, ns, admin, agent = env
-        session = Session(vfs, ns.id, agent.id)
+        await self._write_corpus(vfs, ns, agent)
 
-        captured: list[dict] = []
-        original_search = vfs.search
+        through_session, through_vfs = await self._search_both(vfs, ns, agent, SearchType.FIND, None)
 
-        async def _capture_search(namespace_id, query, scope, search_type, **kwargs):
-            captured.append(kwargs)
-            return []
-
-        vfs.search = _capture_search
-        try:
-            await session.search("*", scope="/", search_type=SearchType.GLOB, find_predicates=None)
-        finally:
-            vfs.search = original_search
-
-        assert len(captured) == 1
-        assert captured[0].get("find_predicates") is None
+        assert through_session == through_vfs == {"/a.py", "/b.txt", "/src/c.py"}
 
 
 _HAS_BOTH_PROVIDERS = all(importlib.util.find_spec(m) is not None for m in ("pydantic_monty", "just_bash"))

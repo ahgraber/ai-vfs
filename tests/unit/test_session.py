@@ -171,16 +171,21 @@ class TestSessionRequirePermission:
     @pytest.mark.parametrize(
         ("relative", "resolved"), [("src/a.py", "/workspace/src/a.py"), ("src/", "/workspace/src/")]
     )
-    async def test_relative_path_resolved_through_cwd(self, relative, resolved):
-        """SessionRequirePermissionResolved: a relative file or directory path reaches the VFS check resolved
-        through cwd, with the session's namespace and principal."""
-        vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
+    async def test_relative_path_resolved_through_cwd(self, vfs_no_audit, relative, resolved):
+        """SessionRequirePermissionResolved: a relative file or directory path is decided as the VFS decides
+        the path resolved against cwd, for the session's namespace and principal."""
+        namespace, _, reader = await admin_and_reader(
+            vfs_no_audit,
+            {"/workspace/": {"read"}, "/workspace/src/": {"read", "write"}},
+            namespace_name="relative-check",
+        )
+        session = Session(vfs_no_audit, namespace.id, reader.id)
         await session.cd("/workspace/")
 
         await session.require_permission(relative, operation="write")
-
-        assert vfs.check_calls[-1] == ("principal-1", "ns-1", resolved, "write")
+        await vfs_no_audit.require_permission(namespace.id, resolved, principal_id=reader.id, operation="write")
+        with pytest.raises(PermissionDeniedError):
+            await session.require_permission("a.py", operation="write")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("target", ["/workspace/", "src", "//", "//a/.."])

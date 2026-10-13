@@ -848,16 +848,22 @@ class TestOperationCoverage:
 
     @pytest.mark.asyncio
     async def test_cd_traced(self, otel_vfs_instance):
-        """CdTraced: cd is one vfs.require_permission operation, and the store calls it makes are its children."""
+        """CdTraced: cd's check is one VFS operation span on the target, and every store call it makes is its child."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "cdtraced", {"read"})
         session = Session(vfs, ns.id, agent.id)
         with captured_spans() as exporter:
             await session.cd("/workspace/")
-        [span] = spans_named(exporter, "vfs.require_permission")
-        assert span.attributes["vfs.path"] == "/workspace/"
-        assert root_names(exporter) == ["vfs.require_permission"]
-        assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
+        spans = exporter.get_finished_spans()
+        [span] = [s for s in spans if s.name.startswith("vfs.") and s.attributes.get("vfs.path") == "/workspace/"]
+        assert [s for s in spans if s.parent is None] == [span]
+        store_calls = [s for s in spans if s.name.startswith("metadata.")]
+        assert store_calls
+        # A store call the check makes is a child of the operation span; a call the store makes
+        # inside its own method is a child of that method's span.
+        store_ids = {s.context.span_id for s in store_calls}
+        assert all(s.parent.span_id in store_ids | {span.context.span_id} for s in store_calls)
+        assert children_of(exporter, span)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("limited", [True, False], ids=["one-namespace", "all-namespaces"])

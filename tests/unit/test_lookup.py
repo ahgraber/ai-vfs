@@ -285,7 +285,7 @@ async def test_lookup_is_one_operation_span(otel_vfs_instance):
 
 @pytest.mark.asyncio
 async def test_session_lookup_resolved_through_cwd(vfs_no_audit):
-    """SessionLookupResolved: a relative path reaches VFS.lookup resolved through cwd."""
+    """SessionLookupResolved: a relative path is looked up as the VFS looks up the path resolved against cwd."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
     await vfs.write(ns.id, "/workspace/src/a.py", b"a", principal_id=owner.id)
