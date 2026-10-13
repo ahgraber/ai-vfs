@@ -122,8 +122,8 @@ async def env(vfs_no_audit):
 class TestExecuteRequiresPermission:
     """VfsExecutePermission/ExecuteRequiresPermission + AccessControl/ExecutePermissionEnforced.
 
-    A principal without execute permission raises PermissionDeniedError.
-    No session, FsOperations, or provider should be constructed.
+    A principal without execute permission raises PermissionDeniedError before the provider is
+    resolved and before any code runs or any file is touched.
     """
 
     @pytest.mark.asyncio
@@ -149,12 +149,8 @@ class TestExecuteRequiresPermission:
         assert provider.execute_calls == []
 
     @pytest.mark.asyncio
-    async def test_provider_not_constructed_on_denied(self, env):
-        """Permission denial must prevent provider construction entirely.
-
-        Uses a factory that records instantiation so we can assert the
-        provider was never constructed (not just never *called*).
-        """
+    async def test_provider_not_resolved_on_denied(self, env):
+        """A denied run never resolves the provider, so an unknown or unavailable one is never loaded."""
         vfs, ns, admin, agent = env
 
         construction_calls: list = []
@@ -166,7 +162,7 @@ class TestExecuteRequiresPermission:
 
         from vfs.execution import registry
 
-        def _factory(name, config):  # noqa: ARG001
+        def _factory(name):  # noqa: ARG001
             return RecordingProvider()
 
         with (
@@ -184,23 +180,21 @@ class TestExecuteRequiresPermission:
         assert construction_calls == [], "Provider must NOT be constructed when permission is denied"
 
     @pytest.mark.asyncio
-    async def test_session_not_constructed_on_denied(self, env):
-        """Instrument Session.__init__ to verify it is never called on permission denial."""
+    async def test_denied_run_runs_no_code_and_writes_nothing(self, env):
+        """A denied run executes no code and lands no write."""
         vfs, ns, admin, agent = env
-        provider = FakeProvider()
 
-        session_inits: list = []
-        original_init = Session.__init__
+        class WritingProvider(FakeProvider):
+            async def execute(self, code, fs_ops, fs_port, resource_limits):
+                result = await super().execute(code, fs_ops, fs_port, resource_limits)
+                await fs_ops.write("/ran.txt", b"ran")
+                return result
 
-        def _tracking_init(self, *args, **kwargs):
-            session_inits.append(True)
-            original_init(self, *args, **kwargs)
-
+        provider = WritingProvider()
         from vfs.execution import registry
 
         with (
             patch.object(registry, "resolve_execution_provider", return_value=provider),
-            patch.object(Session, "__init__", _tracking_init),
             pytest.raises(PermissionDeniedError),
         ):
             await vfs.execute(
@@ -211,7 +205,9 @@ class TestExecuteRequiresPermission:
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
             )
 
-        assert session_inits == [], "Session should not be constructed before permission check passes"
+        assert provider.execute_calls == []
+        with pytest.raises(NotFoundError):
+            await vfs.stat(ns.id, "/ran.txt", principal_id=agent.id)
 
 
 class TestExecuteCwdDenied:

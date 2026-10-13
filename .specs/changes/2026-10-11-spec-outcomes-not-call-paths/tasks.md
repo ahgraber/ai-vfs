@@ -29,11 +29,15 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 2. Access control
 
-- [ ] 2.1 Test: `tests/unit/test_execute.py::TestExecuteRequiresPermission::test_session_not_constructed_on_denied` — replace the `Session.__init__` probe with the outcome: no code runs, no write lands, and no execute audit event is recorded; reword the class docstring.
+- [x] 2.1 Test: `tests/unit/test_execute.py::TestExecuteRequiresPermission::test_session_not_constructed_on_denied` — replace the `Session.__init__` probe with the outcome: no code runs, no write lands, and no execute audit event is recorded; reword the class docstring.
   Evidences `OperationGranularity` / `ExecutePermissionEnforced`.
-- [ ] 2.2 Test: `tests/access_search_contract.py::check_store_pruned_search_matches_per_path_check` — compute the expected visible set with `vfs.require_permission(..., operation="read")` instead of the store's `check_permission`.
+  Result: the test is now `test_denied_run_runs_no_code_and_writes_nothing`; its provider records the call and writes a file if it runs.
+  It asserts no audit outcome: no requirement says whether a refused operation is audited (decided with the user on 2026-10-13).
+  A mutation that runs the provider before the permission check fails it.
+- [x] 2.2 Test: `tests/access_search_contract.py::check_store_pruned_search_matches_per_path_check` — compute the expected visible set with `vfs.require_permission(..., operation="read")` instead of the store's `check_permission`.
   Evidences `InvisiblePruning` / `StorePrunedSearchMatchesPerPathCheck`, on SQLite and Postgres.
-- [ ] 2.3 Run the access-control evidence: `tests/unit/test_permission_aggregate.py`, `tests/unit/test_permission_check.py`, `tests/unit/test_trash.py`, `tests/integration/test_vfs_access_control.py`; record the result.
+- [x] 2.3 Run the access-control evidence: `tests/unit/test_permission_aggregate.py`, `tests/unit/test_permission_check.py`, `tests/unit/test_trash.py`, `tests/integration/test_vfs_access_control.py`; record the result.
+  Result (2026-10-13): with `tests/unit/test_execute.py`, 163 passed; the pruned-search contract ran on SQLite and PostgreSQL; none skipped.
 
 ## 3. Search
 
@@ -64,7 +68,7 @@ A test that already asserts the outcome needs no change beyond its docstring.
   Evidences `MontyProviderIntegration` / `GrepBridgesAsyncSearch`.
 - [ ] 5.5 Test: `tests/unit/test_fs_ops.py::TestBudgetExceededOnOverflow` — exhaust the budget, then call a verb that reads a file, and assert `OperationBudgetExceededError` with no file read (no blob read and no `vfs.read` span); the current test uses `pwd`, which performs no VFS operation.
   Evidences `FsOperationsFactory` / `BudgetExceededOnOverflow`.
-- [ ] 5.6 Reword the docstrings that name the route in `tests/unit/test_fs_ops.py::TestRelativePathResolved`, `::TestGrepDispatchesToSearch`, and `tests/unit/test_execute.py::TestUnknownProviderRejected`, `tests/unit/test_execution_registry.py::TestUnknownProviderRejected`.
+- [ ] 5.6 Reword the docstrings that name the route in `tests/unit/test_fs_ops.py::TestRelativePathResolved`, `::TestGrepDispatchesToSearch`, and `tests/unit/test_execute.py::TestUnknownProviderRejected`, `tests/unit/test_execution_registry.py::TestUnknownProviderRejected`; in `tests/unit/test_execute.py::TestUnknownProviderRejected`, replace the `Session.__init__` probe with the outcome: the error names the unknown provider and no code runs.
 - [ ] 5.7 Run `tests/unit/test_fs_ops.py`, `tests/unit/test_fs_port.py`, `tests/unit/test_execute.py`, `tests/unit/test_monty_provider.py`, `tests/unit/test_monty_mount.py`, `tests/unit/test_just_bash_builtins.py`; record the result.
 
 ## 6. Observability

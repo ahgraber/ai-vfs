@@ -1,7 +1,7 @@
 """Search visibility checks shared by the per-backend access-control suites.
 
 The checks run a search to its last page through the public ``VFS.search`` API and compare
-the result paths with a per-path ``check_permission`` decision, so the equivalence holds
+the result paths with the per-path ``VFS.require_permission`` read decision, so the equivalence holds
 whether pruning happens in process or inside a store query.
 
 ``COMPILER_CORPUS`` and ``COMPILER_RULE_SETS`` are the inputs every visibility-predicate
@@ -14,7 +14,7 @@ import pytest
 from tests.store_builders import utc_now
 from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin, store_rule
 
-from vfs.errors import NotFoundError
+from vfs.errors import NotFoundError, PermissionDeniedError
 from vfs.models import Permission, SearchType
 from vfs.vfs import VFS
 
@@ -70,6 +70,15 @@ def rules_from(rule_values: dict[str, set[str]]) -> list[Permission]:
     return [permission(prefix, operations) for prefix, operations in rule_values.items()]
 
 
+async def _may_read(vfs: VFS, namespace_id: str, path: str, *, principal_id: str) -> bool:
+    """Return the public per-path read decision (access-control ``PermissionCheck``)."""
+    try:
+        await vfs.require_permission(namespace_id, path, principal_id=principal_id, operation="read")
+    except PermissionDeniedError:
+        return False
+    return True
+
+
 async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_types: list[SearchType]) -> None:
     """StorePrunedSearchMatchesPerPathCheck: paged search results equal the per-path read decision.
 
@@ -105,9 +114,7 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     paths = [f"{prefixes[i % len(prefixes)]}f{i:04}.md" for i in range(1000)]
     for path in paths:
         await vfs.write(namespace.id, path, _CONTENT, principal_id=admin.id)
-    expected = {
-        path for path in paths if await vfs._meta.check_permission(reader.id, namespace.id, path, operation="read")
-    }
+    expected = {path for path in paths if await _may_read(vfs, namespace.id, path, principal_id=reader.id)}
     assert any(path.startswith("/secret/shared/") for path in expected)
     assert not any(path.startswith("/secret/f") for path in expected)
     assert any(path.startswith("/pub/deeper/") for path in expected)
