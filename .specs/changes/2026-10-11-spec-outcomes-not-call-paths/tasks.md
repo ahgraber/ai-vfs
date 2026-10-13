@@ -84,13 +84,17 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 6. Observability
 
-- [ ] 6.1 Test: `tests/unit/test_observability.py::test_write_child_spans` and `tests/integration/test_observability_backends.py::test_write_child_spans_on_backend` — assert a child span whose name starts with `metadata.`, not `metadata.get_file`.
+- [x] 6.1 Test: `tests/unit/test_observability.py::test_write_child_spans` and `tests/integration/test_observability_backends.py::test_write_child_spans_on_backend` — assert a child span whose name starts with `metadata.`, not `metadata.get_file`.
   Evidences `OTelSpansOnAllOperations` / `ChildSpans`, `ChildSpansSameOnEveryBackend`.
-- [ ] 6.2 Test: `tests/unit/test_observability.py::test_execute_long_listing_spans` — assert that every `metadata.*` span of the listing has a `vfs.*` parent that descends from `vfs.execute`, without requiring `vfs.list_children` or `vfs.stat_many`.
+  Result: both tests also assert that the write makes no store call outside its span, since such a call creates no span to check; they fail when the write reads its file record before opening its span.
+- [x] 6.2 Test: `tests/unit/test_observability.py::test_execute_long_listing_spans` — assert that every `metadata.*` span of the listing has a `vfs.*` parent that descends from `vfs.execute`, without requiring `vfs.list_children` or `vfs.stat_many`.
   Evidences `OTelSpansOnAllOperations` / `ExecuteLongListingSpans`.
-- [ ] 6.3 Test: the `ExecuteListingSpan` test in `tests/unit/test_observability.py` — assert that every `metadata.*` span of the listing is a child of a VFS operation span that descends from `vfs.execute`, without requiring a `vfs.list_children` span.
+- [x] 6.3 Test: the `ExecuteListingSpan` test in `tests/unit/test_observability.py` — assert that every `metadata.*` span of the listing is a child of a VFS operation span that descends from `vfs.execute`, without requiring a `vfs.list_children` span.
   Evidences `OTelSpansOnAllOperations` / `ExecuteListingSpan`.
-- [ ] 6.4 Run `tests/unit/test_observability.py`, `tests/integration/test_observability_backends.py`; record the result.
+  Result: 6.2 and 6.3 share one assertion: each store call of the run, except the run's own audit event, is held by a VFS operation span other than `vfs.execute` that descends from it; a store call nested in another store call counts under the outer call's operation.
+  Both tests fail when `vfs.execute` makes a store call outside any inner operation.
+- [x] 6.4 Run `tests/unit/test_observability.py`, `tests/integration/test_observability_backends.py`; record the result.
+  Result (2026-10-13): 98 passed, none skipped.
 
 ## 7. Verification
 

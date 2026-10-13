@@ -13,6 +13,7 @@ import pytest_asyncio
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import migrated_database
 from tests.otel_capture import captured_spans, children_of, spans_named
+from tests.store_probes import record_store_calls_outside_operations
 from tests.vfs_world import admin_and_agent
 
 from vfs.config import VFSConfig
@@ -38,17 +39,21 @@ async def backend_vfs(request, tmp_path) -> AsyncIterator[VFS]:
 
 
 @pytest.mark.asyncio
-async def test_write_child_spans_on_backend(backend_vfs):
-    """ChildSpansSameOnEveryBackend: metadata, blob, and native index calls are children of vfs.write.
+async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
+    """ChildSpansSameOnEveryBackend: a metadata store call, the blob write, and the native index call are children of vfs.write.
 
     PostgreSQL also indexes the text natively; MongoDB has no native search.
     """
     ns, _, agent = await admin_and_agent(backend_vfs, {"read", "write"}, namespace_name="otel-backend")
+    native_search = backend_vfs._meta.native_text_search() is not None
+    outside = record_store_calls_outside_operations(backend_vfs, monkeypatch)
     with captured_spans() as exporter:
         await backend_vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
     [write_span] = spans_named(exporter, "vfs.write")
     children = {s.name for s in children_of(exporter, write_span)}
-    expected = {"metadata.get_file", "blob.put"}
-    if backend_vfs._meta.native_text_search() is not None:
+    expected = {"blob.put"}
+    if native_search:
         expected.add("search.index_text")
+    assert any(name.startswith("metadata.") for name in children), children
     assert expected <= children, children
+    assert outside == []

@@ -338,6 +338,37 @@ async def _noop(_fs_ops, _fs_port):
     """Return nothing; an act for ``_execute_with_window`` that makes no call."""
 
 
+def _holding_operation(exporter, store_call):
+    """Return the span of the operation that made ``store_call``.
+
+    A store call made inside another store method (a store calling itself) belongs to the
+    operation that made the outer call.
+    """
+    by_id = {s.context.span_id: s for s in exporter.get_finished_spans()}
+    holder = by_id[store_call.parent.span_id]
+    while holder.name.startswith("metadata."):
+        holder = by_id[holder.parent.span_id]
+    return holder
+
+
+def _assert_run_store_calls_inside_operations(exporter, execute) -> None:
+    """Assert that every store call of a run is made by a VFS operation that descends from ``execute``.
+
+    The run's own audit event, which ``vfs.execute`` records directly, is excluded.
+    """
+    store_calls = [
+        s
+        for s in exporter.get_finished_spans()
+        if s.name.startswith("metadata.")
+        and not (s.name == "metadata.append_audit_event" and s.parent.span_id == execute.context.span_id)
+    ]
+    assert store_calls
+    for call in store_calls:
+        holder = _holding_operation(exporter, call)
+        assert holder.name.startswith("vfs.") and holder is not execute, (call.name, holder.name)
+        assert descends_from(exporter, holder, execute), (call.name, holder.name)
+
+
 async def _agent_with(vfs, ns_name, perms):
     """Create namespace ``ns_name`` whose agent holds ``perms`` on ``/``; return ``(ns, agent)``."""
     ns, _, agent = await admin_and_agent(
@@ -782,22 +813,9 @@ class TestOperationCoverage:
             result = await vfs.execute("ls -l /docs/", ns.id, principal_id=agent.id, provider_name="just-bash")
 
         assert result.success, result
+        assert "a.md" in str(result.output)
         [execute] = spans_named(exporter, "vfs.execute")
-        [children] = spans_named(exporter, "vfs.list_children")
-        [stat_many] = spans_named(exporter, "vfs.stat_many")
-        assert stat_many.attributes["vfs.path"] == "/docs/"
-        assert descends_from(exporter, children, execute) and descends_from(exporter, stat_many, execute)
-        [cwd_check] = spans_named(exporter, "vfs.require_permission")
-        listing = {children.context.span_id, stat_many.context.span_id}
-        # Every store call except the cwd check and the execution's own audit event belongs to the listing.
-        listing_reads = [
-            s
-            for s in exporter.get_finished_spans()
-            if s.name.startswith("metadata.")
-            and s.name != "metadata.append_audit_event"
-            and not descends_from(exporter, s, cwd_check)
-        ]
-        assert {s.parent.span_id for s in listing_reads} == listing
+        _assert_run_store_calls_inside_operations(exporter, execute)
 
     @pytest.mark.asyncio
     async def test_fs_port_stat_reports_size_through_session(self, otel_vfs_instance):
@@ -859,10 +877,7 @@ class TestOperationCoverage:
         assert [s for s in spans if s.parent is None] == [span]
         store_calls = [s for s in spans if s.name.startswith("metadata.")]
         assert store_calls
-        # A store call the check makes is a child of the operation span; a call the store makes
-        # inside its own method is a child of that method's span.
-        store_ids = {s.context.span_id for s in store_calls}
-        assert all(s.parent.span_id in store_ids | {span.context.span_id} for s in store_calls)
+        assert all(_holding_operation(exporter, s) is span for s in store_calls)
         assert children_of(exporter, span)
 
     @pytest.mark.asyncio
@@ -893,7 +908,7 @@ class TestOperationCoverage:
 
     @pytest.mark.asyncio
     async def test_execute_listing_span_is_descendant(self, otel_vfs_instance):
-        """ExecuteListingSpan: a bash `ls` inside execute traces as vfs.list_children under vfs.execute."""
+        """ExecuteListingSpan: every store call of a bash `ls` inside execute is made inside a VFS operation under it."""
         pytest.importorskip("just_bash")
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "execls", {"read", "write", "execute"})
@@ -901,17 +916,9 @@ class TestOperationCoverage:
         with captured_spans() as exporter:
             result = await vfs.execute("ls /docs/", ns.id, principal_id=agent.id, provider_name="just-bash")
         assert result.success, result
+        assert "a.txt" in str(result.output)
         [execute_span] = spans_named(exporter, "vfs.execute")
-        listing_spans = spans_named(exporter, "vfs.list_children")
-        assert listing_spans
-        by_id = {s.context.span_id: s for s in exporter.get_finished_spans()}
-
-        def ancestors(span):
-            while span.parent is not None and span.parent.span_id in by_id:
-                span = by_id[span.parent.span_id]
-                yield span
-
-        assert all(execute_span in ancestors(s) for s in listing_spans)
+        _assert_run_store_calls_inside_operations(exporter, execute_span)
 
 
 # Each traced operation, the call that drives it, and a store method it awaits inside its span.
@@ -1091,15 +1098,19 @@ class TestWriteSpan:
         }
 
     @pytest.mark.asyncio
-    async def test_write_child_spans(self, otel_vfs_instance):
-        """ChildSpans: metadata, blob, and native index calls are children of vfs.write."""
+    async def test_write_child_spans(self, otel_vfs_instance, monkeypatch):
+        """ChildSpans: a metadata store call, the blob write, and the native index call are children of vfs.write,
+        and the write makes no store call outside its span."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "writechildren", {"read", "write"})
+        outside = record_store_calls_outside_operations(vfs, monkeypatch)
         with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
         [write_span] = spans_named(exporter, "vfs.write")
         children = {s.name for s in children_of(exporter, write_span)}
-        assert {"metadata.get_file", "blob.put", "search.index_text"} <= children, children
+        assert any(name.startswith("metadata.") for name in children), children
+        assert {"blob.put", "search.index_text"} <= children, children
+        assert outside == []
 
     @pytest.mark.asyncio
     async def test_write_without_capability_has_no_search_span(self, otel_vfs_instance, monkeypatch):
