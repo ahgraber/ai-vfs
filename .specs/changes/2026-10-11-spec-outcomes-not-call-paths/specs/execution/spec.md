@@ -7,14 +7,9 @@
 > Previously: the requirement named the asyncio primitive that enforces the end-to-end timeout and the counter that carries the shared budget, and stated a provider's unsupported-operation refusal as the FS-port method it goes through.
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
-`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code
-string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the
-session-backed filesystem a provider mounts as the sandbox's native filesystem), and a
-`ResourceLimits` value, and SHALL return an `ExecutionResult`.
-(`vfs.execute` enforces the end-to-end timeout; providers may use
-`resource_limits.timeout_seconds` as a secondary inner limit.)
-`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language,
-tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
+`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
+(`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
+`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
@@ -222,7 +217,7 @@ Serves: specs-survive-refactors
 
 ### Requirement: ShellOperationsLayer
 
-> Previously: each verb was defined by the `Session` method it calls, and three scenarios identified the call a verb makes (`session.search`, a batched stat through the session, a `vfs.stat_many` span).
+> Previously: each verb was defined by the `Session` method it calls, and two scenarios identified the call a verb makes (`session.search`, a `vfs.stat_many` span).
 
 Each `FsOperations` shell wrapper SHALL return the result of the corresponding VFS operation on the resolved path, as follows:
 
@@ -288,7 +283,7 @@ Serves: specs-survive-refactors
 
 - **GIVEN** a directory with known entries
 - **WHEN** `ls(path, long=True)` is called
-- **THEN** each file item additionally contains `size`, equal to the size of the file's current version
+- **THEN** each file item additionally contains `size`, equal to the size of the file's current version, and the page's sizes cost at most one `vfs.stat_many` operation
 
 #### Scenario: HeadTailSlice
 
@@ -649,7 +644,7 @@ Unlike GNU `grep`, which refuses a directory operand without `-r`, `grep` SHALL 
 The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether the run succeeded or failed.
 When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
 `mv SRC DST` SHALL have the `vfs.move` contract without `replace`, and `mv -f SRC DST` the contract with `replace` (file-operations `MoveFile`).
-A file operation on a path that does not exist, or that the principal may not access, or that has no VFS equivalent, SHALL fail only the command that made it, as in bash: the command writes its error message to stderr (`No such file or directory`, `Permission denied`, `Operation not supported`) and exits non-zero, and the script continues.
+A file operation on a path that does not exist, or that the principal may not access, or that has no VFS equivalent, or that the VFS refuses for that path (a write into the trash, a directory moved into itself), SHALL fail only the command that made it, as in bash: the command writes its error message to stderr (`No such file or directory`, `Permission denied`, `Operation not supported`, or the VFS's refusal message) and exits non-zero, and the script continues.
 Every other VFS error SHALL end the run, and `vfs.execute` SHALL report it with its `VfsExecuteErrorTranslation` `error_type`.
 Where the provider cannot contain a per-file failure to one command, the run SHALL end with that error's `error_type`, never `"internal_error"`, and its `stderr` SHALL carry the error and the truncation notices and MAY omit the rest of its standard error.
 The error a command reports SHALL distinguish a denied path from a missing one.
@@ -713,6 +708,12 @@ Serves: specs-survive-refactors
 - **GIVEN** a readable file `/p/a.txt`
 - **WHEN** sandboxed bash runs `chmod 644 /p/a.txt; echo after`
 - **THEN** `chmod` writes `chmod: changing permissions of '/p/a.txt': Operation not supported` and exits 1, and `after` is printed
+
+#### Scenario: RefusedPathFailsOnlyItsCommand
+
+- **GIVEN** a principal that may write `/`
+- **WHEN** sandboxed bash runs `mkdir /.trash/d; echo exit=$?; echo after`
+- **THEN** `mkdir` writes `mkdir: cannot create directory '/.trash/d':`, a space, and the VFS's refusal of a write into the trash, `exit=1` and `after` are printed, and the run succeeds
 
 #### Scenario: TouchCreatesOnlyMissingFiles
 

@@ -22,7 +22,7 @@ Capabilities, in build-dependency order:
 **In scope:**
 
 - **storage** — requirements that prescribe adapter techniques (SQL clauses, `find_one_and_update`, escaping helpers, FTS5 and pg_trgm structures) where the requirement's outcome is already stated; the technique moves to `design.md`.
-- **access-control** — the permission requirements that name the store method a check uses.
+- **access-control** — the permission requirements that name the store method a check uses, and `PermissionCheck`, whose claim of no storage access covers only the trash refusals.
 - **file-operations** — the requirements that name internal calls behind a public operation.
 - **search** — the requirements that name internal search components or the store calls a search makes.
 - **session** — the scenarios that assert delegation ("THEN the VFS receives …", "`vfs.X` is invoked") restate the result a caller observes; the sentences that place a check or a construction inside a specific object become behavior statements.

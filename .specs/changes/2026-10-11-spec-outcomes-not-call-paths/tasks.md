@@ -6,10 +6,15 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 0. Recopy after the earlier sync
 
-- [ ] 0.1 For every MODIFIED block in this change's deltas, diff the block's source text (this change's text minus its rewrites) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and re-apply this change's rewrite (design `WriteNowRecopyAfterSync`).
-- [ ] 0.2 Confirm each finding in the design's Finding inventory is either applied, superseded by the baseline, or listed as not a pin in the design; record the result here.
-- [ ] 0.3 Add a MODIFIED access-control `PermissionCheck` that separates its two claims, without changing what it guarantees: the trash refusals raise before any storage access, while the check for a trash directory, like `cd` into it, depends on whether it holds an entry the principal may read, which needs storage.
-- [ ] 0.4 Run `uv run --quiet <sdd skill>/scripts/check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-11-spec-outcomes-not-call-paths`.
+- [x] 0.1 For every MODIFIED block in this change's deltas, diff the block's source text (this change's text minus its rewrites) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and re-apply this change's rewrite (design `WriteNowRecopyAfterSync`).
+  Result: five blocks differed; the design's recopy result lists each one.
+  `NativeTextSearchCapability` left the change, because the baseline already states its outcome.
+- [x] 0.2 Confirm each finding in the design's Finding inventory is either applied, superseded by the baseline, or listed as not a pin in the design; record the result here.
+  Result: every finding is applied in the post-sync text, except B30, B32, and the guarded-reader part of D31, which the baseline supersedes; D7, which the user's decision on `LsLongIncludesSize` resolves (design `SpanNamesAsRouteProbes`); and the items under "Judged not a pin".
+  Two phrases that the audit did not list remain, outside this change's inventory: search `FulltextWordRepresentation` names the SQLite and PostgreSQL tokenizers in a parenthetical, and execution `FsPortContract` says the FS-port charges each operation against "a shared operation counter", the wording that E1 and B8 remove elsewhere.
+- [x] 0.3 Add a MODIFIED access-control `PermissionCheck` that separates its two claims, without changing what it guarantees: the trash refusals raise before any storage access, while the check for a trash directory, like `cd` into it, depends on whether it holds an entry the principal may read, which needs storage.
+- [x] 0.4 Run `uv run --quiet <sdd skill>/scripts/check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-11-spec-outcomes-not-call-paths`.
+  Result: all six deltas pass the format check, and every MODIFIED requirement keeps its baseline scenarios.
 
 ## 1. Storage
 
@@ -29,7 +34,7 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 3. Search
 
-- [ ] 3.1 Run the search evidence: `tests/unit/test_builtin_search.py`, `tests/unit/test_native_text_search.py`, `tests/unit/test_search_dispatch.py`, `tests/integration/test_postgres_metadata.py`; no assertion changes (both changed scenarios already assert the outcome); record the result.
+- [ ] 3.1 Run the search evidence: `tests/unit/test_builtin_search.py`, `tests/unit/test_native_text_search.py`, `tests/unit/test_search_dispatch.py`, `tests/integration/test_postgres_metadata.py`; no assertion changes (the changed scenario already asserts the outcome); record the result.
 
 ## 4. Session
 
@@ -46,7 +51,7 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 5. Execution
 
-- [ ] 5.1 Test: `tests/unit/test_fs_ops.py::test_ls_long_includes_size` and its empty-page case — assert the sizes, that no store call is made outside a VFS operation, and the per-page cost bound, without naming the batched call.
+- [ ] 5.1 No test change: `tests/unit/test_fs_ops.py::test_ls_long_includes_size` and its empty-page case already assert the sizes, that no store call is made outside a VFS operation, and the per-page cost bound of at most one `vfs.stat_many` operation (decided with the user on 2026-10-12); they run in the group's test run.
   Evidences `ShellOperationsLayer` / `LsLongIncludesSize`.
 - [ ] 5.2 Test: `tests/unit/test_observability.py::test_ls_long_metadata_reads_traced` — assert that every `vfs.*` span holding a `metadata.*` call descends from `vfs.execute`.
   Evidences `ShellOperationsLayer` / `LsLongMetadataReadsTraced`.

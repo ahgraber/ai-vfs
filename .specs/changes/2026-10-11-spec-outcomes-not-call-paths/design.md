@@ -37,12 +37,23 @@ No new section type is added to baseline specs (decided with the user on 2026-10
 
 **Rationale:** The span name is observable, but the claim that a component produces that particular span is the call route, which changes with refactors such as `stat` to `stat_many` to `lookup`.
 
+**Exception:** execution `LsLongIncludesSize` keeps "the page's sizes cost at most one `vfs.stat_many` operation", which the user decided on 2026-10-12 in `2026-10-03-protocol-surface-cleanup`.
+There the operation states a cost bound that a test counts, not only the route; finding D7 is resolved by that decision.
+
 ### Decision: WriteNowRecopyAfterSync
 
 **Chosen:** The deltas are written on 2026-10-11 against the expected post-sync baseline: the baseline text, with each requirement that `2026-10-03-protocol-surface-cleanup` modifies taken from that change's delta.
 The first task copies every MODIFIED block again from the real baseline after that change syncs, and re-applies this change's rewrites (decided with the user on 2026-10-11).
 
 **Rationale:** The change is ready to run as soon as the earlier change syncs; the recopy catches any text that changed between now and the sync.
+
+**Recopy result (2026-10-13):** Apart from the notes and `Serves:` lines that sync removes, five blocks differed from the synced baseline.
+
+- execution `ExecutionProtocol`: the baseline puts one sentence on each line; the rewrite is kept.
+- execution `JustBashProvider`: the baseline adds the VFS's refusal for a path (a write into the trash, a directory moved into itself) to the failures that end only one command, and adds the scenario `RefusedPathFailsOnlyItsCommand`; both are copied in.
+- execution `ShellOperationsLayer` / `LsLongIncludesSize`: the baseline states the cost of the sizes as at most one `vfs.stat_many` operation per page, which the user decided on 2026-10-12 in `2026-10-03-protocol-surface-cleanup`; that wording is kept in place of this change's rewrite, which dropped the cost.
+- search `SearchDispatchByCapability`: the baseline already removed the guarded reader; the rewrites for `search_fts` and "through the built-in search" are kept.
+- search `NativeTextSearchCapability`: the baseline already says "the search reads no blob" (finding B32), so the block is dropped from this change.
 
 ## Finding inventory
 
@@ -129,17 +140,18 @@ Findings in the operation-journal and operation-telemetry changes are out of sco
 
 The same pattern, found in requirements the audit did not list; each keeps its guarantee.
 
-| #   | Requirement                                                                | Pin removed                                                            |
-| --- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| E1  | execution `ExecutionProtocol`                                              | "via a single shared counter" for the shared operation budget          |
-| E2  | execution `FsOperationsFactory`                                            | the private `OperationCounter` class                                   |
-| E3  | execution `FsOperationsFactory`                                            | "before invoking the underlying VFS operation"                         |
-| E4  | execution `FsOperationsFactory` / `BudgetExceededOnOverflow`               | "the underlying VFS operation is not invoked"                          |
-| E5  | execution `MontyProviderIntegration` / `NativeFilesystemAccessFromSandbox` | Monty's `external_functions` wiring                                    |
-| E6  | execution `MontyProviderIntegration` / `GrepBridgesAsyncSearch`            | "via its `external_functions`"                                         |
-| E7  | execution `MontyNativeFilesystemMount`                                     | how the mount bridges callbacks off the event-loop thread              |
-| E10 | observability `OTelSpansOnAllOperations` / `ExecuteListingSpan`            | the `vfs.list_children` span used as a probe for which call `ls` makes |
-| E20 | storage `NativeTextSearchStorage`                                          | the `search_text_artifacts` table name                                 |
+| #   | Requirement                                                                | Pin removed                                                              |
+| --- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| E1  | execution `ExecutionProtocol`                                              | "via a single shared counter" for the shared operation budget            |
+| E2  | execution `FsOperationsFactory`                                            | the private `OperationCounter` class                                     |
+| E3  | execution `FsOperationsFactory`                                            | "before invoking the underlying VFS operation"                           |
+| E4  | execution `FsOperationsFactory` / `BudgetExceededOnOverflow`               | "the underlying VFS operation is not invoked"                            |
+| E5  | execution `MontyProviderIntegration` / `NativeFilesystemAccessFromSandbox` | Monty's `external_functions` wiring                                      |
+| E6  | execution `MontyProviderIntegration` / `GrepBridgesAsyncSearch`            | "via its `external_functions`"                                           |
+| E7  | execution `MontyNativeFilesystemMount`                                     | how the mount bridges callbacks off the event-loop thread                |
+| E10 | observability `OTelSpansOnAllOperations` / `ExecuteListingSpan`            | the `vfs.list_children` span used as a probe for which call `ls` makes   |
+| E20 | storage `NativeTextSearchStorage`                                          | the `search_text_artifacts` table name                                   |
+| E21 | access-control `PermissionCheck`                                           | "before any storage access" read as covering every check on a trash path |
 
 ### Judged not a pin
 
