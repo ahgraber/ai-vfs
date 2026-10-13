@@ -18,11 +18,14 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 1. Storage
 
-- [ ] 1.1 Test: `tests/integration/test_mongo_metadata.py::test_cas_conflict_at_write_site` — docstring states the outcome (`ConflictError`, the file stays at version 5) without naming the adapter call.
+- [x] 1.1 Test: `tests/integration/test_mongo_metadata.py::test_cas_conflict_at_write_site` — docstring states the outcome (`ConflictError`, the file stays at version 5) without naming the adapter call.
   Evidences `MetadataCASSemantics` / `MongoCASConflict`.
-- [ ] 1.2 Test: tag `tests/unit/test_sqlite_metadata.py::test_reclaimable_blobs_without_blob_enumeration` with `BlobReferenceRegistry` / `OrphanEnumerationDoesNotListBlobStore`, or record the gap.
-- [ ] 1.3 Move the per-backend mechanism removed from `MetadataTransactions`, `MetadataCASSemantics`, `PrefixQueryLiteralMatching`, and `NativeTextSearchStorage` into the store classes' docstrings (design `MechanismStaysInDesign`).
-- [ ] 1.4 Run the storage evidence: `tests/unit/test_sqlite_metadata.py`, `tests/integration/test_postgres_metadata.py`, `tests/integration/test_mongo_metadata.py`, `tests/unit/test_native_text_search.py`; record the result.
+- [x] 1.2 Test: tag `tests/unit/test_sqlite_metadata.py::test_reclaimable_blobs_without_blob_enumeration` with `BlobReferenceRegistry` / `OrphanEnumerationDoesNotListBlobStore`, or record the gap.
+  Result: tagged, and extended so one query covers all three hashes: the test backdates the referenced and the unreferenced hash past the grace window and leaves a freshly touched hash inside it.
+- [x] 1.3 Move the per-backend mechanism removed from `MetadataTransactions`, `MetadataCASSemantics`, `PrefixQueryLiteralMatching`, and `NativeTextSearchStorage` into the store classes' docstrings (design `MechanismStaysInDesign`).
+  Result: the SQL stores already document this mechanism (the PostgreSQL and SQLite class docstrings, the `put_version` comment, `path_startswith`, and `like_escape`); the MongoDB module docstring now describes its compare-and-swap and its literal prefix match.
+- [x] 1.4 Run the storage evidence: `tests/unit/test_sqlite_metadata.py`, `tests/integration/test_postgres_metadata.py`, `tests/integration/test_mongo_metadata.py`, `tests/unit/test_native_text_search.py`; record the result.
+  Result (2026-10-13): unit 139 passed; integration (PostgreSQL and MongoDB) 138 passed; none skipped; rerun after the review fixes below.
 
 ## 2. Access control
 

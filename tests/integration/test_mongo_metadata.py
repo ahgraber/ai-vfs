@@ -129,9 +129,8 @@ async def test_round_trip_subdocuments(mongo_store):
 
 @pytest.mark.asyncio
 async def test_cas_conflict_at_write_site(mongo_store):
-    """MongoCASConflict: a file advanced to version 5 rejects put_version(expected=3) via
-    find_one_and_update returning no document, leaves the pointer at 5, and inserts no orphan
-    version document."""
+    """MongoCASConflict: a file advanced to version 5 rejects put_version(expected=3) with
+    ConflictError, stays at version 5, and keeps no orphan version document."""
     created = await create_file(mongo_store, "ns1", "/a.py")
     for i in range(1, 6):
         version = VersionMeta(

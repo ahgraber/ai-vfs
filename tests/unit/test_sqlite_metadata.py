@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from pyleak import no_task_leaks
 import pytest
+from sqlalchemy import update
 from tests import store_collection_contract
 from tests.store_builders import create_file, make_version, utc_now
 
@@ -20,6 +21,7 @@ from vfs.models import (
 )
 from vfs.protocols.metadata import MetadataStore
 from vfs.stores import sql_metadata as sql_metadata_module
+from vfs.stores.schema import blobs, database_utc_iso
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 
@@ -786,11 +788,26 @@ async def test_root_child_listing_hides_the_trash_prefix(sqlite_store):
     assert has_more is False
 
 
+async def _backdate_blob_touches(store: SQLiteMetadataStore, content_hashes: list[str], age: timedelta) -> None:
+    """Set the registry touch time of ``content_hashes`` to ``age`` ago, which no store method does."""
+    async with store._operation():
+        await store._db.execute(
+            update(blobs)
+            .where(blobs.c.content_hash.in_(content_hashes))
+            .values(last_touched_at=database_utc_iso(-age))
+        )
+
+
 class TestBlobRegistryAndCoordination:
     @pytest.mark.asyncio
     async def test_reclaimable_blobs_without_blob_enumeration(self, sqlite_store):
+        """OrphanEnumerationDoesNotListBlobStore: of a referenced hash, a hash held by an
+        in-progress write (touched inside the grace window), and a hash that is neither, only the
+        last is reclaimable, from the metadata store alone (no blob store exists here to enumerate)."""
         await sqlite_store.touch_blob("orphan")
         await sqlite_store.touch_blob("referenced")
+        await sqlite_store.touch_blob("in-progress")
+        await _backdate_blob_touches(sqlite_store, ["orphan", "referenced"], timedelta(days=2))
         file_meta = FileMeta(
             namespace_id="ns1",
             path="/referenced.txt",
@@ -814,7 +831,7 @@ class TestBlobRegistryAndCoordination:
         )
 
         candidates = await sqlite_store.list_reclaimable_blobs(
-            timedelta(seconds=-1),
+            timedelta(hours=24),
             after=None,
             limit=100,
         )

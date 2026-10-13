@@ -25,6 +25,13 @@ Transactions: :meth:`transaction` is a documented best-effort no-op on every Mon
 (see :meth:`transaction`). Multi-document callers must order writes so partial failure is
 non-destructive; this store does not thread a session through operations or use
 replica-set transactions.
+
+Compare-and-swap: :meth:`put_version` inserts the version document, then advances the
+file's pointer with an update filtered on ``current_version_number``; an update that matches
+nothing is the conflict, and the inserted version document is deleted.
+
+Path prefixes: a prefix becomes an anchored ``$regex`` after :func:`re.escape`, so it
+matches literally.
 """
 
 from __future__ import annotations

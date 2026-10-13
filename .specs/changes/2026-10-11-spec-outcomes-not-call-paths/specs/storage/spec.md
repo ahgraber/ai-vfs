@@ -51,7 +51,7 @@ Serves: specs-survive-refactors
 > Previously: the requirement prescribed the query technique each adapter family uses for compare-and-swap, and a scenario asserted the MongoDB driver call.
 
 The MetadataStore SHALL implement compare-and-swap semantics for version mutations.
-Every adapter SHALL apply a version mutation only while the file's stored version number equals the expected one, as one atomic step, and SHALL raise `ConflictError` otherwise.
+Every adapter SHALL advance a file's current-version pointer only while the file's stored version number equals the expected one, as one atomic step, and SHALL raise `ConflictError` otherwise.
 
 > **In the contract floor:** unlike multi-document transactions, **single-document CAS is part of the floor** — every adapter in both families provides it. It is the coordination primitive the VFS relies on (CAS writes plus destination-before-source ordering) precisely because multi-document atomicity is not guaranteed.
 
