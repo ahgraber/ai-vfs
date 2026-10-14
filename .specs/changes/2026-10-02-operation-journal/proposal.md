@@ -239,6 +239,11 @@ Resolved with the product owner on 2026-10-02.
 - **Entry visibility is a second kind of authorization.**
   `HistoryQuery` decides an entry's visibility from every effect's governing path, and an effect-less entry from its authority (admin on `path_prefix`, the invoker or admin on `/`).
   This needs storage and must run before `undo` evaluates any file-level check, so design it as a gate ahead of the file checks.
+- **Asking a store whether it is transactional** (from sqlite-transaction-isolation, 2026-10-14).
+  sqlite-transaction-isolation defines a transactional store (storage `MetadataTransactions`) but adds no protocol member to ask, because nothing called one; the journal's co-write is the first caller, so this change adds the member, and its wording "a store with multi-document transactions" becomes that definition.
+- **Entry order when a create races a subtree move** (from sqlite-transaction-isolation, 2026-10-14).
+  On PostgreSQL, a file created under `/src/` while `/src/` moves to `/dst/` stays at its path, an outcome equal to the create running after the move, but the create can commit, and take its order key, before the move does.
+  Check that `undo` of either entry still gives the right result when the order of the entries differs from the order the outcome implies.
 - **A sandbox rename is two journal entries.**
   `2026-10-01-monty-v1-migration` maps a sandbox rename onto an existing file to a `copy` and a `delete` (`RenameOverwritesInPlace`), so it is journaled as two entries, and undoing it is two undos.
   State this where the journal describes what one entry covers.

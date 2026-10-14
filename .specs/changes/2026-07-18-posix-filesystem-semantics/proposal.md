@@ -289,6 +289,9 @@ Notes:
 - Property tests for directory moves (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
   This change rewrites how `move` treats directories, so test it on generated trees: every moved file keeps its identity and versions, no file outside the source moves, and a refused move changes nothing.
   `tests/prefix_literal_contract.py` and `tests/paging_properties.py` show the Hypothesis pattern on every backend.
+- **Locking a directory row in a directory move** (from sqlite-transaction-isolation, 2026-10-14).
+  Today a subtree move locks the file rows it changes, and a file created under the source during the move stays at its path, which equals the create running after the move.
+  With directory records, a move or `rmdir` of a directory must lock the directory's row, so a concurrent create in that directory waits or fails instead of landing in a directory that is moving or gone.
 - **Paths that start with `//`** (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
   The file-operations requirement `AbsolutePathsOnly` defines a canonical path as one equal to `posixpath.normpath(path)`, which keeps exactly two leading slashes, and in the next sentence rejects every path with repeated slashes; execution `ShellOperationsLayer` says a path beginning with `//` is accepted as canonical.
   The code follows the first reading: `vfs.write` stores `//x.txt` as a file distinct from `/x.txt`, `Session` resolves `//` to `///`, and a grant or rule on `/docs/` does not cover `//docs/`.
