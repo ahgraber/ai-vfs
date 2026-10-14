@@ -262,10 +262,34 @@ class TestBashMove:
 
     @skip_no_just_bash
     @pytest.mark.asyncio
-    async def test_mv_force_replaces(self, env):
+    @pytest.mark.parametrize("command", ["mv /src.txt /dst.txt", "mv -f /src.txt /dst.txt"])
+    async def test_mv_to_a_free_path_keeps_identity_and_history(self, env, command):
+        """JustBashProvider: mv onto a free path moves the file itself, with its identity and every version."""
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        for content in (b"v1", b"v2", b"v3"):
+            await vfs.write(ns.id, "/src.txt", content, principal_id=agent.id)
+        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
+
+        result = await vfs.execute(command, ns.id, principal_id=agent.id, provider_name="just-bash")
+
+        assert result.success is True, result
+        assert (await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)).id == source.id
+        history = (await vfs.versions(ns.id, "/dst.txt", principal_id=agent.id)).items
+        assert [version.version_number for version in history] == [3, 2, 1]
+        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id, version_number=1) == b"v1"
+        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"v3"
+        with pytest.raises(NotFoundError):
+            await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
+
+    @skip_no_just_bash
+    @pytest.mark.asyncio
+    async def test_mv_force_replaces(self, env):
+        """BashMvForceReplaces: the moved file keeps its identity and versions; the occupant goes to the trash."""
+        vfs, ns, _, agent = env
+        for content in (b"v1", b"v2", b"source"):
+            await vfs.write(ns.id, "/src.txt", content, principal_id=agent.id)
         await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
         occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
 
         async with no_task_leaks(action="raise"):
@@ -275,6 +299,10 @@ class TestBashMove:
 
         assert result.success is True
         assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"source"
+        assert (await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)).id == source.id
+        history = (await vfs.versions(ns.id, "/dst.txt", principal_id=agent.id)).items
+        assert [version.version_number for version in history] == [3, 2, 1]
+        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id, version_number=1) == b"v1"
         assert (
             await vfs.read(
                 ns.id,

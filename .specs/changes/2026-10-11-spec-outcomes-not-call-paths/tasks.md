@@ -121,3 +121,22 @@ A test that already asserts the outcome needs no change beyond its docstring.
 - [x] 7.7 Fix the re-verification's warnings that the user placed in this change (decided with the user on 2026-10-14).
   Result (2026-10-14): observability `ChildSpans` and session `CdTraced` say a store call span is a child of the operation span or of the store call span that made it; the write test asserts that. access-control `PermissionCheck` gains the scenario `TrashDirectoryCheckFollowsReadableEntry` for its trash-directory sentence.
   New tests: a session that ran any proxied file operation as a more privileged principal fails `test_session_acts_as_its_principal`; `VfsImportsWithoutAnyProvider` runs in a fresh interpreter with both drivers blocked before `vfs` is imported, and fails when `vfs` imports a driver eagerly; the MongoDB rename-onto-owned-path test asserts both files are unchanged; the MongoDB trash prefix's `.` matches literally; `HashRegisteredBeforeBytesStored` fails when the write stores bytes before registering the hash; `ReferencedHashIsNotReclaimable` covers a reference in a second namespace.
+
+## 8. Follow-ups placed in this change
+
+Decided with the user on 2026-10-14 (design `RelationalTransactionsStateWhatHolds`, `FollowUpEvidenceInThisChange`).
+
+- [x] 8.1 Restate the storage contract-floor note on relational transactions as what holds on SQLite and Postgres.
+- [x] 8.2 Replace the mock-argument checks in `tests/unit/test_session.py` with outcome tests on a real VFS.
+  Result: `test_cd_stores_a_cwd_the_principal_may_read` fails when `cd` checks a spelling of a `//` path that the principal may read and stores one it may not.
+- [x] 8.3 Replace the store span names in the `RequirePermissionSpan` and one-root write tests with outcome checks.
+- [x] 8.4 Share one heartbeat probe among the three event-loop tests (`tests/event_loop_probes.py`); make the mount test count ticks during each native read and the compute test count ticks during the run.
+  Result: all three fail when the provider runs the sandbox on the host loop's thread; the old mount and compute assertions passed against it.
+- [x] 8.5 Test `BudgetExceededOnOverflow` for every shell verb.
+  Result: `test_verb_over_budget_performs_no_vfs_operation` replaces `test_budget_exceeded_before_the_file_is_read` and `test_each_shell_verb_charges_one_operation`; it fails for `cd` and `write` when they charge the budget after they act.
+- [x] 8.6 Test that a sandbox rename onto a free path and `mv -f` keep the moved file's identity and versions.
+  Result: fails when the FS-port move copies the content and deletes the source.
+- [x] 8.7 Name the find-by-name tests after the baseline scenario `FindByNamePattern`.
+- [x] 8.8 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and the hooks on the changed files; record the results.
+  Result (2026-10-14): 2004 passed, 5 skipped (the same three missing-extra and two `pip-audit` skips as 7.1); every hook passes on the changed files.
+- [ ] 8.9 Run `sdd-verify` for this change again.

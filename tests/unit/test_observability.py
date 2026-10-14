@@ -783,7 +783,8 @@ class TestOperationCoverage:
             "vfs.principal_id": agent.id,
         }
         assert root_names(exporter) == ["vfs.require_permission"]
-        assert "metadata.check_permission" in {s.name for s in children_of(exporter, span)}
+        children = {s.name for s in children_of(exporter, span)}
+        assert any(name.startswith("metadata.") for name in children), children
 
     @pytest.mark.asyncio
     async def test_ls_long_metadata_reads_traced(self, otel_vfs_instance, monkeypatch):
@@ -1146,14 +1147,16 @@ class TestWriteSpan:
 
     @pytest.mark.asyncio
     async def test_write_is_one_trace_with_one_root(self, otel_vfs_instance):
-        """ChildSpans: every store call a write makes, the permission check included, is inside vfs.write."""
+        """ChildSpans: a write is one trace whose only root is vfs.write.
+
+        ``test_write_child_spans`` shows that every store call the write makes,
+        its permission check included, is made inside that span.
+        """
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "oneroot", {"read", "write"})
         with captured_spans() as exporter:
             await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
-        spans = exporter.get_finished_spans()
         assert root_names(exporter) == ["vfs.write"]
-        assert "metadata.check_permission" in {s.name for s in spans}
 
     @pytest.mark.asyncio
     async def test_calls_outside_an_operation_start_no_trace(self, otel_vfs_instance):

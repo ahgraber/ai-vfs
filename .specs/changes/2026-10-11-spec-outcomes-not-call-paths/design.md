@@ -85,6 +85,30 @@ The scenario `TrashDirectoryCheckFollowsReadableEntry` shows the trash-directory
 - execution `VfsExecuteErrorTranslation` says the `timeout` argument wins over the `timeout_seconds` of the run's resource limits, which are the caller's `resource_limits` or the configured defaults.
 - storage `PrefixQueryLiteralMatching` gains property tests on every backend for listing, rename, and search scope; the gap is older than this change, and the change rewrites the requirement.
 
+### Decision: RelationalTransactionsStateWhatHolds
+
+**Chosen:** the storage contract-floor note says the relational exemplars commit or roll back the writes made inside a transaction as one unit (decided with the user on 2026-10-14).
+
+**Rationale:** this change first restated the baseline's "implement true transactions via `BEGIN`/`COMMIT`/`ROLLBACK`" as "provide true atomic transactions".
+On SQLite that outcome does not hold: the driver sends `BEGIN` only before the first write, so reads made inside `transaction()` before the first write run outside it.
+Writes stay atomic, so `MetadataTransactions`, `TransactionRollbackOnError`, and the `MoveFile` atomicity requirement hold.
+A separate change makes SQLite transactions begin when they open and retry a stale read, then states the stronger guarantee.
+
+**Alternatives:**
+
+- Keep "true atomic transactions" and fix SQLite in this change: the fix is a storage behavior change with its own tests, outside a change that restates requirements.
+- Keep the baseline's mechanism sentence: it names a call path, and the call path is also wrong on SQLite.
+
+### Decision: FollowUpEvidenceInThisChange
+
+**Chosen:** after implementation, the user placed these follow-ups in this change (decided with the user on 2026-10-14):
+
+- Tests that checked the arguments a mock VFS received (`cd`) or a store span name (`RequirePermissionSpan`, the one-root write trace) now check outcomes on a real VFS.
+- The three event-loop tests share one heartbeat probe; the mount and grep tests count ticks during each bridged VFS call, and the compute test counts ticks during the run.
+- `BudgetExceededOnOverflow` is tested for every shell verb, with no store call and no span over budget.
+- A sandbox rename onto a free path (Monty `Path.rename`, bash `mv` and `mv -f`) and `mv -f` onto an occupied path keep the moved file's identity and versions.
+- The find-by-name tests carry the baseline scenario name `FindByNamePattern`.
+
 ## Finding inventory
 
 The audit of 2026-10-11, restricted to this change's scope.

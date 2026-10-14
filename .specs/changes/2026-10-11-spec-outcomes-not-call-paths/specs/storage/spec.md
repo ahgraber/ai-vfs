@@ -14,7 +14,7 @@ A store SHALL NOT raise `RetryableTransactionError` for any other failure.
 
 **Contract floor (weakest common denominator).**
 Multi-document atomicity is NOT part of the protocol contract — it is a relational-family bonus, not a document-family guarantee.
-Relational exemplars (SQLite, Postgres) provide true atomic transactions.
+Relational exemplars (SQLite, Postgres) commit or roll back the writes made inside a transaction as one unit.
 Document stores provide it only conditionally — MongoDB only on replica-set deployments, and Azure Cosmos DB for MongoDB only within tier/version-specific limits — so on a standalone MongoDB (or any document store lacking it) `transaction()` is a documented best-effort no-op.
 Because the floor excludes multi-document atomicity, callers performing multi-document mutations SHALL NOT rely on `transaction()` rollback for non-destructiveness; they SHALL order writes so partial failure is non-destructive (see file-operations `MoveFile`).
 

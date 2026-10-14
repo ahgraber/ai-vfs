@@ -5,7 +5,7 @@ Covers:
   SearchDispatchByCapability/GlobFindAlwaysAvailable
   SearchDispatchByCapability/RegexFallbackToBruteForce
   SearchDispatchByCapability/FulltextUnsupportedWithoutNativeCapability
-  FindSearchPredicates/FindByNamePatternUnchanged
+  FindSearchPredicates/FindByNamePattern
   FindSearchPredicates/FindBySizeRange
   FindSearchPredicates/FindByModifiedTime
   FindSearchPredicates/FindByType
@@ -345,9 +345,9 @@ class TestDispatchWithoutNativeCapability:
 # ---------------------------------------------------------------------------
 
 
-class TestFindByNamePatternUnchanged:
+class TestFindByNamePattern:
     def test_name_query_unchanged(self):
-        """FindByNamePatternUnchanged: name-pattern find behaves as a plain name match."""
+        """FindByNamePattern: name-pattern find behaves as a plain name match."""
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),
@@ -357,7 +357,7 @@ class TestFindByNamePatternUnchanged:
         assert {r.path for r in results} == {"/a.py", "/sub/c.py"}
 
     def test_find_predicates_name_matches_same_as_query(self):
-        """FindByNamePatternUnchanged: find_predicates.name gives same results as query."""
+        """FindByNamePattern: find_predicates.name gives same results as query."""
         entries = [
             _entry("/a.py"),
             _entry("/b.txt"),

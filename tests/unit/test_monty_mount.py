@@ -14,12 +14,13 @@ and `MontyProviderIntegration/NativeFilesystemAccessFromSandbox`.
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 
 import pytest
 import pytest_asyncio
+from tests.event_loop_probes import heartbeat, ticks_during_calls
 
+from vfs.errors import NotFoundError
 from vfs.protocols.execution import ResourceLimits
 
 HAS_MONTY = importlib.util.find_spec("pydantic_monty") is not None
@@ -63,6 +64,32 @@ class TestNativeFilesystemMount:
         assert result.error_type == "destination_exists"
         assert await vfs.read(ns.id, "/ws/src.txt", principal_id=agent.id) == b"source"
         assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"occupant"
+
+    @skip_no_monty
+    @pytest.mark.asyncio
+    async def test_native_rename_to_a_free_path_keeps_identity_and_history(self, env):
+        """MontyNativeFilesystemMount: a rename onto a free path moves the file itself, with its identity and every version."""
+        vfs, ns, _, agent = env
+        for content in (b"v1", b"v2", b"v3"):
+            await vfs.write(ns.id, "/ws/src.txt", content, principal_id=agent.id)
+        source = await vfs.stat(ns.id, "/ws/src.txt", principal_id=agent.id)
+
+        result = await vfs.execute(
+            "from pathlib import Path\nPath('/ws/src.txt').rename('/ws/dst.txt')",
+            ns.id,
+            principal_id=agent.id,
+            provider_name="monty",
+            cwd="/ws/",
+        )
+
+        assert result.success is True, result
+        assert (await vfs.stat(ns.id, "/ws/dst.txt", principal_id=agent.id)).id == source.id
+        history = (await vfs.versions(ns.id, "/ws/dst.txt", principal_id=agent.id)).items
+        assert [version.version_number for version in history] == [3, 2, 1]
+        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id, version_number=1) == b"v1"
+        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"v3"
+        with pytest.raises(NotFoundError):
+            await vfs.stat(ns.id, "/ws/src.txt", principal_id=agent.id)
 
     @skip_no_monty
     @pytest.mark.asyncio
@@ -178,33 +205,23 @@ class TestNativeFilesystemMount:
 
     @skip_no_monty
     @pytest.mark.asyncio
-    async def test_host_event_loop_not_blocked(self, env):
-        """A concurrent heartbeat task keeps ticking during native FS calls."""
+    async def test_host_event_loop_not_blocked(self, env, monkeypatch):
+        """HostEventLoopNotBlockedDuringNativeFsCalls: while a native read waits on the VFS, the host event loop keeps running."""
         from pyleak import no_thread_leaks
 
         vfs, ns, _, agent = env
         await vfs.write(ns.id, "/ws/a.txt", b"x" * 100, principal_id=agent.id)
-
-        ticks = 0
-        stop = False
-
-        async def heartbeat():
-            nonlocal ticks
-            while not stop:
-                ticks += 1
-                await asyncio.sleep(0.005)
-
         code = "\n".join(
-            ["from pathlib import Path", "for _ in range(20):", "    Path('/ws/a.txt').read_text()", "'ok'"]
+            ["from pathlib import Path", "for _ in range(3):", "    Path('/ws/a.txt').read_text()", "'ok'"]
         )
-        async with no_thread_leaks(action="raise"):
-            hb = asyncio.create_task(heartbeat())
+        async with no_thread_leaks(action="raise"), heartbeat() as beat:
+            slow_read, ticks_during_reads = ticks_during_calls(beat, vfs.read)
+            monkeypatch.setattr(vfs, "read", slow_read)
             result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
-            stop = True
-            await hb
 
-        assert result.success is True
-        assert ticks > 0, "event loop heartbeat did not tick during native FS calls"
+        assert result.success is True, result
+        assert len(ticks_during_reads) == 3, ticks_during_reads
+        assert all(during >= 2 for during in ticks_during_reads), ticks_during_reads
 
 
 async def _execute_without_leaks(vfs, code, ns, agent, **kwargs):

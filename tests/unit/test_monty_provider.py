@@ -16,12 +16,12 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import importlib.util
+import time
 
 import pytest
 import pytest_asyncio
+from tests.event_loop_probes import heartbeat, ticks_during_calls
 
 from vfs.protocols.execution import ExecutionCapabilities, ResourceLimits
 
@@ -246,37 +246,16 @@ class TestGrepBridgesAsyncSearch:
 
         vfs, ns, admin, agent = env
         await vfs.write(ns.id, "/workspace/hello.py", b"hello", principal_id=agent.id)
-        ticks = 0
-        ticks_during_search: list[int] = []
-        original_search = vfs.search
-
-        async def slow_search(*args, **kwargs):
-            start = ticks
-            await asyncio.sleep(0.2)
-            ticks_during_search.append(ticks - start)
-            return await original_search(*args, **kwargs)
-
-        async def heartbeat() -> None:
-            nonlocal ticks
-            while True:
-                ticks += 1
-                await asyncio.sleep(0.01)
-
-        monkeypatch.setattr(vfs, "search", slow_search)
-        async with no_task_leaks(action="raise"):
-            hb_task = asyncio.create_task(heartbeat())
-            try:
-                result = await vfs.execute(
-                    "await grep('hello', '/workspace/')",
-                    ns.id,
-                    principal_id=agent.id,
-                    provider_name="monty",
-                    resource_limits=ResourceLimits(timeout_seconds=10.0),
-                )
-            finally:
-                hb_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await hb_task
+        async with no_task_leaks(action="raise"), heartbeat() as beat:
+            slow_search, ticks_during_search = ticks_during_calls(beat, vfs.search)
+            monkeypatch.setattr(vfs, "search", slow_search)
+            result = await vfs.execute(
+                "await grep('hello', '/workspace/')",
+                ns.id,
+                principal_id=agent.id,
+                provider_name="monty",
+                resource_limits=ResourceLimits(timeout_seconds=10.0),
+            )
 
         assert result.success is True, result
         assert ticks_during_search
@@ -301,39 +280,27 @@ class TestEventLoopHeartbeatDuringExecution:
 
         vfs, ns, admin, agent = env
 
-        heartbeat_count = 0
-
-        async def heartbeat() -> None:
-            nonlocal heartbeat_count
-            while True:
-                heartbeat_count += 1
-                await asyncio.sleep(0.05)
-
         # Compute-heavy sandbox code (no external calls, just arithmetic)
         code = "x = 0\nfor i in range(5_000_000):\n    x += i\nx"
 
-        async with no_task_leaks(action="raise"):
-            hb_task = asyncio.create_task(heartbeat())
-            try:
-                result = await vfs.execute(
-                    code,
-                    ns.id,
-                    principal_id=agent.id,
-                    provider_name="monty",
-                    resource_limits=ResourceLimits(timeout_seconds=30.0),
-                )
-            finally:
-                hb_task.cancel()
-                try:
-                    await hb_task
-                except asyncio.CancelledError:
-                    pass
+        interval = 0.01
+        async with no_task_leaks(action="raise"), heartbeat(interval=interval) as beat:
+            started, start_time = beat.ticks, time.monotonic()
+            result = await vfs.execute(
+                code,
+                ns.id,
+                principal_id=agent.id,
+                provider_name="monty",
+                resource_limits=ResourceLimits(timeout_seconds=30.0),
+            )
+            ticks_during_run = beat.ticks - started
+            elapsed = time.monotonic() - start_time
 
         assert result.success is True, f"execution failed: {result}"
-        # Heartbeat must have ticked at least once (event loop was not starved)
-        assert heartbeat_count >= 1, (
-            f"Event loop starved: heartbeat never ticked (count={heartbeat_count}). "
-            "run_async may be blocking the event loop; implement start()/resume() fallback."
+        # A loop the sandbox starves counts about one tick, from execute's awaits before the run;
+        # a free loop counts about one per interval, so require a quarter of that.
+        assert ticks_during_run >= max(3, elapsed / interval / 4), (
+            f"event loop starved: {ticks_during_run} ticks in {elapsed:.2f}s"
         )
 
 

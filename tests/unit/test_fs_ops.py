@@ -167,35 +167,25 @@ class TestBudgetExceededOnOverflow:
             await fs_ops.pwd()
 
     @pytest.mark.asyncio
-    async def test_budget_exceeded_before_the_file_is_read(self, otel_env, monkeypatch):
-        """BudgetExceededOnOverflow: a verb over budget raises before it reads anything from the stores."""
+    @pytest.mark.parametrize("verb", sorted(_VERB_CALLS))
+    async def test_verb_over_budget_performs_no_vfs_operation(self, otel_env, monkeypatch, verb):
+        """BudgetExceededOnOverflow, OnlyShellVerbs: each verb counts one operation, and its second call
+        over a budget of one raises before it makes any VFS operation or store call."""
         vfs_obj, session, ns, agent = otel_env
-        await vfs_obj.write(ns.id, "/file.txt", b"hi", principal_id=agent.id)
+        await vfs_obj.write(ns.id, "/budget.txt", b"x\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_operations=1))
-        await fs_ops.cat("/file.txt")
+        await _VERB_CALLS[verb](fs_ops)
         calls = record_store_calls(vfs_obj, monkeypatch)
 
         with captured_spans() as exporter, pytest.raises(OperationBudgetExceededError):
-            await fs_ops.cat("/file.txt")
+            await _VERB_CALLS[verb](fs_ops)
 
         assert calls == []
-        assert spans_named(exporter, "vfs.read") == []
+        assert exporter.get_finished_spans() == ()
 
     def test_every_shell_verb_has_a_budget_case(self):
         verbs = {item.name for item in dataclasses.fields(FsOperations)} - {"diagnostics"}
         assert verbs == _VERB_CALLS.keys()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("verb", sorted(_VERB_CALLS))
-    async def test_each_shell_verb_charges_one_operation(self, env, verb):
-        """OnlyShellVerbs: each verb counts one operation, so its second call over a budget of one raises."""
-        vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/budget.txt", b"x\n", principal_id=agent.id)
-        fs_ops = fs_operations_for(session, ResourceLimits(max_operations=1))
-
-        await _VERB_CALLS[verb](fs_ops)
-        with pytest.raises(OperationBudgetExceededError):
-            await _VERB_CALLS[verb](fs_ops)
 
 
 class TestCounterFreshPerExecution:

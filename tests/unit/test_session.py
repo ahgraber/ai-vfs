@@ -54,15 +54,13 @@ class TestResolvePath:
 class _MockVFS:
     """Minimal VFS stand-in for Session unit tests.
 
-    Records permission checks and grants or denies them based on ``allow``.
+    Grants or denies every permission check based on ``allow``.
     """
 
     def __init__(self, *, allow: bool = True) -> None:
         self.allow = allow
-        self.check_calls: list[tuple[str, str, str, str]] = []
 
     async def require_permission(self, namespace_id: str, path: str, *, principal_id: str, operation: str) -> None:
-        self.check_calls.append((principal_id, namespace_id, path, operation))
         if not self.allow:
             raise PermissionDeniedError(f"denied: {path}")
 
@@ -159,9 +157,6 @@ class TestSessionCd:
         with pytest.raises(PermissionDeniedError):
             await session.cd("/secret/")
         assert session.pwd() == "/workspace/"
-        # And ensure the permission check happened before the (skipped) mutation:
-        # the only recorded call is the failing one.
-        assert vfs.check_calls == [("principal-1", "ns-1", "/secret/", "read")]
 
 
 class TestSessionPathsOnRealVfs:
@@ -240,6 +235,37 @@ class TestSessionPathsOnRealVfs:
 
         assert session.pwd() == "/workspace/"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [("/workspace/", "/workspace/"), ("src", "/workspace/src/"), ("//", None), ("//a/..", None)],
+    )
+    async def test_cd_stores_a_cwd_the_principal_may_read(self, vfs_no_audit, target, expected):
+        """CdOperation: cd stores a cwd its principal may read, or raises and keeps the cwd.
+
+        Resolving ``//`` twice gives ``///`` and then ``/``, so the rule on ``//`` makes the two
+        spellings differ in readability, and a cd that checked the readable one and stored the
+        other fails here.  For those spellings either outcome is allowed (``expected`` is None).
+        """
+        namespace, _, reader = await admin_and_reader(
+            vfs_no_audit, {"/": {"read"}, "//": set()}, namespace_name="cd-stored"
+        )
+        session = Session(vfs_no_audit, namespace.id, reader.id)
+        await session.cd("/workspace/")
+
+        if expected is not None:
+            await session.cd(target)
+            assert session.pwd() == expected
+            return
+        try:
+            await session.cd(target)
+        except PermissionDeniedError:
+            assert session.pwd() == "/workspace/"
+        else:
+            await vfs_no_audit.require_permission(
+                namespace.id, session.pwd(), principal_id=reader.id, operation="read"
+            )
+
 
 class TestSessionRequirePermission:
     """SessionProxiesVFS — the permission check resolves through cwd and carries the session identity."""
@@ -266,15 +292,6 @@ class TestSessionRequirePermission:
         # A file whose rule differs from its directory's: the check decides on the file itself.
         with pytest.raises(PermissionDeniedError):
             await session.require_permission("src/b.py", operation="write")
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("target", ["/workspace/", "src", "//", "//a/.."])
-    async def test_cd_checks_the_cwd_it_sets(self, target):
-        """CdOperation: the path cd checks is the cwd it stores, including spellings that start with '//'."""
-        vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
-        await session.cd(target)
-        assert vfs.check_calls[-1][2] == session.pwd()
 
     @pytest.mark.asyncio
     async def test_denial_propagates(self):

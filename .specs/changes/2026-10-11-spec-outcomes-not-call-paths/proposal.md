@@ -65,3 +65,8 @@ Capabilities, in build-dependency order:
   The backend-sameness clause compares backends with the same optional capabilities, and a backend without one adds no store call the others lack.
 - **Re-verification findings** (decided with the user on 2026-10-14).
   Fixed in this change: the nested-span wording in observability `ChildSpans` and session `CdTraced`, the access-control scenario `TrashDirectoryCheckFollowsReadableEntry`, and the evidence gaps the re-verification listed (session principal, provider-free import, MongoDB rename and trash prefix, blob registry).
+- **Relational transactions** (decided with the user on 2026-10-14).
+  The storage contract-floor note says SQLite and Postgres commit or roll back a transaction's writes as one unit, not that they provide true atomic transactions: on SQLite, reads before the first write run outside the transaction.
+  A separate change fixes SQLite (design `RelationalTransactionsStateWhatHolds`).
+- **Follow-ups after implementation** (decided with the user on 2026-10-14).
+  This change takes the remaining call-path checks in tests, the shared event-loop probe, and the budget and rename evidence (design `FollowUpEvidenceInThisChange`); the other follow-ups go to the changes that own them.
