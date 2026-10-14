@@ -27,6 +27,8 @@ Ladders to north star principle 2, "Trust is built in": a check that disagrees w
   One authorizer evaluates a description: it applies the policy checks before any storage access, then decides each need in order, and either raises or returns the decision (for `lookup`, which uses a denial as information).
 - **access-control** — `require_permission` builds its description from the same per-operation builders the actions use.
 - A test that runs `require_permission` and each single-path action over the same fixture world and asserts the same outcome class and refusal message.
+- A property test on every backend over generated rule sets and paths: the visibility filter a store compiles for listing and search admits exactly the paths the in-process permission evaluator allows (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
+  Today `COMPILER_RULE_SETS` is a fixed corpus; `tests/prefix_literal_contract.py` shows the Hypothesis pattern on every backend.
 
 **Out of scope:**
 

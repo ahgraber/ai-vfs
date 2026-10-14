@@ -35,6 +35,13 @@ without querying the database directly.
 
 Ladders to `NORTH-STAR.md` principle 2 (trust): attributable.
 
+### Story: see-refused-attempts
+
+As an operator, I want a record of the operations a principal attempted and was refused, so that I can see an agent reaching past its grants, not only the changes it made.
+
+Ladders to `NORTH-STAR.md` principle 2 (trust): attributable.
+Added with decision 10 on 2026-10-14.
+
 ## Scope
 
 Capabilities are listed in build order.
@@ -181,30 +188,34 @@ The rejected alternative, making state self-describing (a path-history table plu
 
 Resolved with the product owner on 2026-10-02.
 
-1. **Order key: namespace counter.**
-   The floor is allocation order; visibility order is promised only on transactional stores.
-   `design.md` and the counter's docstring state the publish-rate bound and the signals that would call for a different key.
-2. **The journal is mandatory.**
-   `audit_log_enabled` is removed; a set `AIFS_AUDIT_LOG_ENABLED` fails startup with a message naming the removal.
-3. **New `journal` capability.**
-   The audit requirements move out of `observability` with REMOVED/ADDED provenance.
-4. **The no-CAS lost update is fixed first, in its own change.**
-   `2026-10-01-concurrent-publish-retry` fixes it: every publish passes the observed version as the store compare-and-swap value, so the observed head is the predecessor by construction.
-   This change builds on it.
-5. **A path-addressed operation targets the path, not the file identity.**
-   `write`, `copy` (destination), and `delete` act on whichever file owns the named path when the version is published; a publish onto a file that a concurrent move has relocated is refused and retried after re-resolving the path.
-   `rollback` names a version and stays anchored to the identity.
-   Handed over from the concurrent-publish-retry session to be settled here because it fixes what a journal effect records as the operation's path (`PathOperationsTargetPathAtPublish`, `PublishConditionedOnPathOwnership`).
-6. **Namespace-at-T reconstruction is deferred.**
-7. **Undo under later changes refuses with `ConflictError`.**
-   Later undo entries on the same identity count as compensation; content equality never does.
-   The refusal names the blocking entries.
-8. **Effects are stored as rows**, one per file identity, keyed by entry.
-   On the document floor the header is written last, so an entry exists only when its header does.
-9. **Entries without file effects are visible by the authority they concern.**
-   Permission change: `admin` on its `path_prefix`.
-   Execute outcome: the invoking principal or `admin` on `/`; never governed by `cwd`.
-   Namespace creation and GC run: `admin` on `/`.
+01. **Order key: namespace counter.**
+    The floor is allocation order; visibility order is promised only on transactional stores.
+    `design.md` and the counter's docstring state the publish-rate bound and the signals that would call for a different key.
+02. **The journal is mandatory.**
+    `audit_log_enabled` is removed; a set `AIFS_AUDIT_LOG_ENABLED` fails startup with a message naming the removal.
+03. **New `journal` capability.**
+    The audit requirements move out of `observability` with REMOVED/ADDED provenance.
+04. **The no-CAS lost update is fixed first, in its own change.**
+    `2026-10-01-concurrent-publish-retry` fixes it: every publish passes the observed version as the store compare-and-swap value, so the observed head is the predecessor by construction.
+    This change builds on it.
+05. **A path-addressed operation targets the path, not the file identity.**
+    `write`, `copy` (destination), and `delete` act on whichever file owns the named path when the version is published; a publish onto a file that a concurrent move has relocated is refused and retried after re-resolving the path.
+    `rollback` names a version and stays anchored to the identity.
+    Handed over from the concurrent-publish-retry session to be settled here because it fixes what a journal effect records as the operation's path (`PathOperationsTargetPathAtPublish`, `PublishConditionedOnPathOwnership`).
+06. **Namespace-at-T reconstruction is deferred.**
+07. **Undo under later changes refuses with `ConflictError`.**
+    Later undo entries on the same identity count as compensation; content equality never does.
+    The refusal names the blocking entries.
+08. **Effects are stored as rows**, one per file identity, keyed by entry.
+    On the document floor the header is written last, so an entry exists only when its header does.
+09. **Entries without file effects are visible by the authority they concern.**
+    Permission change: `admin` on its `path_prefix`.
+    Execute outcome: the invoking principal or `admin` on `/`; never governed by `cwd`.
+    Namespace creation and GC run: `admin` on `/`.
+10. **Refused operations are recorded** (decided with the user on 2026-10-14).
+    The audit record is a security trail of attempted actions as well as a record of state changes: every operation a principal attempts and is refused is recorded, for every operation type, including an `execute` refused before dispatch.
+    A record of a refusal never shows a reader a path that the reader may not see.
+    How refusals are stored is open (see Open Questions).
 
 ## Open Questions
 
@@ -216,9 +227,12 @@ Resolved with the product owner on 2026-10-02.
   file-operations `TrashPrefix` says a trash entry's content never changes, yet `delete` on a trash entry succeeds and publishes a tombstone version (access-control `TrashCheckMatchesRefusal`).
   Undoing that delete must publish a version at a trash path, which the write refusal for the trash prefix refuses, and which `UndoRequiresInversePermissions` ("write for a restored version") would also refuse.
   Options: refuse `delete` in the trash like `write` and `rollback`, or authorize the undo by the entry's governing (former) path and publish through an internal step, as returning a displaced file to the trash already does.
-- **A refused `execute` writes no entry.**
-  An `execute` refused before dispatch (a bad `cwd`, a denied permission) starts no invocation; `InvocationCorrelation` implies it has no entry, but no requirement says so.
-  Add the sentence.
+- **How refused operations are recorded** (decision 10).
+  Today the audit log records state changes only (observability `AuditLogStateChanges`), and operation-telemetry records a refusal as a failed span with `error.type`, which an operator sees only where traces are collected.
+  A refusal changes no state, so it has no effects and nothing for `undo` to invert.
+  Options: (a) journal entries of a refused kind, with no effects, which `undo` and the undo-range selectors skip; or (b) a separate refusal log beside the journal, read through its own call.
+  Decide also: which refusals count (permission denials only, or also path-policy refusals such as a write into the trash, and argument errors); the entry's governing path and visibility under `HistoryQuery`; and the volume a looping agent can produce, since `AuditLogAppendOnly` keeps every entry.
+  An `execute` refused before dispatch (a bad `cwd`, a denied permission) starts no invocation, so its record carries no invocation ID (`InvocationCorrelation`).
 - **`undo`'s permission per path.**
   State `undo`'s permission in access-control `PermissionCheck` terms: the check decides, for each path the inverse operations name, as each inverse operation would.
   The planned `2026-10-12-operation-access-plans` change builds each operation's checks as data; `undo`'s checks are then the composition of its inverse operations' checks, and the check-versus-action test covers `undo`.

@@ -110,3 +110,6 @@ Research with source citations: `._scratch/monty-v1-config-research.md` (2026-10
   `execute` takes its provider from the per-VFS cache keyed by provider name (`ProviderLifetimePerVfs`) instead of resolving a new one per call; keep the permission check on `cwd` ahead of first use, so a denied caller starts no pool.
 - **A sandbox rename is two operations.**
   `RenameOverwritesInPlace` performs a `copy` and a `delete` for one charged sandbox call; operation-journal records them as two entries, so say so in this change's design.
+- **The default limits of a run** (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
+  `vfs.execute` without `resource_limits` runs with `VFSConfig.default_timeout_seconds` and `default_max_operations`, but no spec names these settings or says that they supply the run's limits.
+  The `one-io-budget` story covers the budget a builder did not set, so state the two settings and the limits they supply with a scenario, as this change states its worker-pool settings in `MontyProviderIntegration`.

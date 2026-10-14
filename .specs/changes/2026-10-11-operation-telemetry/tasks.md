@@ -90,6 +90,7 @@ Write each test before the implementation task it covers; a test marked "passes 
 - [ ] 4.3 Make the decorator pass its classified `error.type` to `record_op` on every outcome.
 - [ ] 4.4 Change the tests that count calls through `op_counter.add` (lines 696, 709, 724, 846, 859, and 970 when this was written) to count `op_histogram.record` calls (design `TestsChangedWithTheirBehavior`).
 - [ ] 4.5 Replace `test_failure_records_no_metric` with `test_failed_call_measured`, keeping its parametrized operation cases: each failed call records one measurement with `error.type` (design `TestsChangedWithTheirBehavior`).
+  Today each case makes its operation fail by patching one store method the operation calls (`_OPERATION_CASES`), so the case breaks when the operation stops calling that method; make each call fail without naming a store method, for example through a refused argument or a store whose every method fails (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
   Evidences `OTelMetrics` (failed-call arm).
 - [ ] 4.6 Tests, collected with an in-memory metric reader:
   - `test_operation_duration_counts_calls` (unit `"s"`, counts per `vfs.operation.name`; `OperationDurationCountsCalls`);

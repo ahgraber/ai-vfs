@@ -286,6 +286,14 @@ Notes:
   - The new error classes for a file/directory mismatch need rows in the execute error table and in both sandbox adapters' per-command containment.
 - Upstream to track: just-bash issue #9 and its fix PR #11 (`dbreunig/just-bash-py`, both open as of 2026-10-07) report that commands catch only `FileNotFoundError`, `IsADirectoryError`, and `PermissionError`, so any other backend exception escapes `Bash.exec`.
   PR #11 adds one `except OSError` at the command boundary; if it lands, subclassing the VFS errors from `OSError` types would make every per-file VFS error an ordinary command failure.
+- Property tests for directory moves (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
+  This change rewrites how `move` treats directories, so test it on generated trees: every moved file keeps its identity and versions, no file outside the source moves, and a refused move changes nothing.
+  `tests/prefix_literal_contract.py` and `tests/paging_properties.py` show the Hypothesis pattern on every backend.
+- **Paths that start with `//`** (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
+  The file-operations requirement `AbsolutePathsOnly` defines a canonical path as one equal to `posixpath.normpath(path)`, which keeps exactly two leading slashes, and in the next sentence rejects every path with repeated slashes; execution `ShellOperationsLayer` says a path beginning with `//` is accepted as canonical.
+  The code follows the first reading: `vfs.write` stores `//x.txt` as a file distinct from `/x.txt`, `Session` resolves `//` to `///`, and a grant or rule on `/docs/` does not cover `//docs/`.
+  POSIX leaves a leading `//` implementation-defined; decide whether the VFS treats it as `/` (collapse it in `Session` and reject it in the VFS) or as an ordinary path, state one rule in all three places, and plan for `//` paths already stored.
+  Evidence: a write to `//x.txt` by a principal with write on `/` succeeds and a recursive listing of `/` returns it.
 
 ## Resolved questions
 
