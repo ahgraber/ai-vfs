@@ -1123,6 +1123,11 @@ class TestWriteSpan:
         children = {s.name for s in children_of(exporter, write_span)}
         assert any(name.startswith("metadata.") for name in children), children
         assert {"blob.put", "search.index_text"} <= children, children
+        assert all(
+            _holding_operation(exporter, s) is write_span
+            for s in exporter.get_finished_spans()
+            if s.name.startswith(("metadata.", "blob."))
+        )
         assert [name for name, inside in calls if not inside] == []
         assert_store_calls_traced(calls, exporter.get_finished_spans())
 

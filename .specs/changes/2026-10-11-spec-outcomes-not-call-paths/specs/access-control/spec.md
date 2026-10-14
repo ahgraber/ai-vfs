@@ -80,6 +80,12 @@ Serves: specs-survive-refactors
 - **WHEN** the principal calls `require_permission` for `/.trash/<id>/plan.md` with `operation="write"`, `"execute"`, and `"admin"`, and writes to, rolls back, runs code in, and grants on that path
 - **THEN** each check raises `ValueError` with the message its operations raise, and with `operation="read"` or `operation="delete"` the check returns `None` and reading and deleting the entry succeed
 
+#### Scenario: TrashDirectoryCheckFollowsReadableEntry
+
+- **GIVEN** a file displaced from `/secret/plan.md` to `/.trash/<id>/plan.md`, a principal that may read `/secret/`, and a principal that may not
+- **WHEN** each principal calls `require_permission` for `/.trash/<id>/` with `operation="read"`
+- **THEN** the check returns `None` for the first principal and raises `NotFoundError` for the second
+
 #### Scenario: UnknownOperationRefused
 
 - **GIVEN** any principal

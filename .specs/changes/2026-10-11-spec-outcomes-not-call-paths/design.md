@@ -70,6 +70,7 @@ The sentence names the pointer, as the removed per-family text did; on MongoDB o
 
 **Chosen:** access-control `PermissionCheck` states that its claim of no storage access covers only the write, execute, and admin refusals on a trash path, and that a read or delete check below the trash root depends on the stored entries, as `cd` into a trash directory does (decided with the user on 2026-10-13).
 The requirement gains no guarantee: the check already decides as `cd` does (session `CdOperation`).
+The scenario `TrashDirectoryCheckFollowsReadableEntry` shows the trash-directory sentence (added after the re-verification); it states an existing sentence and adds no guarantee.
 
 **Rationale:** the permission-architecture review found that "before any storage access" could be read as covering every check on a trash path.
 
@@ -80,6 +81,7 @@ The requirement gains no guarantee: the check already decides as `cd` does (sess
 - observability `ChildSpansSameOnEveryBackend` keeps the baseline's guarantee that a write's trace does not depend on the backend: backends with the same optional capabilities produce the same `metadata.*` child span names, and a backend without an optional capability produces no name the others do not.
   The proposed outcome wording for finding B29 said "with the same names on every backend", but a store with native text search also reads the index profile (`metadata.get_index_profile`), which MongoDB does not; the user chose this form on 2026-10-13.
 - observability `ExecuteListingSpan` and `ExecuteLongListingSpans` say a store call "is made inside" a VFS operation span: a store method that calls another store method produces a grandchild span, which "is a child of" excluded.
+  observability `ChildSpans` and session `CdTraced` name that nesting: a store call span is a child of the operation span, or of the store call span that made it (decided with the user on 2026-10-14, after the re-verification).
 - execution `VfsExecuteErrorTranslation` says the `timeout` argument wins over the `timeout_seconds` of the run's resource limits, which are the caller's `resource_limits` or the configured defaults.
 - storage `PrefixQueryLiteralMatching` gains property tests on every backend for listing, rename, and search scope; the gap is older than this change, and the change rewrites the requirement.
 

@@ -27,7 +27,7 @@ Serves: specs-survive-refactors
 
 - **GIVEN** a write operation executes on a metadata store that exposes `NativeTextSearch`
 - **WHEN** sub-operations occur (metadata store calls, blob.put, and the search indexing call search.index_text)
-- **THEN** each sub-operation is a child span of the vfs.write span
+- **THEN** each sub-operation is a child span of the vfs.write span, or of the store call span that made it
 
 #### Scenario: ChildSpansSameOnEveryBackend
 

@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import os
+import pathlib
+import subprocess
+import sys
 
 import pytest
 
+import vfs
 from vfs.execution.registry import resolve_execution_provider
 
 # Driver guard modules the registry probes via ``importlib.util.find_spec``.
@@ -97,33 +102,78 @@ class TestMissingJustBashExtraRaises:
 # ---------------------------------------------------------------------------
 
 
-class TestVfsImportsWithoutAnyProvider:
-    """A non-execute VFS op succeeds with neither execution extra importable.
+#: Run in a fresh interpreter: block both execution drivers before ``vfs`` is imported, then
+#: import ``vfs`` and do a write and a read.  Prints ``ok`` on success.
+_IMPORT_WITHOUT_PROVIDERS = """
+import asyncio
+import importlib.abc
+import sys
 
-    Providers are resolved only inside ``vfs.execute``; an ordinary write/read
-    never touches the registry, so the VFS layer is unaffected by their absence.
-    """
+BLOCKED = {"pydantic_monty", "just_bash"}
 
-    @pytest.mark.asyncio
-    async def test_non_execute_op_succeeds_without_providers(self, vfs_no_audit, monkeypatch):
-        # Make both execution drivers appear absent for the duration of the op.
-        monkeypatch.setattr(importlib.util, "find_spec", _find_spec_absent(_MONTY_DRIVER, _JUST_BASH_DRIVER))
 
-        ns = await vfs_no_audit.create_namespace("reg-ns", created_by="admin")
-        admin = await vfs_no_audit.create_principal("admin")
-        await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-        agent = await vfs_no_audit.create_principal("agent")
-        await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
-            namespace_id=ns.id,
-            path_prefix="/",
-            operations={"read", "write"},
+# Raising (instead of returning None) makes any import of a driver fail, including one
+# behind importlib.util.find_spec; an import-time availability probe in vfs would fail
+# here although a real absence returns None.
+class BlockDrivers(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ModuleNotFoundError(name)
+        return None
+
+
+sys.meta_path.insert(0, BlockDrivers())
+
+from vfs import VFS, VFSConfig
+
+
+async def main(root):
+    vfs = VFS(
+        VFSConfig(
+            metadata_store_uri=f"sqlite:///{root}/test.db",
+            blob_store_uri=f"file:///{root}/blobs/",
+            otel_enabled=False,
+            audit_log_enabled=False,
+            blob_cache_enabled=False,
         )
+    )
+    await vfs.initialize()
+    admin = await vfs.create_principal("admin")
+    namespace = await vfs.create_namespace("registry", created_by=admin.id)
+    await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
+    await vfs.grant(
+        granter_id=admin.id,
+        target_principal_id=admin.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations={"read", "write"},
+    )
+    await vfs.write(namespace.id, "/doc.txt", b"hello", principal_id=admin.id)
+    assert await vfs.read(namespace.id, "/doc.txt", principal_id=admin.id) == b"hello"
+    await vfs.close()
+    assert not BLOCKED & set(sys.modules)
+    print("ok")
 
-        await vfs_no_audit.write(ns.id, "/doc.txt", b"hello", principal_id=agent.id)
-        content = await vfs_no_audit.read(ns.id, "/doc.txt", principal_id=agent.id)
-        assert content == b"hello"
+
+asyncio.run(main(sys.argv[1]))
+"""
+
+
+def test_vfs_imports_and_operates_without_any_provider(tmp_path):
+    """VfsImportsWithoutAnyProvider: with both execution drivers unimportable from the start, ``vfs``
+    imports and a write and a read succeed."""
+    src = pathlib.Path(vfs.__file__).parent.parent
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(src), os.environ.get("PYTHONPATH")]))}
+    result = subprocess.run(  # NOQA: S603 - a fixed script run by this interpreter
+        [sys.executable, "-c", _IMPORT_WITHOUT_PROVIDERS, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_resolve_takes_only_the_name():

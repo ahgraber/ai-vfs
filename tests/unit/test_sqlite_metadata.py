@@ -839,6 +839,23 @@ class TestBlobRegistryAndCoordination:
         assert candidates == ["orphan"]
 
     @pytest.mark.asyncio
+    async def test_hash_referenced_in_another_namespace_is_not_reclaimable(self, sqlite_store):
+        """ReferencedHashIsNotReclaimable: a version in any namespace keeps its hash, not only the first namespace's."""
+        hashes = ["first", "second", "orphan"]
+        for content_hash in hashes:
+            await sqlite_store.touch_blob(content_hash)
+        await _backdate_blob_touches(sqlite_store, hashes, timedelta(days=2))
+        for namespace_id, content_hash in (("ns1", "first"), ("ns2", "second")):
+            owner = await create_file(sqlite_store, namespace_id, f"/{content_hash}.txt")
+            await sqlite_store.put_version(
+                make_version(namespace_id, owner.id, 1, content_hash), expected_version=None
+            )
+
+        candidates = await sqlite_store.list_reclaimable_blobs(timedelta(hours=24), after=None, limit=100)
+
+        assert candidates == ["orphan"]
+
+    @pytest.mark.asyncio
     async def test_gc_lease_refused_while_held_and_acquirable_after_expiry(self, sqlite_store):
         assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
         assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False

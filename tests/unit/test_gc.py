@@ -1044,3 +1044,25 @@ class TestTierEvaluator:
         assert expected <= remaining
         # The first unit (3 versions) completed before the failed delete; the resume reads only what follows it.
         assert read_on_resume == len(versions) - 3
+
+
+@pytest.mark.asyncio
+async def test_hash_registered_and_held_before_bytes_stored(vfs_no_audit, monkeypatch):
+    """HashRegisteredBeforeBytesStored: when the blob store receives new bytes, the hash is already registered
+    and held by the write, so GC would not reclaim it although no version references it yet."""
+    vfs = vfs_no_audit
+    ns, _, agent = await admin_and_agent(vfs, {"read", "write"}, namespace_name="registry-order")
+    grace = timedelta(seconds=vfs._config.gc_blob_grace_seconds)
+    seen: list[tuple[bool, bool]] = []
+    original_put = vfs._blob.put
+
+    async def put(content_hash, content):
+        registered = content_hash in await vfs._meta.list_registered_blob_hashes()
+        reclaimable = await vfs._meta.list_reclaimable_blobs(grace, after=None, limit=1000)
+        seen.append((registered, content_hash not in reclaimable))
+        return await original_put(content_hash, content)
+
+    monkeypatch.setattr(vfs._blob, "put", put)
+    await vfs.write(ns.id, "/new.txt", b"new content", principal_id=agent.id)
+
+    assert seen == [(True, True)]

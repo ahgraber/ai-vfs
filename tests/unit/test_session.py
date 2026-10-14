@@ -196,6 +196,40 @@ class TestSessionPathsOnRealVfs:
         assert (await session.stat("/data/file.txt")).path == "/data/file.txt"
 
     @pytest.mark.asyncio
+    async def test_session_acts_as_its_principal(self, vfs_no_audit):
+        """SessionProxiesVFS: every proxied file operation decides for the session's principal, not a more privileged one.
+
+        ``execute`` and ``require_permission`` have their own principal tests.
+        """
+        namespace, admin, reader = await admin_and_reader(
+            vfs_no_audit, {"/a/": {"read"}}, namespace_name="as-principal"
+        )
+        for path in ("/a/open.txt", "/b/secret.txt"):
+            await vfs_no_audit.write(namespace.id, path, b"needle", principal_id=admin.id)
+        session = Session(vfs_no_audit, namespace.id, reader.id)
+
+        assert await session.read("/a/open.txt") == b"needle"
+        for denied in (session.read, session.stat, session.versions):
+            with pytest.raises(PermissionDeniedError):
+                await denied("/b/secret.txt")
+        assert {item.path for item in (await session.list("/", recursive=True)).items} == {"/a/open.txt"}
+        found = await session.search("needle", scope="/", search_type=SearchType.REGEX)
+        assert {item.path for item in found.items} == {"/a/open.txt"}
+        with pytest.raises(PermissionDeniedError):
+            await session.write("/a/new.txt", b"x")
+        assert set(await session.stat_many(["/a/open.txt", "/b/secret.txt"])) == {"/a/open.txt"}
+        assert {item.path for item in (await session.list_children("/")).items} == {"/a/"}
+        for refused in (
+            session.lookup("/b/secret.txt"),
+            session.delete("/b/secret.txt"),
+            session.rollback("/b/secret.txt", 1),
+            session.copy("/b/secret.txt", "/a/copy.txt"),
+            session.move("/b/secret.txt", "/a/moved.txt"),
+        ):
+            with pytest.raises(PermissionDeniedError):
+                await refused
+
+    @pytest.mark.asyncio
     async def test_cd_permission_denied(self, vfs_no_audit):
         """CdPermissionDenied: cd to a directory the principal may not read raises and keeps the cwd."""
         session, _, _ = await self._session(vfs_no_audit)

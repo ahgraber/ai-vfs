@@ -398,12 +398,14 @@ async def test_get_version_latest(mongo_store):
 async def test_rename_cas_destination_exists_and_prefix_rename_order(mongo_store, monkeypatch):
     """RenameCASOnSourcePath, RenameOntoOwnedPathIsDistinctError, SubtreeMovePartialOnBestEffortStore."""
     moving = await create_file(mongo_store, "ns1", "/a.md")
-    await create_file(mongo_store, "ns1", "/b.md")
+    occupant = await create_file(mongo_store, "ns1", "/b.md")
 
     with pytest.raises(ConflictError):
         await mongo_store.rename_file(moving.id, "/not-its-path.md", "/c.md")
     with pytest.raises(DestinationExistsError):
         await mongo_store.rename_file(moving.id, "/a.md", "/b.md")
+    assert (await mongo_store.get_file("ns1", "/a.md")).id == moving.id
+    assert (await mongo_store.get_file("ns1", "/b.md")).id == occupant.id
 
     first = await create_file(mongo_store, "ns1", "/src/1.md")
     second = await create_file(mongo_store, "ns1", "/src/2.md")
@@ -799,3 +801,13 @@ async def test_stat_reports_sizes_on_mongo(mongo_vfs):
         "/a.md": (False, 1234),
         "/gone.md": (True, 0),
     }
+
+
+@pytest.mark.asyncio
+async def test_trash_prefix_dot_matches_literally(mongo_store):
+    """PrefixQueryLiteralMatching: the "." in the trash prefix matches only itself, so "/xtrash/" is not trash."""
+    await create_file(mongo_store, "ns1", "/xtrash/a.md")
+
+    listed, _ = await mongo_store.list_dir("ns1", "/", recursive=True, limit=100)
+
+    assert [item.path for item in listed] == ["/xtrash/a.md"]

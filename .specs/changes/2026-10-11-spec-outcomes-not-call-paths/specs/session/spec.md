@@ -89,7 +89,7 @@ Serves: specs-survive-refactors
 
 - **GIVEN** OTel is configured and the principal has read permission on `"/workspace/"`
 - **WHEN** `cd("/workspace/")` is called
-- **THEN** a VFS operation span exists carrying vfs.path `"/workspace/"`, and every metadata store call the check makes is a child span of it
+- **THEN** a VFS operation span exists carrying vfs.path `"/workspace/"`, and every metadata store call is a child span of it, or of the store call span that made it
 
 ### Requirement: SessionProxiesVFS
 

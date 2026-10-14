@@ -110,7 +110,7 @@ async def test_hidden_trash_entry_check_not_found(vfs_no_audit):
 
 @pytest.mark.asyncio
 async def test_trash_directory_check_follows_readable_entry(vfs_no_audit):
-    """PermissionCheck: a trash directory passes when it holds an entry the principal may read."""
+    """TrashDirectoryCheckFollowsReadableEntry: a trash directory passes when it holds an entry the principal may read."""
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
     entry_dir = posixpath.dirname(trash_path) + "/"
     former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=namespace, admin=admin)
