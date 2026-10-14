@@ -7,6 +7,7 @@ Scenario: ``ChildSpansSameOnEveryBackend`` on PostgreSQL and MongoDB; the SQLite
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+import contextlib
 
 import pytest
 import pytest_asyncio
@@ -58,3 +59,32 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
     assert expected <= children, children
     assert [name for name, inside in calls if not inside] == []
     assert_store_calls_traced(calls, exporter.get_finished_spans())
+
+
+@pytest.mark.asyncio
+async def test_write_child_span_names_same_on_every_backend(tmp_path):
+    """ChildSpansSameOnEveryBackend: a write traces the same metadata store calls on SQLite and PostgreSQL, which both
+    have native text search, and MongoDB, which has not, makes no store call they do not."""
+    names = {}
+    stores = {
+        "sqlite": contextlib.nullcontext(f"sqlite:///{tmp_path / 'same.db'}"),
+        "postgres": migrated_database("otel_same_names"),
+        "mongo": mongo_database("otel_same_names"),
+    }
+    for backend, provision in stores.items():
+        async with provision as uri:
+            vfs = VFS(
+                VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / backend}/", otel_enabled=True)
+            )
+            await vfs.initialize()
+            try:
+                ns, _, agent = await admin_and_agent(vfs, {"read", "write"}, namespace_name="otel-same")
+                with captured_spans() as exporter:
+                    await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+                [write_span] = spans_named(exporter, "vfs.write")
+                names[backend] = {s.name for s in children_of(exporter, write_span) if s.name.startswith("metadata.")}
+            finally:
+                await vfs.close()
+
+    assert names["sqlite"] == names["postgres"], names
+    assert names["mongo"] <= names["sqlite"], names

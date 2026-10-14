@@ -33,7 +33,7 @@ Serves: specs-survive-refactors
 
 - **GIVEN** OTel is configured and the metadata store is SQLite, PostgreSQL, or MongoDB
 - **WHEN** a write operation completes
-- **THEN** a child span whose name starts with "metadata." and a child span named "blob.put" exist under the "vfs.write" span
+- **THEN** a child span whose name starts with "metadata." and a child span named "blob.put" exist under the "vfs.write" span, backends with the same optional capabilities produce the same "metadata.\*" child span names, and a backend without an optional capability produces no "metadata.\*" child span name that the others do not
 
 #### Scenario: WriteWithoutCapabilityHasNoSearchSpan
 
@@ -99,13 +99,13 @@ Serves: specs-survive-refactors
 
 - **GIVEN** OTel is configured and executed bash code runs `ls /docs/`
 - **WHEN** the execution completes
-- **THEN** every "metadata.\*" span of the listing is a child of a VFS operation span that descends from the "vfs.execute" span
+- **THEN** every "metadata.\*" span of the listing is made inside a VFS operation span that descends from the "vfs.execute" span
 
 #### Scenario: ExecuteLongListingSpans
 
 - **GIVEN** OTel is configured and executed bash code runs `ls -l /docs/` over a directory with files
 - **WHEN** the execution completes
-- **THEN** each "metadata.\*" span of the listing is a child of a VFS operation span that descends from the "vfs.execute" span
+- **THEN** each "metadata.\*" span of the listing is made inside a VFS operation span that descends from the "vfs.execute" span
 
 #### Scenario: StatManySpan
 

@@ -164,6 +164,49 @@ class TestSessionCd:
         assert vfs.check_calls == [("principal-1", "ns-1", "/secret/", "read")]
 
 
+class TestSessionPathsOnRealVfs:
+    """RelativePathResolution and CdOperation scenarios, run through a session on a real VFS."""
+
+    @staticmethod
+    async def _session(vfs) -> tuple[Session, str, str]:
+        namespace, admin, reader = await admin_and_reader(
+            vfs,
+            {"/workspace/": {"read"}, "/data/": {"read"}, "/src/": {"read", "write"}},
+            namespace_name="session-paths",
+        )
+        return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
+
+    @pytest.mark.asyncio
+    async def test_dotdot_resolved(self, vfs_no_audit):
+        """DotDotResolved: a write to "../config.py" from "/src/app/" lands at "/src/config.py"."""
+        session, namespace_id, admin_id = await self._session(vfs_no_audit)
+        await session.cd("/src/app/")
+
+        await session.write("../config.py", b"settings")
+
+        assert await vfs_no_audit.read(namespace_id, "/src/config.py", principal_id=admin_id) == b"settings"
+
+    @pytest.mark.asyncio
+    async def test_absolute_path_passthrough(self, vfs_no_audit):
+        """AbsolutePathPassthrough: an absolute path is used as given, whatever the cwd."""
+        session, namespace_id, admin_id = await self._session(vfs_no_audit)
+        await vfs_no_audit.write(namespace_id, "/data/file.txt", b"x", principal_id=admin_id)
+        await session.cd("/src/")
+
+        assert (await session.stat("/data/file.txt")).path == "/data/file.txt"
+
+    @pytest.mark.asyncio
+    async def test_cd_permission_denied(self, vfs_no_audit):
+        """CdPermissionDenied: cd to a directory the principal may not read raises and keeps the cwd."""
+        session, _, _ = await self._session(vfs_no_audit)
+        await session.cd("/workspace/")
+
+        with pytest.raises(PermissionDeniedError):
+            await session.cd("/secret/")
+
+        assert session.pwd() == "/workspace/"
+
+
 class TestSessionRequirePermission:
     """SessionProxiesVFS — the permission check resolves through cwd and carries the session identity."""
 

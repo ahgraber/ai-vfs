@@ -433,7 +433,7 @@ A provider MAY additionally return a provider-specific `error_type` for an outco
 VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to
 completion but exits non-zero.
 
-When `resource_limits.timeout_seconds` elapses during the run, `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`.
+When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`.
 
 Serves: specs-survive-refactors
 

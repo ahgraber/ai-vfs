@@ -55,6 +55,34 @@ The first task copies every MODIFIED block again from the real baseline after th
 - search `SearchDispatchByCapability`: the baseline already removed the guarded reader; the rewrites for `search_fts` and "through the built-in search" are kept.
 - search `NativeTextSearchCapability`: the baseline already says "the search reads no blob" (finding B32), so the block is dropped from this change.
 
+### Decision: CompareAndSwapForExpectedVersionCalls
+
+**Chosen:** storage `MetadataCASSemantics` states the compare-and-swap for the calls that supply an expected version: the adapter advances the file's current-version pointer only while the stored version number equals it, as one atomic step, and raises `ConflictError` otherwise (decided with the user on 2026-10-13).
+The sentence names the pointer, as the removed per-family text did; on MongoDB only the pointer update is atomic, and the version document is inserted before it and deleted on conflict.
+
+**Rationale:** a sentence that covered every pointer move contradicted the same requirement's no-CAS write and `put_file`, which move the pointer without a check.
+
+**Alternatives considered:**
+
+- "Apply a version mutation only while…": the proposal-time text; it has the same gap and does not say what "version mutation" means on a store without multi-document transactions.
+
+### Decision: PermissionCheckSeparatesTrashRefusals
+
+**Chosen:** access-control `PermissionCheck` states that its claim of no storage access covers only the write, execute, and admin refusals on a trash path, and that a read or delete check below the trash root depends on the stored entries, as `cd` into a trash directory does (decided with the user on 2026-10-13).
+The requirement gains no guarantee: the check already decides as `cd` does (session `CdOperation`).
+
+**Rationale:** the permission-architecture review found that "before any storage access" could be read as covering every check on a trash path.
+
+### Decision: VerifierFindingsInThisChange
+
+**Chosen:** the first verification of this change found wording and evidence gaps in its own text; they are fixed in this change (decided with the user on 2026-10-13).
+
+- observability `ChildSpansSameOnEveryBackend` keeps the baseline's guarantee that a write's trace does not depend on the backend: backends with the same optional capabilities produce the same `metadata.*` child span names, and a backend without an optional capability produces no name the others do not.
+  The proposed outcome wording for finding B29 said "with the same names on every backend", but a store with native text search also reads the index profile (`metadata.get_index_profile`), which MongoDB does not; the user chose this form on 2026-10-13.
+- observability `ExecuteListingSpan` and `ExecuteLongListingSpans` say a store call "is made inside" a VFS operation span: a store method that calls another store method produces a grandchild span, which "is a child of" excluded.
+- execution `VfsExecuteErrorTranslation` says the `timeout` argument wins over the `timeout_seconds` of the run's resource limits, which are the caller's `resource_limits` or the configured defaults.
+- storage `PrefixQueryLiteralMatching` gains property tests on every backend for listing, rename, and search scope; the gap is older than this change, and the change rewrites the requirement.
+
 ## Finding inventory
 
 The audit of 2026-10-11, restricted to this change's scope.

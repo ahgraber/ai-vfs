@@ -98,12 +98,21 @@ A test that already asserts the outcome needs no change beyond its docstring.
 
 ## 7. Verification
 
-- [ ] 7.1 Run `uv run pytest -n auto`, `uv run pytest -m isolate`, and the integration suite against the compose stack; record the results.
-- [ ] 7.2 Run `prek run --all-files` and `uv run ruff check --no-fix`.
-- [ ] 7.3 Grep this change's deltas for the patterns in `AGENTS.md` "Outcomes, not call paths" (a private symbol, "via `…`", "through `…`", "is invoked", a module path) and confirm each remaining hit is public API, a protocol member, or an observable name.
+- [x] 7.1 Run `uv run pytest -n auto`, `uv run pytest -m isolate`, and the integration suite against the compose stack; record the results.
+  Result (2026-10-13): `uv run pytest -n auto` with PostgreSQL and MongoDB running: 1978 passed, 5 skipped (three missing-extra error tests skip because `asyncpg`, `motor`, and `aiobotocore` are installed; two `pip-audit` tests skip because `uv audit` runs instead); `-m isolate` selects no tests.
+- [x] 7.2 Run `prek run --all-files` and `uv run ruff check --no-fix`.
+  Result (2026-10-13): `ruff check --no-fix` passes; every hook passes on the files this change touched and changes nothing.
+- [x] 7.3 Grep this change's deltas for the patterns in `AGENTS.md` "Outcomes, not call paths" (a private symbol, "via `…`", "through `…`", "is invoked", a module path) and confirm each remaining hit is public API, a protocol member, or an observable name.
+  Result (2026-10-13): four hits, each allowed: result fields a caller reads (`next_cursor`, `truncated_by`, `output_truncated`), the public `Session` with its outcome stated, the provider a requirement defines named in a scenario, and the protocol member `FsPort.move(replace=True)` named as a capability.
 - [ ] 7.4 Run `sdd-verify` for this change.
 - [x] 7.5 Code review by a second harness (Codex) of the change's commits and the observability group; fix its findings.
   Result (2026-10-13): three findings, all fixed.
   The trace tests inspected only the spans that exist, so a store call that lost its span passed them; they now record the store calls and require one span per traced call made inside an operation (`assert_store_calls_traced`), and fail when the span of `get_file`, `check_permission`, or `list_dir` is dropped.
   The session permission test could not tell a file from its directory; a file rule that differs from its directory's now fails a check made on the directory.
   The event-loop test required exactly one search call; it now requires at least one, with ticks during each.
+- [x] 7.6 Fix the first verification's findings that the user placed in this change (design `CompareAndSwapForExpectedVersionCalls`, `PermissionCheckSeparatesTrashRefusals`, `VerifierFindingsInThisChange`).
+  Result (2026-10-13): storage `MetadataCASSemantics` limited to calls that supply an expected version; the CAS and `PermissionCheck` edits recorded as decided with the user.
+  `PrefixQueryLiteralMatching` gains a Hypothesis property on SQLite, PostgreSQL, and MongoDB (`tests/prefix_literal_contract.py`): listing, child listing, FIND scope, the reindex listing, and a subtree move return exactly the paths that start with the prefix as a string; it fails when any backend's escaping is removed.
+  `ChildSpansSameOnEveryBackend` compares backends with the same capabilities, and a backend without one adds no store call; the listing scenarios say "made inside"; the timeout sentence says the `timeout` argument wins over the run's resource limits.
+  `DotDotResolved`, `AbsolutePathPassthrough`, and `CdPermissionDenied` gain real-VFS session tests; the no-capability dispatch class carries its scenario's name.
+  `uv run pytest -n auto` with PostgreSQL and MongoDB running: 1988 passed, 5 skipped.

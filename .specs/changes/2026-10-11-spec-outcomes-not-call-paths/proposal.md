@@ -56,3 +56,10 @@ Capabilities, in build-dependency order:
   In `design.md`, and in docstrings or project documentation where a code reader needs it; the specs gain no new section type, because the SDD procedure does not manage arbitrary baseline sections.
 - **When the deltas are written** (decided with the user on 2026-10-11).
   Now, against the expected post-sync baseline; the first task copies them again after protocol-surface-cleanup syncs.
+- **Compare-and-swap wording** (decided with the user on 2026-10-13).
+  Storage `MetadataCASSemantics` states the compare-and-swap for calls that supply an expected version, and names the current-version pointer (design `CompareAndSwapForExpectedVersionCalls`).
+- **The scope of `PermissionCheck`'s storage-free claim** (decided with the user on 2026-10-13).
+  It covers only the trash refusals for write, execute, and admin; read and delete checks below the trash root depend on the stored entries (design `PermissionCheckSeparatesTrashRefusals`).
+- **First verification findings** (decided with the user on 2026-10-13).
+  Fixed in this change: the backend-sameness clause, the nested-span wording, the timeout sentence, and the missing literal-prefix tests; the rest go to a follow-up (design `VerifierFindingsInThisChange`).
+  The backend-sameness clause compares backends with the same optional capabilities, and a backend without one adds no store call the others lack.

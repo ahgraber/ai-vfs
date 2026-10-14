@@ -285,7 +285,7 @@ class TestMatchModeIgnoredForNonFulltext:
 # ---------------------------------------------------------------------------
 
 
-class TestMongoRegexDeferred:
+class TestDispatchWithoutNativeCapability:
     """Tests encoding the dispatch rule as implemented for a store with no native capability.
 
     Dispatch rule: absent native capability, fulltext → SearchTypeUnsupportedError;

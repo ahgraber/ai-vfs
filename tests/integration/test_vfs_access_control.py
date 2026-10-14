@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
-from tests import access_search_contract, paging_properties
+from tests import access_search_contract, paging_properties, prefix_literal_contract
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import ICU_COLLATION, migrated_database
 
@@ -380,3 +380,22 @@ async def test_versions_match_model(backend_vfs, case):
     _, vfs = backend_vfs
 
     await paging_properties.check_versions_match_model(vfs, case)
+
+
+@pytest.mark.asyncio
+async def test_prefix_spec_examples(backend_vfs):
+    """UnderscoreInPrefixMatchesLiterally, PercentInPrefixMatchesLiterally, and a backslash prefix on the server backends."""
+    _, vfs = backend_vfs
+
+    await prefix_literal_contract.check_spec_examples(vfs)
+
+
+@_MODEL_SETTINGS
+@given(data=st.data(), directories=prefix_literal_contract.DIRECTORIES)
+@pytest.mark.asyncio
+async def test_prefix_queries_match_literally(backend_vfs, data, directories):
+    """PrefixQueryLiteralMatching: every prefix query returns exactly the paths that start with the prefix as a string."""
+    _, vfs = backend_vfs
+    prefix = data.draw(st.sampled_from(directories))
+
+    await prefix_literal_contract.check_prefix_queries_match_literally(vfs, directories, prefix)
