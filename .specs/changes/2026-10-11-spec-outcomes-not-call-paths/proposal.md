@@ -63,3 +63,5 @@ Capabilities, in build-dependency order:
 - **First verification findings** (decided with the user on 2026-10-13).
   Fixed in this change: the backend-sameness clause, the nested-span wording, the timeout sentence, and the missing literal-prefix tests; the rest go to a follow-up (design `VerifierFindingsInThisChange`).
   The backend-sameness clause compares backends with the same optional capabilities, and a backend without one adds no store call the others lack.
+- **Re-verification findings** (decided with the user on 2026-10-14).
+  Fixed in this change: the nested-span wording in observability `ChildSpans` and session `CdTraced`, the access-control scenario `TrashDirectoryCheckFollowsReadableEntry`, and the evidence gaps the re-verification listed (session principal, provider-free import, MongoDB rename and trash prefix, blob registry).

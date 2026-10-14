@@ -70,7 +70,7 @@ The sentence names the pointer, as the removed per-family text did; on MongoDB o
 
 **Chosen:** access-control `PermissionCheck` states that its claim of no storage access covers only the write, execute, and admin refusals on a trash path, and that a read or delete check below the trash root depends on the stored entries, as `cd` into a trash directory does (decided with the user on 2026-10-13).
 The requirement gains no guarantee: the check already decides as `cd` does (session `CdOperation`).
-The scenario `TrashDirectoryCheckFollowsReadableEntry` shows the trash-directory sentence (added after the re-verification); it states an existing sentence and adds no guarantee.
+The scenario `TrashDirectoryCheckFollowsReadableEntry` shows the trash-directory sentence (added after the re-verification, decided with the user on 2026-10-14); it states an existing sentence and adds no guarantee.
 
 **Rationale:** the permission-architecture review found that "before any storage access" could be read as covering every check on a trash path.
 

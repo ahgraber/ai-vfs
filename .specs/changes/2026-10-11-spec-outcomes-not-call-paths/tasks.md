@@ -104,7 +104,9 @@ A test that already asserts the outcome needs no change beyond its docstring.
   Result (2026-10-13): `ruff check --no-fix` passes; every hook passes on the files this change touched and changes nothing.
 - [x] 7.3 Grep this change's deltas for the patterns in `AGENTS.md` "Outcomes, not call paths" (a private symbol, "via `…`", "through `…`", "is invoked", a module path) and confirm each remaining hit is public API, a protocol member, or an observable name.
   Result (2026-10-13): four hits, each allowed: result fields a caller reads (`next_cursor`, `truncated_by`, `output_truncated`), the public `Session` with its outcome stated, the provider a requirement defines named in a scenario, and the protocol member `FsPort.move(replace=True)` named as a capability.
-- [ ] 7.4 Run `sdd-verify` for this change.
+- [x] 7.4 Run `sdd-verify` for this change.
+  Result (2026-10-14): three passes in a separate verifier session; the last found no code or test findings and one missing approval record, now added.
+  Ready for `sdd-sync`.
 - [x] 7.5 Code review by a second harness (Codex) of the change's commits and the observability group; fix its findings.
   Result (2026-10-13): three findings, all fixed.
   The trace tests inspected only the spans that exist, so a store call that lost its span passed them; they now record the store calls and require one span per traced call made inside an operation (`assert_store_calls_traced`), and fail when the span of `get_file`, `check_permission`, or `list_dir` is dropped.
