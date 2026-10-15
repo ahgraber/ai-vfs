@@ -7,14 +7,9 @@
 > Previously: `execute` took its four arguments by position.
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
-`execute(code, *, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code
-string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the
-session-backed filesystem a provider mounts as the sandbox's native filesystem), and a
-`ResourceLimits` value, and SHALL return an `ExecutionResult`.
-(`vfs.execute` enforces the end-to-end timeout; providers may use
-`resource_limits.timeout_seconds` as a secondary inner limit.)
-`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language,
-tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
+`execute(code, *, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
+(`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
+`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.

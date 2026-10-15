@@ -6,9 +6,14 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 0. Recopy after the earlier sync
 
-- [ ] 0.1 For each MODIFIED block copied from spec-outcomes-not-call-paths (`OperationGranularity`, `SessionProxiesVFS`, `ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, `VfsExecutePermission`), diff the block's source text (this change's text minus its edits) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and apply this change's edits again (design `CopiedTextRecheckedAtStart`).
-- [ ] 0.2 Search the synced baseline for call examples and restated signatures that pass a second value by position or put the namespace before the path in a `VFS` call, and add a MODIFIED block for each one that this change's deltas do not cover.
-- [ ] 0.3 Run `check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-12-keyword-only-signatures`.
+- [x] 0.1 For each MODIFIED block copied from spec-outcomes-not-call-paths (`OperationGranularity`, `SessionProxiesVFS`, `ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, `VfsExecutePermission`), diff the block's source text (this change's text minus its edits) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and apply this change's edits again (design `CopiedTextRecheckedAtStart`).
+  Result: `ExecutionProtocol` differed only in line wrapping and now has one sentence per line, as in the baseline.
+  `PermissionCheck` (copied from the baseline) was copied again, because the sync added the trash-refusal sentences and the scenario `TrashDirectoryCheckFollowsReadableEntry`.
+  The other blocks match the baseline.
+- [x] 0.2 Search the synced baseline for call examples and restated signatures that pass a second value by position or put the namespace before the path in a `VFS` call, and add a MODIFIED block for each one that this change's deltas do not cover.
+  Result: no block added.
+  Each remaining example is a sandbox verb (execution `ShellOperationsLayer`, exempt by caller), a scenario that shows a refused call (`PositionalScopeRefused`, `ReindexTakesNoProviderArgument`), or a call that already follows the rule.
+- [x] 0.3 Run `check_spec_format.py` on this change's specs and `check_modified_completeness.py .specs --change 2026-10-12-keyword-only-signatures`.
 
 ## 1. Dataclasses
 
