@@ -139,4 +139,5 @@ Decided with the user on 2026-10-14 (design `RelationalTransactionsStateWhatHold
 - [x] 8.7 Name the find-by-name tests after the baseline scenario `FindByNamePattern`.
 - [x] 8.8 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and the hooks on the changed files; record the results.
   Result (2026-10-14): 2004 passed, 5 skipped (the same three missing-extra and two `pip-audit` skips as 7.1); every hook passes on the changed files.
-- [ ] 8.9 Run `sdd-verify` for this change again.
+- [x] 8.9 Run `sdd-verify` for this change again.
+  Result (2026-10-14): passed in the separate verifier session; ready for `sdd-sync`.

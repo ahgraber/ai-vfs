@@ -29,14 +29,14 @@ A store or capability call made outside any operation or maintenance span SHALL 
 #### Scenario: ChildSpans
 
 - **GIVEN** a write operation executes on a metadata store that exposes `NativeTextSearch`
-- **WHEN** sub-operations occur (metadata.get_file, blob.put, and the search indexing call search.index_text)
-- **THEN** each sub-operation is a child span of the vfs.write span
+- **WHEN** sub-operations occur (metadata store calls, blob.put, and the search indexing call search.index_text)
+- **THEN** each sub-operation is a child span of the vfs.write span, or of the store call span that made it
 
 #### Scenario: ChildSpansSameOnEveryBackend
 
 - **GIVEN** OTel is configured and the metadata store is SQLite, PostgreSQL, or MongoDB
 - **WHEN** a write operation completes
-- **THEN** a child span named "metadata.get_file" and a child span named "blob.put" exist under the "vfs.write" span
+- **THEN** a child span whose name starts with "metadata." and a child span named "blob.put" exist under the "vfs.write" span, backends with the same optional capabilities produce the same "metadata.\*" child span names, and a backend without an optional capability produces no "metadata.\*" child span name that the others do not
 
 #### Scenario: WriteWithoutCapabilityHasNoSearchSpan
 
@@ -102,13 +102,13 @@ A store or capability call made outside any operation or maintenance span SHALL 
 
 - **GIVEN** OTel is configured and executed bash code runs `ls /docs/`
 - **WHEN** the execution completes
-- **THEN** a "vfs.list_children" span is a descendant of the "vfs.execute" span
+- **THEN** every "metadata.\*" span of the listing is made inside a VFS operation span that descends from the "vfs.execute" span
 
 #### Scenario: ExecuteLongListingSpans
 
 - **GIVEN** OTel is configured and executed bash code runs `ls -l /docs/` over a directory with files
 - **WHEN** the execution completes
-- **THEN** a "vfs.list_children" span and a "vfs.stat_many" span carrying vfs.path "/docs/" are descendants of the "vfs.execute" span, and each "metadata.\*" span of the listing is a child of one of them
+- **THEN** each "metadata.\*" span of the listing is made inside a VFS operation span that descends from the "vfs.execute" span
 
 #### Scenario: StatManySpan
 

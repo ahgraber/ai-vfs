@@ -266,7 +266,7 @@ A store SHALL NOT raise `RetryableTransactionError` for any other failure.
 
 **Contract floor (weakest common denominator).**
 Multi-document atomicity is NOT part of the protocol contract — it is a relational-family bonus, not a document-family guarantee.
-Relational exemplars (SQLite, Postgres) implement true transactions via `BEGIN`/`COMMIT`/`ROLLBACK`.
+Relational exemplars (SQLite, Postgres) commit or roll back the writes made inside a transaction as one unit.
 Document stores provide it only conditionally — MongoDB only on replica-set deployments, and Azure Cosmos DB for MongoDB only within tier/version-specific limits — so on a standalone MongoDB (or any document store lacking it) `transaction()` is a documented best-effort no-op.
 Because the floor excludes multi-document atomicity, callers performing multi-document mutations SHALL NOT rely on `transaction()` rollback for non-destructiveness; they SHALL order writes so partial failure is non-destructive (see file-operations `MoveFile`).
 
@@ -299,8 +299,7 @@ Because the floor excludes multi-document atomicity, callers performing multi-do
 ### Requirement: MetadataCASSemantics
 
 The MetadataStore SHALL implement compare-and-swap semantics for version mutations.
-Relational adapters SHALL use `WHERE version_number = ?` returning zero rows on mismatch.
-Document adapters SHALL use atomic find-and-update with version matching.
+When a call supplies an expected version, every adapter SHALL advance the file's current-version pointer only while the file's stored version number equals it, as one atomic step, and SHALL raise `ConflictError` otherwise.
 
 > **In the contract floor:** unlike multi-document transactions, **single-document CAS is part of the floor** — every adapter in both families provides it. It is the coordination primitive the VFS relies on (CAS writes plus destination-before-source ordering) precisely because multi-document atomicity is not guaranteed.
 
@@ -320,7 +319,7 @@ A rename whose destination path is owned by another file SHALL fail with `Destin
 
 - **GIVEN** a file at version 5 in MongoMetadataStore
 - **WHEN** put_version is called with expected_version=3
-- **THEN** a ConflictError is raised via `find_one_and_update` with version match returning no document
+- **THEN** a ConflictError is raised and the file stays at version 5
 
 #### Scenario: NoCASVersionCollision
 
@@ -420,7 +419,7 @@ The system SHALL set a descriptive process title using setproctitle when running
 ### Requirement: PrefixQueryLiteralMatching
 
 The system SHALL treat path-prefix arguments to storage queries as **literal strings**, not as SQL LIKE patterns or regex expressions.
-Any `%`, `_`, or `\` characters in a path prefix must be escaped before use in a SQL `LIKE` clause (using an `ESCAPE` clause), and before use in a MongoDB `$regex` query (using `re.escape`).
+A `%`, `_`, or `\` character in a path prefix SHALL match only itself.
 
 A file at path `/my_dir/report.txt` SHALL be returned when listing the prefix
 `/my_dir/`, and SHALL NOT be returned when listing `/myXdir/` (where `X` is any single
@@ -441,13 +440,11 @@ were treated as a wildcard.
 
 ### Requirement: NativeTextSearchStorage
 
-The SQLite and Postgres metadata stores SHALL implement the `NativeTextSearch` capability, persisting the raw decoded text in a content-addressed `search_text_artifacts` table keyed by `(provider_key, params_hash, content_hash)`.
+The SQLite and Postgres metadata stores SHALL implement the `NativeTextSearch` capability, persisting the raw decoded text as content-addressed text records keyed by `(provider_key, params_hash, content_hash)`.
 From that stored text each store SHALL derive **two representations**, one per search modality:
 
-- a **trigram** representation for REGEX/substring matching (SQLite FTS5 trigram table;
-  Postgres `pg_trgm` GIN index on `raw_text`), and
-- a **word-token** representation for FULLTEXT matching (SQLite FTS5 `unicode61` table;
-  Postgres `tsvector` computed via the `'simple'` configuration).
+- a **trigram** representation for REGEX/substring matching, and
+- a **word-token** representation for FULLTEXT matching.
 
 Both representations SHALL be **non-stemming** (language-neutral) and derived from the same `raw_text`.
 The word-token representation SHALL impose no minimum token length, so sub-trigram terms (e.g. `s3`) are matchable in FULLTEXT.
@@ -478,7 +475,7 @@ The stored text SHALL be treated as content at the same confidentiality level as
 
 - **GIVEN** two versions (different paths) share the same `content_hash` under one index profile
 - **WHEN** both are indexed
-- **THEN** a single `search_text_artifacts` row holds the text, referenced by both versions' artifacts
+- **THEN** a single stored text record holds the text, referenced by both versions' artifacts
 
 #### Scenario: IndexTextInVersionTransaction
 
@@ -540,7 +537,7 @@ The registry SHALL be able to enumerate hashes that no retained version referenc
 
 - **GIVEN** a registry with hashes A (referenced by a version), B (held by an in-progress write), and C (neither)
 - **WHEN** GC asks for reclaimable hashes
-- **THEN** only C is returned, and the blob store's enumeration method is not called
+- **THEN** only C is returned without enumerating the blob store
 
 #### Scenario: ReferencedHashIsNotReclaimable
 

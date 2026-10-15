@@ -588,7 +588,7 @@ The availability and representation per backend SHALL be:
 | ------------ | -------------------------------------------- | ----------------------------------------- | ------------------------------------------ |
 | **GLOB**     | metadata-only (built-in search)              | metadata-only                             | metadata-only                              |
 | **FIND**     | metadata-only                                | metadata-only                             | metadata-only                              |
-| **REGEX**    | native — trigram FTS5 (`search_fts`)         | native — `pg_trgm` GIN                    | brute-force (budget-bounded)               |
+| **REGEX**    | native — trigram FTS5                        | native — `pg_trgm` GIN                    | brute-force (budget-bounded)               |
 | **FULLTEXT** | native — `unicode61` word index, `ALL`/`ANY` | native — `'simple'` tsvector, `ALL`/`ANY` | unsupported (`SearchTypeUnsupportedError`) |
 | **SEMANTIC** | unsupported (`ValueError`, future)           | unsupported (future)                      | unsupported (future)                       |
 

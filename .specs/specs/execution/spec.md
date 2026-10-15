@@ -11,7 +11,7 @@ This capability covers the execution provider protocol, the FS-port and shell ve
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
 `execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
-(End-to-end timeout is enforced by `vfs.execute` via `asyncio.wait_for`; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
+(`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
 `capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
@@ -26,9 +26,9 @@ A VFS error that a sandbox script observes SHALL name neither the principal nor 
 `max_read_bytes` caps the content size returned by a single direct read (`cat`/`head`/`tail` or a native-mount read), and `max_write_bytes` caps the payload accepted by a single write (both the injected `write` verb and a native-mount write); an oversized read/write is refused (a structured error for the injected verbs, or `ResourceLimitExceededError` for the native-mount surface) rather than causing a host OOM.
 `max_result_items` caps the items one call returns from the injected `ls`/`grep`/`find`/`glob` verbs, the output of the just-bash `ls`/`grep`/`find`/`glob` builtins, and a directory listing through the FS-port; `None` removes the cap.
 A capped result SHALL say so: the injected verbs through `next_cursor` and `truncated_by`, the just-bash builtins through a stderr line and `ExecutionResult.output_truncated`, and the FS-port listing by refusing the call.
-The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount via a single shared counter, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
+The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount as one shared budget, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
 Each call to an injected verb or an FS-port method SHALL be charged one operation when it starts, before any argument, permission, or size check, whatever operations it performs inside and whether it then succeeds or fails.
-A provider adapter SHALL refuse a filesystem operation with no VFS equivalent through the FS-port method for it, so the refusal is charged like any other call.
+A provider adapter SHALL refuse a filesystem operation with no VFS equivalent, and SHALL charge the refusal like any other call.
 
 #### Scenario: SandboxCallsChargedOnEntry
 
@@ -81,7 +81,7 @@ A provider adapter SHALL refuse a filesystem operation with no VFS equivalent th
 ### Requirement: FsPortContract
 
 The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir`, which creates nothing because directories are implicit.
-`mkdir(path)` SHALL check the principal's write permission on `path` through the public permission check (access-control `PermissionCheck`) and SHALL raise `PermissionDeniedError` where the principal may not write.
+`mkdir(path)` SHALL check that the principal may write `path`, deciding as access-control `PermissionCheck` does, and SHALL raise `PermissionDeniedError` where the principal may not write.
 `list(path)` SHALL return the immediate children of `path` that the principal may see — the files directly under it and its child directory prefixes (file-operations `ListDirectoryChildren`) — in the same name order.
 When constructed with a `ResourceLimits` whose `max_result_items` is set, the FS-port SHALL refuse a `list` whose directory holds more children than `max_result_items` with `ResourceLimitExceededError` naming the limit, rather than return part of the directory.
 `move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
@@ -175,12 +175,12 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 ### Requirement: FsOperationsFactory
 
 The system SHALL provide an `FsOperations` dataclass whose callable fields are exactly the ten shell wrappers (`cd`, `pwd`, `cat`, `head`, `tail`, `ls`, `grep`, `find`, `glob`, `write`).
-Whole-file `read`, `stat`, and `delete` for sandboxed code SHALL go through the FS-port, which `vfs.execute` binds to the same operation counter and read size limit.
-The system SHALL provide a `fs_operations_for(session, resource_limits)` factory that constructs all wrappers bound to the session, wires the shared `OperationCounter`, and returns an `FsOperations` instance.
-All shell wrappers except `pwd` and `cd` SHALL resolve relative paths through `session.cwd` before invoking the underlying VFS operation.
+Whole-file `read`, `stat`, and `delete` for sandboxed code SHALL go through the FS-port, which shares the operation budget and the read size limit with the injected verbs (`ExecutionProtocol`).
+The system SHALL provide a `fs_operations_for(session, resource_limits)` factory that returns an `FsOperations` instance whose wrappers are bound to the session and share one operation budget.
+All shell wrappers except `pwd` and `cd` SHALL resolve relative paths against the session's current directory.
 
-Each invocation of any shell wrapper SHALL increment a shared `OperationCounter`.
-When the counter reaches `resource_limits.max_operations`, the next call SHALL raise `OperationBudgetExceededError` before invoking the underlying VFS operation.
+Each invocation of any shell wrapper SHALL be charged one operation against the shared operation budget.
+When the charged operations reach `resource_limits.max_operations`, the next call SHALL raise `OperationBudgetExceededError` and SHALL perform no VFS operation.
 The counter SHALL be scoped to a single `FsOperations` instance; separate calls to `fs_operations_for` produce independent counters.
 
 #### Scenario: OnlyShellVerbs
@@ -193,13 +193,13 @@ The counter SHALL be scoped to a single `FsOperations` instance; separate calls 
 
 - **GIVEN** an `FsOperations` instance bound to a session with `cwd="/src/"`
 - **WHEN** `cat("utils.py")` is called
-- **THEN** the session receives `read("/src/utils.py")`
+- **THEN** the lines of `/src/utils.py` are returned
 
 #### Scenario: BudgetExceededOnOverflow
 
 - **GIVEN** an `FsOperations` instance with `max_operations=1000`
 - **WHEN** the 1001st shell wrapper call is made
-- **THEN** `OperationBudgetExceededError` is raised and the underlying VFS operation is not invoked
+- **THEN** `OperationBudgetExceededError` is raised and no VFS operation is performed
 
 #### Scenario: CounterFreshPerExecution
 
@@ -210,24 +210,24 @@ The counter SHALL be scoped to a single `FsOperations` instance; separate calls 
 
 ### Requirement: ShellOperationsLayer
 
-The `FsOperations` shell wrappers SHALL implement the following dispatch:
+Each `FsOperations` shell wrapper SHALL return the result of the corresponding VFS operation on the resolved path, as follows:
 
-- `grep(pattern, path, *, recursive=True, limit=None, cursor=None)` → `session.search(query=pattern, scope=resolved_path, search_type=SearchType.REGEX)`, returning match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
+- `grep(pattern, path, *, recursive=True, limit=None, cursor=None)` returns the matches of a REGEX search for `pattern` in the resolved scope, as match dicts with `path`, `line_number`, `match_context`, and `score`; re-raises `ReadBudgetExceededError`, `ReindexRequiredError`, and `IndexUnavailableError` unchanged.
   When `recursive=False`, only matches in files directly under the resolved scope are returned, and every page still meets `CollectionPaging` (no empty page that is not the last).
   When `path` names a visible file, only that file's lines are matched, in line order, and the matches page per `CollectionPaging` like any other result.
-- `find(path, *, limit=None, cursor=None, **predicates)` → `session.search(scope=path, search_type=FIND, find_predicates=FindPredicates(**predicates))`.
-- `glob(pattern, *, path=None, limit=None, cursor=None)` → `session.search` with `search_type=GLOB` over `path`, or over the current directory when `path` is `None`.
-- `cat(path)` → `session.read(path)` decoded as strict UTF-8; undecodable content yields a structured error.
+- `find(path, *, limit=None, cursor=None, **predicates)` returns the files a FIND search of `path` selects with `find_predicates=FindPredicates(**predicates)`.
+- `glob(pattern, *, path=None, limit=None, cursor=None)` returns the files a GLOB search for `pattern` selects over `path`, or over the current directory when `path` is `None`.
+- `cat(path)` returns the content of the file at `path` decoded as strict UTF-8; undecodable content yields a structured error.
   Returns `{"lines": [...], "error": None}`; content split on `\n` only (`\r` kept in line content); trailing-newline presence preserved.
   A path beginning with `//` is accepted as a canonical absolute path by the POSIX path resolver and is permission-checked like any other absolute path.
   Raises a structured error (not host OOM) if content exceeds `resource_limits.max_read_bytes`; when `max_read_bytes` is set, an oversized file is refused before any of its content is fetched.
 - `head(path, n)` / `tail(path, n)` → same UTF-8 decode and line model as `cat`, returning the sliced lines as `{"lines": [...], "error": None}`.
-- `ls(path, *, long=False, limit=None, cursor=None)` → `session.list_children(path)`, each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
+- `ls(path, *, long=False, limit=None, cursor=None)` returns the immediate children of `path` (file-operations `ListDirectoryChildren`), each entry a dict with fields `name`, `path`, `is_dir`, `version_number`, and `updated_at` (`version_number` and `updated_at` are `None` for a directory).
   `size` is included only when `long=True`, from one batched stat of the files on the page (file-operations `BatchedStat`).
-- `write(path, data)` → `session.write(path, data)`; returns `{"version_number": int, "size": int, "error": None}` (a plain marshalable dict, not the raw `VersionMeta` model).
+- `write(path, data)` writes `data` as a new version of `path`; returns `{"version_number": int, "size": int, "error": None}` (a plain marshalable dict, not the raw `VersionMeta` model).
   A payload over `resource_limits.max_write_bytes` writes nothing and returns `{"version_number": None, "size": 0, "error": {"code": "oversized_write", "message": ...}}`.
 
-Every shell wrapper SHALL obtain file content, file metadata, sizes, and versions only through the bound `Session`, and SHALL NOT call the metadata store or the blob store directly.
+Every shell wrapper SHALL obtain file content, file metadata, sizes, and versions only through the bound `Session`, and SHALL NOT call the metadata store or the blob store directly, so every store call it makes is permission-checked and made inside a VFS operation span.
 
 `ls`, `grep`, `find`, and `glob` SHALL return a plain marshalable page dict `{"items": [...], "next_cursor": str | None, "truncated_by": str | None}` with the meaning of file-operations `CollectionPaging`.
 Each call SHALL return at most `min(limit, resource_limits.max_result_items)` items, where an absent `limit` counts as `max_result_items`.
@@ -242,7 +242,7 @@ Their internal blob I/O is governed exclusively by the search layer's own read b
 
 - **GIVEN** a session-backed `FsOperations` with `NativeTextSearch` active
 - **WHEN** `grep(pattern, path)` is called
-- **THEN** `session.search` is invoked with `search_type=REGEX` and matching lines are returned
+- **THEN** the matching lines are returned, the same matches a REGEX search of that scope returns
 
 #### Scenario: GrepPropagatesColdIndex
 
@@ -334,7 +334,7 @@ Their internal blob I/O is governed exclusively by the search layer's own read b
 
 - **GIVEN** OTel is configured, and executed code calls `ls(path, long=True)` on a directory with files
 - **WHEN** the execution completes
-- **THEN** a `vfs.stat_many` span is a descendant of the `vfs.execute` span, and every metadata store call the verb makes is made while a VFS operation span is open
+- **THEN** every metadata store call the verb makes is made while a VFS operation span is open, and that span is a descendant of the `vfs.execute` span
 
 #### Scenario: GrepFileOperandOversizedRefused
 
@@ -364,7 +364,7 @@ The `execute` permission gates entry at a scope; per-operation permissions gate 
 
 - **GIVEN** a principal with no `execute` permission on the namespace
 - **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty")` is called
-- **THEN** `PermissionDeniedError` is raised and no session, `FsOperations`, or provider is constructed
+- **THEN** `PermissionDeniedError` is raised, no provider is resolved, no code runs, and no file is touched
 
 #### Scenario: ExecuteGrantedAllows
 
@@ -378,7 +378,7 @@ The `execute` permission gates entry at a scope; per-operation permissions gate 
 
 - **GIVEN** a principal with `execute` permission on `/workspace/` only
 - **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty", cwd="/")` is called (cwd not covered by the grant)
-- **THEN** `PermissionDeniedError` is raised before any session or FsOperations is constructed
+- **THEN** `PermissionDeniedError` is raised before any code runs or any file is touched
 
 #### Scenario: ExecuteArgumentsKeywordOnly
 
@@ -416,8 +416,7 @@ A provider MAY additionally return a provider-specific `error_type` for an outco
 VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to
 completion but exits non-zero.
 
-`vfs.execute` wraps provider dispatch in `asyncio.wait_for(..., timeout=resource_limits.timeout_seconds)`;
-on expiry the provider task is cancelled and `ExecutionResult(success=False, error_type="timeout")` is returned.
+When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`.
 
 #### Scenario: PermissionErrorTranslated
 
@@ -451,8 +450,8 @@ on expiry the provider task is cancelled and `ExecutionResult(success=False, err
 
 #### Scenario: TimeoutReturnsStructuredResult
 
-- **GIVEN** a sandbox that exceeds the outer `asyncio.wait_for` timeout
-- **WHEN** `vfs.execute` catches `asyncio.TimeoutError`
+- **GIVEN** a sandbox run that exceeds its timeout
+- **WHEN** the timeout elapses
 - **THEN** `ExecutionResult(success=False, error_type="timeout")` is returned and the provider task is cancelled
 
 #### Scenario: UnexpectedExceptionSanitized
@@ -474,7 +473,8 @@ on expiry the provider task is cancelled and `ExecutionResult(success=False, err
 > `pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not installed")`.
 
 The system SHALL provide `MontyExecutionProvider` as an optional execution provider behind the `monty` extra.
-Its `execute` method SHALL run the sandboxed code with both surfaces wired: the async `FsOperations` callables passed as `external_functions` (the injected verbs, kept additively — `grep`/`find`/`glob` and the file-I/O verbs), and the FS-port mounted as the sandbox's native filesystem (see `MontyNativeFilesystemMount`). pydantic-monty awaits coroutine-returning external functions on the host event loop, so no thread bridging is used for `external_functions`; the native filesystem mount uses the FS-port bridge.
+Its `execute` method SHALL run the sandboxed code with both surfaces available: the injected verbs as functions the code can call (kept additively: `grep`/`find`/`glob` and the file-I/O verbs), and the FS-port mounted as the sandbox's native filesystem (see `MontyNativeFilesystemMount`).
+A call to an injected verb SHALL NOT block the host event loop.
 The provider SHALL resolve directly to the output value and construct `ExecutionResult` from it.
 VFS `ResourceLimits` SHALL be mapped onto pydantic-monty's `ResourceLimits`: `timeout_seconds` → `max_duration_secs`; `max_memory_bytes` → `max_memory`.
 Field names are verified against the installed package at integration time; unmapped fields are documented as unenforced at the provider level.
@@ -492,14 +492,14 @@ Monty-internal errors (sandbox timeout, memory limit, syntax error) SHALL be map
 - **WHEN** Monty sandbox code reads it via native `open`/`pathlib` and writes it back via
   native `open(path, "w").write(...)` (no injected verb)
 - **THEN** the VFS content is returned and the native write persists a new version,
-  demonstrating the mount is wired alongside `external_functions`
+  demonstrating the mount is available alongside the injected verbs
 
 #### Scenario: GrepBridgesAsyncSearch
 
 - **GIVEN** a session with files indexed for native text search
-- **WHEN** Monty sandbox code calls `grep(pattern, path)` via its `external_functions`
-- **THEN** the call reaches `session.search` as a coroutine awaited on the host event loop and
-  returns results
+- **WHEN** Monty sandbox code calls `grep(pattern, path)` as an injected verb
+- **THEN** the search results are returned to the sandbox, and the host event loop keeps running
+  during the call
 
 #### Scenario: MontyInternalTimeoutProducesProviderError
 
@@ -520,10 +520,10 @@ The system SHALL mount the FS-port into the Monty sandbox so that the sandboxed 
 The mount SHALL be an interpreter-level virtual filesystem — a proxy into the VFS — and SHALL NOT attach or expose any host operating-system filesystem to the sandbox.
 Every native directory listing the sandbox interpreter exposes SHALL return the files and child directories the FS-port `list` returns, and SHALL fail when that `list` is refused for exceeding `max_result_items`.
 The pinned interpreter exposes one listing call, `Path.iterdir`; it provides no `os.listdir`, `os.scandir`, `os.walk`, `Path.glob`, `Path.rglob`, or `glob` module.
-Every rename verb the sandbox exposes SHALL resolve to `FsPort.move` without `replace`, so a sandboxed rename never displaces an occupant.
+Every rename verb the sandbox exposes SHALL have the `vfs.move` contract without `replace` (file-operations `MoveFile`), so a sandboxed rename never displaces an occupant.
 The sandbox interpreter exposes one rename verb, `Path.rename`; it provides neither `Path.replace` nor `os.rename` / `os.replace`, so sandboxed code has no replacing form.
 The replacing form is reachable through `FsPort.move(replace=True)` and the just-bash `mv -f` builtin (`JustBashProvider`).
-Because Monty dispatches these filesystem callbacks off the host event-loop thread, the mount SHALL bridge each synchronous callback to the asynchronous FS-port without blocking the host event loop and without losing the VFS's permission and audit enforcement.
+A native filesystem call from the sandbox SHALL NOT block the host event loop, and SHALL keep the VFS's permission and audit enforcement.
 A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `NotFoundError`, `DestinationExistsError`) SHALL retain its identity through Monty's exception downcast, so `vfs.execute`'s error-translation table maps it to its structured `error_type` rather than a generic provider/internal error.
 
 #### Scenario: NativeOpenReadsVfsFile
@@ -594,7 +594,7 @@ A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `Not
 
 The system SHALL provide a just-bash execution provider that runs bash over the governed VFS by injecting an FS-port-backed filesystem, so that bash builtins (`cat`, `ls`, pipes, redirection) operate on VFS files with the principal's permissions enforced.
 The provider SHALL replace the `grep`, `find`, and `glob` builtins so they resolve to the VFS search index — parity with the Monty search verbs — rather than brute-force file enumeration.
-The provider SHALL replace the `ls` builtin so it resolves to the injected `ls` verb: it lists files, dot-named files included, and child directories in name order, and `ls -l` adds sizes.
+The provider SHALL replace the `ls` builtin so it lists files, dot-named files included, and child directories in name order, and `ls -l` adds sizes; each listing it makes SHALL be permission-checked and charged as a call to the injected `ls` verb is.
 `ls` of a path that is neither a visible file nor a prefix with a visible entry beneath it SHALL write `ls: cannot access '<path>': No such file or directory` to stderr and exit 2; `ls` of a visible file SHALL print that file.
 The `ls`, `grep`, `find`, and `glob` builtins SHALL write at most `max_result_items` results to stdout; when more results exist, each SHALL write exactly one stderr line of the form `<verb>: output truncated after <n> results; narrow the pattern or path`, SHALL set `ExecutionResult.output_truncated`, and SHALL exit with the status it would have had without truncation.
 These builtins SHALL accept no paging flags.
@@ -614,7 +614,7 @@ An argument `--` SHALL end the options, so every later argument is an operand.
 Unlike GNU `grep`, which refuses a directory operand without `-r`, `grep` SHALL search a directory operand recursively whether or not `-r` is given, because agents address directories directly; POSIX leaves directory operands undefined.
 The provider SHALL return the run's stderr in `ExecutionResult.stderr` whether the run succeeded or failed.
 When the FS-port refuses a listing for exceeding `max_result_items` during a run, the run SHALL fail with `error_type="budget_exceeded"` even if a command caught the error, so a command that swallows the refusal cannot turn it into a successful partial result.
-`mv SRC DST` SHALL resolve to `FsPort.move` without `replace`; `mv -f SRC DST` SHALL resolve to `FsPort.move` with `replace`.
+`mv SRC DST` SHALL have the `vfs.move` contract without `replace`, and `mv -f SRC DST` the contract with `replace` (file-operations `MoveFile`).
 A file operation on a path that does not exist, or that the principal may not access, or that has no VFS equivalent, or that the VFS refuses for that path (a write into the trash, a directory moved into itself), SHALL fail only the command that made it, as in bash: the command writes its error message to stderr (`No such file or directory`, `Permission denied`, `Operation not supported`, or the VFS's refusal message) and exits non-zero, and the script continues.
 Every other VFS error SHALL end the run, and `vfs.execute` SHALL report it with its `VfsExecuteErrorTranslation` `error_type`.
 Where the provider cannot contain a per-file failure to one command, the run SHALL end with that error's `error_type`, never `"internal_error"`, and its `stderr` SHALL carry the error and the truncation notices and MAY omit the rest of its standard error.
@@ -788,7 +788,7 @@ When a script runs to completion but exits non-zero, the provider SHALL return `
 
 ### Requirement: ExecutionProviderRegistry
 
-The system SHALL provide `resolve_execution_provider(name)` that maps a provider name string to an `ExecutionProvider` instance, using lazy imports following the same pattern as the metadata and blob resolver factories.
+The system SHALL provide `resolve_execution_provider(name)` that maps a provider name string to an `ExecutionProvider` instance.
 When a provider name is unknown, `resolve_execution_provider` SHALL raise with a clear actionable message (e.g. "Unknown provider 'X'").
 When a provider requires an optional extra that is not installed, `resolve_execution_provider` SHALL raise with a clear "install ai-vfs[extra]" message naming that provider's extra, rather than an import-error traceback.
 `MontyExecutionProvider` SHALL be registered behind the `monty` extra and the just-bash provider behind the `just-bash` extra; the `codemode` umbrella extra installs both.
@@ -799,8 +799,7 @@ Each `vfs.execute` call SHALL run on the provider that its `provider_name` argum
 
 - **GIVEN** `resolve_execution_provider("nonexistent")` is called
 - **WHEN** the factory looks up the name
-- **THEN** an error is raised with a message identifying the unknown name before any
-  `FsOperations` or session is constructed
+- **THEN** an error is raised with a message identifying the unknown name, and no code runs
 
 #### Scenario: MissingMontyExtraRaises
 

@@ -71,7 +71,8 @@ The system SHALL validate that any `path_prefix` stored via `set_permission` or
 
 The system SHALL exclude unauthorized paths from list and stat results.
 An agent SHALL NOT be able to discover or reference paths it cannot read.
-For any principal and any set of candidate paths, the visible subset produced by pruning SHALL equal the set of candidates for which `check_permission(principal, namespace, path, "read")` is true — the same rules, evaluated once for the whole candidate set or once per candidate, SHALL yield the same visible set.
+For any principal and any set of candidate paths, the visible subset produced by pruning SHALL equal the set of candidates for which the principal's read permission check passes (`PermissionCheck`).
+The same rules, evaluated once for the whole candidate set or once per candidate, SHALL yield the same visible set.
 The equivalence SHALL hold wherever pruning is evaluated, including inside a metadata store query that selects a page of list entries, child entries, search candidates, or search occurrences.
 A file in the trash prefix (file-operations `TrashPrefix`) SHALL be visible to a principal if and only if the principal currently has read permission on the path the file owned before displacement, so a later change to the rules on that path applies to the file in the trash.
 A permission rule whose path prefix lies in the trash prefix, which the VFS does not create, SHALL NOT affect the visibility of any file or the permission decision of any file operation, including a directory move.
@@ -93,13 +94,13 @@ Because that decision depends on the entry itself, an operation addressed to a t
 
 - **GIVEN** a principal with read on `/`, no operations on `/secret/`, and read on `/secret/shared/`, and 1000 candidate paths spread across those prefixes
 - **WHEN** the candidates are pruned for a list or search
-- **THEN** the visible set equals the set of candidates for which `check_permission` individually returns true, including `/secret/shared/*` and excluding every other `/secret/*`
+- **THEN** the visible set equals the set of candidates for which the read permission check individually passes, including `/secret/shared/*` and excluding every other `/secret/*`
 
 #### Scenario: StorePrunedSearchMatchesPerPathCheck
 
 - **GIVEN** the principal and grants above, and identical content at 1000 paths spread across those prefixes, on a store with and on a store without `NativeTextSearch`
 - **WHEN** the principal runs GLOB and REGEX searches that match every path on both stores, and a FULLTEXT search that matches every path on the store with `NativeTextSearch`, and pages each to its last page
-- **THEN** for each search the set of result paths equals the set of paths for which `check_permission` individually returns true
+- **THEN** for each search the set of result paths equals the set of paths for which the read permission check individually passes
 
 #### Scenario: TrashVisibilityFollowsFormerPath
 
@@ -158,7 +159,7 @@ Cross-namespace access requires an explicit permission entry for the foreign nam
 The system SHALL support the following operation types: read, write, delete, execute, and admin.
 The admin operation SHALL grant permission management on the associated subtree.
 The system SHALL enforce the `execute` permission at the `vfs.execute` entry point.
-A principal that does not have `execute` permission on the provided `cwd` SHALL cause `vfs.execute` to raise `PermissionDeniedError` before any session, `FsOperations`, or provider is constructed — consistent with every other VFS operation.
+A principal that does not have `execute` permission on the provided `cwd` SHALL cause `vfs.execute` to raise `PermissionDeniedError` before the provider is resolved and before any code runs or any file is touched, consistent with every other VFS operation.
 All other operation types (`read`, `write`, `delete`, `admin`) are unchanged.
 
 #### Scenario: ReadOnlyPrincipal
@@ -171,8 +172,7 @@ All other operation types (`read`, `write`, `delete`, `admin`) are unchanged.
 
 - **GIVEN** a principal with `{read, write}` but not `{execute}` on `/workspace/`
 - **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty", cwd="/workspace/")` is called
-- **THEN** `PermissionDeniedError` is raised immediately — no session is created, no FsOperations
-  is constructed, and no provider dispatch occurs
+- **THEN** `PermissionDeniedError` is raised, no code runs, and no file is touched
 
 #### Scenario: ExecutePermissionStorable
 
@@ -248,7 +248,10 @@ The names table stores identifiers as opaque text regardless of format.
 
 `VFS.require_permission(namespace_id, path, *, principal_id, operation)` SHALL return `None` when the principal may perform `operation` on `path`.
 Otherwise it SHALL raise the error that a VFS operation of that type raises for that principal and path: `PermissionDeniedError`, or `NotFoundError` for a trash path that the principal may not use or that no file holds (`InvisiblePruning`).
-For a path in the trash prefix, `operation="write"` SHALL raise the `ValueError` that writing into the trash raises, `operation="execute"` SHALL raise the `ValueError` that running code there raises (file-operations `TrashPrefix`), and `operation="admin"` SHALL raise the `ValueError` that granting on that path raises (`PermissionGranting`), each with the same message and before any storage access.
+For a path in the trash prefix, `operation="write"` SHALL raise the `ValueError` that writing into the trash raises, `operation="execute"` SHALL raise the `ValueError` that running code there raises (file-operations `TrashPrefix`), and `operation="admin"` SHALL raise the `ValueError` that granting on that path raises (`PermissionGranting`), each with the same message.
+These three refusals depend only on the path and SHALL be raised before any storage access.
+A `read` or `delete` check on a path below the trash root depends on the stored entries.
+The `read` check for a directory below the trash root, as for `cd` into it (session `CdOperation`), passes exactly when the directory holds an entry the principal may read.
 For every principal and path, its decision SHALL equal the permission decision of a VFS operation that addresses that single path with that operation type (for example `stat`, `read`, `versions`, `write`, `rollback`, `delete`, and `cd`).
 It makes no claim about operations that decide over a set of paths: a directory move checks the whole subtree, and a listing hides what the principal may not read instead of raising.
 `operation` SHALL be one of the operation types of `OperationGranularity`; any other value SHALL be refused with `ValueError` before any storage access.
@@ -284,6 +287,12 @@ Each call SHALL be one VFS operation (observability `OTelSpansOnAllOperations`).
 - **GIVEN** the displaced file above and a principal with every operation on `/`
 - **WHEN** the principal calls `require_permission` for `/.trash/<id>/plan.md` with `operation="write"`, `"execute"`, and `"admin"`, and writes to, rolls back, runs code in, and grants on that path
 - **THEN** each check raises `ValueError` with the message its operations raise, and with `operation="read"` or `operation="delete"` the check returns `None` and reading and deleting the entry succeed
+
+#### Scenario: TrashDirectoryCheckFollowsReadableEntry
+
+- **GIVEN** a file displaced from `/secret/plan.md` to `/.trash/<id>/plan.md`, a principal that may read `/secret/`, and a principal that may not
+- **WHEN** each principal calls `require_permission` for `/.trash/<id>/` with `operation="read"`
+- **THEN** the check returns `None` for the first principal and raises `NotFoundError` for the second
 
 #### Scenario: UnknownOperationRefused
 

@@ -26,27 +26,27 @@ The `cwd` SHALL default to `"/"` on construction and SHALL always be an absolute
 
 ### Requirement: RelativePathResolution
 
-The Session SHALL resolve all path arguments through the current `cwd` before passing them to the VFS.
+The Session SHALL resolve all path arguments against the current `cwd`.
 Absolute paths SHALL pass through unchanged (after normalization).
 Relative paths SHALL be joined with `cwd` and normalized using POSIX path semantics.
 
 #### Scenario: RelativePathResolved
 
-- **GIVEN** `cwd` is `"/src/"`
+- **GIVEN** `cwd` is `"/src/"` and a readable file `"/src/utils.py"`
 - **WHEN** a principal reads `"./utils.py"`
-- **THEN** the VFS receives `"/src/utils.py"`
+- **THEN** the content of `"/src/utils.py"` is returned
 
 #### Scenario: DotDotResolved
 
 - **GIVEN** `cwd` is `"/src/app/"`
 - **WHEN** a principal writes to `"../config.py"`
-- **THEN** the VFS receives `"/src/config.py"`
+- **THEN** `"/src/config.py"` holds the written content
 
 #### Scenario: AbsolutePathPassthrough
 
-- **GIVEN** `cwd` is `"/src/"`
+- **GIVEN** `cwd` is `"/src/"` and a readable file `"/data/file.txt"`
 - **WHEN** a principal stats `"/data/file.txt"`
-- **THEN** the VFS receives `"/data/file.txt"` (unchanged)
+- **THEN** the returned stat is for `"/data/file.txt"` (unchanged)
 
 ### Requirement: PathTraversalPrevention
 
@@ -63,7 +63,7 @@ Traversal above `"/"` SHALL be silently clamped (POSIX normpath behavior: `normp
 ### Requirement: CdOperation
 
 The Session SHALL provide a `cd(path)` operation that updates `cwd`.
-The path (absolute or relative) SHALL be resolved, then validated for read permission through the public VFS permission check (access-control `PermissionCheck`), so a `cd` is traced like any other VFS operation.
+The path (absolute or relative) SHALL be resolved, then validated for read permission as access-control `PermissionCheck` decides it, and the check SHALL be traced like any other VFS operation.
 If the principal lacks read permission on the target, `PermissionDeniedError` SHALL be raised and `cwd` SHALL remain unchanged.
 `cd` into the trash root `/.trash/` SHALL succeed for every principal (file-operations `TrashPrefix`).
 A target below the trash root is a trash directory with no record of its own: `cd` into it SHALL succeed when it holds an entry the principal may read (access-control `InvisiblePruning`), and SHALL otherwise raise `NotFoundError`, the same error and message a trash directory that does not exist raises.
@@ -115,7 +115,7 @@ A target below the trash root is a trash directory with no record of its own: `c
 
 - **GIVEN** OTel is configured and the principal has read permission on `"/workspace/"`
 - **WHEN** `cd("/workspace/")` is called
-- **THEN** a `vfs.require_permission` span exists carrying vfs.path `"/workspace/"`, and every metadata store call the check makes is a child span of it
+- **THEN** a VFS operation span exists carrying vfs.path `"/workspace/"`, and every metadata store call is a child span of it, or of the store call span that made it
 
 ### Requirement: PwdOperation
 
@@ -129,41 +129,41 @@ The Session SHALL provide a `pwd()` operation that returns the current `cwd` str
 
 ### Requirement: SessionProxiesVFS
 
-The Session SHALL expose the same file operations as VFS (`read`, `write`, `delete`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `search`, `versions`, `rollback`, `copy`, `move`, `execute`), each resolving path arguments through `cwd` before delegating to the underlying VFS instance.
-The Session SHALL expose the VFS permission check as `require_permission(path, *, operation)`, which resolves `path` through `cwd` and delegates to `VFS.require_permission` with the session's namespace and principal (access-control `PermissionCheck`).
+The Session SHALL expose the same file operations as VFS (`read`, `write`, `delete`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `search`, `versions`, `rollback`, `copy`, `move`, `execute`), each behaving as the VFS operation of the same name called with its path arguments resolved against `cwd`.
+The Session SHALL expose the VFS permission check as `require_permission(path, *, operation)`, which SHALL behave as `VFS.require_permission` called with `path` resolved against `cwd` and the session's namespace and principal (access-control `PermissionCheck`).
 The collection operations (`list`, `list_children`, `search`, `versions`) SHALL return the VFS's `Page` unchanged (file-operations `CollectionPaging`).
 `stat` and `stat_many` SHALL return the VFS's `FileStat` values unchanged (file-operations `StatReportsCurrentSize`, `BatchedStat`), and `lookup` SHALL return the VFS's result unchanged (file-operations `PathLookup`).
 `session.execute(code, ...)` SHALL behave as `vfs.execute` called with the session's namespace, principal, and current `cwd`, including its permission checks and error results (execution `VfsExecutePermission`, `VfsExecuteErrorTranslation`).
 
 #### Scenario: AllPathArgsResolved
 
-- **GIVEN** `cwd` is `"/workspace/"`
+- **GIVEN** `cwd` is `"/workspace/"` and readable files under `"/workspace/src/"`
 - **WHEN** a principal calls `session.list("src/")` (relative)
-- **THEN** the VFS receives `list("/workspace/src/")`
+- **THEN** the result equals the VFS's `list("/workspace/src/")` for the same principal
 
 #### Scenario: CopyBothPathsResolved
 
-- **GIVEN** `cwd` is `"/workspace/"`
+- **GIVEN** `cwd` is `"/workspace/"` and a readable file `"/workspace/a.py"`
 - **WHEN** a principal calls `session.copy("a.py", "../archive/a.py")`
-- **THEN** the VFS receives `copy("/workspace/a.py", "/archive/a.py")`
+- **THEN** `"/archive/a.py"` holds the content of `"/workspace/a.py"`, and `"/workspace/a.py"` is unchanged
 
 #### Scenario: SessionRequirePermissionResolved
 
-- **GIVEN** `cwd` is `"/workspace/"`
+- **GIVEN** `cwd` is `"/workspace/"` and the principal may write only under `"/workspace/src/"`
 - **WHEN** a principal calls `session.require_permission("src/a.py", operation="write")`
-- **THEN** the VFS receives `require_permission(namespace_id, "/workspace/src/a.py", principal_id=..., operation="write")` with the session's namespace and principal
+- **THEN** the call returns without error, as `VFS.require_permission` does for `"/workspace/src/a.py"` with the session's namespace and principal
 
 #### Scenario: SessionLookupResolved
 
-- **GIVEN** `cwd` is `"/workspace/"`
+- **GIVEN** `cwd` is `"/workspace/"` and a readable file `"/workspace/src/a.py"`
 - **WHEN** a principal calls `session.lookup("src/")`
-- **THEN** the VFS receives `lookup(namespace_id, "/workspace/src/", principal_id=...)` with the session's namespace and principal
+- **THEN** the result equals the VFS's `lookup` of `"/workspace/src/"` with the session's namespace and principal: a directory entry for `"/workspace/src/"`
 
 #### Scenario: SessionExecuteProxiesToVfs
 
 - **GIVEN** a `Session` constructed with `namespace_id` and `principal_id`
 - **WHEN** `session.execute(code, provider_name="monty", ...)` is called
-- **THEN** `vfs.execute(code, namespace_id=session.namespace_id, principal_id=session.principal_id, cwd=session.cwd, ...)` is invoked
+- **THEN** the code runs in the session's namespace as the session's principal, with `cwd` equal to `session.cwd` (the execute audit event records that principal and cwd)
 
 #### Scenario: SessionCollectionsReturnPage
 
@@ -181,13 +181,13 @@ The collection operations (`list`, `list_children`, `search`, `versions`) SHALL 
 
 The `Session.search` method SHALL accept a `find_predicates` passthrough parameter: `session.search(query, *, scope, search_type, find_predicates=None, match_mode=FullTextMatchMode.ALL, recursive=True, limit=None, cursor=None)`.
 Every parameter after `query` SHALL be keyword-only.
-The `find_predicates` value SHALL be forwarded to the underlying `vfs.search` call unchanged; all other parameters and behavior are unchanged.
+A search through the session with a `find_predicates` value SHALL return what `vfs.search` returns with that value for the same resolved scope; all other parameters and behavior are unchanged.
 
 #### Scenario: FindPredicatesPassthrough
 
-- **GIVEN** a `Session` and a `FindPredicates` value
+- **GIVEN** a `Session`, a `FindPredicates` value, and files in scope that it does and does not select
 - **WHEN** `session.search(query, scope=scope, search_type=SearchType.FIND, find_predicates=pred)` is called
-- **THEN** `vfs.search` is invoked with the same `find_predicates` value forwarded unchanged
+- **THEN** the result holds exactly the files `vfs.search` returns for the same scope and `find_predicates` value
 
 #### Scenario: PositionalScopeRefused
 
