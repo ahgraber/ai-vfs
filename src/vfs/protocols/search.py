@@ -9,7 +9,7 @@ from typing import Protocol, runtime_checkable
 from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, VersionMeta
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class FindPredicates:
     """Typed predicates for FIND searches; all fields optional, combined conjunctively.
 

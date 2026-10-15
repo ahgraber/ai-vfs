@@ -17,7 +17,7 @@ import tempfile
 from vfs import VFS, Session, VFSConfig
 
 
-@dataclass
+@dataclass(kw_only=True)
 class DemoWorld:
     """The live objects the server shares across every request and inspector call."""
 

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import NoReturn, Protocol, runtime_checkable
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class FsStat:
     """Minimal stat record at the FS-port floor.
 

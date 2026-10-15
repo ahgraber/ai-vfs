@@ -190,7 +190,7 @@ class GCResult(BaseModel):
     reason: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SearchArtifact:
     """Envelope representing one provider's search index artifact for a file version.
 

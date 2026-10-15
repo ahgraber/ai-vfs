@@ -33,7 +33,7 @@ import zipfile
 from defusedxml.ElementTree import fromstring as xml_fromstring
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ExtractedFile:
     """One text artifact produced from a binary document.
 
@@ -79,7 +79,7 @@ class PdfExtractor:
 
     async def extract(self, content: bytes) -> list[ExtractedFile]:
         """Extract the PDF's text layer into a single ``.md`` sidecar."""
-        return [ExtractedFile(".md", await _liteparse_text(content))]
+        return [ExtractedFile(suffix=".md", text=await _liteparse_text(content))]
 
 
 def _localname(tag: str) -> str:
@@ -132,7 +132,7 @@ class OfficeTextExtractor:
             text = await _liteparse_text(content)
         else:
             text = await asyncio.to_thread(_strip_ooxml_text, content)
-        return [ExtractedFile(".txt", text)]
+        return [ExtractedFile(suffix=".txt", text=text)]
 
 
 def _safe_segment(name: str) -> str:
@@ -187,7 +187,7 @@ class XlsxExtractor:
                 writer = csv.writer(buffer, lineterminator="\n")
                 for row in _trim_trailing_blank_rows(rows):
                     writer.writerow(row)
-                outputs.append(ExtractedFile(f".{segment}.csv", buffer.getvalue()))
+                outputs.append(ExtractedFile(suffix=f".{segment}.csv", text=buffer.getvalue()))
             return outputs
         finally:
             workbook.close()

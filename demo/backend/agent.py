@@ -42,7 +42,7 @@ OUTPUT_MAX_CHARS = 30_000
 LINE_MAX_CHARS = 2_000
 
 
-@dataclass
+@dataclass(kw_only=True)
 class AgentDeps:
     """What every tool receives via `RunContext.deps` — the VFS boundary, nothing more."""
 

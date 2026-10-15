@@ -30,7 +30,7 @@ costs round trips, not work, because each page is one index-served query.
 T = TypeVar("T")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Page(Generic[T]):
     """One page of a collection operation.
 

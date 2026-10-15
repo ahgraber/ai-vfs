@@ -8,7 +8,7 @@ from typing import Any, Protocol, runtime_checkable
 from vfs.paging import DEFAULT_PAGE_SIZE
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ExecutionResult:
     """Result returned by an execution provider.
 
@@ -31,7 +31,7 @@ class ExecutionResult:
     output_truncated: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ExecutionCapabilities:
     """Description of an execution provider's declared capabilities.
 
@@ -51,7 +51,7 @@ class ExecutionCapabilities:
     enforces_memory_limit: bool = False
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ResourceLimits:
     """Per-execution resource limits.
 

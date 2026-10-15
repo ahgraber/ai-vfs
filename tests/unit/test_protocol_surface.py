@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import importlib
 import inspect
 from pathlib import Path
@@ -255,6 +256,34 @@ def test_vfs_and_session_keyword_only_parameters():
     }
     assert {name: _shape(getattr(VFS, name)) for name in vfs_expected} == vfs_expected
     assert {name: _shape(getattr(Session, name)) for name in session_expected} == session_expected
+
+
+def _public_dataclasses() -> list[type]:
+    """Dataclasses in ``vfs.__all__``, plus four that public methods and protocols return or take but the package does not re-export."""
+    import vfs
+    from vfs.models import SearchArtifact
+    from vfs.paging import Page
+    from vfs.protocols.fs_port import FsStat
+    from vfs.protocols.search import FindPredicates
+
+    exported = [obj for name in vfs.__all__ if dataclasses.is_dataclass(obj := getattr(vfs, name))]
+    return [*exported, Page, SearchArtifact, FsStat, FindPredicates]
+
+
+def _placeholder(field: dataclasses.Field) -> object:
+    if field.default_factory is not dataclasses.MISSING:
+        return field.default_factory()
+    return None if field.default is dataclasses.MISSING else field.default
+
+
+@pytest.mark.parametrize("cls", _public_dataclasses(), ids=lambda cls: cls.__name__)
+def test_exported_dataclasses_refuse_positional_fields(cls):
+    """KeywordOnlyArguments: a public dataclass takes every field by name and refuses one passed by position."""
+    values = {field.name: _placeholder(field) for field in dataclasses.fields(cls)}
+    by_name = cls(**values)
+    assert {name: getattr(by_name, name) for name in values} == values
+    with pytest.raises(TypeError, match="positional"):
+        cls(*values.values())
 
 
 _NATIVE_SEARCH_SHAPES = {

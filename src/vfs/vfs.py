@@ -116,7 +116,7 @@ class _BlobFenceConflictError(Exception):
     """Internal signal that GC fenced a hash between registration and publication."""
 
 
-@dataclass
+@dataclass(kw_only=True)
 class _MovePlan:
     """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move intends."""
 

@@ -17,8 +17,8 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 1. Dataclasses
 
-- [ ] 1.1 Add `kw_only=True` to every `@dataclass` in `src/vfs` and `demo/backend` (16 classes, including `ExecutionResult`, `ExecutionCapabilities`, `ResourceLimits`, `FsOperations`, `SearchArtifact`, and `Page`), and update each construction that passes fields by position (design `KeywordOnlyDataclasses`).
-- [ ] 1.2 Test: `tests/unit/test_protocol_surface.py::test_exported_dataclasses_refuse_positional_fields` — constructing each exported dataclass with a positional field raises `TypeError`.
+- [x] 1.1 Add `kw_only=True` to every `@dataclass` in `src/vfs` and `demo/backend` (16 classes, including `ExecutionResult`, `ExecutionCapabilities`, `ResourceLimits`, `FsOperations`, `SearchArtifact`, and `Page`), and update each construction that passes fields by position (design `KeywordOnlyDataclasses`).
+- [x] 1.2 Test: `tests/unit/test_protocol_surface.py::test_exported_dataclasses_refuse_positional_fields` — constructing each exported dataclass with a positional field raises `TypeError`.
   Evidences file-operations `KeywordOnlyArguments` for class constructors.
 
 ## 2. Storage and retention queries

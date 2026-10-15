@@ -66,7 +66,7 @@ class OperationCounter:
         return self._count
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RunDiagnostics:
     """Per-run flags the sandbox surfaces set and ``vfs.execute`` reads after the run.
 
@@ -87,7 +87,7 @@ class RunDiagnostics:
     stderr: str = ""
 
 
-@dataclass
+@dataclass(kw_only=True)
 class FsOperations:
     """Session-bound shell-operation callables for sandboxed execution.
 

@@ -25,7 +25,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import set_tracer_provider
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Tracing:
     """Handles for the running MLflow server and the OTel provider feeding it."""
 

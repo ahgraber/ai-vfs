@@ -74,7 +74,7 @@ def validated_search_start(
     return tuple(key)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class SearchRun:
     """State of one search page: its arguments, the cursor position, and the results collected.
 
