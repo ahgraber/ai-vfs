@@ -206,10 +206,18 @@ The limitation to plan around: `InMemoryFs` is bounded by the Node.js heap (~1.5
 just-bash is a direct precedent for giving agents a sandboxed filesystem.
 The `MountableFs` pattern and the `OverlayFs` behavior (reads pass through to disk, writes stay in memory) apply directly to agent workspaces that need to see real project files while containing their mutations.
 
+A pure-Python port, [dbreunig/just-bash-py](https://github.com/dbreunig/just-bash-py) (PyPI `just-bash`, Apache-2.0), is the bash provider ai-vfs uses.
+Its `Bash(fs=...)` accepts any duck-typed object with async, path-based, whole-file methods, and `Bash(commands=...)` replaces the command registry, so a host can override `grep` and `find`.
+The port is third-party (not Vercel) and an AI-generated reimplementation.
+As of 2026-10-15, v0.2.1 (2026-06-04) is still the latest release, there have been no commits since that day, and it has about 60 stars and one maintainer.
+Upstream has moved to 3.6.0 (process substitution, `CommandContext.origCommand`, `IFileSystem.createExclusive`, `find`/`grep` fixes), and the port tracks none of it.
+The port documents loop, recursion, and execution limits but has no memory cap.
+
 #### bashkit (everruns/bashkit)
 
 bashkit is a virtual bash interpreter with a virtual filesystem, written in Rust for multi-tenant environments — conceptually similar to just-bash but with PyO3/NAPI-RS bindings.
-It has 100+ GitHub stars (30 at the time of the earliest research turn) and ships as `bashkit` v0.1.4 on crates.io.
+As of 2026-10-15 it has about 300 GitHub stars and ships as v0.18.2 (2026-09-22) on crates.io and PyPI (`bashkit`, MIT), with roughly weekly releases since v0.1.4 (2026-02).
+Breaking changes are still frequent (0.12, 0.15, 0.16, and 0.17 each broke the API), and nearly all commits come from one maintainer.
 All 150 of its commands are reimplemented in Rust: zero process spawning, fully in-process.
 It is POSIX-compliant (IEEE 1003.1-2024 Shell Command Language) with extensive bash extensions: arrays, associative arrays, brace expansion, extended globs, process substitution, coprocesses.
 
@@ -221,12 +229,19 @@ bashkit is built to be called by an LLM directly.
 Its `BashTool` contract carries streaming output, system prompts, and discovery metadata, with first-class pydantic-ai integration via `bashkit.pydantic_ai.create_bash_tool()` and LangChain integration through the Python bindings.
 Scripted tool orchestration composes multiple tool definitions into multi-tool bash scripts, and an MCP server mode runs via `bashkit mcp`.
 Experimental features include virtual git operations on the VFS and embedded language runtimes: Python via Monty, TypeScript via ZapCode. bashkit and Monty are designed to compose.
-Language bindings cover Python (PyO3, `bashkit-python` on PyPI) and JavaScript/TypeScript (NAPI-RS, for Node, Bun, and Deno).
+Language bindings cover Python (PyO3, `bashkit` on PyPI, abi3 wheels for Linux, macOS, and Windows) and JavaScript/TypeScript (NAPI-RS, for Node, Bun, and Deno).
 Each `Bash` instance is fully isolated, which is what makes it multi-tenant.
 
 Cloud-backing means implementing the `FileSystem` trait in Rust, most naturally against the `object_store` crate or Apache OpenDAL.
 `MountableFs` accepts any `Arc<dyn FileSystem>`, so a custom Rust backend wrapping `object_store` bridges S3, Azure, and GCS — roughly 500 lines of Rust, estimated at one to two weeks of work — and bashkit's tokio-based async architecture aligns with these async storage crates.
 A Python-side staging pattern works today; live cloud access requires Rust, because the Python bindings do not expose the filesystem trait to Python.
+
+The Python bindings as of v0.18.2 add three things, and still lack one.
+`Bash(custom_builtins={name: callback})` registers sync or async Python callbacks as commands, and a custom builtin takes precedence over the baked-in one of the same name, so `grep` and `find` can be overridden.
+The callback's `BuiltinContext` carries argv, stdin, cwd, env, and `fs` (the bashkit VFS, since v0.10.0).
+The constructor takes resource limits, including `max_memory`, `timeout_seconds`, `max_commands`, and `max_loop_iterations`; default caps are 100 MB of VFS, 10 MB per file, 10K files, and 1 MiB each of stdout and stderr.
+A Python program still cannot supply the filesystem itself: the Python `FileSystem` offers only the in-memory store, `FileSystem.real(host_path)`, and a capsule handle for other Rust extensions.
+The JS bindings do accept an embedder `fs` object that replaces the VFS, so the capability exists in bashkit but not for Python.
 
 Of everything surveyed, bashkit is the most complete vision of a sandboxed virtual environment for agents.
 VFS, bash interpreter, and embedded language runtimes (Monty for Python, ZapCode for TypeScript) together amount to a virtual OS layer, with better performance and memory safety than just-bash's TypeScript equivalent.
@@ -686,7 +701,7 @@ A complete ai-vfs would likely combine six of these ideas: an fsspec-compatible 
 **How the concrete pieces resolve against the multi-tenant constraint.**
 The VFS layer resolves to fsspec + `DirFileSystem`: in-process, per-user isolation via path prefix, no FUSE, with backends for S3, Azure, and GCS.
 It is the clear winner; PyFilesystem2 + SubFS is the stalled alternative.
-Execution resolves to Monty or Bashkit for Tier 2, Eryx or wasmtime-py for Tier 3, and OPFS + Pyodide for the client tier.
+Execution resolves to Monty or the Python just-bash port for Tier 2 (§3.4 explains why not Bashkit), Eryx or wasmtime-py for Tier 3, and OPFS + Pyodide for the client tier.
 All are in-process or client-side, with no per-user VM or container; per-user isolation is application-layer path namespacing on the server or the browser origin sandbox on the client.
 Postgres and MongoDB do not resolve to a filesystem natively: no tool in the survey handles either cleanly as a filesystem, so both are exposed via registered tool functions instead.
 TigerFS does not fit as a substrate here.
@@ -1004,3 +1019,26 @@ Two of ZeroFS's ideas are worth noting even though neither changes the verdict.
 Streaming large blobs is unimplemented today (`BlobStoreProtocol.put_stream`/`get_stream` currently raise `NotImplementedError`), but if large-file support becomes a real need, S3's own multipart API gets there faster than adopting a whole POSIX filesystem layer.
 And ZeroFS's HA leader-standby pattern for metadata (conditional-write leader election that prevents split-brain without clock sync) is a neat design, but ai-vfs's Postgres and Mongo metadata stores already have mainstream, better-supported HA options at the DB layer.
 Adopting a bespoke replication protocol here would be a step backward in maturity from what is already available.
+
+### 3.4 Bash provider fit: just-bash over Bashkit
+
+ai-vfs uses the Python just-bash port as its bash provider, not Bashkit, because just-bash is the only in-process bash runtime that lets Python supply the filesystem.
+Its `fs=` object is async, so the provider passes every `cat`, `ls`, and redirection straight to the FS-port, and `Session` applies permissions, audit, and compare-and-swap to each operation.
+Bashkit's Python bindings (v0.18.2, checked 2026-10-15) do not accept a host filesystem, so shell file operations would land in Bashkit's own VFS instead of the governed VFS.
+
+The choice rests on one assumption: governance holds on every shell file operation, not once per run.
+Two ways to use Bashkit exist today, and each breaks that assumption or costs more than the provider is worth:
+
+- **Staging:** copy the permitted files into Bashkit, run the script, and write the differences back.
+  Permissions are checked at copy time instead of per operation, audit records the batch write-back instead of each command, and concurrent writers get a wider race window.
+- **A Rust bridge:** implement Bashkit's `FileSystem` trait in Rust and call back into Python through PyO3.
+  The earlier estimate is about 500 lines of Rust and one to two weeks, and it adds a native build and per-platform wheels to a pure-Python project.
+
+Bashkit is ahead on everything else that matters to a provider: it is actively maintained, its Python custom builtins can override `grep` and `find` the way the just-bash provider does, and it caps memory, which just-bash does not.
+The just-bash port is the weaker dependency: it has had no release or commit since 2026-06-04, has one maintainer, and is falling behind upstream.
+
+**Revisit when** Bashkit's Python bindings accept a host-supplied filesystem object (the JS bindings already do).
+At that point Bashkit could back the FS-port the way just-bash does, and its memory caps and maintenance would decide the comparison.
+
+**Fallback if the just-bash port stays dormant or breaks:** vendor or fork it.
+It is pure Python and Apache-2.0, and the ai-vfs coupling is one adapter (`src/vfs/execution/just_bash_provider.py`) and its tests, so owning the code is cheap; ai-vfs would then also own its bash conformance.
