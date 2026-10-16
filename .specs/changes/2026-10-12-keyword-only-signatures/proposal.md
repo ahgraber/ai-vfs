@@ -110,6 +110,7 @@ Ladders to the north star's design principle 4, "Portable and embeddable": one c
 - Test helpers follow the rule, converted in one task near the end (decided with the user on 2026-10-15).
 - Parameter renames join the scope, because keyword-only makes every name part of the contract and a later rename breaks callers (decided with the user on 2026-10-15, item by item; the list is in Scope).
 - Every function, private helpers included, takes the value it acts on first and the namespace and principal by keyword, so the change leaves one order in the codebase (decided with the user on 2026-10-16).
+  The exported `resolve_path` follows the same order, `resolve_path(path, *, cwd)` (decided with the user on 2026-10-16).
 - The internal audit helper for a permission change takes `grantor_id` and `grantee_id`, following the convention that a call with two principals names each by its role, and the `permission_change` audit event records the grantee under the detail key `grantee_id` (decided with the user on 2026-10-16).
 
 ## Placement

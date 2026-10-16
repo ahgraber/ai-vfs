@@ -289,7 +289,7 @@ async def test_session_lookup_resolved_through_cwd(vfs_no_audit):
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
     await vfs.write("/workspace/src/a.py", namespace_id=ns.id, data=b"a", principal_id=owner.id)
-    session = Session(vfs, ns.id, owner.id)
+    session = Session(vfs, namespace_id=ns.id, principal_id=owner.id)
     await session.cd("/workspace/")
 
     assert await session.lookup("src/") == DirectoryEntry(path="/workspace/src/")

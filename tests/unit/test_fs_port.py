@@ -45,7 +45,7 @@ async def env(vfs_no_audit):
         path_prefix="/",
         operations={"read", "write", "delete"},
     )
-    port = SessionFsPort(Session(vfs_no_audit, ns.id, agent.id))
+    port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id))
     return vfs_no_audit, ns, admin, agent, port
 
 
@@ -55,7 +55,7 @@ async def otel_session_env(otel_vfs_instance):
     ns, _admin, agent = await admin_and_agent(
         otel_vfs_instance, {"read", "write", "delete", "execute"}, namespace_name="port-otel"
     )
-    return otel_vfs_instance, ns, agent, Session(otel_vfs_instance, ns.id, agent.id)
+    return otel_vfs_instance, ns, agent, Session(otel_vfs_instance, namespace_id=ns.id, principal_id=agent.id)
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ class TestFsPortContract:
     @pytest.mark.asyncio
     async def test_fs_port_move_keeps_history_and_charges_budget(self, env, audit_events):
         vfs_no_audit, ns, _, agent, _ = env
-        session = Session(vfs_no_audit, ns.id, agent.id)
+        session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
         unmetered = SessionFsPort(session)
         await unmetered.write("/src.txt", b"v1")
         await unmetered.write("/src.txt", b"v2")
@@ -91,7 +91,7 @@ class TestFsPortContract:
     @pytest.mark.asyncio
     async def test_fs_port_delete_tombstones_audits_and_charges_budget(self, env, audit_events):
         vfs_no_audit, ns, _, agent, _ = env
-        session = Session(vfs_no_audit, ns.id, agent.id)
+        session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
         await SessionFsPort(session).write("/doomed.txt", b"bytes")
         port = SessionFsPort(session, ResourceLimits(max_operations=1), OperationCounter(1))
 
@@ -115,7 +115,7 @@ class TestFsPortContract:
             path_prefix="/",
             operations={"read", "write"},
         )
-        port = SessionFsPort(Session(vfs_no_audit, ns.id, writer.id))
+        port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=writer.id))
         await port.write("/kept.txt", b"bytes")
 
         with pytest.raises(PermissionDeniedError):
@@ -160,7 +160,9 @@ class TestFsPortContract:
             path_prefix="/",
             operations={"read", "write"},
         )
-        await SessionFsPort(Session(vfs_no_audit, ns.id, author.id)).write("/secret.txt", b"x")
+        await SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=author.id)).write(
+            "/secret.txt", b"x"
+        )
         # A principal granted only under /pub cannot read /secret.txt.
         outsider = await vfs_no_audit.create_principal("outsider")
         await vfs_no_audit.grant(
@@ -170,7 +172,7 @@ class TestFsPortContract:
             path_prefix="/pub/",
             operations={"read"},
         )
-        port = SessionFsPort(Session(vfs_no_audit, ns.id, outsider.id))
+        port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=outsider.id))
         with pytest.raises(PermissionDeniedError):
             await port.read("/secret.txt")
 
@@ -253,14 +255,16 @@ class TestFsPortResourceGovernance:
     @pytest.mark.asyncio
     async def test_write_over_max_write_bytes_is_refused(self, env):
         vfs_no_audit, ns, _, agent, _ = env
-        port = SessionFsPort(Session(vfs_no_audit, ns.id, agent.id), ResourceLimits(max_write_bytes=8))
+        port = SessionFsPort(
+            Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id), ResourceLimits(max_write_bytes=8)
+        )
         with pytest.raises(ResourceLimitExceededError):
             await port.write("/big.txt", b"x" * 9)
 
     @pytest.mark.asyncio
     async def test_native_mount_and_verbs_share_one_operation_budget(self, env):
         vfs_no_audit, ns, _, agent, _ = env
-        session = Session(vfs_no_audit, ns.id, agent.id)
+        session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
         # A budget of 2 shared between the injected verbs and the port: the port
         # spends one on write, fs_ops spends the second on cat, the third is refused.
         limits = ResourceLimits(max_operations=2)
@@ -283,7 +287,7 @@ class TestFsPortResourceGovernance:
     async def test_each_port_method_charges_the_shared_budget(self, env, method):
         """FsPortEnforcesResourceLimits: every port method spends one operation of the shared budget."""
         vfs_no_audit, ns, _, agent, _ = env
-        session = Session(vfs_no_audit, ns.id, agent.id)
+        session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
         await SessionFsPort(session).write("/a.txt", b"hi")
         counter = OperationCounter(1)
         port = SessionFsPort(session, ResourceLimits(max_operations=1), counter)
@@ -330,7 +334,10 @@ async def _port_with_three_item_ceiling(env):
     diagnostics = RunDiagnostics()
     counter = OperationCounter(100)
     port = SessionFsPort(
-        Session(vfs_no_audit, ns.id, agent.id), ResourceLimits(max_result_items=3), counter, diagnostics
+        Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id),
+        ResourceLimits(max_result_items=3),
+        counter,
+        diagnostics,
     )
     return port, diagnostics, counter
 
@@ -399,7 +406,11 @@ async def test_mkdir_without_write_refused_and_charged(vfs_no_audit):
         vfs_no_audit, {"/": {"read", "write"}, "/ro/": {"read"}}, namespace_name="mkdir-ns"
     )
     limits = ResourceLimits(max_operations=2)
-    port = SessionFsPort(Session(vfs_no_audit, ns.id, reader.id), limits, OperationCounter(limits.max_operations))
+    port = SessionFsPort(
+        Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id),
+        limits,
+        OperationCounter(limits.max_operations),
+    )
 
     with pytest.raises(PermissionDeniedError):
         await port.mkdir("/ro/d")
@@ -414,7 +425,7 @@ async def test_mkdir_checks_the_directory_form_of_the_path(vfs_no_audit):
     ns, _admin, reader = await admin_and_reader(
         vfs_no_audit, {"/": {"read"}, "/ro/w/": {"read", "write"}}, namespace_name="mkdir-form"
     )
-    port = SessionFsPort(Session(vfs_no_audit, ns.id, reader.id))
+    port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id))
 
     await port.mkdir("/ro/w")
     with pytest.raises(PermissionDeniedError):

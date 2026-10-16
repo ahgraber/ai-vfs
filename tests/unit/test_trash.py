@@ -378,7 +378,7 @@ async def test_former_path_reader_can_cd_into_trash(vfs_instance):
     """A principal who may read a trash entry can make its trash directory, and the trash root, the cwd."""
     namespace, reader, _outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
     entry_dir = posixpath.dirname(trash_path) + "/"
-    session = Session(vfs_instance, namespace.id, reader.id)
+    session = Session(vfs_instance, namespace_id=namespace.id, principal_id=reader.id)
 
     await session.cd(entry_dir)
     assert session.pwd() == entry_dir
@@ -393,7 +393,7 @@ async def test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missin
     namespace, _reader, outsider, trash_path = await _displace_secret_with_readers(vfs_instance)
     hidden_dir = posixpath.dirname(trash_path) + "/"
     missing_dir = "/.trash/01ZZZZZZZZZZZZZZZZZZZZZZZZ/"
-    session = Session(vfs_instance, namespace.id, outsider.id)
+    session = Session(vfs_instance, namespace_id=namespace.id, principal_id=outsider.id)
 
     async def attempt(path):
         with pytest.raises(Exception) as raised:
@@ -412,7 +412,7 @@ async def test_cd_into_hidden_trash_directory_is_indistinguishable_from_a_missin
 async def test_outsider_can_cd_into_trash_root(vfs_instance):
     """TrashPrefix: the trash root is a directory for a principal who may read none of its entries."""
     namespace, _reader, outsider, _trash_path = await _displace_secret_with_readers(vfs_instance)
-    session = Session(vfs_instance, namespace.id, outsider.id)
+    session = Session(vfs_instance, namespace_id=namespace.id, principal_id=outsider.id)
 
     await session.cd("/.trash/")
 
@@ -484,7 +484,7 @@ async def test_trash_root_exists_for_every_principal(vfs_instance):
     """TrashRootExistsForEveryPrincipal: a principal with no grants can enter and list an empty trash."""
     namespace, _admin = await _admin_with_admin_read_write_delete(vfs_instance)
     stranger = await vfs_instance.create_principal("stranger")
-    session = Session(vfs_instance, namespace.id, stranger.id)
+    session = Session(vfs_instance, namespace_id=namespace.id, principal_id=stranger.id)
 
     await session.cd("/.trash/")
     for path in ("/.trash/", "/.trash"):
@@ -561,7 +561,7 @@ async def test_session_execute_after_cd_into_trash_refused(vfs_instance):
     namespace, admin = await self_admin(
         vfs_instance, {"read", "execute"}, admin_name="runner", namespace_name="session-trash"
     )
-    session = Session(vfs_instance, namespace.id, admin.id)
+    session = Session(vfs_instance, namespace_id=namespace.id, principal_id=admin.id)
     await session.cd("/.trash/")
 
     with pytest.raises(ValueError) as raised:

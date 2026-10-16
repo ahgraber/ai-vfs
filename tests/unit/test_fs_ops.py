@@ -65,7 +65,7 @@ async def _setup_vfs(vfs: VFS):
 async def env(vfs_no_audit):
     """Set up namespace + principal; return (vfs, session, ns, agent)."""
     ns, agent = await _setup_vfs(vfs_no_audit)
-    session = Session(vfs_no_audit, ns.id, agent.id)
+    session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
     return vfs_no_audit, session, ns, agent
 
 
@@ -73,7 +73,7 @@ async def env(vfs_no_audit):
 async def otel_env(otel_vfs_instance):
     """``env`` with OTel enabled, so the store-call probe can tell calls inside an operation from calls outside."""
     ns, agent = await _setup_vfs(otel_vfs_instance)
-    session = Session(otel_vfs_instance, ns.id, agent.id)
+    session = Session(otel_vfs_instance, namespace_id=ns.id, principal_id=agent.id)
     return otel_vfs_instance, session, ns, agent
 
 
@@ -378,7 +378,7 @@ class TestFindWithPredicates:
             reader_name="find-hidden-reader",
         )
         await vfs_no_audit.write("/secret/plan.py", namespace_id=ns.id, data=b"x\n", principal_id=admin.id)
-        fs_ops = fs_operations_for(Session(vfs_no_audit, ns.id, reader.id), ResourceLimits())
+        fs_ops = fs_operations_for(Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id), ResourceLimits())
 
         hidden = await fs_ops.find("/secret/plan.py")
         missing = await fs_ops.find("/secret/nothing.py")
@@ -766,7 +766,7 @@ class TestLsSynthesizesDirectories:
                 path_prefix=prefix,
                 operations={"read"},
             )
-        fs_ops = fs_operations_for(Session(vfs_obj, ns.id, reader.id), ResourceLimits())
+        fs_ops = fs_operations_for(Session(vfs_obj, namespace_id=ns.id, principal_id=reader.id), ResourceLimits())
 
         result = await fs_ops.ls("/proj/")
 
@@ -1103,7 +1103,7 @@ async def test_grep_hidden_file_operand_looks_missing(vfs_no_audit):
         reader_name="grep-hidden-reader",
     )
     await vfs_no_audit.write("/secret/plan.py", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
-    fs_ops = fs_operations_for(Session(vfs_no_audit, ns.id, reader.id), ResourceLimits())
+    fs_ops = fs_operations_for(Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id), ResourceLimits())
 
     hidden = await fs_ops.grep("needle", "/secret/plan.py")
     missing = await fs_ops.grep("needle", "/secret/nothing.py")
@@ -1176,7 +1176,10 @@ async def test_grep_file_cursor_refused_for_other_principal_and_namespace(env):
     )
     await vfs_obj.write("/p/a.txt", namespace_id=other_ns.id, data=b"needle\nneedle\n", principal_id=other_ns_agent.id)
 
-    for replay_session in (Session(vfs_obj, ns.id, other.id), Session(vfs_obj, other_ns.id, other_ns_agent.id)):
+    for replay_session in (
+        Session(vfs_obj, namespace_id=ns.id, principal_id=other.id),
+        Session(vfs_obj, namespace_id=other_ns.id, principal_id=other_ns_agent.id),
+    ):
         with pytest.raises(ValueError, match="minted for grep"):
             await fs_operations_for(replay_session, ResourceLimits()).grep("needle", "/p/a.txt", cursor=cursor)
 
@@ -1225,7 +1228,7 @@ async def test_grep_of_a_directory_path_under_a_directory_grant(env):
         path_prefix="/proj/",
         operations={"read"},
     )
-    session = Session(vfs_obj, ns.id, reader.id)
+    session = Session(vfs_obj, namespace_id=ns.id, principal_id=reader.id)
     fs_ops = fs_operations_for(session, ResourceLimits())
 
     bare = await fs_ops.grep("needle", "/proj")

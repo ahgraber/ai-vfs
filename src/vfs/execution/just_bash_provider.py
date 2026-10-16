@@ -258,10 +258,10 @@ class _JustBashFs:
             await self.cp(f"{src.rstrip('/')}/{name}", f"{dest.rstrip('/')}/{name}", recursive=True)
 
     def resolve_path(self, base: str, path: str) -> str:
-        return resolve_path(base, path)
+        return resolve_path(path, cwd=base)
 
     async def realpath(self, path: str) -> str:
-        return resolve_path("/", path)
+        return resolve_path(path, cwd="/")
 
     # --- operations above the floor (no VFS equivalent) -----------------------
     # Each is refused through the FS-port, which charges it against the budget.
@@ -482,7 +482,7 @@ class _TouchCommand:
             return ExecResult(stderr="touch: missing file operand\n", exit_code=1)
         errors: list[str] = []
         for operand in operands:
-            path = resolve_path(ctx.cwd, operand)
+            path = resolve_path(operand, cwd=ctx.cwd)
             try:
                 try:
                     await self._fs.stat(path)
@@ -516,7 +516,7 @@ class _LsCommand:
             "ls",
             operands or [cwd],
             lambda operand, limit, cursor: self._list(
-                operand, resolve_path(cwd, operand), "-l" in flags, limit, cursor
+                operand, resolve_path(operand, cwd=cwd), "-l" in flags, limit, cursor
             ),
             self._ceiling,
             self._fs_ops.diagnostics,
@@ -568,7 +568,7 @@ class _GrepCommand:
         return await _paged_operands(
             "grep",
             paths or [cwd],
-            lambda path, limit, cursor: self._search(pattern, resolve_path(cwd, path), limit, cursor),
+            lambda path, limit, cursor: self._search(pattern, resolve_path(path, cwd=cwd), limit, cursor),
             self._ceiling,
             self._fs_ops.diagnostics,
             empty_exit=1,
@@ -612,7 +612,7 @@ class _FindCommand:
         predicates = {"name": values["-name"]} if "-name" in values else {}
 
         async def find(operand: str, limit: int | None, cursor: str | None) -> _OperandPage:
-            page = await self._fs_ops.find(resolve_path(cwd, operand), limit=limit, cursor=cursor, **predicates)
+            page = await self._fs_ops.find(resolve_path(operand, cwd=cwd), limit=limit, cursor=cursor, **predicates)
             return [item["path"] for item in page["items"]], page["next_cursor"]
 
         return await _paged_operands(
@@ -667,7 +667,9 @@ class _MvCommand:
             return ExecResult(stderr="mv: expected SRC and DST\n", exit_code=2)
         cwd = ctx.cwd
         try:
-            await self._fs.move(resolve_path(cwd, positional[0]), resolve_path(cwd, positional[1]), replace=replace)
+            await self._fs.move(
+                resolve_path(positional[0], cwd=cwd), resolve_path(positional[1], cwd=cwd), replace=replace
+            )
         except PathRefusedError as exc:
             return ExecResult(stderr=f"mv: {exc}\n", exit_code=1)
         except NotFoundError:

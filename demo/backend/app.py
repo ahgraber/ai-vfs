@@ -106,8 +106,8 @@ def create_app(
         if not name:
             raise HTTPException(status_code=400, detail="missing filename")
         vfs_path = f"/uploads/{name}"
-        session = Session(vfs, world.namespace_id, world.admin_id)
-        meta = await session.write(vfs_path, content)
+        session = Session(vfs, namespace_id=world.namespace_id, principal_id=world.admin_id)
+        meta = await session.write(vfs_path, data=content)
         result = {"path": vfs_path, "version_number": meta.version_number, "size": meta.size}
 
         # For registered binary types, write searchable/readable text sidecars next to
@@ -120,7 +120,7 @@ def create_app(
                 derived_paths: list[str] = []
                 for artifact in await extractor.extract(content):
                     derived_path = vfs_path + artifact.suffix
-                    await session.write(derived_path, artifact.text.encode("utf-8"))
+                    await session.write(derived_path, data=artifact.text.encode("utf-8"))
                     derived_paths.append(derived_path)
                 if derived_paths:
                     result["derived_paths"] = derived_paths

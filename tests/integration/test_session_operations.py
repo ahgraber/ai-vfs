@@ -20,7 +20,7 @@ async def _setup_session(vfs, *, cwd: str = "/workspace") -> tuple[Session, str,
     ns, _, p = await admin_and_agent(
         vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
     )
-    session = Session(vfs, ns.id, p.id)
+    session = Session(vfs, namespace_id=ns.id, principal_id=p.id)
     if cwd != "/":
         await session.cd(cwd)
     return session, ns.id, p.id
@@ -39,7 +39,7 @@ class TestSessionProxiesVFS:
     @pytest.mark.asyncio
     async def test_session_write_relative(self, vfs_instance):
         session, ns_id, p_id = await _setup_session(vfs_instance)
-        await session.write("output.txt", b"data")
+        await session.write("output.txt", data=b"data")
         meta = await vfs_instance.stat("/workspace/output.txt", namespace_id=ns_id, principal_id=p_id)
         assert meta.path == "/workspace/output.txt"
 
@@ -81,10 +81,9 @@ class TestSessionProxiesVFS:
         """CopyBothPathsResolved: both relative paths of a copy resolve against cwd."""
         session, ns_id, p_id = await _setup_session(vfs_instance)
         await vfs_instance.write("/workspace/a.py", namespace_id=ns_id, data=b"data", principal_id=p_id)
-        await session.copy("a.py", "../archive/a.py")
-        # Source unchanged at /workspace/a.py; dest at /archive/a.py
-        src_meta = await vfs_instance.stat("/workspace/a.py", namespace_id=ns_id, principal_id=p_id)
-        assert src_meta.is_deleted is False
+        await session.copy(src="a.py", dst="../archive/a.py")
+        src_content = await vfs_instance.read("/workspace/a.py", namespace_id=ns_id, principal_id=p_id)
+        assert src_content == b"data"
         dst_content = await vfs_instance.read("/archive/a.py", namespace_id=ns_id, principal_id=p_id)
         assert dst_content == b"data"
 
@@ -96,7 +95,7 @@ class TestSessionProxiesVFS:
         await vfs_instance.write("/workspace/a.py", namespace_id=ns_id, data=b"data", principal_id=p_id)
         src_meta = await vfs_instance.stat("/workspace/a.py", namespace_id=ns_id, principal_id=p_id)
 
-        await session.move("a.py", "../archive/a.py")
+        await session.move(src="a.py", dst="../archive/a.py")
 
         with pytest.raises(NotFoundError):
             await vfs_instance.stat("/workspace/a.py", namespace_id=ns_id, principal_id=p_id)
@@ -124,7 +123,7 @@ class TestSessionProxiesVFS:
 
         mock_vfs = AsyncMock()
         mock_vfs.search.return_value = []
-        session = Session(mock_vfs, "ns-id", "p-id")
+        session = Session(mock_vfs, namespace_id="ns-id", principal_id="p-id")
 
         await session.search("hello s3", scope="/", search_type=SearchType.FULLTEXT, match_mode=FullTextMatchMode.ANY)
 
@@ -146,7 +145,7 @@ class TestSessionProxiesVFS:
         session, ns_id, p_id = await _setup_session(vfs_instance)
         await vfs_instance.write("/workspace/file.txt", namespace_id=ns_id, data=b"v1", principal_id=p_id)
         await vfs_instance.write("/workspace/file.txt", namespace_id=ns_id, data=b"v2", principal_id=p_id)
-        new_ver = await session.rollback("file.txt", 1)
+        new_ver = await session.rollback("file.txt", target_version=1)
         file = await session.stat("file.txt")
         assert new_ver.file_id == file.id
         assert new_ver.version_number == 3
@@ -174,7 +173,7 @@ class TestSessionCdScopedGrant:
             operations={"read", "write", "delete"},
         )
 
-        session = Session(vfs_instance, ns.id, p.id)
+        session = Session(vfs_instance, namespace_id=ns.id, principal_id=p.id)
         await session.cd("/workspace/src/")
         assert session.pwd() == "/workspace/src/"
 
@@ -199,8 +198,8 @@ async def test_subtree_move_partial_on_mongo_is_never_lossy(tmp_path, monkeypatc
         try:
             session, _namespace_id, principal_id = await _setup_session(vfs, cwd="/")
             for name in ("1", "2"):
-                await session.write(f"/src/{name}.md", f"{name}-v1".encode())
-                await session.write(f"/src/{name}.md", f"{name}-v2".encode())
+                await session.write(f"/src/{name}.md", data=f"{name}-v1".encode())
+                await session.write(f"/src/{name}.md", data=f"{name}-v2".encode())
             second = await session.stat("/src/2.md")
             original_rename = vfs._meta.rename_file
 
@@ -211,7 +210,7 @@ async def test_subtree_move_partial_on_mongo_is_never_lossy(tmp_path, monkeypatc
 
             monkeypatch.setattr(vfs._meta, "rename_file", fail_on_second)
             with pytest.raises(RuntimeError, match="mid-move"):
-                await session.move("/src/", "/dst/")
+                await session.move(src="/src/", dst="/dst/")
 
             moved_history = (await session.versions("/dst/1.md")).items
             unmoved_history = (await session.versions("/src/2.md")).items

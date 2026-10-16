@@ -146,7 +146,7 @@ class TestGrepRoutesToSearchIndex:
         )
 
         provider = JustBashExecutionProvider()
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/")
         limits = ResourceLimits(timeout_seconds=10.0)
         fs_ops = fs_operations_for(session, limits)

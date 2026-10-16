@@ -158,7 +158,7 @@ class TestMontyInternalTimeoutProducesProviderError:
         from vfs.session import Session
 
         provider = MontyExecutionProvider()
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/")
         limits = ResourceLimits(timeout_seconds=0.1, max_memory_bytes=None)
         fs_ops = fs_operations_for(session, limits)
@@ -185,7 +185,7 @@ class TestMontyInternalTimeoutProducesProviderError:
 
         vfs, ns, admin, agent = env
         provider = MontyExecutionProvider()
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/")
         limits = ResourceLimits(timeout_seconds=0.05, max_memory_bytes=None)
         fs_ops = fs_operations_for(session, limits)

@@ -53,6 +53,7 @@ The reorder cannot rebind an old call silently: an old call passes the namespace
 A function that takes a source and a destination takes both by keyword, as in `SourceAndDestinationByName`.
 A function that builds a key from the namespace and other identifiers takes no argument by position, as the protocols do (`ProtocolsTakeKeywordsOnly`).
 A function whose subject is the namespace keeps `namespace_id` first: `VFS.reindex(namespace_id, *, scope="/")`, whose scope is optional, and the tier GC, whose subject is one namespace or, given `None`, every namespace.
+The same order applies to other context: `resolve_path(path, *, cwd)` takes the path first and the working directory by keyword, unlike `posixpath.join(base, path)`, because the name `cwd=` at the call carries what the base-first position would.
 The user decided this on 2026-10-16.
 
 **Rationale:** The change leaves one order in the codebase.

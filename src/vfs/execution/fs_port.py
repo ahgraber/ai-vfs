@@ -63,7 +63,7 @@ class SessionFsPort:
         return self._session.pwd()
 
     def _resolve(self, path: str) -> str:
-        return resolve_path(self._session.pwd(), path)
+        return resolve_path(path, cwd=self._session.pwd())
 
     def _account(self) -> None:
         """Charge one operation against the shared budget (raises when exhausted)."""
@@ -103,7 +103,7 @@ class SessionFsPort:
         """
         self._account()
         self._enforce_write_size(data)
-        version_meta = await self._session.write(self._resolve(path), data)
+        version_meta = await self._session.write(self._resolve(path), data=data)
         return version_meta.version_number
 
     async def list(self, path: str) -> list[str]:
@@ -155,8 +155,8 @@ class SessionFsPort:
         """Rename a file, charging one operation against the shared budget."""
         self._account()
         version = await self._session.move(
-            self._resolve(src),
-            self._resolve(dst),
+            src=self._resolve(src),
+            dst=self._resolve(dst),
             replace=replace,
         )
         return version.version_number

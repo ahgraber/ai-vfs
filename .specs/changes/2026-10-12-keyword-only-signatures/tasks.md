@@ -65,14 +65,14 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 5. Session
 
-- [ ] 5.1 Make `Session` follow the rule in `src/vfs/session.py`: the constructor takes `vfs` first and `namespace_id` and `principal_id` by keyword; `write` and `rollback` take their second argument by keyword; `copy` and `move` take `src` and `dst` by keyword; `resolve_path(cwd, *, path)` takes `path` by keyword.
+- [x] 5.1 Make `Session` follow the rule in `src/vfs/session.py`: the constructor takes `vfs` first and `namespace_id` and `principal_id` by keyword; `write` and `rollback` take their second argument by keyword; `copy` and `move` take `src` and `dst` by keyword; `resolve_path(path, *, cwd)` takes `cwd` by keyword (design `ContextByKeyword`).
   Apply the renames: `write` takes `data`; `list`, `iter_list`, `list_children`, and `iter_children` take `directory`.
-- [ ] 5.2 Update every `Session` and `resolve_path` call in `src/` and `tests/` to the new forms.
-- [ ] 5.3 Test: rewrite the `Session` half of `test_vfs_and_session_keyword_only_parameters` to pin the new shapes.
+- [x] 5.2 Update every `Session` and `resolve_path` call in `src/`, `tests/`, `demo/`, and `notebooks/` to the new forms.
+- [x] 5.3 Test: rewrite the `Session` half of `test_vfs_and_session_keyword_only_parameters` to pin the new shapes.
   Evidences session `SessionProxiesVFS`.
-- [ ] 5.4 Test: add `LeadingArgumentByPosition`, `PositionalOptionalArgumentRefused` (`session.read("/a.md", 1)`), `VfsAndSessionShareLeadingArgument`, and `ConstructorArgumentsByName` to `tests/unit/test_session.py`.
+- [x] 5.4 Test: add `LeadingArgumentByPosition`, `PositionalOptionalArgumentRefused` (`session.read("/a.md", 1)`), `VfsAndSessionShareLeadingArgument`, and `ConstructorArgumentsByName` to `tests/unit/test_session.py`.
   Evidences file-operations `KeywordOnlyArguments`.
-- [ ] 5.5 Test: change the copy test in `tests/unit/test_session.py` to `CopyBothPathsResolved`'s call, `session.copy(src="a.py", dst="../archive/a.py")`.
+- [x] 5.5 Test: change the copy test in `tests/integration/test_session_operations.py` to `CopyBothPathsResolved`'s call, `session.copy(src="a.py", dst="../archive/a.py")`.
 
 ## 6. Execution
 
@@ -122,7 +122,7 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 11. Changelog
 
-- [ ] 11.1 Add a breaking-change entry under `[Unreleased]` in `CHANGELOG.md`: the rule, the new `VFS` order (path first, `namespace_id` and `principal_id` by keyword), `copy` and `move` with both paths by keyword, the `Session` and constructor call forms, the parameter renames, and the migration for store and provider authors (every protocol parameter keyword-only, with the protocol's names).
+- [ ] 11.1 Add a breaking-change entry under `[Unreleased]` in `CHANGELOG.md`: the rule, the new `VFS` order (path first, `namespace_id` and `principal_id` by keyword), `copy` and `move` with both paths by keyword, the `Session` and constructor call forms, `resolve_path(path, *, cwd)` with the path first, the parameter renames, and the migration for store and provider authors (every protocol parameter keyword-only, with the protocol's names).
   Rewrite the existing "Keyword-only store protocol arguments" entry, which states signatures this change replaces (`check_permission(principal_id, namespace_id, path, *, operation)`, and `rename_file` pairs that stay positional).
   State that the `permission_change` audit event records the grantee under the detail key `grantee_id`, and that earlier events keep `target_principal_id`.
 

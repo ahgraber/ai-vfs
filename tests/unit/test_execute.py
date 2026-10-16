@@ -731,7 +731,7 @@ class TestSessionExecuteProxiesToVfs:
             path_prefix="/workspace/",
             operations={"execute", "read"},
         )
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/workspace/")
 
         [event] = await self._run(session, vfs, monkeypatch)
@@ -749,7 +749,7 @@ class TestSessionExecuteProxiesToVfs:
             path_prefix="/",
             operations={"execute", "read"},
         )
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/data/")
 
         [event] = await self._run(session, vfs, monkeypatch)
@@ -766,7 +766,7 @@ class TestFindPredicatesPassthrough:
     @staticmethod
     async def _search_both(vfs, ns, agent, search_type, find_predicates) -> tuple[set[str], set[str]]:
         """Return the paths a search finds through a session and through the VFS."""
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         through_session = await session.search(
             "*", scope="/", search_type=search_type, find_predicates=find_predicates
         )

@@ -1671,7 +1671,7 @@ class VFS:
         # file-operation spans, so the invocation and its inner operations form one trace.
         with self._op("execute", attrs=_op_attrs(cwd, namespace_id=namespace_id, principal_id=principal_id)):
             # --- Construct session, FsOperations, and the FS-port the provider mounts ---
-            session = Session(self, namespace_id, principal_id)
+            session = Session(self, namespace_id=namespace_id, principal_id=principal_id)
             # session.cd enforces read permission on cwd; it runs before the try, so a
             # denial is a caller-side error that propagates (Tier 1 boundary).
             await session.cd(cwd)

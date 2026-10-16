@@ -887,7 +887,7 @@ class TestOperationCoverage:
         """CdTraced: cd's check is one VFS operation span on the target, and every store call it makes is its child."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "cdtraced", {"read"})
-        session = Session(vfs, ns.id, agent.id)
+        session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         calls = record_store_calls(vfs, monkeypatch=monkeypatch)
         with captured_spans() as exporter:
             await session.cd("/workspace/")

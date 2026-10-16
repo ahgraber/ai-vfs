@@ -594,7 +594,7 @@ print(f"FULLTEXT 'hello world': {[r.path for r in ft_results.items]}  (BM25-rank
 # errors leave `cwd` unchanged.
 
 # %%
-session = Session(vfs, ns_id, admin_id)
+session = Session(vfs, namespace_id=ns_id, principal_id=admin_id)
 print(f"cwd        : {session.pwd()!r}")
 
 # %% [markdown]
@@ -608,7 +608,7 @@ print(f"cwd        : {session.pwd()!r}")
 await session.cd(path="/src/")
 print(f"after cd /src/: {session.pwd()!r}")
 
-src_files = await session.list(path_prefix="./")
+src_files = await session.list("./")
 print(f"list ./    : {sorted(f.path for f in src_files.items)}")
 
 # %% [markdown]
@@ -618,7 +618,7 @@ print(f"list ./    : {sorted(f.path for f in src_files.items)}")
 # `/src/session_new.py`.  The write is otherwise identical to a direct `vfs.write`.
 
 # %%
-await session.write(path="session_new.py", content=b"# written via session relative path\n")
+await session.write("session_new.py", data=b"# written via session relative path\n")
 print("wrote session_new.py via relative path → /src/session_new.py")
 
 # %% [markdown]

@@ -30,25 +30,25 @@ class TestResolvePath:
     """RelativePathResolution + PathTraversalPrevention — pure path utility."""
 
     def test_absolute_path_unchanged(self):
-        assert resolve_path("/src/", "/data/file.txt") == "/data/file.txt"
+        assert resolve_path("/data/file.txt", cwd="/src/") == "/data/file.txt"
 
     def test_relative_path_joined(self):
-        assert resolve_path("/src/", "utils.py") == "/src/utils.py"
+        assert resolve_path("utils.py", cwd="/src/") == "/src/utils.py"
 
     def test_dot_path_resolved(self):
-        assert resolve_path("/src/app/", "./config.py") == "/src/app/config.py"
+        assert resolve_path("./config.py", cwd="/src/app/") == "/src/app/config.py"
 
     def test_dotdot_resolved(self):
-        assert resolve_path("/src/app/", "../lib.py") == "/src/lib.py"
+        assert resolve_path("../lib.py", cwd="/src/app/") == "/src/lib.py"
 
     def test_dotdot_at_root_clamped(self):
-        assert resolve_path("/", "../etc/passwd") == "/etc/passwd"
+        assert resolve_path("../etc/passwd", cwd="/") == "/etc/passwd"
 
     def test_deep_traversal_clamped(self):
-        assert resolve_path("/workspace/", "../../../../etc/passwd") == "/etc/passwd"
+        assert resolve_path("../../../../etc/passwd", cwd="/workspace/") == "/etc/passwd"
 
     def test_double_slash_normalized(self):
-        assert resolve_path("/src//", "file.py") == "/src/file.py"
+        assert resolve_path("file.py", cwd="/src//") == "/src/file.py"
 
 
 class _MockVFS:
@@ -69,7 +69,7 @@ class TestSessionConstruction:
     """CWDState — defaults and invariants."""
 
     def test_default_cwd(self):
-        session = Session(_MockVFS(), "ns-1", "principal-1")
+        session = Session(_MockVFS(), namespace_id="ns-1", principal_id="principal-1")
         assert session.pwd() == "/"
 
     @pytest.mark.asyncio
@@ -77,7 +77,7 @@ class TestSessionConstruction:
         """CWDIsAbsolute: pwd() begins with '/' across any sequence of cd ops, including failures."""
         denying = _MockVFS(allow=False)
         permissive = _MockVFS(allow=True)
-        session = Session(permissive, "ns-1", "principal-1")
+        session = Session(permissive, namespace_id="ns-1", principal_id="principal-1")
         assert session.pwd().startswith("/")
 
         for target in ["/workspace/", "src/", "./sub/", "../", "/", "..", "deep/nested/path/"]:
@@ -97,7 +97,7 @@ class TestSessionPwd:
     @pytest.mark.asyncio
     async def test_pwd_returns_cwd(self):
         vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         await session.cd("/workspace/")
         assert session.pwd() == "/workspace/"
 
@@ -108,14 +108,14 @@ class TestSessionCd:
     @pytest.mark.asyncio
     async def test_cd_absolute(self):
         vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         await session.cd("/workspace/")
         assert session.pwd() == "/workspace/"
 
     @pytest.mark.asyncio
     async def test_cd_relative(self):
         vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         await session.cd("/workspace/")
         await session.cd("src/")
         assert session.pwd() == "/workspace/src/"
@@ -123,7 +123,7 @@ class TestSessionCd:
     @pytest.mark.asyncio
     async def test_cd_dotdot(self):
         vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         await session.cd("/workspace/src/")
         await session.cd("..")
         # cd normalizes targets as directory prefixes so scoped permission grants match.
@@ -132,14 +132,14 @@ class TestSessionCd:
     @pytest.mark.asyncio
     async def test_cd_at_root_stays_root(self):
         vfs = _MockVFS()
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         await session.cd("..")
         assert session.pwd() == "/"
 
     @pytest.mark.asyncio
     async def test_cd_permission_denied(self):
         vfs = _MockVFS(allow=False)
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         with pytest.raises(PermissionDeniedError):
             await session.cd("/secret/")
         assert session.pwd() == "/"
@@ -148,7 +148,7 @@ class TestSessionCd:
     async def test_cd_updates_only_on_success(self):
         """If the permission check raises, cwd MUST NOT have been mutated."""
         vfs = _MockVFS(allow=False)
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         # Move to a known location first via a permissive VFS.
         session._vfs = _MockVFS(allow=True)
         await session.cd("/workspace/")
@@ -169,7 +169,7 @@ class TestSessionPathsOnRealVfs:
             {"/workspace/": {"read"}, "/data/": {"read"}, "/src/": {"read", "write"}},
             namespace_name="session-paths",
         )
-        return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
+        return Session(vfs, namespace_id=namespace.id, principal_id=reader.id), namespace.id, admin.id
 
     @pytest.mark.asyncio
     async def test_dotdot_resolved(self, vfs_no_audit):
@@ -177,7 +177,7 @@ class TestSessionPathsOnRealVfs:
         session, namespace_id, admin_id = await self._session(vfs_no_audit)
         await session.cd("/src/app/")
 
-        await session.write("../config.py", b"settings")
+        await session.write("../config.py", data=b"settings")
 
         assert (
             await vfs_no_audit.read("/src/config.py", namespace_id=namespace_id, principal_id=admin_id) == b"settings"
@@ -203,7 +203,7 @@ class TestSessionPathsOnRealVfs:
         )
         for path in ("/a/open.txt", "/b/secret.txt"):
             await vfs_no_audit.write(path, namespace_id=namespace.id, data=b"needle", principal_id=admin.id)
-        session = Session(vfs_no_audit, namespace.id, reader.id)
+        session = Session(vfs_no_audit, namespace_id=namespace.id, principal_id=reader.id)
 
         assert await session.read("/a/open.txt") == b"needle"
         for denied in (session.read, session.stat, session.versions):
@@ -213,15 +213,15 @@ class TestSessionPathsOnRealVfs:
         found = await session.search("needle", scope="/", search_type=SearchType.REGEX)
         assert {item.path for item in found.items} == {"/a/open.txt"}
         with pytest.raises(PermissionDeniedError):
-            await session.write("/a/new.txt", b"x")
+            await session.write("/a/new.txt", data=b"x")
         assert set(await session.stat_many(["/a/open.txt", "/b/secret.txt"])) == {"/a/open.txt"}
         assert {item.path for item in (await session.list_children("/")).items} == {"/a/"}
         for refused in (
             session.lookup("/b/secret.txt"),
             session.delete("/b/secret.txt"),
-            session.rollback("/b/secret.txt", 1),
-            session.copy("/b/secret.txt", "/a/copy.txt"),
-            session.move("/b/secret.txt", "/a/moved.txt"),
+            session.rollback("/b/secret.txt", target_version=1),
+            session.copy(src="/b/secret.txt", dst="/a/copy.txt"),
+            session.move(src="/b/secret.txt", dst="/a/moved.txt"),
         ):
             with pytest.raises(PermissionDeniedError):
                 await refused
@@ -252,7 +252,7 @@ class TestSessionPathsOnRealVfs:
         namespace, _, reader = await admin_and_reader(
             vfs_no_audit, {"/": {"read"}, "//": set()}, namespace_name="cd-stored"
         )
-        session = Session(vfs_no_audit, namespace.id, reader.id)
+        session = Session(vfs_no_audit, namespace_id=namespace.id, principal_id=reader.id)
         await session.cd("/workspace/")
 
         if expected is not None:
@@ -284,7 +284,7 @@ class TestSessionRequirePermission:
             {"/workspace/": {"read"}, "/workspace/src/": {"read", "write"}, "/workspace/src/b.py": set()},
             namespace_name="relative-check",
         )
-        session = Session(vfs_no_audit, namespace.id, reader.id)
+        session = Session(vfs_no_audit, namespace_id=namespace.id, principal_id=reader.id)
         await session.cd("/workspace/")
 
         await session.require_permission(relative, operation="write")
@@ -301,14 +301,14 @@ class TestSessionRequirePermission:
     async def test_denial_propagates(self):
         """SessionProxiesVFS: a denial from ``VFS.require_permission`` reaches the session caller unchanged."""
         vfs = _MockVFS(allow=False)
-        session = Session(vfs, "ns-1", "principal-1")
+        session = Session(vfs, namespace_id="ns-1", principal_id="principal-1")
         with pytest.raises(PermissionDeniedError):
             await session.require_permission("/docs/", operation="admin")
 
     @pytest.mark.asyncio
     async def test_operation_is_keyword_only(self):
         """SessionProxiesVFS: ``Session.require_permission(path, *, operation)`` refuses ``operation`` passed positionally."""
-        session = Session(_MockVFS(), "ns-1", "principal-1")
+        session = Session(_MockVFS(), namespace_id="ns-1", principal_id="principal-1")
         with pytest.raises(TypeError):
             await session.require_permission("/docs/", "write")
 
@@ -319,7 +319,7 @@ class TestSessionRequirePermission:
 async def _reader_session(vfs, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
     """Return a session for a reader holding ``grants``, its namespace, and an admin that can write."""
     namespace, admin, reader = await admin_and_reader(vfs, grants, namespace_name="iterate-all")
-    return Session(vfs, namespace.id, reader.id), namespace.id, admin.id
+    return Session(vfs, namespace_id=namespace.id, principal_id=reader.id), namespace.id, admin.id
 
 
 async def _collect(iterator) -> list:
@@ -520,7 +520,7 @@ async def _session_in_w(vfs) -> Session:
     namespace, admin = await self_admin(vfs, {"read", "write"}, admin_name="admin", namespace_name="session-stat")
     await vfs.write("/w/a.txt", namespace_id=namespace.id, data=b"hello", principal_id=admin.id)
     await vfs.write("/b.txt", namespace_id=namespace.id, data=b"bee", principal_id=admin.id)
-    session = Session(vfs, namespace.id, admin.id)
+    session = Session(vfs, namespace_id=namespace.id, principal_id=admin.id)
     await session.cd("/w/")
     return session
 
@@ -549,9 +549,65 @@ async def test_session_stat_many_resolves_paths(vfs_no_audit):
 
 def test_search_scope_and_type_are_keyword_only():
     """PositionalScopeRefused: scope and search type cannot be passed by position."""
-    session = Session(_MockVFS(), "ns-1", "principal-1")
+    session = Session(_MockVFS(), namespace_id="ns-1", principal_id="principal-1")
 
     with pytest.raises(TypeError):
         session.search("*.py", "/src/", SearchType.GLOB)
     with pytest.raises(TypeError):
         session.search("*.py", "/src/", search_type=SearchType.GLOB)
+
+
+# --- Call forms: the leading argument by position, every other argument by name ---
+
+
+async def _session_with_file(vfs) -> tuple[Session, str, str]:
+    """Return a session for an admin of a fresh namespace holding ``/a.md`` (two versions), its namespace, and the admin."""
+    namespace, admin = await self_admin(vfs, {"read", "write"}, admin_name="call-form", namespace_name="call-forms")
+    for data in (b"one", b"two"):
+        await vfs.write("/a.md", namespace_id=namespace.id, principal_id=admin.id, data=data)
+    return Session(vfs, namespace_id=namespace.id, principal_id=admin.id), namespace.id, admin.id
+
+
+@pytest.mark.asyncio
+async def test_leading_argument_by_position(vfs_no_audit):
+    """LeadingArgumentByPosition: the path passes by position and the data by name."""
+    session, _, _ = await _session_with_file(vfs_no_audit)
+
+    version = await session.write("/a.md", data=b"text")
+
+    assert version.version_number == 3
+    assert await session.read("/a.md") == b"text"
+
+
+@pytest.mark.asyncio
+async def test_positional_optional_argument_refused(vfs_no_audit):
+    """PositionalOptionalArgumentRefused: ``version_number`` passed by position raises TypeError.
+
+    The call fails while binding its arguments, before the coroutine exists, so nothing is read.
+    """
+    session, _, _ = await _session_with_file(vfs_no_audit)
+
+    with pytest.raises(TypeError, match="positional"):
+        await session.read("/a.md", 1)
+
+
+@pytest.mark.asyncio
+async def test_vfs_and_session_share_leading_argument(vfs_no_audit):
+    """VfsAndSessionShareLeadingArgument: the VFS and the session read the same file with the path first."""
+    session, namespace_id, principal_id = await _session_with_file(vfs_no_audit)
+
+    through_vfs = await vfs_no_audit.read("/a.md", namespace_id=namespace_id, principal_id=principal_id)
+
+    assert through_vfs == await session.read("/a.md") == b"two"
+
+
+@pytest.mark.asyncio
+async def test_constructor_arguments_by_name(vfs_no_audit):
+    """ConstructorArgumentsByName: the namespace and principal are refused by position and accepted by name."""
+    namespace, admin = await self_admin(vfs_no_audit, {"read"}, admin_name="ctor", namespace_name="ctor")
+
+    with pytest.raises(TypeError, match="positional"):
+        Session(vfs_no_audit, namespace.id, admin.id)
+    session = Session(vfs_no_audit, namespace_id=namespace.id, principal_id=admin.id)
+
+    assert session.pwd() == "/"

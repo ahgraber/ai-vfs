@@ -271,7 +271,7 @@ async def test_session_search_passes_paging_through(vfs_instance):
         await vfs_instance.write(
             f"/text/{index}.txt", namespace_id=namespace.id, data=b"needle", principal_id=principal.id
         )
-    session = Session(vfs_instance, namespace.id, principal.id)
+    session = Session(vfs_instance, namespace_id=namespace.id, principal_id=principal.id)
     await session.cd("/text")
 
     result_page = await session.search("needle", scope=".", search_type=SearchType.REGEX, limit=2)

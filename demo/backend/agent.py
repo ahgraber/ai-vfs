@@ -52,7 +52,7 @@ class AgentDeps:
 
 
 def _session(deps: AgentDeps) -> Session:
-    return Session(deps.vfs, deps.namespace_id, deps.principal_id)
+    return Session(deps.vfs, namespace_id=deps.namespace_id, principal_id=deps.principal_id)
 
 
 def _cap_output(text: str, hint: str = "read a narrower span or narrow the command") -> str:
@@ -186,7 +186,7 @@ async def read_file(ctx: RunContext[AgentDeps], path: str, start: int | None = N
 
 async def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
     """Create or update a file at an absolute path. Each write saves a new version rather than overwriting; returns the new version number."""
-    version = await _session(ctx.deps).write(path, content.encode("utf-8"))
+    version = await _session(ctx.deps).write(path, data=content.encode("utf-8"))
     return f"wrote {path} -> v{version.version_number} ({version.size} bytes)"
 
 
@@ -256,7 +256,7 @@ async def undo(ctx: RunContext[AgentDeps], path: str) -> str:
     if len(history) < 2:
         return f"nothing to undo for {path} (only one version)"
     target = history[1].version_number
-    version = await session.rollback(path, target)
+    version = await session.rollback(path, target_version=target)
     return f"undid {path} -> restored v{target}'s content as v{version.version_number} ({version.size} bytes)"
 
 

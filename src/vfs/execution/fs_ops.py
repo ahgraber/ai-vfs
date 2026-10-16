@@ -196,7 +196,7 @@ async def _read_text(
     Returns the decoded text, or the error-response dict a read verb returns as is.
     """
     counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
+    resolved = resolve_path(path, cwd=session.pwd())
     early_error = await _check_size_before_read(session, resource_limits, resolved)
     if early_error is not None:
         return early_error
@@ -328,7 +328,7 @@ async def _op_ls(
     a row never mixes the fields of two files.
     """
     counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
+    resolved = resolve_path(path, cwd=session.pwd())
     # The slashed prefix keeps a bare "/proj" from listing a sibling "/projector/".
     prefix = dir_prefix(resolved)
     page_limit, clamped = _clamp(limit, max_result_items)
@@ -376,7 +376,7 @@ async def _op_grep(
     unchanged; they propagate to the sandbox.
     """
     counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
+    resolved = resolve_path(path, cwd=session.pwd())
     page_limit, clamped = _clamp(limit, resource_limits.max_result_items)
     # Not a file the principal may read: search it as a directory, whose results
     # are pruned to readable files, so nothing is disclosed.
@@ -460,7 +460,7 @@ async def _op_find(
     ``mtime_before``, ``type``.
     """
     counter.check_and_increment()
-    resolved = resolve_path(session.pwd(), path)
+    resolved = resolve_path(path, cwd=session.pwd())
     find_preds = FindPredicates(**predicates)
     # The FIND provider uses the query as the name glob, so pass the ``name``
     # predicate as the query, or ``"*"`` (match all) without one.
@@ -510,7 +510,7 @@ async def _op_glob(
 ) -> dict:
     """glob: one page of files matching ``pattern`` (GLOB) under ``path``, or under the cwd without one."""
     counter.check_and_increment()
-    scope = resolve_path(session.pwd(), path) if path is not None else session.pwd()
+    scope = resolve_path(path, cwd=session.pwd()) if path is not None else session.pwd()
     scope = dir_prefix(scope)
     page_limit, clamped = _clamp(limit, max_result_items)
     page = await session.search(pattern, scope=scope, search_type=SearchType.GLOB, limit=page_limit, cursor=cursor)
@@ -552,8 +552,8 @@ async def _op_write(
                 "message": f"Write exceeds max_write_bytes limit ({resource_limits.max_write_bytes} bytes)",
             },
         }
-    resolved = resolve_path(session.pwd(), path)
-    version_meta = await session.write(resolved, content)
+    resolved = resolve_path(path, cwd=session.pwd())
+    version_meta = await session.write(resolved, data=content)
     return {"version_number": version_meta.version_number, "size": version_meta.size, "error": None}
 
 

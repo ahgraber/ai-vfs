@@ -15,14 +15,14 @@ from vfs import VFS, Session
 
 async def tree(vfs: VFS, ns_id: str, principal_id: str, prefix: str = "/") -> list[str]:
     """Every path under `prefix`, sorted."""
-    session = Session(vfs, ns_id, principal_id)
+    session = Session(vfs, namespace_id=ns_id, principal_id=principal_id)
     metas = [meta async for meta in session.iter_list(prefix, recursive=True)]
     return sorted(m.path for m in metas)
 
 
 async def read_file(vfs: VFS, ns_id: str, principal_id: str, path: str, version_number: int | None = None) -> dict:
     """Return a file's content at `version_number` (default: current) plus its version list."""
-    session = Session(vfs, ns_id, principal_id)
+    session = Session(vfs, namespace_id=ns_id, principal_id=principal_id)
     history = [version async for version in session.iter_versions(path)]  # newest-first
     body = (await session.read(path, version_number=version_number)).decode("utf-8", errors="replace")
     current = version_number if version_number is not None else (history[0].version_number if history else None)
@@ -43,7 +43,7 @@ async def diff(
     newer: int | None = None,
 ) -> dict:
     """Unified diff between two versions of `path` (defaults to the two newest)."""
-    session = Session(vfs, ns_id, principal_id)
+    session = Session(vfs, namespace_id=ns_id, principal_id=principal_id)
     history = (await session.versions(path, limit=2)).items  # the two newest
     if len(history) < 2:
         only = history[0].version_number if history else None

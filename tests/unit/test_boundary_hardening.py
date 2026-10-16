@@ -211,12 +211,12 @@ class TestSessionResolvePathIsCanonical:
         ],
     )
     def test_resolve_is_canonical(self, cwd: str, path: str):
-        result = resolve_path(cwd, path)
+        result = resolve_path(path, cwd=cwd)
         check = result[:-1] if (result.endswith("/") and result != "/") else result
-        assert check == posixpath.normpath(check), f"resolve_path({cwd!r}, {path!r}) = {result!r} is not canonical"
+        assert check == posixpath.normpath(check), f"resolve_path({path!r}, cwd={cwd!r}) = {result!r} is not canonical"
 
     def test_resolve_absolute_path_unchanged_and_canonical(self):
-        result = resolve_path("/src/", "/data/file.txt")
+        result = resolve_path("/data/file.txt", cwd="/src/")
         check = result[:-1] if result.endswith("/") and result != "/" else result
         assert check == posixpath.normpath(check)
 

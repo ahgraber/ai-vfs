@@ -490,21 +490,21 @@ async def test_list_dir_recursive_returns_full_paths(world):
 
 @pytest.mark.asyncio
 async def test_search_content_greps_file_contents(world):
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
-    await session.write("/notes.txt", b"alpha\nbravo zulu\ncharlie\n")
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
+    await session.write("/notes.txt", data=b"alpha\nbravo zulu\ncharlie\n")
     out = await search_content(_ctx(world), "bravo")
     assert "/notes.txt:2:" in out and "bravo zulu" in out
 
 
 @pytest.mark.asyncio
 async def test_search_content_says_when_hits_are_cut(world):
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     # The world seeds the repo's specs, so the term must occur in none of them.
     for i in range(100):
-        await session.write(f"/many/{i:03}.txt", b"qx7needle\n")
+        await session.write(f"/many/{i:03}.txt", data=b"qx7needle\n")
     assert "more may follow" not in await search_content(_ctx(world), "qx7needle")
 
-    await session.write("/many/100.txt", b"qx7needle\n")
+    await session.write("/many/100.txt", data=b"qx7needle\n")
     lines = (await search_content(_ctx(world), "qx7needle")).splitlines()
     assert len([line for line in lines if line.startswith("/many/")]) == 100
     assert "more may follow" in lines[-1]
@@ -512,20 +512,20 @@ async def test_search_content_says_when_hits_are_cut(world):
 
 @pytest.mark.asyncio
 async def test_search_content_windows_a_long_line_around_the_match(world):
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
-    await session.write("/min.js", ("a" * 5_000 + "zebra_marker" + "b" * 5_000).encode())
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
+    await session.write("/min.js", data=("a" * 5_000 + "zebra_marker" + "b" * 5_000).encode())
     out = await search_content(_ctx(world), "zebra_marker")
     assert "zebra_marker" in out and "characters cut" in out
 
 
 @pytest.mark.asyncio
 async def test_list_dir_says_when_entries_are_cut(world):
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     for i in range(100):
-        await session.write(f"/wide/{i:03}.txt", b"x")
+        await session.write(f"/wide/{i:03}.txt", data=b"x")
     assert len((await list_dir(_ctx(world), "/wide")).splitlines()) == 100
 
-    await session.write("/wide/100.txt", b"x")
+    await session.write("/wide/100.txt", data=b"x")
     lines = (await list_dir(_ctx(world), "/wide")).splitlines()
     assert len(lines) == 101
     assert "100 of 101" in lines[-1]
@@ -551,9 +551,9 @@ async def small_page_world(monkeypatch):
 @pytest.mark.asyncio
 async def test_introspection_lists_every_version_across_pages(small_page_world):
     world = small_page_world
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     for n in range(3):
-        await session.write("/paged.txt", f"v{n}".encode())
+        await session.write("/paged.txt", data=f"v{n}".encode())
     result = await introspect_read_file(world.vfs, world.namespace_id, world.agent_id, "/paged.txt")
     assert [v["version_number"] for v in result["versions"]] == [3, 2, 1]
 
@@ -561,9 +561,9 @@ async def test_introspection_lists_every_version_across_pages(small_page_world):
 @pytest.mark.asyncio
 async def test_introspection_diff_defaults_to_the_two_newest_versions(small_page_world):
     world = small_page_world
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     for n in range(3):
-        await session.write("/diffed.txt", f"v{n}\n".encode())
+        await session.write("/diffed.txt", data=f"v{n}\n".encode())
     result = await introspect_diff(world.vfs, world.namespace_id, world.agent_id, "/diffed.txt")
     assert (result["older"], result["newer"]) == (2, 3)
     assert "-v1" in result["diff"] and "+v2" in result["diff"]
@@ -577,9 +577,9 @@ async def test_find_files_matches_basename_at_any_depth(world):
 
 @pytest.mark.asyncio
 async def test_undo_restores_previous_version_then_toggles(world):
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
-    await session.write("/doc.txt", b"v1 content")
-    await session.write("/doc.txt", b"v2 content")
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
+    await session.write("/doc.txt", data=b"v1 content")
+    await session.write("/doc.txt", data=b"v2 content")
     ctx = _ctx(world)
 
     msg = await undo(ctx, "/doc.txt")
@@ -593,8 +593,8 @@ async def test_undo_restores_previous_version_then_toggles(world):
 
 @pytest.mark.asyncio
 async def test_undo_reports_nothing_when_single_version(world):
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
-    await session.write("/once.txt", b"only")
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
+    await session.write("/once.txt", data=b"only")
     assert "nothing to undo" in await undo(_ctx(world), "/once.txt")
 
 
@@ -605,8 +605,8 @@ async def test_code_mode_runs_a_program_that_calls_tools_against_the_vfs(world):
     # synchronously on the event loop, so tool access must go through awaited tool dispatch
     # (not an `os` mount, which would deadlock the loop). This drives read_file + write_file
     # from inside one `run_code` program and checks the mutation reached the VFS.
-    session = Session(world.vfs, world.namespace_id, world.agent_id)
-    await session.write("/note.txt", b"hello world")
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
+    await session.write("/note.txt", data=b"hello world")
 
     code = (
         "c = await read_file(path='/note.txt')\n"
@@ -679,7 +679,7 @@ async def test_upload_stores_binary_as_opaque_bytes(client_and_world):
     assert "derived_paths" not in body  # no extractor for .png -> no sidecar
 
     # Bytes round-trip exactly through the VFS regardless of type.
-    session = Session(world.vfs, world.namespace_id, world.admin_id)
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.admin_id)
     assert await session.read("/uploads/pixel.png") == blob
 
 
