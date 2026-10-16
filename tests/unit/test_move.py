@@ -31,32 +31,38 @@ async def test_move_keeps_identity_history_and_version_numbers(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     for index in range(1, 6):
         await vfs_instance.write(
-            namespace.id,
             "/src/a.py",
-            f"version-{index}".encode(),
+            namespace_id=namespace.id,
+            data=f"version-{index}".encode(),
             principal_id=principal.id,
         )
-    before = await vfs_instance.stat(namespace.id, "/src/a.py", principal_id=principal.id)
-    before_versions = (await vfs_instance.versions(namespace.id, "/src/a.py", principal_id=principal.id)).items
+    before = await vfs_instance.stat("/src/a.py", namespace_id=namespace.id, principal_id=principal.id)
+    before_versions = (
+        await vfs_instance.versions("/src/a.py", namespace_id=namespace.id, principal_id=principal.id)
+    ).items
 
     moved = await vfs_instance.move(
-        namespace.id,
-        "/src/a.py",
-        "/dst/a.py",
+        namespace_id=namespace.id,
+        src="/src/a.py",
+        dst="/dst/a.py",
         principal_id=principal.id,
     )
 
-    after = await vfs_instance.stat(namespace.id, "/dst/a.py", principal_id=principal.id)
-    after_versions = (await vfs_instance.versions(namespace.id, "/dst/a.py", principal_id=principal.id)).items
+    after = await vfs_instance.stat("/dst/a.py", namespace_id=namespace.id, principal_id=principal.id)
+    after_versions = (
+        await vfs_instance.versions("/dst/a.py", namespace_id=namespace.id, principal_id=principal.id)
+    ).items
     assert after.id == before.id
     assert after.current_version_number == 5
     assert moved.id == before.current_version_id
     assert [version.id for version in after_versions] == [version.id for version in before_versions]
     assert [version.version_number for version in after_versions] == [5, 4, 3, 2, 1]
     with pytest.raises(NotFoundError):
-        await vfs_instance.stat(namespace.id, "/src/a.py", principal_id=principal.id)
+        await vfs_instance.stat("/src/a.py", namespace_id=namespace.id, principal_id=principal.id)
 
-    next_version = await vfs_instance.write(namespace.id, "/dst/a.py", b"version-6", principal_id=principal.id)
+    next_version = await vfs_instance.write(
+        "/dst/a.py", namespace_id=namespace.id, data=b"version-6", principal_id=principal.id
+    )
     assert next_version.version_number == 6
 
 
@@ -65,70 +71,81 @@ async def test_history_visible_under_new_path(vfs_instance):
     """HistoryVisibleUnderNewPath: versions 5 to 1 under the new path; 5 is the write made after the move."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     for index in range(1, 5):
-        await vfs_instance.write(namespace.id, "/a.md", f"version-{index}".encode(), principal_id=principal.id)
-    await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
-    after_move = await vfs_instance.write(namespace.id, "/b.md", b"after the move", principal_id=principal.id)
+        await vfs_instance.write(
+            "/a.md", namespace_id=namespace.id, data=f"version-{index}".encode(), principal_id=principal.id
+        )
+    await vfs_instance.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
+    after_move = await vfs_instance.write(
+        "/b.md", namespace_id=namespace.id, data=b"after the move", principal_id=principal.id
+    )
 
-    history = (await vfs_instance.versions(namespace.id, "/b.md", principal_id=principal.id)).items
+    history = (await vfs_instance.versions("/b.md", namespace_id=namespace.id, principal_id=principal.id)).items
 
     assert [version.version_number for version in history] == [5, 4, 3, 2, 1]
     assert history[0].id == after_move.id
     assert (
-        await vfs_instance.read(namespace.id, "/b.md", version_number=5, principal_id=principal.id)
+        await vfs_instance.read("/b.md", namespace_id=namespace.id, version_number=5, principal_id=principal.id)
         == b"after the move"
     )
-    assert await vfs_instance.read(namespace.id, "/b.md", version_number=1, principal_id=principal.id) == b"version-1"
+    assert (
+        await vfs_instance.read("/b.md", namespace_id=namespace.id, version_number=1, principal_id=principal.id)
+        == b"version-1"
+    )
 
 
 @pytest.mark.asyncio
 async def test_move_onto_live_occupant_refused(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/b.md", b"occupant", principal_id=principal.id)
-    source = await vfs_instance.stat(namespace.id, "/a.md", principal_id=principal.id)
-    occupant = await vfs_instance.stat(namespace.id, "/b.md", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"source", principal_id=principal.id)
+    await vfs_instance.write("/b.md", namespace_id=namespace.id, data=b"occupant", principal_id=principal.id)
+    source = await vfs_instance.stat("/a.md", namespace_id=namespace.id, principal_id=principal.id)
+    occupant = await vfs_instance.stat("/b.md", namespace_id=namespace.id, principal_id=principal.id)
 
     with pytest.raises(DestinationExistsError):
-        await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
 
-    assert (await vfs_instance.stat(namespace.id, "/a.md", principal_id=principal.id)).id == source.id
-    assert (await vfs_instance.stat(namespace.id, "/b.md", principal_id=principal.id)).id == occupant.id
+    assert (await vfs_instance.stat("/a.md", namespace_id=namespace.id, principal_id=principal.id)).id == source.id
+    assert (await vfs_instance.stat("/b.md", namespace_id=namespace.id, principal_id=principal.id)).id == occupant.id
 
 
 @pytest.mark.asyncio
 async def test_move_replace_displaces_live_occupant_to_trash(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"source", principal_id=principal.id)
     for index in range(3):
         await vfs_instance.write(
-            namespace.id,
             "/b.md",
-            f"occupant-{index}".encode(),
+            namespace_id=namespace.id,
+            data=f"occupant-{index}".encode(),
             principal_id=principal.id,
         )
-    source = await vfs_instance.stat(namespace.id, "/a.md", principal_id=principal.id)
-    occupant = await vfs_instance.stat(namespace.id, "/b.md", principal_id=principal.id)
+    source = await vfs_instance.stat("/a.md", namespace_id=namespace.id, principal_id=principal.id)
+    occupant = await vfs_instance.stat("/b.md", namespace_id=namespace.id, principal_id=principal.id)
 
-    await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id, replace=True)
+    await vfs_instance.move(
+        namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id, replace=True
+    )
 
-    assert (await vfs_instance.stat(namespace.id, "/b.md", principal_id=principal.id)).id == source.id
+    assert (await vfs_instance.stat("/b.md", namespace_id=namespace.id, principal_id=principal.id)).id == source.id
     trash_path = f"/.trash/{occupant.id}/b.md"
-    displaced = await vfs_instance.stat(namespace.id, trash_path, principal_id=principal.id)
+    displaced = await vfs_instance.stat(trash_path, namespace_id=namespace.id, principal_id=principal.id)
     assert displaced.id == occupant.id
     assert displaced.former_path == "/b.md"
     assert displaced.is_deleted is False
-    assert len((await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)).items) == 3
+    assert (
+        len((await vfs_instance.versions(trash_path, namespace_id=namespace.id, principal_id=principal.id)).items) == 3
+    )
 
 
 @pytest.mark.asyncio
 async def test_move_onto_tombstoned_path_displaces_without_replace(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/b.md", b"occupant", principal_id=principal.id)
-    occupant = await vfs_instance.stat(namespace.id, "/b.md", principal_id=principal.id)
-    await vfs_instance.delete(namespace.id, "/b.md", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"source", principal_id=principal.id)
+    await vfs_instance.write("/b.md", namespace_id=namespace.id, data=b"occupant", principal_id=principal.id)
+    occupant = await vfs_instance.stat("/b.md", namespace_id=namespace.id, principal_id=principal.id)
+    await vfs_instance.delete("/b.md", namespace_id=namespace.id, principal_id=principal.id)
 
-    await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+    await vfs_instance.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
 
     trash_path = f"/.trash/{occupant.id}/b.md"
     displaced = await vfs_instance._meta.get_file(namespace_id=namespace.id, path=trash_path)
@@ -136,7 +153,9 @@ async def test_move_onto_tombstoned_path_displaces_without_replace(vfs_instance)
     assert displaced.id == occupant.id
     assert displaced.is_deleted is True
     assert displaced.former_path == "/b.md"
-    assert len((await vfs_instance.versions(namespace.id, trash_path, principal_id=principal.id)).items) == 2
+    assert (
+        len((await vfs_instance.versions(trash_path, namespace_id=namespace.id, principal_id=principal.id)).items) == 2
+    )
 
 
 @pytest.mark.asyncio
@@ -145,22 +164,24 @@ async def test_subtree_move(vfs_instance):
     source_paths = ["/notes/a.md", "/notes/b.md", "/notes/deep/c.md"]
     identities = {}
     for path in source_paths:
-        await vfs_instance.write(namespace.id, path, b"v1", principal_id=principal.id)
-        await vfs_instance.write(namespace.id, path, b"v2", principal_id=principal.id)
-        identities[path] = (await vfs_instance.stat(namespace.id, path, principal_id=principal.id)).id
+        await vfs_instance.write(path, namespace_id=namespace.id, data=b"v1", principal_id=principal.id)
+        await vfs_instance.write(path, namespace_id=namespace.id, data=b"v2", principal_id=principal.id)
+        identities[path] = (await vfs_instance.stat(path, namespace_id=namespace.id, principal_id=principal.id)).id
 
-    await vfs_instance.move(namespace.id, "/notes/", "/archive/notes/", principal_id=principal.id)
+    await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/archive/notes/", principal_id=principal.id)
 
     for source_path in source_paths:
         destination = "/archive/notes/" + source_path.removeprefix("/notes/")
-        moved = await vfs_instance.stat(namespace.id, destination, principal_id=principal.id)
+        moved = await vfs_instance.stat(destination, namespace_id=namespace.id, principal_id=principal.id)
         assert moved.id == identities[source_path]
         assert [
             version.version_number
-            for version in (await vfs_instance.versions(namespace.id, destination, principal_id=principal.id)).items
+            for version in (
+                await vfs_instance.versions(destination, namespace_id=namespace.id, principal_id=principal.id)
+            ).items
         ] == [2, 1]
         with pytest.raises(NotFoundError):
-            await vfs_instance.stat(namespace.id, source_path, principal_id=principal.id)
+            await vfs_instance.stat(source_path, namespace_id=namespace.id, principal_id=principal.id)
 
 
 @pytest.mark.asyncio
@@ -171,42 +192,52 @@ async def test_subtree_move_spanning_several_listing_pages(small_page_vfs):
     namespace, principal = await _admin_with_read_write_delete(vfs)
     names = ["a.md", "b.md", "c.md", "d/e.md", "f.md"]
     for name in names:
-        await vfs.write(namespace.id, f"/src/{name}", name.encode(), principal_id=principal.id)
-    await vfs.write(namespace.id, "/dst/f.md", b"occupant", principal_id=principal.id)
+        await vfs.write(f"/src/{name}", namespace_id=namespace.id, data=name.encode(), principal_id=principal.id)
+    await vfs.write("/dst/f.md", namespace_id=namespace.id, data=b"occupant", principal_id=principal.id)
 
-    await vfs.move(namespace.id, "/src/", "/dst/", principal_id=principal.id, replace=True)
+    await vfs.move(namespace_id=namespace.id, src="/src/", dst="/dst/", principal_id=principal.id, replace=True)
 
     trash = [
-        file.path async for file in vfs.iter_list(namespace.id, "/.trash/", recursive=True, principal_id=principal.id)
+        file.path
+        async for file in vfs.iter_list(
+            "/.trash/", namespace_id=namespace.id, recursive=True, principal_id=principal.id
+        )
     ]
     assert len(trash) == 1
-    assert await vfs.read(namespace.id, trash[0], principal_id=principal.id) == b"occupant"
+    assert await vfs.read(trash[0], namespace_id=namespace.id, principal_id=principal.id) == b"occupant"
     for name in names:
-        assert await vfs.read(namespace.id, f"/dst/{name}", principal_id=principal.id) == name.encode()
+        assert await vfs.read(f"/dst/{name}", namespace_id=namespace.id, principal_id=principal.id) == name.encode()
         with pytest.raises(NotFoundError):
-            await vfs.stat(namespace.id, f"/src/{name}", principal_id=principal.id)
+            await vfs.stat(f"/src/{name}", namespace_id=namespace.id, principal_id=principal.id)
 
 
 @pytest.mark.asyncio
 async def test_subtree_move_refused_by_one_occupant_changes_nothing(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/notes/a.md", b"a", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/notes/b.md", b"b", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/archive/notes/b.md", b"occupied", principal_id=principal.id)
+    await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
+    await vfs_instance.write("/notes/b.md", namespace_id=namespace.id, data=b"b", principal_id=principal.id)
+    await vfs_instance.write(
+        "/archive/notes/b.md", namespace_id=namespace.id, data=b"occupied", principal_id=principal.id
+    )
 
     with pytest.raises(DestinationExistsError):
-        await vfs_instance.move(namespace.id, "/notes/", "/archive/notes/", principal_id=principal.id)
+        await vfs_instance.move(
+            namespace_id=namespace.id, src="/notes/", dst="/archive/notes/", principal_id=principal.id
+        )
 
-    assert await vfs_instance.read(namespace.id, "/notes/a.md", principal_id=principal.id) == b"a"
-    assert await vfs_instance.read(namespace.id, "/notes/b.md", principal_id=principal.id) == b"b"
-    assert await vfs_instance.read(namespace.id, "/archive/notes/b.md", principal_id=principal.id) == b"occupied"
+    assert await vfs_instance.read("/notes/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"a"
+    assert await vfs_instance.read("/notes/b.md", namespace_id=namespace.id, principal_id=principal.id) == b"b"
+    assert (
+        await vfs_instance.read("/archive/notes/b.md", namespace_id=namespace.id, principal_id=principal.id)
+        == b"occupied"
+    )
 
 
 @pytest.mark.asyncio
 async def test_move_atomic_on_failure(vfs_instance, monkeypatch):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/notes/a.md", b"a", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/notes/b.md", b"b", principal_id=principal.id)
+    await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
+    await vfs_instance.write("/notes/b.md", namespace_id=namespace.id, data=b"b", principal_id=principal.id)
 
     async def fail_after_first_rename(*, namespace_id, src, dst):
         source = await vfs_instance._meta.get_file(namespace_id=namespace_id, path="/notes/a.md")
@@ -216,24 +247,24 @@ async def test_move_atomic_on_failure(vfs_instance, monkeypatch):
     monkeypatch.setattr(vfs_instance._meta, "rename_dir", fail_after_first_rename)
 
     with pytest.raises(RuntimeError, match="injected rename failure"):
-        await vfs_instance.move(namespace.id, "/notes/", "/archive/", principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/archive/", principal_id=principal.id)
 
-    assert await vfs_instance.read(namespace.id, "/notes/a.md", principal_id=principal.id) == b"a"
-    assert await vfs_instance.read(namespace.id, "/notes/b.md", principal_id=principal.id) == b"b"
+    assert await vfs_instance.read("/notes/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"a"
+    assert await vfs_instance.read("/notes/b.md", namespace_id=namespace.id, principal_id=principal.id) == b"b"
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/archive/a.md") is None
 
 
 @pytest.mark.asyncio
 async def test_move_source_concurrently_renamed(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
-    source = await vfs_instance.stat(namespace.id, "/a.md", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"source", principal_id=principal.id)
+    source = await vfs_instance.stat("/a.md", namespace_id=namespace.id, principal_id=principal.id)
     await vfs_instance._meta.rename_file(file_id=source.id, src="/a.md", dst="/c.md")
 
     with pytest.raises(NotFoundError):
-        await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
 
-    assert await vfs_instance.read(namespace.id, "/c.md", principal_id=principal.id) == b"source"
+    assert await vfs_instance.read("/c.md", namespace_id=namespace.id, principal_id=principal.id) == b"source"
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/b.md") is None
 
 
@@ -242,7 +273,9 @@ async def test_move_nonexistent_source(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
 
     with pytest.raises(NotFoundError):
-        await vfs_instance.move(namespace.id, "/missing.md", "/destination.md", principal_id=principal.id)
+        await vfs_instance.move(
+            namespace_id=namespace.id, src="/missing.md", dst="/destination.md", principal_id=principal.id
+        )
 
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/destination.md") is None
 
@@ -251,7 +284,7 @@ async def test_move_nonexistent_source(vfs_instance):
 async def test_untranslated_driver_error_not_retried(vfs_instance, monkeypatch):
     """UntranslatedDriverErrorNotRetried: an error carrying SQLSTATE 40001 that no store translated runs once."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"source", principal_id=principal.id)
 
     class SerializationError(RuntimeError):
         sqlstate = "40001"
@@ -260,7 +293,7 @@ async def test_untranslated_driver_error_not_retried(vfs_instance, monkeypatch):
     monkeypatch.setattr(vfs_instance._meta, "rename_file", rename)
 
     with pytest.raises(SerializationError):
-        await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
 
     assert rename.await_count == 1
 
@@ -270,15 +303,15 @@ async def test_move_retry_attempts_run_out(vfs_instance, monkeypatch):
     """MoveRetryAttemptsRunOut: a move that fails retryably every time raises the error after a bounded number
     of attempts, more than one, and leaves the file where it was with no move audited."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"source", principal_id=principal.id)
     rename = AsyncMock(side_effect=RetryableTransactionError("deadlock"))
     monkeypatch.setattr(vfs_instance._meta, "rename_file", rename)
 
     with pytest.raises(RetryableTransactionError):
-        await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
 
     assert rename.await_count > 1
-    assert await vfs_instance.read(namespace.id, "/a.md", principal_id=principal.id) == b"source"
+    assert await vfs_instance.read("/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"source"
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/b.md") is None
     assert "move" not in await audit_operations(vfs_instance, namespace_id=namespace.id)
 
@@ -292,9 +325,9 @@ async def test_third_party_store_gets_move_retry(tmp_path):
     store = vfs._meta
     try:
         namespace, principal = await _admin_with_read_write_delete(vfs)
-        await vfs.write(namespace.id, "/a.md", b"one", principal_id=principal.id)
-        await vfs.write(namespace.id, "/a.md", b"two", principal_id=principal.id)
-        file_id = (await vfs.stat(namespace.id, "/a.md", principal_id=principal.id)).id
+        await vfs.write("/a.md", namespace_id=namespace.id, data=b"one", principal_id=principal.id)
+        await vfs.write("/a.md", namespace_id=namespace.id, data=b"two", principal_id=principal.id)
+        file_id = (await vfs.stat("/a.md", namespace_id=namespace.id, principal_id=principal.id)).id
         real_rename = store.rename_file
         attempts = 0
 
@@ -307,10 +340,10 @@ async def test_third_party_store_gets_move_retry(tmp_path):
 
         store.rename_file = fail_first_attempt
 
-        await vfs.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
+        await vfs.move(namespace_id=namespace.id, src="/a.md", dst="/b.md", principal_id=principal.id)
 
-        moved = await vfs.stat(namespace.id, "/b.md", principal_id=principal.id)
-        history = (await vfs.versions(namespace.id, "/b.md", principal_id=principal.id)).items
+        moved = await vfs.stat("/b.md", namespace_id=namespace.id, principal_id=principal.id)
+        history = (await vfs.versions("/b.md", namespace_id=namespace.id, principal_id=principal.id)).items
         assert (attempts, moved.id) == (2, file_id)
         assert [version.version_number for version in history] == [2, 1]
         operations = await audit_operations(vfs, namespace_id=namespace.id, store=store._inner)
@@ -332,11 +365,11 @@ async def test_move_rejects_mismatched_source_and_destination_forms(vfs_instance
     ``a.md`` into ``/archivea.md``.
     """
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/a.md", b"a", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/notes/a.md", b"a", principal_id=principal.id)
+    await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
+    await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
 
     with pytest.raises(ValueError, match="directory"):
-        await vfs_instance.move(namespace.id, src, dst, principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src=src, dst=dst, principal_id=principal.id)
 
     listed, _ = await vfs_instance._meta.list_dir(
         namespace_id=namespace.id, directory="/", recursive=True, limit=10_000
@@ -354,15 +387,17 @@ async def test_move_rejects_a_destination_inside_its_own_source(vfs_instance, mo
     """MoveFile: a directory cannot move into its own subtree; from ``/`` that would also
     carry the reserved trash out of ``/.trash/``."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/x/a.md", b"a", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/b.md", b"b", principal_id=principal.id)
-    await vfs_instance.move(namespace.id, "/x/a.md", "/b.md", principal_id=principal.id, replace=True)
+    await vfs_instance.write("/x/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
+    await vfs_instance.write("/b.md", namespace_id=namespace.id, data=b"b", principal_id=principal.id)
+    await vfs_instance.move(
+        namespace_id=namespace.id, src="/x/a.md", dst="/b.md", principal_id=principal.id, replace=True
+    )
     before = {(file.path, file.former_path) for file in await _all_files(vfs_instance, namespace.id)}
     check_permission = AsyncMock(side_effect=AssertionError("permission check must not run"))
     monkeypatch.setattr(vfs_instance, "_require_perm", check_permission)
 
     with pytest.raises(ValueError, match="inside its own source"):
-        await vfs_instance.move(namespace.id, src, dst, principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src=src, dst=dst, principal_id=principal.id)
 
     check_permission.assert_not_awaited()
     assert {(file.path, file.former_path) for file in await _all_files(vfs_instance, namespace.id)} == before
@@ -378,8 +413,8 @@ async def _restricted_agent(vfs, namespace_id, admin_id, grants):
     agent = await vfs.create_principal("restricted-agent")
     for prefix, operations in grants.items():
         await vfs.grant(
-            granter_id=admin_id,
-            target_principal_id=agent.id,
+            grantor_id=admin_id,
+            grantee_id=agent.id,
             namespace_id=namespace_id,
             path_prefix=prefix,
             operations=operations,
@@ -409,14 +444,14 @@ async def test_subtree_move_refused_unless_grants_are_uniform_over_both_subtrees
     grants, so it refuses even when the restricted area holds no file, and the error names
     no restricted path."""
     namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/notes/a.md", b"a", principal_id=admin.id)
+    await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=admin.id)
     if restricted_file is not None:
-        await vfs_instance.write(namespace.id, restricted_file, b"secret", principal_id=admin.id)
+        await vfs_instance.write(restricted_file, namespace_id=namespace.id, data=b"secret", principal_id=admin.id)
     before = {(file.path, file.id) for file in await _all_files(vfs_instance, namespace.id)}
     agent = await _restricted_agent(vfs_instance, namespace.id, admin.id, grants)
 
     with pytest.raises(PermissionDeniedError) as raised:
-        await vfs_instance.move(namespace.id, "/notes/", "/out/", principal_id=agent.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/out/", principal_id=agent.id)
 
     assert "private" not in str(raised.value)
     assert {(file.path, file.id) for file in await _all_files(vfs_instance, namespace.id)} == before
@@ -425,7 +460,7 @@ async def test_subtree_move_refused_unless_grants_are_uniform_over_both_subtrees
 @pytest.mark.asyncio
 async def test_subtree_move_allowed_when_narrower_grants_keep_the_needed_operations(vfs_instance):
     namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/notes/private/s.md", b"s", principal_id=admin.id)
+    await vfs_instance.write("/notes/private/s.md", namespace_id=namespace.id, data=b"s", principal_id=admin.id)
     agent = await _restricted_agent(
         vfs_instance,
         namespace.id,
@@ -433,9 +468,9 @@ async def test_subtree_move_allowed_when_narrower_grants_keep_the_needed_operati
         {"/notes/": _FULL, "/notes/private/": {"read", "delete"}, "/out/": {"read", "write"}},
     )
 
-    await vfs_instance.move(namespace.id, "/notes/", "/out/", principal_id=agent.id)
+    await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/out/", principal_id=agent.id)
 
-    assert await vfs_instance.read(namespace.id, "/out/private/s.md", principal_id=agent.id) == b"s"
+    assert await vfs_instance.read("/out/private/s.md", namespace_id=namespace.id, principal_id=agent.id) == b"s"
 
 
 async def _all_files(vfs, namespace_id):
@@ -449,30 +484,34 @@ async def _all_files(vfs, namespace_id):
 async def test_subtree_replace_move_displaces_each_occupied_destination(vfs_instance):
     """MoveFile subtree + replace: every occupied destination's owner goes to the trash."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/src/a.md", b"new-a", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/src/b.md", b"new-b", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/dst/a.md", b"old-a", principal_id=principal.id)
-    occupant = await vfs_instance.stat(namespace.id, "/dst/a.md", principal_id=principal.id)
+    await vfs_instance.write("/src/a.md", namespace_id=namespace.id, data=b"new-a", principal_id=principal.id)
+    await vfs_instance.write("/src/b.md", namespace_id=namespace.id, data=b"new-b", principal_id=principal.id)
+    await vfs_instance.write("/dst/a.md", namespace_id=namespace.id, data=b"old-a", principal_id=principal.id)
+    occupant = await vfs_instance.stat("/dst/a.md", namespace_id=namespace.id, principal_id=principal.id)
 
-    await vfs_instance.move(namespace.id, "/src/", "/dst/", principal_id=principal.id, replace=True)
+    await vfs_instance.move(
+        namespace_id=namespace.id, src="/src/", dst="/dst/", principal_id=principal.id, replace=True
+    )
 
-    trashed = await vfs_instance.stat(namespace.id, f"/.trash/{occupant.id}/a.md", principal_id=principal.id)
-    assert await vfs_instance.read(namespace.id, "/dst/a.md", principal_id=principal.id) == b"new-a"
-    assert await vfs_instance.read(namespace.id, "/dst/b.md", principal_id=principal.id) == b"new-b"
+    trashed = await vfs_instance.stat(
+        f"/.trash/{occupant.id}/a.md", namespace_id=namespace.id, principal_id=principal.id
+    )
+    assert await vfs_instance.read("/dst/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"new-a"
+    assert await vfs_instance.read("/dst/b.md", namespace_id=namespace.id, principal_id=principal.id) == b"new-b"
     assert (trashed.id, trashed.former_path) == (occupant.id, "/dst/a.md")
 
 
 @pytest.mark.asyncio
 async def test_subtree_move_onto_live_occupant_without_replace_changes_nothing(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    await vfs_instance.write(namespace.id, "/src/a.md", b"new-a", principal_id=principal.id)
-    await vfs_instance.write(namespace.id, "/dst/a.md", b"old-a", principal_id=principal.id)
+    await vfs_instance.write("/src/a.md", namespace_id=namespace.id, data=b"new-a", principal_id=principal.id)
+    await vfs_instance.write("/dst/a.md", namespace_id=namespace.id, data=b"old-a", principal_id=principal.id)
 
     with pytest.raises(DestinationExistsError):
-        await vfs_instance.move(namespace.id, "/src/", "/dst/", principal_id=principal.id)
+        await vfs_instance.move(namespace_id=namespace.id, src="/src/", dst="/dst/", principal_id=principal.id)
 
-    assert await vfs_instance.read(namespace.id, "/src/a.md", principal_id=principal.id) == b"new-a"
-    assert await vfs_instance.read(namespace.id, "/dst/a.md", principal_id=principal.id) == b"old-a"
+    assert await vfs_instance.read("/src/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"new-a"
+    assert await vfs_instance.read("/dst/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"old-a"
 
 
 # Segments mix case variants and SQL ``LIKE`` wildcards so a store prefix match that folds
@@ -508,13 +547,17 @@ async def test_subtree_move_relocates_exactly_the_files_under_the_source_prefix(
         try:
             namespace, principal = await _admin_with_read_write_delete(vfs)
             for path in paths:
-                await vfs.write(namespace.id, path, b"x", principal_id=principal.id)
+                await vfs.write(path, namespace_id=namespace.id, data=b"x", principal_id=principal.id)
 
             if selected:
-                await vfs.move(namespace.id, source_prefix, _MOVE_DESTINATION, principal_id=principal.id)
+                await vfs.move(
+                    namespace_id=namespace.id, src=source_prefix, dst=_MOVE_DESTINATION, principal_id=principal.id
+                )
             else:
                 with pytest.raises(NotFoundError):
-                    await vfs.move(namespace.id, source_prefix, _MOVE_DESTINATION, principal_id=principal.id)
+                    await vfs.move(
+                        namespace_id=namespace.id, src=source_prefix, dst=_MOVE_DESTINATION, principal_id=principal.id
+                    )
 
             listed, _ = await vfs._meta.list_dir(
                 namespace_id=namespace.id, directory="/", recursive=True, limit=10_000

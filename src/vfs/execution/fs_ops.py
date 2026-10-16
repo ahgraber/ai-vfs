@@ -416,7 +416,7 @@ async def _grep_file(
     }
     after = 0
     if cursor is not None:
-        key = decode_cursor(cursor, "grep", bind)
+        key = decode_cursor(cursor, op="grep", bind=bind)
         if len(key) != 1 or type(key[0]) is not int:
             raise ValueError("invalid cursor")
         after = key[0]
@@ -430,7 +430,7 @@ async def _grep_file(
     text = (await session.read(path)).decode("utf-8", errors="replace")
     matches = [(number, context) for number, context in matching_lines(text, compiled=compiled) if number > after]
     shown = matches[:size]
-    next_cursor = encode_cursor("grep", bind, [shown[-1][0]]) if len(matches) > size else None
+    next_cursor = encode_cursor("grep", bind=bind, key=[shown[-1][0]]) if len(matches) > size else None
     results = [
         SearchResult(
             path=path,
@@ -472,7 +472,7 @@ async def _op_find(
         # predicates.  The page is always the last, so no cursor belongs to it.
         session._vfs._page_limit(page_limit)
         if cursor is not None:
-            decode_cursor(cursor, "find", {"namespace": session._namespace_id, "path": resolved})
+            decode_cursor(cursor, op="find", bind={"namespace": session._namespace_id, "path": resolved})
             raise ValueError("invalid cursor")
         matched = find_entry_matches(file_stat, query=query, find_predicates=find_preds)
         version_number = file_stat.current_version_number

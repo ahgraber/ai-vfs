@@ -165,12 +165,12 @@ config = VFSConfig(
 vfs = VFS(config)
 await vfs.initialize()
 
-ns = await vfs.create_namespace("remote-demo", created_by="system")
+ns = await vfs.create_namespace("remote-demo", principal_id="system")
 admin = await vfs.create_principal("admin", principal_type="user")
 await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
 await vfs.grant(
-    granter_id=admin.id,
-    target_principal_id=admin.id,
+    grantor_id=admin.id,
+    grantee_id=admin.id,
     namespace_id=ns.id,
     path_prefix="/",
     operations={"read", "write", "delete", "execute"},
@@ -192,17 +192,17 @@ print(f"admin     : {admin_id}")
 
 # %%
 v1 = await vfs.write(
+    "/remote/hello.txt",
     namespace_id=ns_id,
-    path="/remote/hello.txt",
-    content=b"Hello from S3!\n",
+    data=b"Hello from S3!\n",
     principal_id=admin_id,
 )
 print(f"write v{v1.version_number}  hash={v1.content_hash[:12]}…  (blob stored in MinIO)")
 
 # %%
 content = await vfs.read(
+    "/remote/hello.txt",
     namespace_id=ns_id,
-    path="/remote/hello.txt",
     principal_id=admin_id,
 )
 print(f"read      : {content!r}")
@@ -211,16 +211,16 @@ round_trip_ok = content == b"Hello from S3!\n"
 print(f"round-trip: content == original → {round_trip_ok}")
 
 v2 = await vfs.write(
+    "/remote/hello.txt",
     namespace_id=ns_id,
-    path="/remote/hello.txt",
-    content=b"Updated in S3!\n",
+    data=b"Updated in S3!\n",
     principal_id=admin_id,
 )
 print(f"write v{v2.version_number}  hash={v2.content_hash[:12]}…  (new blob in MinIO)")
 
 history = await vfs.versions(
+    "/remote/hello.txt",
     namespace_id=ns_id,
-    path="/remote/hello.txt",
     principal_id=admin_id,
 )
 print(f"versions  : {[(v.version_number, v.content_hash[:12] + '…') for v in history.items]}  (newest first)")
@@ -235,15 +235,15 @@ print(f"versions  : {[(v.version_number, v.content_hash[:12] + '…') for v in h
 
 # %%
 await vfs.write(
+    "/src/main.py",
     namespace_id=ns_id,
-    path="/src/main.py",
-    content=b"def main():\n    print('hello postgres')\n",
+    data=b"def main():\n    print('hello postgres')\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/src/utils.py",
     namespace_id=ns_id,
-    path="/src/utils.py",
-    content=b"def helper():\n    return 42\n",
+    data=b"def helper():\n    return 42\n",
     principal_id=admin_id,
 )
 print("seeded /src/main.py and /src/utils.py  (REGEX demo)")
@@ -253,27 +253,27 @@ print("seeded /src/main.py and /src/utils.py  (REGEX demo)")
 # both terms, two have exactly one, and one has neither. Kept under /corpus/ so the
 # REGEX cell above (scoped to /src/) is untouched.
 await vfs.write(
+    "/corpus/both.md",
     namespace_id=ns_id,
-    path="/corpus/both.md",
-    content=b"hello there - this service stores its data in postgres\n",
+    data=b"hello there - this service stores its data in postgres\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/corpus/hello_only.md",
     namespace_id=ns_id,
-    path="/corpus/hello_only.md",
-    content=b"hello world, just a friendly greeting\n",
+    data=b"hello world, just a friendly greeting\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/corpus/postgres_only.md",
     namespace_id=ns_id,
-    path="/corpus/postgres_only.md",
-    content=b"postgres handles the relational data layer\n",
+    data=b"postgres handles the relational data layer\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/corpus/neither.md",
     namespace_id=ns_id,
-    path="/corpus/neither.md",
-    content=b"the quick brown fox jumps over the lazy dog\n",
+    data=b"the quick brown fox jumps over the lazy dog\n",
     principal_id=admin_id,
 )
 print("seeded /corpus/{both,hello_only,postgres_only,neither}.md  (FULLTEXT demo)")
@@ -281,8 +281,8 @@ print("seeded /corpus/{both,hello_only,postgres_only,neither}.md  (FULLTEXT demo
 # %%
 # REGEX via pg_trgm — zero blob reads when index is fresh.
 regex_results = await vfs.search(
+    r"def \w+\(\)",
     namespace_id=ns_id,
-    query=r"def \w+\(\)",
     scope="/src/",
     search_type=SearchType.REGEX,
     principal_id=admin_id,
@@ -311,16 +311,16 @@ for r in sorted(regex_results.items, key=lambda x: (x.path, x.line_number or 0))
 # FULLTEXT ts_rank — same multi-term query, both match modes, side-by-side.
 ft_query = "hello postgres"
 ft_all = await vfs.search(
+    ft_query,
     namespace_id=ns_id,
-    query=ft_query,
     scope="/corpus/",
     search_type=SearchType.FULLTEXT,
     match_mode=FullTextMatchMode.ALL,
     principal_id=admin_id,
 )
 ft_any = await vfs.search(
+    ft_query,
     namespace_id=ns_id,
-    query=ft_query,
     scope="/corpus/",
     search_type=SearchType.FULLTEXT,
     match_mode=FullTextMatchMode.ANY,

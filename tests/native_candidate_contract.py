@@ -136,7 +136,7 @@ async def check_literal_free_regex_pages_across_candidate_batches(vfs: VFS) -> N
 
     pages, _ = await page_all(
         lambda **kw: vfs.search(
-            ns.id, "[0-9]+", scope="/n/", search_type=SearchType.REGEX, principal_id=admin.id, **kw
+            "[0-9]+", namespace_id=ns.id, scope="/n/", search_type=SearchType.REGEX, principal_id=admin.id, **kw
         ),
         100,
     )
@@ -355,7 +355,9 @@ async def check_page_work_bounded_by_candidates(
     blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
 
     query = r"xyzzy \d" if search_type == SearchType.REGEX else "xyzzy"
-    page = await vfs.search(ns.id, query, scope="/", search_type=search_type, principal_id=admin.id, limit=2)
+    page = await vfs.search(
+        query, namespace_id=ns.id, scope="/", search_type=search_type, principal_id=admin.id, limit=2
+    )
 
     assert len(page.items) == 2
     assert page.next_cursor is not None
@@ -370,8 +372,10 @@ async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: Search
         vfs, {"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
     )
     for index in range(3):
-        await vfs.write(ns.id, f"/f{index}.txt", b"needle\n", principal_id=admin.id)
-    first = await vfs.search(ns.id, "needle", scope="/", search_type=search_type, principal_id=admin.id, limit=1)
+        await vfs.write(f"/f{index}.txt", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
+    first = await vfs.search(
+        "needle", namespace_id=ns.id, scope="/", search_type=search_type, principal_id=admin.id, limit=1
+    )
     assert first.next_cursor is not None
 
     straggler = await vfs._meta.get_file(namespace_id=ns.id, path="/f2.txt")
@@ -379,8 +383,8 @@ async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: Search
 
     with pytest.raises(ReindexRequiredError):
         await vfs.search(
-            ns.id,
             "needle",
+            namespace_id=ns.id,
             scope="/",
             search_type=search_type,
             principal_id=admin.id,

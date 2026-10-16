@@ -47,6 +47,21 @@ The reorder cannot rebind an old call silently: an old call passes the namespace
 
 - Keep the namespace first: `vfs.read(ns, path="/a.md", principal_id=p)` leaves the least informative value unnamed and keeps two call forms for one operation.
 
+### Decision: ContextByKeyword
+
+**Chosen:** Every function, public or private, that takes a namespace or principal identifier and another value it acts on takes that value first and `namespace_id` and `principal_id` by keyword: `_require_perm(path, *, namespace_id, principal_id, operation)`, `_search_scope_predicates(scope, *, namespace_id, ...)`.
+A function that takes a source and a destination takes both by keyword, as in `SourceAndDestinationByName`.
+A function that builds a key from the namespace and other identifiers takes no argument by position, as the protocols do (`ProtocolsTakeKeywordsOnly`).
+A function whose subject is the namespace keeps `namespace_id` first: `VFS.reindex(namespace_id, *, scope="/")`, whose scope is optional, and the tier GC, whose subject is one namespace or, given `None`, every namespace.
+The user decided this on 2026-10-16.
+
+**Rationale:** The change leaves one order in the codebase.
+`VfsLeadsWithThePath` orders the public methods; a private helper in the old order, such as `_require_perm(principal_id, *, namespace_id, path, operation)`, reads differently from the `require_permission(path, *, namespace_id, principal_id, operation)` that calls it, and a reader learns two conventions.
+
+**Alternatives considered:**
+
+- Order only the public methods: the rule allows any first parameter, but the private helpers keep the namespace-first order the change removes from the public surface.
+
 ### Decision: SourceAndDestinationByName
 
 **Chosen:** `copy` and `move` on `VFS` and `Session` take both `src` and `dst` by keyword: `session.move(src="/a.md", dst="/b.md")`.
@@ -95,6 +110,8 @@ The calls are longer, but the VFS and the sandbox adapters write all of them.
 - The identifier of a stored progress record is a `key`; a `name` is human-readable.
 
 The user decided each rename on 2026-10-15.
+On 2026-10-16 the user extended the two-principal convention to the internal audit helper for a permission change and to the event it records: the `permission_change` detail names the grantee `grantee_id`, and the grantor stays the event's `principal_id`, which every audit event uses for its acting principal.
+Events written earlier keep the detail key `target_principal_id`; no code reads that key, and the package has no release, so no migration runs.
 The conventions are recorded here, not in `AGENTS.md`.
 
 **Rationale:** Keyword-only makes every parameter name part of the contract, and on the protocols every caller and every implementation writes each name; a rename after this change breaks them, and no release exists yet.

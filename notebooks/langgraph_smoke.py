@@ -44,13 +44,13 @@ async def _make_vfs(tmp_dir: str) -> tuple[VFS, str, str]:
     )
     vfs = VFS(config)
     await vfs.initialize()
-    namespace = await vfs.create_namespace("langgraph", created_by="system")
+    namespace = await vfs.create_namespace("langgraph", principal_id="system")
     admin = await vfs.create_principal("admin")
     await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal("agent")
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations={"read", "write", "execute"},
@@ -67,7 +67,7 @@ async def main() -> None:
             async def mount_and_execute(state: MountState) -> MountState:
                 result = await vfs.execute(
                     "21 * 2",
-                    state["namespace_id"],
+                    namespace_id=state["namespace_id"],
                     principal_id=state["principal_id"],
                     provider_name="monty",
                     resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -79,13 +79,15 @@ async def main() -> None:
                 # The sandbox writes a file with plain native I/O through the governed mount.
                 await vfs.execute(
                     "open('/note.txt', 'w').write('final\\n')",
-                    state["namespace_id"],
+                    namespace_id=state["namespace_id"],
                     principal_id=state["principal_id"],
                     provider_name="monty",
                     resource_limits=ResourceLimits(timeout_seconds=10.0),
                     cwd="/",
                 )
-                content = await vfs.read(state["namespace_id"], "/note.txt", principal_id=state["principal_id"])
+                content = await vfs.read(
+                    "/note.txt", namespace_id=state["namespace_id"], principal_id=state["principal_id"]
+                )
                 return {**state, "written": content.decode()}
 
             graph = StateGraph(MountState)

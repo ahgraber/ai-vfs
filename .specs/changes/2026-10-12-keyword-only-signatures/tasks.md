@@ -50,17 +50,18 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 4. VFS
 
-- [ ] 4.1 Reorder each `VFS` method that a `Session` method mirrors so it takes by position the same parameter as the `Session` method (the path, query, or code), with `namespace_id` and `principal_id` keyword-only, and make every other parameter keyword-only, in `src/vfs/vfs.py` (design `VfsLeadsWithThePath`).
+- [x] 4.1 Reorder each `VFS` method that a `Session` method mirrors so it takes by position the same parameter as the `Session` method (the path, query, or code), with `namespace_id` and `principal_id` keyword-only, and make every other parameter keyword-only, in `src/vfs/vfs.py` (design `VfsLeadsWithThePath`).
   `copy` and `move` take `src` and `dst` by keyword (design `SourceAndDestinationByName`).
   Apply the renames: `write` takes `data`; `list`, `iter_list`, `list_children`, and `iter_children` take `directory`; `resolve_name(display_name, *, entity_type)`; `grant` takes `grantor_id` and `grantee_id`; `create_namespace` takes `principal_id`, and its docstring says the principal is recorded as the namespace's creator.
-- [ ] 4.2 Make the internal functions and methods in `src/vfs/vfs.py`, `src/vfs/access/`, `src/vfs/gc.py`, `src/vfs/paging.py`, `src/vfs/_paths.py`, and `src/vfs/observability/` follow the rule, and update their callers.
-- [ ] 4.3 Update every `VFS` call in `src/` and `tests/` to the new order and named arguments.
-- [ ] 4.4 Test: rewrite the `VFS` half of `tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` to pin the new shapes.
+- [x] 4.2 Make the internal functions and methods in `src/vfs/vfs.py`, `src/vfs/access/`, `src/vfs/gc.py`, `src/vfs/paging.py`, `src/vfs/_paths.py`, and `src/vfs/observability/` follow the rule, and update their callers.
+  Order every function that takes a namespace or principal and a value it acts on with that value first and the context by keyword, private helpers included (design `ContextByKeyword`); `audit_permission_change` takes `grantor_id` and `grantee_id`.
+- [x] 4.3 Update every `VFS` call in `src/` and `tests/` to the new order and named arguments.
+- [x] 4.4 Test: rewrite the `VFS` half of `tests/unit/test_protocol_surface.py::test_vfs_and_session_keyword_only_parameters` to pin the new shapes.
   Evidences file-operations `KeywordOnlyArguments`, `BatchedStat`, `PathLookup`, and access-control `PermissionCheck`, `HumanFriendlyNames`.
-- [ ] 4.5 Test: `SecondArgumentRefusedByPosition` — `vfs.move("/a.md", "/b.md", namespace_id=..., principal_id=...)` raises `TypeError`, both paths are unchanged, and no audit event is recorded.
+- [x] 4.5 Test: `SecondArgumentRefusedByPosition` — `vfs.move("/a.md", "/b.md", namespace_id=..., principal_id=...)` raises `TypeError`, both paths are unchanged, and no audit event is recorded.
   Evidences file-operations `KeywordOnlyArguments` and story `calls-name-their-values`.
-- [ ] 4.6 Test: `NamespaceRefusedByPosition` — `vfs.read(namespace_id, "/a.md", principal_id=...)` raises `TypeError` and reads nothing.
-- [ ] 4.7 Test: update `tests/unit/test_permission_check.py` (`PermittedCheckReturns`) and the `OperationGranularity` execute test in `tests/unit/test_execute.py` to the calls their scenarios show.
+- [x] 4.6 Test: `NamespaceRefusedByPosition` — `vfs.read(namespace_id, "/a.md", principal_id=...)` raises `TypeError` and reads nothing.
+- [x] 4.7 Test: update `tests/unit/test_permission_check.py` (`PermittedCheckReturns`) and the `OperationGranularity` execute test in `tests/unit/test_execute.py` to the calls their scenarios show.
 
 ## 5. Session
 
@@ -109,6 +110,7 @@ A test that pins a signature shape changes with the signature, because this chan
 
 - [ ] 9.1 Run ruff `PLR0917` (`max-positional-args = 1`) over `tests/` and `demo/tests/`, and make every test helper it reports follow the rule; leave test functions, fixtures, and callbacks registered with a third-party library unchanged (design `ExemptionByCaller`).
   The storage group already converted the helpers it touched (`store_builders.py`, `store_probes.py`, `publish_contract.py`, `store_collection_contract.py`, and the store fakes).
+  Order each helper's parameters as design `ContextByKeyword` describes.
 - [ ] 9.2 Update the callers of each changed helper, and run the full suite.
 
 ## 10. Enforcement
@@ -122,9 +124,14 @@ A test that pins a signature shape changes with the signature, because this chan
 
 - [ ] 11.1 Add a breaking-change entry under `[Unreleased]` in `CHANGELOG.md`: the rule, the new `VFS` order (path first, `namespace_id` and `principal_id` by keyword), `copy` and `move` with both paths by keyword, the `Session` and constructor call forms, the parameter renames, and the migration for store and provider authors (every protocol parameter keyword-only, with the protocol's names).
   Rewrite the existing "Keyword-only store protocol arguments" entry, which states signatures this change replaces (`check_permission(principal_id, namespace_id, path, *, operation)`, and `rename_file` pairs that stay positional).
+  State that the `permission_change` audit event records the grantee under the detail key `grantee_id`, and that earlier events keep `target_principal_id`.
 
 ## 12. Verification
 
 - [ ] 12.1 Run `uv run pytest -n auto`, and the integration suite through `podman compose`; record the results.
 - [ ] 12.2 Run the hooks on the changed files and `uv run ruff check --no-fix`; record the results.
 - [ ] 12.3 Run `sdd-verify` on this change.
+
+## 13. Elective (user)
+
+- [ ] 13.1 Docstring audit: review the docstrings of the whole codebase for slop, then elicit and follow the user's guidance on quality.

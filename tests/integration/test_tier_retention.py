@@ -75,7 +75,9 @@ _POLICY = RetentionPolicy(
 
 # Pre-compute the expected reclaimable set from the pure evaluator (no store).
 _CURRENT_VERSION_ID = max(_FIXED_VERSIONS, key=lambda v: v.version_number).id
-_EXPECTED_RECLAIMABLE = evaluate_tier_retention(_FIXED_VERSIONS, _POLICY, _NOW, _CURRENT_VERSION_ID)
+_EXPECTED_RECLAIMABLE = evaluate_tier_retention(
+    _FIXED_VERSIONS, policy=_POLICY, now=_NOW, current_version_id=_CURRENT_VERSION_ID
+)
 
 
 # ---------------------------------------------------------------------------
@@ -111,7 +113,7 @@ async def _populate_and_collect(store) -> set[str]:
     with tempfile.TemporaryDirectory() as tmp:
         blob = LocalFSBlobStore(tmp)
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=False)
-        gc = GarbageCollector(store, blob, config)
+        gc = GarbageCollector(store, blob_store=blob, config=config)
 
         # Insert in version_number order, using CAS after the first.
         await _put_file(store)
@@ -121,7 +123,7 @@ async def _populate_and_collect(store) -> set[str]:
             await store.put_version(version=v, expected_version=ev)
 
         # Run the tier GC with the fixed reference time.
-        await gc._tier_version_gc("ns", _POLICY, now=_NOW)
+        await gc._tier_version_gc("ns", policy=_POLICY, now=_NOW)
 
         # Compute reclaimed = original IDs minus remaining IDs.
         remaining = (await store.list_versions(file_id=_FILE_ID, limit=100))[0]

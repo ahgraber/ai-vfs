@@ -174,7 +174,7 @@ class BaseSqlNativeTextSearch(abc.ABC):
         if not content_hashes:
             return [], False
         predicates = self._store._search_scope_predicates(
-            namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
+            scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
         )
         predicates.append(versions.c.content_hash.in_(content_hashes))
         if after is not None:
@@ -218,7 +218,7 @@ class BaseSqlNativeTextSearch(abc.ABC):
             .select_from(files.join(versions, versions.c.id == files.c.current_version_id))
             .where(
                 *self._store._search_scope_predicates(
-                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
+                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
                 ),
                 sa.not_(sa.func.coalesce(decided, False)),
             )
@@ -527,7 +527,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if not include_trash and not scope_is_trash:
             predicates.append(sa.not_(path_startswith(files.c.path, prefix=TRASH_PREFIX)))
         if read_rules is not None:
-            predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+            predicates.append(sql_visible_predicate(read_rules, path_column=_permission_path()))
         if after is not None:
             predicates.append(path_order(files.c.path) > after)
         async with self._operation():
@@ -565,7 +565,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if not include_trash and not prefix.startswith(TRASH_PREFIX):
             predicates.append(sa.not_(path_startswith(files.c.path, prefix=TRASH_PREFIX)))
         if read_rules is not None:
-            predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+            predicates.append(sql_visible_predicate(read_rules, path_column=_permission_path()))
         if after is not None:
             # Every row of one child shares its (name, is_dir), so the keyset drops whole
             # children before the ranking, and the ranking sees only the rows still to page.
@@ -613,7 +613,7 @@ class BaseSqlMetadataStore(abc.ABC):
     ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
         """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
         predicates = self._search_scope_predicates(
-            namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
+            scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
         )
         if after is not None:
             predicates.append(path_order(files.c.path) > after)
@@ -632,9 +632,9 @@ class BaseSqlMetadataStore(abc.ABC):
 
     @staticmethod
     def _search_scope_predicates(
-        namespace_id: str,
-        *,
         scope: str,
+        *,
+        namespace_id: str,
         parent_dir: str | None,
         read_rules: list[Permission] | None,
     ) -> list[Any]:
@@ -653,15 +653,15 @@ class BaseSqlMetadataStore(abc.ABC):
         if not in_trash(scope):
             predicates.append(sa.not_(path_startswith(files.c.path, prefix=TRASH_PREFIX)))
         if read_rules is not None:
-            predicates.append(sql_visible_predicate(read_rules, _permission_path()))
+            predicates.append(sql_visible_predicate(read_rules, path_column=_permission_path()))
         return predicates
 
     @classmethod
     def _visible_content_hashes(
         cls,
-        namespace_id: str,
-        *,
         scope: str,
+        *,
+        namespace_id: str,
         parent_dir: str | None,
         read_rules: list[Permission] | None,
     ) -> sa.Select:
@@ -675,7 +675,9 @@ class BaseSqlMetadataStore(abc.ABC):
             select(versions.c.content_hash)
             .select_from(versions.join(files, _current_version_of_file()))
             .where(
-                *cls._search_scope_predicates(namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules)
+                *cls._search_scope_predicates(
+                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
+                )
             )
         )
 
@@ -836,7 +838,9 @@ class BaseSqlMetadataStore(abc.ABC):
     async def check_permission(self, *, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
         return allowed(
-            await self.get_permissions(principal_id=principal_id, namespace_id=namespace_id), path, operation
+            await self.get_permissions(principal_id=principal_id, namespace_id=namespace_id),
+            path=path,
+            operation=operation,
         )
 
     async def get_permissions(self, *, principal_id: str, namespace_id: str) -> list[Permission]:
@@ -1040,12 +1044,14 @@ class BaseSqlMetadataStore(abc.ABC):
                 if len(reclaimable) == limit:
                     last = reclaimable[-1]
                     return reclaimable, format_version_gc_cursor(
-                        last.namespace_id, file_id=last.file_id, version_number=last.version_number
+                        namespace_id=last.namespace_id, file_id=last.file_id, version_number=last.version_number
                     )
         if len(file_rows) <= limit:
             return reclaimable, None
         last_file = file_rows[limit - 1]
-        return reclaimable, format_version_gc_cursor(last_file.namespace_id, file_id=last_file.id, version_number=None)
+        return reclaimable, format_version_gc_cursor(
+            namespace_id=last_file.namespace_id, file_id=last_file.id, version_number=None
+        )
 
     async def list_files_for_gc(
         self,
@@ -1064,7 +1070,11 @@ class BaseSqlMetadataStore(abc.ABC):
         async with self._operation():
             rows = (await self._db.execute(stmt.order_by(files.c.namespace_id, files.c.id).limit(limit))).fetchall()
         page = [self._row_to_file(row) for row in rows]
-        cursor = format_file_gc_cursor(page[-1].namespace_id, file_id=page[-1].id) if len(page) == limit else None
+        cursor = (
+            format_file_gc_cursor(namespace_id=page[-1].namespace_id, file_id=page[-1].id)
+            if len(page) == limit
+            else None
+        )
         return page, cursor
 
     async def iter_versions_for_gc(

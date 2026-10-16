@@ -157,7 +157,7 @@ async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:
     warnings.warn("run_python is deprecated; use run_code (code mode).", DeprecationWarning, stacklevel=2)
     result = await ctx.deps.vfs.execute(
         code,
-        ctx.deps.namespace_id,
+        namespace_id=ctx.deps.namespace_id,
         principal_id=ctx.deps.principal_id,
         provider_name="monty",
         resource_limits=EXEC_LIMITS,
@@ -169,7 +169,7 @@ async def run_bash(ctx: RunContext[AgentDeps], code: str) -> str:
     """Run a bash snippet. File commands, pipes, and tools like `grep`, `find`, and `glob` operate on the same files the other tools see; there is no network access. Each run is time- and resource-limited (~15s, capped file operations and read size), so avoid long-running or unbounded commands."""
     result = await ctx.deps.vfs.execute(
         code,
-        ctx.deps.namespace_id,
+        namespace_id=ctx.deps.namespace_id,
         principal_id=ctx.deps.principal_id,
         provider_name="just-bash",
         resource_limits=EXEC_LIMITS,

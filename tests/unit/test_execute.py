@@ -101,7 +101,7 @@ async def assert_nothing_ran(vfs: Any, namespace_id: str, provider: WritingProvi
     """Assert that ``provider`` never ran: it recorded no call and ``/ran.txt`` does not exist."""
     assert provider.execute_calls == []
     with pytest.raises(NotFoundError):
-        await vfs.stat(namespace_id, "/ran.txt", principal_id=principal_id)
+        await vfs.stat("/ran.txt", namespace_id=namespace_id, principal_id=principal_id)
 
 
 # ---------------------------------------------------------------------------
@@ -116,13 +116,13 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal).
     The admin has full rights; the agent has read/write/delete (no execute) on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("exec-ns", created_by="admin")
+    ns = await vfs_no_audit.create_namespace("exec-ns", principal_id="admin")
     admin = await vfs_no_audit.create_principal("admin")
     await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
     await vfs_no_audit.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=ns.id,
         path_prefix="/",
         operations={"read", "write", "delete"},
@@ -154,11 +154,7 @@ class TestExecuteRequiresPermission:
             pytest.raises(PermissionDeniedError),
         ):
             await vfs.execute(
-                "pass",
-                ns.id,
-                principal_id=agent.id,
-                provider_name="fake",
-                resource_limits=ResourceLimits(timeout_seconds=5.0),
+                "pass", namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/workspace/"
             )
 
         # Provider must not have been called
@@ -187,7 +183,7 @@ class TestExecuteRequiresPermission:
         ):
             await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -208,7 +204,7 @@ class TestExecuteRequiresPermission:
         ):
             await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -228,8 +224,8 @@ class TestExecuteCwdDenied:
         """A run in a cwd without execute raises before any code runs or any file is touched."""
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute"},
@@ -245,7 +241,7 @@ class TestExecuteCwdDenied:
         ):
             await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -259,8 +255,8 @@ class TestExecuteCwdDenied:
         """Positive control: with execute on /workspace/ and cwd=/workspace/ the call proceeds."""
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute", "read"},
@@ -273,7 +269,7 @@ class TestExecuteCwdDenied:
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -301,8 +297,8 @@ class TestExecuteGrantedAllowsFakeProvider:
         vfs, ns, admin, agent = env
         # Re-grant with execute included; set_permission replaces the existing row.
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -316,7 +312,7 @@ class TestExecuteGrantedAllowsFakeProvider:
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
                 "1 + 1",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -338,8 +334,8 @@ class TestExecuteAudited:
     async def test_execute_success_is_audited(self, env, monkeypatch):
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -352,7 +348,12 @@ class TestExecuteAudited:
 
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             await vfs.execute(
-                "noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/", resource_limits=ResourceLimits()
+                "noop",
+                namespace_id=ns.id,
+                principal_id=agent.id,
+                provider_name="fake",
+                cwd="/",
+                resource_limits=ResourceLimits(),
             )
 
         execute_events = [e for e in events if e.operation == "execute"]
@@ -365,8 +366,8 @@ class TestExecuteAudited:
     async def test_execute_failure_is_audited_with_error_type(self, env, monkeypatch):
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -380,7 +381,12 @@ class TestExecuteAudited:
 
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
-                "noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/", resource_limits=ResourceLimits()
+                "noop",
+                namespace_id=ns.id,
+                principal_id=agent.id,
+                provider_name="fake",
+                cwd="/",
+                resource_limits=ResourceLimits(),
             )
 
         assert result.success is False and result.error_type == "not_found"
@@ -404,8 +410,8 @@ class TestUnknownProviderRejected:
         # Grant execute so the permission check passes; then the unknown provider
         # name triggers ValueError (permission check runs first).
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"execute"},
@@ -414,7 +420,7 @@ class TestUnknownProviderRejected:
         with pytest.raises(ValueError, match="nonexistent"):
             await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="nonexistent",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -432,7 +438,7 @@ class TestUnknownProviderRejected:
         with pytest.raises(PermissionDeniedError):
             await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="nonexistent",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -485,8 +491,8 @@ class TestErrorTranslationTable:
         vfs, ns, admin, agent = env
         # Re-grant with execute; read is required for session.cd(cwd).
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -499,7 +505,7 @@ class TestErrorTranslationTable:
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -520,8 +526,8 @@ class TestErrorTranslationTable:
         """Error messages must not expose exception args (which may carry host paths)."""
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -534,7 +540,7 @@ class TestErrorTranslationTable:
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -553,8 +559,8 @@ class TestErrorTranslationTable:
 
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -564,7 +570,7 @@ class TestErrorTranslationTable:
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -581,8 +587,8 @@ class TestErrorTranslationTable:
 
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -592,7 +598,7 @@ class TestErrorTranslationTable:
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
             result = await vfs.execute(
                 "pass",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
@@ -608,7 +614,7 @@ async def test_sandbox_sees_a_failed_transaction_as_one_to_retry(vfs_instance, m
     ns, admin = await self_admin(
         vfs_instance, {"read", "write", "execute"}, admin_name="admin", namespace_name="retry-view"
     )
-    await vfs_instance.write(ns.id, "/a.txt", b"a", principal_id=admin.id)
+    await vfs_instance.write("/a.txt", namespace_id=ns.id, data=b"a", principal_id=admin.id)
 
     async def failed_transaction(self, *args, **kwargs):
         raise RetryableTransactionError(f"serialization failure in namespace {ns.id}")
@@ -618,7 +624,7 @@ async def test_sandbox_sees_a_failed_transaction_as_one_to_retry(vfs_instance, m
         "from pathlib import Path\ntry:\n    r = Path('/a.txt').read_text()\nexcept Exception as e:\n    r = str(e)\nr"
     )
 
-    result = await vfs_instance.execute(code, ns.id, principal_id=admin.id, provider_name="monty")
+    result = await vfs_instance.execute(code, namespace_id=ns.id, principal_id=admin.id, provider_name="monty")
 
     assert (result.success, result.output) == (True, "Transaction failed; retry"), result
 
@@ -636,8 +642,8 @@ class TestTimeoutReturnsStructuredResult:
 
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write", "delete", "execute"},
@@ -651,7 +657,7 @@ class TestTimeoutReturnsStructuredResult:
             async with no_task_leaks(action="raise"):
                 result = await vfs.execute(
                     "pass",
-                    ns.id,
+                    namespace_id=ns.id,
                     principal_id=agent.id,
                     provider_name="fake",
                     timeout=0.05,
@@ -673,8 +679,8 @@ class TestExecutePermissionStorable:
     async def test_execute_permission_storable(self, env):
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute"},
@@ -719,8 +725,8 @@ class TestSessionExecuteProxiesToVfs:
     async def test_session_execute_runs_with_namespace_principal_cwd(self, env, monkeypatch):
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute", "read"},
@@ -737,8 +743,8 @@ class TestSessionExecuteProxiesToVfs:
         """The run uses the session's cwd at call time, not the cwd it had when created."""
         vfs, ns, admin, agent = env
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"execute", "read"},
@@ -765,14 +771,19 @@ class TestFindPredicatesPassthrough:
             "*", scope="/", search_type=search_type, find_predicates=find_predicates
         )
         through_vfs = await vfs.search(
-            ns.id, "*", scope="/", search_type=search_type, principal_id=agent.id, find_predicates=find_predicates
+            "*",
+            namespace_id=ns.id,
+            scope="/",
+            search_type=search_type,
+            principal_id=agent.id,
+            find_predicates=find_predicates,
         )
         return {r.path for r in through_session.items}, {r.path for r in through_vfs.items}
 
     @staticmethod
     async def _write_corpus(vfs, ns, agent) -> None:
         for path in ("/a.py", "/b.txt", "/src/c.py"):
-            await vfs.write(ns.id, path, b"x", principal_id=agent.id)
+            await vfs.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_find_predicates_select_the_same_files(self, env):
@@ -811,8 +822,10 @@ async def test_provider_named_per_call(vfs_instance, monkeypatch):
     ns, admin = await self_admin(vfs_instance, {"read", "execute"}, admin_name="admin", namespace_name="per-call")
     events = record_audit_events(vfs_instance, monkeypatch=monkeypatch)
 
-    python = await vfs_instance.execute("1 + 1", ns.id, principal_id=admin.id, provider_name="monty")
-    bash = await vfs_instance.execute("echo bash", ns.id, principal_id=admin.id, provider_name="just-bash")
+    python = await vfs_instance.execute("1 + 1", namespace_id=ns.id, principal_id=admin.id, provider_name="monty")
+    bash = await vfs_instance.execute(
+        "echo bash", namespace_id=ns.id, principal_id=admin.id, provider_name="just-bash"
+    )
 
     assert python.success and python.output == 2
     assert bash.success and "bash" in str(bash.output)
@@ -842,7 +855,7 @@ async def test_non_canonical_cwd_refused_before_storage(env, monkeypatch):
         patch.object(registry, "resolve_execution_provider") as resolve,
         pytest.raises(ValueError, match="canonical"),
     ):
-        await vfs.execute("pass", ns.id, principal_id=agent.id, provider_name="monty", cwd="/x/../y/")
+        await vfs.execute("pass", namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/x/../y/")
 
     resolve.assert_not_called()
     assert calls == []
@@ -853,8 +866,8 @@ async def test_cwd_read_denial_raises_before_the_provider_runs(env, monkeypatch)
     """VfsExecutePermission: execute without read on cwd raises, the provider never runs, and nothing is audited."""
     vfs, ns, admin, agent = env
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=ns.id,
         path_prefix="/x/",
         operations={"execute"},
@@ -868,7 +881,7 @@ async def test_cwd_read_denial_raises_before_the_provider_runs(env, monkeypatch)
         patch.object(registry, "resolve_execution_provider", return_value=provider),
         pytest.raises(PermissionDeniedError),
     ):
-        await vfs.execute("pass", ns.id, principal_id=agent.id, provider_name="fake", cwd="/x/")
+        await vfs.execute("pass", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", cwd="/x/")
 
     assert provider.execute_calls == []
     assert [e for e in events if e.operation == "execute"] == []

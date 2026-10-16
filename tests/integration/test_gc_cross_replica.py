@@ -121,17 +121,19 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
     async with no_task_leaks(action="raise"), asyncio.timeout(_ACT_TIMEOUT_SECONDS):
         gc_task = asyncio.create_task(collector.run_gc())
         await gc_paused.wait()
-        write_task = asyncio.create_task(writer.write(namespace_id, "/shared.txt", content, principal_id=principal_id))
+        write_task = asyncio.create_task(
+            writer.write("/shared.txt", namespace_id=namespace_id, data=content, principal_id=principal_id)
+        )
         await writer_fenced.wait()
         release_gc.set()
         gc_result = await gc_task
         await write_task
 
     assert gc_result.blobs_reclaimed == 1
-    assert await writer.read(namespace_id, "/shared.txt", principal_id=principal_id) == content
+    assert await writer.read("/shared.txt", namespace_id=namespace_id, principal_id=principal_id) == content
     found = (
         await writer.search(
-            namespace_id, "reclaiming", scope="/", search_type=SearchType.REGEX, principal_id=principal_id
+            "reclaiming", namespace_id=namespace_id, scope="/", search_type=SearchType.REGEX, principal_id=principal_id
         )
     ).items
     assert [result.path for result in found] == ["/shared.txt"]
@@ -164,7 +166,7 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
 
     async with no_task_leaks(action="raise"), asyncio.timeout(_ACT_TIMEOUT_SECONDS):
         write_task = asyncio.create_task(
-            writer.write(namespace_id, "/revived.txt", content, principal_id=principal_id)
+            writer.write("/revived.txt", namespace_id=namespace_id, data=content, principal_id=principal_id)
         )
         await writer_paused.wait()
         gc_result = await collector.run_gc()
@@ -173,7 +175,7 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
 
     assert gc_result.blobs_reclaimed == 1
     assert retouch_calls == 2
-    assert await writer.read(namespace_id, "/revived.txt", principal_id=principal_id) == content
+    assert await writer.read("/revived.txt", namespace_id=namespace_id, principal_id=principal_id) == content
 
 
 @pytest.mark.asyncio
@@ -181,7 +183,7 @@ async def test_live_referenced_content_never_swept(replicas):
     """LiveReferencedContentNeverSwept: with a negative grace window, referenced content stays."""
     writer, collector = replicas
     namespace_id, principal_id = await _admin_with_admin_read_write_delete(writer)
-    await writer.write(namespace_id, "/live.txt", b"referenced content", principal_id=principal_id)
+    await writer.write("/live.txt", namespace_id=namespace_id, data=b"referenced content", principal_id=principal_id)
     orphan_hash = await _seed_orphan(collector, b"unreferenced content")
 
     async with no_task_leaks(action="raise"), asyncio.timeout(_ACT_TIMEOUT_SECONDS):
@@ -189,7 +191,9 @@ async def test_live_referenced_content_never_swept(replicas):
 
     assert result.blobs_reclaimed == 1
     assert not await collector._blob.exists(content_hash=orphan_hash)
-    assert await writer.read(namespace_id, "/live.txt", principal_id=principal_id) == b"referenced content"
+    assert (
+        await writer.read("/live.txt", namespace_id=namespace_id, principal_id=principal_id) == b"referenced content"
+    )
 
 
 @pytest.mark.asyncio

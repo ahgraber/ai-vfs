@@ -120,7 +120,7 @@ class TestRelativePathResolved:
         vfs_obj, session, ns, agent = env
 
         content = b"def hello(): pass\n"
-        await vfs_obj.write(ns.id, "/src/utils.py", content, principal_id=agent.id)
+        await vfs_obj.write("/src/utils.py", namespace_id=ns.id, data=content, principal_id=agent.id)
 
         await session.cd("/src/")
         assert session.pwd() == "/src/"
@@ -155,7 +155,7 @@ class TestBudgetExceededOnOverflow:
     async def test_1001st_call_raises(self, env):
         """The 1001st shell wrapper call raises OperationBudgetExceededError."""
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/file.txt", b"hi", principal_id=agent.id)
+        await vfs_obj.write("/file.txt", namespace_id=ns.id, data=b"hi", principal_id=agent.id)
 
         limits = ResourceLimits(max_operations=1000)
         fs_ops = fs_operations_for(session, limits)
@@ -172,7 +172,7 @@ class TestBudgetExceededOnOverflow:
         """BudgetExceededOnOverflow, OnlyShellVerbs: each verb counts one operation, and its second call
         over a budget of one raises before it makes any VFS operation or store call."""
         vfs_obj, session, ns, agent = otel_env
-        await vfs_obj.write(ns.id, "/budget.txt", b"x\n", principal_id=agent.id)
+        await vfs_obj.write("/budget.txt", namespace_id=ns.id, data=b"x\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_operations=1))
         await _VERB_CALLS[verb](fs_ops)
         calls = record_store_calls(vfs_obj, monkeypatch=monkeypatch)
@@ -219,8 +219,8 @@ class TestGrepDispatchesToSearch:
         """grep(pattern, path) returns the lines a REGEX search of the path matches."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/src/match.py", b"def hello(): pass\n", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/src/nomatch.py", b"x = 1\n", principal_id=agent.id)
+        await vfs_obj.write("/src/match.py", namespace_id=ns.id, data=b"def hello(): pass\n", principal_id=agent.id)
+        await vfs_obj.write("/src/nomatch.py", namespace_id=ns.id, data=b"x = 1\n", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -255,7 +255,7 @@ class TestVerbLimitBounds:
     )
     async def test_limit_outside_bounds_raises(self, env, verb, limit, max_result_items):
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/src/a.py", b"hello\nhello\n", principal_id=agent.id)
+        await vfs_obj.write("/src/a.py", namespace_id=ns.id, data=b"hello\nhello\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=max_result_items))
 
         with pytest.raises(ValueError, match="limit must be between 1 and"):
@@ -271,7 +271,7 @@ class TestGrepPropagatesColdIndex:
         vfs_obj, session, ns, agent = env
 
         for i in range(12):
-            await vfs_obj.write(ns.id, f"/src/f{i}.py", b"content", principal_id=agent.id)
+            await vfs_obj.write(f"/src/f{i}.py", namespace_id=ns.id, data=b"content", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -299,9 +299,9 @@ class TestFindWithPredicates:
         """find(path, name='*.py', size_max=10000) returns only matching files."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/code/app.py", b"pass\n", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/code/data.txt", b"text content\n", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/code/big.py", b"x" * 20000, principal_id=agent.id)
+        await vfs_obj.write("/code/app.py", namespace_id=ns.id, data=b"pass\n", principal_id=agent.id)
+        await vfs_obj.write("/code/data.txt", namespace_id=ns.id, data=b"text content\n", principal_id=agent.id)
+        await vfs_obj.write("/code/big.py", namespace_id=ns.id, data=b"x" * 20000, principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -316,8 +316,8 @@ class TestFindWithPredicates:
     async def test_find_unslashed_scope_does_not_bleed_into_sibling_prefix(self, env):
         """find("/proj") must not return files under a sibling prefix like "/projector/"."""
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/proj/a.py", b"pass\n", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/projector/b.py", b"pass\n", principal_id=agent.id)
+        await vfs_obj.write("/proj/a.py", namespace_id=ns.id, data=b"pass\n", principal_id=agent.id)
+        await vfs_obj.write("/projector/b.py", namespace_id=ns.id, data=b"pass\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits())
 
         result = await fs_ops.find("/proj")
@@ -328,8 +328,8 @@ class TestFindWithPredicates:
     async def test_find_file_operand_returns_only_that_file(self, env):
         """find of a file returns that file alone, not files whose paths extend its name."""
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/proj", b"a file\n", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/projector/b.py", b"pass\n", principal_id=agent.id)
+        await vfs_obj.write("/proj", namespace_id=ns.id, data=b"a file\n", principal_id=agent.id)
+        await vfs_obj.write("/projector/b.py", namespace_id=ns.id, data=b"pass\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits())
 
         result = await fs_ops.find("/proj")
@@ -346,7 +346,7 @@ class TestFindWithPredicates:
         characters would match as a pattern are present.
         """
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, f"/p/{name}", b"x\n", principal_id=agent.id)
+        await vfs_obj.write(f"/p/{name}", namespace_id=ns.id, data=b"x\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits())
 
         result = await fs_ops.find(f"/p/{name}")
@@ -358,7 +358,7 @@ class TestFindWithPredicates:
         """find of a file returns one page and mints no cursor, so a malformed cursor or one from a directory find is refused."""
         vfs_obj, session, ns, agent = env
         for path in ["/p/a.txt", "/p/b.txt"]:
-            await vfs_obj.write(ns.id, path, b"x\n", principal_id=agent.id)
+            await vfs_obj.write(path, namespace_id=ns.id, data=b"x\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=1))
         directory_cursor = (await fs_ops.find("/p/"))["next_cursor"]
 
@@ -377,7 +377,7 @@ class TestFindWithPredicates:
             admin_name="find-hidden-admin",
             reader_name="find-hidden-reader",
         )
-        await vfs_no_audit.write(ns.id, "/secret/plan.py", b"x\n", principal_id=admin.id)
+        await vfs_no_audit.write("/secret/plan.py", namespace_id=ns.id, data=b"x\n", principal_id=admin.id)
         fs_ops = fs_operations_for(Session(vfs_no_audit, ns.id, reader.id), ResourceLimits())
 
         hidden = await fs_ops.find("/secret/plan.py")
@@ -389,7 +389,7 @@ class TestFindWithPredicates:
     async def test_find_file_operand_does_not_search_its_directory(self, env, monkeypatch):
         """find of a file reads that file's own metadata; it does not page through its directory."""
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/p/a.txt", b"x\n", principal_id=agent.id)
+        await vfs_obj.write("/p/a.txt", namespace_id=ns.id, data=b"x\n", principal_id=agent.id)
 
         async def no_listing(*_args, **_kwargs):
             raise AssertionError("find of one file listed its directory")
@@ -403,7 +403,7 @@ class TestFindWithPredicates:
     async def test_find_file_operand_applies_predicates(self, env):
         """find of a file returns it only when it also meets the predicates."""
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/p/a.py", b"x" * 100, principal_id=agent.id)
+        await vfs_obj.write("/p/a.py", namespace_id=ns.id, data=b"x" * 100, principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits())
 
         small = await fs_ops.find("/p/a.py", size_max=10)
@@ -425,9 +425,9 @@ class TestGlobPatternMatch:
         """glob('*.py') returns only .py files in cwd."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/proj/a.py", b"pass", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/proj/b.py", b"pass", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/proj/c.txt", b"text", principal_id=agent.id)
+        await vfs_obj.write("/proj/a.py", namespace_id=ns.id, data=b"pass", principal_id=agent.id)
+        await vfs_obj.write("/proj/b.py", namespace_id=ns.id, data=b"pass", principal_id=agent.id)
+        await vfs_obj.write("/proj/c.txt", namespace_id=ns.id, data=b"text", principal_id=agent.id)
 
         await session.cd("/proj/")
 
@@ -451,7 +451,7 @@ async def test_ls_structured_output(env):
     """LsStructuredOutput: a page dict of name-ordered entries; files and the child directory; no size."""
     vfs_obj, session, ns, agent = env
     for path in ["/workspace/foo.py", "/workspace/a.txt", "/workspace/a/x.txt"]:
-        await vfs_obj.write(ns.id, path, b"pass", principal_id=agent.id)
+        await vfs_obj.write(path, namespace_id=ns.id, data=b"pass", principal_id=agent.id)
 
     result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/")
 
@@ -475,10 +475,10 @@ async def test_ls_structured_output(env):
 async def test_ls_long_includes_size(otel_env, monkeypatch):
     """LsLongIncludesSize: each file carries its current version's size, and the page's sizes cost one vfs.stat_many."""
     vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/workspace/hello.txt", b"first", principal_id=agent.id)
-    await vfs_obj.write(ns.id, "/workspace/hello.txt", b"hello world", principal_id=agent.id)
-    await vfs_obj.write(ns.id, "/workspace/b.txt", b"bb", principal_id=agent.id)
-    await vfs_obj.write(ns.id, "/workspace/sub/c.txt", b"c", principal_id=agent.id)
+    await vfs_obj.write("/workspace/hello.txt", namespace_id=ns.id, data=b"first", principal_id=agent.id)
+    await vfs_obj.write("/workspace/hello.txt", namespace_id=ns.id, data=b"hello world", principal_id=agent.id)
+    await vfs_obj.write("/workspace/b.txt", namespace_id=ns.id, data=b"bb", principal_id=agent.id)
+    await vfs_obj.write("/workspace/sub/c.txt", namespace_id=ns.id, data=b"c", principal_id=agent.id)
     outside = record_store_calls_outside_operations(vfs_obj, monkeypatch=monkeypatch)
 
     with captured_spans() as exporter:
@@ -494,20 +494,22 @@ async def test_ls_long_includes_size(otel_env, monkeypatch):
 async def test_ls_long_row_describes_one_file_when_the_path_is_replaced(otel_env, monkeypatch):
     """LsLongIncludesSize: a file moved over a listed path between the listing and the sizes gives a row from one file."""
     vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/workspace/x.txt", b"ten bytes!", principal_id=agent.id)
+    await vfs_obj.write("/workspace/x.txt", namespace_id=ns.id, data=b"ten bytes!", principal_id=agent.id)
     for content in (b"v1", b"v2", b"a hundred bytes".ljust(100, b".")):
-        await vfs_obj.write(ns.id, "/elsewhere/b.txt", content, principal_id=agent.id)
+        await vfs_obj.write("/elsewhere/b.txt", namespace_id=ns.id, data=content, principal_id=agent.id)
     real_stat_many = session.stat_many
 
     async def replace_then_stat(paths):
-        await vfs_obj.move(ns.id, "/elsewhere/b.txt", "/workspace/x.txt", principal_id=agent.id, replace=True)
+        await vfs_obj.move(
+            namespace_id=ns.id, src="/elsewhere/b.txt", dst="/workspace/x.txt", principal_id=agent.id, replace=True
+        )
         return await real_stat_many(paths)
 
     monkeypatch.setattr(session, "stat_many", replace_then_stat)
 
     result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
 
-    current = await vfs_obj.stat(ns.id, "/workspace/x.txt", principal_id=agent.id)
+    current = await vfs_obj.stat("/workspace/x.txt", namespace_id=ns.id, principal_id=agent.id)
     [row] = result["items"]
     assert (row["version_number"], row["updated_at"], row["size"]) == (
         current.current_version_number,
@@ -520,12 +522,12 @@ async def test_ls_long_row_describes_one_file_when_the_path_is_replaced(otel_env
 async def test_ls_long_row_of_a_file_deleted_before_the_sizes_keeps_the_listed_version(otel_env, monkeypatch):
     """LsLongIncludesSize: a listed file deleted before the sizes shows its listed version, not the deletion, and no size."""
     vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/workspace/x.txt", b"ten bytes!", principal_id=agent.id)
-    listed = await vfs_obj.stat(ns.id, "/workspace/x.txt", principal_id=agent.id)
+    await vfs_obj.write("/workspace/x.txt", namespace_id=ns.id, data=b"ten bytes!", principal_id=agent.id)
+    listed = await vfs_obj.stat("/workspace/x.txt", namespace_id=ns.id, principal_id=agent.id)
     real_stat_many = session.stat_many
 
     async def delete_then_stat(paths):
-        await vfs_obj.delete(ns.id, "/workspace/x.txt", principal_id=agent.id)
+        await vfs_obj.delete("/workspace/x.txt", namespace_id=ns.id, principal_id=agent.id)
         return await real_stat_many(paths)
 
     monkeypatch.setattr(session, "stat_many", delete_then_stat)
@@ -548,7 +550,7 @@ class TestOversizedReadReturnsError:
     async def test_read_verbs_refuse_oversized_files_before_content_is_read(self, otel_env, monkeypatch, verb):
         """An oversized file is refused with oversized_read before any of its content is read."""
         vfs_obj, session, ns, agent = otel_env
-        await vfs_obj.write(ns.id, "/big.txt", b"line\n" * 100, principal_id=agent.id)
+        await vfs_obj.write("/big.txt", namespace_id=ns.id, data=b"line\n" * 100, principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=100))
         calls = {
             "cat": lambda: fs_ops.cat("/big.txt"),
@@ -584,7 +586,7 @@ class TestOversizedWriteReturnsError:
         from vfs.errors import NotFoundError
 
         with pytest.raises(NotFoundError):
-            await vfs_obj.read(ns.id, "/big.txt", principal_id=agent.id)
+            await vfs_obj.read("/big.txt", namespace_id=ns.id, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_write_within_cap_succeeds(self, env):
@@ -605,7 +607,7 @@ class TestBinaryFileReturnsError:
         vfs_obj, session, ns, agent = env
 
         binary_content = bytes(range(256))  # guaranteed non-UTF-8
-        await vfs_obj.write(ns.id, "/binary.bin", binary_content, principal_id=agent.id)
+        await vfs_obj.write("/binary.bin", namespace_id=ns.id, data=binary_content, principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -626,7 +628,7 @@ class TestHeadTailSlice:
 
         lines = [f"line {i}" for i in range(20)]
         content = "\n".join(lines).encode()
-        await vfs_obj.write(ns.id, "/lines.txt", content, principal_id=agent.id)
+        await vfs_obj.write("/lines.txt", namespace_id=ns.id, data=content, principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -642,7 +644,7 @@ class TestHeadTailSlice:
 
         lines = [f"line {i}" for i in range(20)]
         content = "\n".join(lines).encode()
-        await vfs_obj.write(ns.id, "/lines.txt", content, principal_id=agent.id)
+        await vfs_obj.write("/lines.txt", namespace_id=ns.id, data=content, principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -714,8 +716,8 @@ class TestLsSynthesizesDirectories:
         """ls(path) returns a synthesized dir entry for any immediate subdirectory."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/proj/file.txt", b"top-level file", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/proj/sub/deep.txt", b"nested file", principal_id=agent.id)
+        await vfs_obj.write("/proj/file.txt", namespace_id=ns.id, data=b"top-level file", principal_id=agent.id)
+        await vfs_obj.write("/proj/sub/deep.txt", namespace_id=ns.id, data=b"nested file", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -739,7 +741,7 @@ class TestLsSynthesizesDirectories:
     async def test_ls_caps_entries_in_name_order_and_returns_a_cursor(self, env):
         vfs_obj, session, ns, agent = env
         for path in ["/proj/a.txt", "/proj/b.txt", "/proj/sub/c.txt"]:
-            await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
+            await vfs_obj.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=2))
 
         result = await fs_ops.ls("/proj/")
@@ -754,12 +756,12 @@ class TestLsSynthesizesDirectories:
         holds only unreadable files do not appear."""
         vfs_obj, _session, ns, agent = env
         for path in ["/proj/c.txt", "/proj/hidden.txt", "/proj/pub/a.txt", "/proj/priv/b.txt"]:
-            await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
+            await vfs_obj.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
         reader = await vfs_obj.create_principal("restricted-reader")
         for prefix in ["/proj/c.txt", "/proj/pub/"]:
             await vfs_obj.grant(
-                granter_id=agent.id,
-                target_principal_id=reader.id,
+                grantor_id=agent.id,
+                grantee_id=reader.id,
                 namespace_id=ns.id,
                 path_prefix=prefix,
                 operations={"read"},
@@ -776,8 +778,8 @@ class TestLsSynthesizesDirectories:
         """ls("/proj") must not list files under a sibling prefix like "/projector/"."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/proj/file.txt", b"in proj", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/projector/other.txt", b"sibling", principal_id=agent.id)
+        await vfs_obj.write("/proj/file.txt", namespace_id=ns.id, data=b"in proj", principal_id=agent.id)
+        await vfs_obj.write("/projector/other.txt", namespace_id=ns.id, data=b"sibling", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -796,8 +798,8 @@ class TestLsSynthesizesDirectories:
         """Multiple files under the same subdir produce exactly one synthesized entry."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/root/sub/a.txt", b"a", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/root/sub/b.txt", b"b", principal_id=agent.id)
+        await vfs_obj.write("/root/sub/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
+        await vfs_obj.write("/root/sub/b.txt", namespace_id=ns.id, data=b"b", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -812,7 +814,7 @@ class TestLsSynthesizesDirectories:
         """Deeply nested paths produce only the immediate child dir entry."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/tree/a/b/c/leaf.txt", b"deep", principal_id=agent.id)
+        await vfs_obj.write("/tree/a/b/c/leaf.txt", namespace_id=ns.id, data=b"deep", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -826,8 +828,8 @@ class TestLsSynthesizesDirectories:
     @pytest.mark.asyncio
     async def test_ls_does_not_recursively_scan(self, env, monkeypatch):
         vfs_obj, session, ns, agent = env
-        await vfs_obj.write(ns.id, "/tree/top.txt", b"top", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/tree/a/b/leaf.txt", b"deep", principal_id=agent.id)
+        await vfs_obj.write("/tree/top.txt", namespace_id=ns.id, data=b"top", principal_id=agent.id)
+        await vfs_obj.write("/tree/a/b/leaf.txt", namespace_id=ns.id, data=b"deep", principal_id=agent.id)
         calls = []
 
         def spy(name):
@@ -861,8 +863,8 @@ class TestGrepRecursiveParam:
         """grep with recursive=False returns only depth-1 matches."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/dir/top.py", b"def hello(): pass", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/dir/sub/nested.py", b"def hello(): pass", principal_id=agent.id)
+        await vfs_obj.write("/dir/top.py", namespace_id=ns.id, data=b"def hello(): pass", principal_id=agent.id)
+        await vfs_obj.write("/dir/sub/nested.py", namespace_id=ns.id, data=b"def hello(): pass", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -878,8 +880,10 @@ class TestGrepRecursiveParam:
         """grep with recursive=True (default) returns matches at all depths."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/dir2/top.py", b"def hello(): pass", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/dir2/sub/nested.py", b"def hello(): pass", principal_id=agent.id)
+        await vfs_obj.write("/dir2/top.py", namespace_id=ns.id, data=b"def hello(): pass", principal_id=agent.id)
+        await vfs_obj.write(
+            "/dir2/sub/nested.py", namespace_id=ns.id, data=b"def hello(): pass", principal_id=agent.id
+        )
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -895,8 +899,8 @@ class TestGrepRecursiveParam:
         """grep(pattern, "/proj") must not match files under a sibling prefix like "/projector/"."""
         vfs_obj, session, ns, agent = env
 
-        await vfs_obj.write(ns.id, "/proj/a.py", b"needle here", principal_id=agent.id)
-        await vfs_obj.write(ns.id, "/projector/b.py", b"needle here", principal_id=agent.id)
+        await vfs_obj.write("/proj/a.py", namespace_id=ns.id, data=b"needle here", principal_id=agent.id)
+        await vfs_obj.write("/projector/b.py", namespace_id=ns.id, data=b"needle here", principal_id=agent.id)
 
         limits = ResourceLimits()
         fs_ops = fs_operations_for(session, limits)
@@ -927,7 +931,7 @@ async def _write_verb_corpus(vfs_obj, session, ns, agent, count=120):
     """Create ``/p/f000.txt`` onward holding ``needle``: the first written, the rest seeded with its content."""
     from tests.bulk_seed import seed_files
 
-    first = await vfs_obj.write(ns.id, "/p/f000.txt", b"needle\n", principal_id=agent.id)
+    first = await vfs_obj.write("/p/f000.txt", namespace_id=ns.id, data=b"needle\n", principal_id=agent.id)
     await seed_files(
         vfs_obj._meta, ns.id, {f"/p/f{index:03}.txt": first.content_hash for index in range(1, count)}, indexed=True
     )
@@ -969,7 +973,7 @@ async def test_verb_ceiling_not_named_when_nothing_follows(env, verb):
 async def test_grep_file_page_clamped_by_ceiling(env):
     """VerbPageClampedByCeiling for grep of one file: the ceiling is named only when it cut the page."""
     vfs_obj, session, ns, agent = env
-    await vfs_obj.write(ns.id, "/p/lines.txt", b"needle\n" * 120, principal_id=agent.id)
+    await vfs_obj.write("/p/lines.txt", namespace_id=ns.id, data=b"needle\n" * 120, principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=50))
 
     over = await fs_ops.grep("needle", "/p/lines.txt", limit=100)
@@ -986,7 +990,7 @@ async def test_grep_file_page_clamped_by_ceiling(env):
 async def test_grep_file_ceiling_not_named_when_nothing_follows(env):
     """A limit above the ceiling does not report truncation when every matching line of the file fits the page."""
     vfs_obj, session, ns, agent = env
-    await vfs_obj.write(ns.id, "/p/lines.txt", b"needle\n" * 30, principal_id=agent.id)
+    await vfs_obj.write("/p/lines.txt", namespace_id=ns.id, data=b"needle\n" * 30, principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=50))
 
     page = await fs_ops.grep("needle", "/p/lines.txt", limit=100)
@@ -1066,8 +1070,10 @@ async def test_ls_pages_children(env):
 
 async def _write_grep_file_operand(vfs_obj, ns, agent):
     """Write ``/p/a.txt`` with matches on lines 1, 3, and 4, and a sibling ``/p/a.txt.bak`` that also matches."""
-    await vfs_obj.write(ns.id, "/p/a.txt", b"needle 1\nplain\nneedle 2\nneedle 3\n", principal_id=agent.id)
-    await vfs_obj.write(ns.id, "/p/a.txt.bak", b"needle bak\n", principal_id=agent.id)
+    await vfs_obj.write(
+        "/p/a.txt", namespace_id=ns.id, data=b"needle 1\nplain\nneedle 2\nneedle 3\n", principal_id=agent.id
+    )
+    await vfs_obj.write("/p/a.txt.bak", namespace_id=ns.id, data=b"needle bak\n", principal_id=agent.id)
 
 
 @pytest.mark.asyncio
@@ -1096,7 +1102,7 @@ async def test_grep_hidden_file_operand_looks_missing(vfs_no_audit):
         admin_name="grep-hidden-admin",
         reader_name="grep-hidden-reader",
     )
-    await vfs_no_audit.write(ns.id, "/secret/plan.py", b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write("/secret/plan.py", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
     fs_ops = fs_operations_for(Session(vfs_no_audit, ns.id, reader.id), ResourceLimits())
 
     hidden = await fs_ops.grep("needle", "/secret/plan.py")
@@ -1136,7 +1142,7 @@ async def test_grep_file_and_directory_cursors_refuse_each_other(env):
     """A cursor from grep of a file is refused by grep of a directory, and the reverse."""
     vfs_obj, session, ns, agent = env
     for path in ["/p/a.txt", "/p/b.txt", "/p/c.txt"]:
-        await vfs_obj.write(ns.id, path, b"needle\nneedle\nneedle\n", principal_id=agent.id)
+        await vfs_obj.write(path, namespace_id=ns.id, data=b"needle\nneedle\nneedle\n", principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=1))
     file_cursor = (await fs_ops.grep("needle", "/p/a.txt"))["next_cursor"]
     directory_cursor = (await fs_ops.grep("needle", "/p/"))["next_cursor"]
@@ -1153,13 +1159,13 @@ async def test_grep_file_and_directory_cursors_refuse_each_other(env):
 async def test_grep_file_cursor_refused_for_other_principal_and_namespace(env):
     """CursorRefusedForOtherPrincipal for grep of one file: another principal or namespace cannot replay the cursor."""
     vfs_obj, session, ns, agent = env
-    await vfs_obj.write(ns.id, "/p/a.txt", b"needle\nneedle\n", principal_id=agent.id)
+    await vfs_obj.write("/p/a.txt", namespace_id=ns.id, data=b"needle\nneedle\n", principal_id=agent.id)
     cursor = (await fs_operations_for(session, ResourceLimits(max_result_items=1)).grep("needle", "/p/a.txt"))[
         "next_cursor"
     ]
     other = await vfs_obj.create_principal("other-reader")
     await vfs_obj.grant(
-        granter_id=agent.id, target_principal_id=other.id, namespace_id=ns.id, path_prefix="/", operations={"read"}
+        grantor_id=agent.id, grantee_id=other.id, namespace_id=ns.id, path_prefix="/", operations={"read"}
     )
     other_ns, _, other_ns_agent = await admin_and_agent(
         vfs_obj,
@@ -1168,7 +1174,7 @@ async def test_grep_file_cursor_refused_for_other_principal_and_namespace(env):
         admin_name="other-ns-admin",
         agent_name="other-ns-agent",
     )
-    await vfs_obj.write(other_ns.id, "/p/a.txt", b"needle\nneedle\n", principal_id=other_ns_agent.id)
+    await vfs_obj.write("/p/a.txt", namespace_id=other_ns.id, data=b"needle\nneedle\n", principal_id=other_ns_agent.id)
 
     for replay_session in (Session(vfs_obj, ns.id, other.id), Session(vfs_obj, other_ns.id, other_ns_agent.id)):
         with pytest.raises(ValueError, match="minted for grep"):
@@ -1179,7 +1185,7 @@ async def test_grep_file_cursor_refused_for_other_principal_and_namespace(env):
 async def test_grep_file_operand_matches_like_directory_search(env):
     """File mode reports the same match text as directory mode, and an invalid pattern matches nothing."""
     vfs_obj, session, ns, agent = env
-    await vfs_obj.write(ns.id, "/p/a.txt", b"  needle x  \nplain\n", principal_id=agent.id)
+    await vfs_obj.write("/p/a.txt", namespace_id=ns.id, data=b"  needle x  \nplain\n", principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits())
 
     file_mode = await fs_ops.grep("needle", "/p/a.txt")
@@ -1198,7 +1204,7 @@ async def test_grep_file_cursor_with_malformed_key_refused(env, key):
     from tests import paging_properties
 
     vfs_obj, session, ns, agent = env
-    await vfs_obj.write(ns.id, "/p/a.txt", b"needle\nneedle\n", principal_id=agent.id)
+    await vfs_obj.write("/p/a.txt", namespace_id=ns.id, data=b"needle\nneedle\n", principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_result_items=1))
     cursor = (await fs_ops.grep("needle", "/p/a.txt"))["next_cursor"]
 
@@ -1210,11 +1216,11 @@ async def test_grep_file_cursor_with_malformed_key_refused(env, key):
 async def test_grep_of_a_directory_path_under_a_directory_grant(env):
     """A principal granted only `/proj/` can grep `/proj` and `.` from it: the path is a directory, not a file."""
     vfs_obj, _session, ns, agent = env
-    await vfs_obj.write(ns.id, "/proj/a.txt", b"needle\n", principal_id=agent.id)
+    await vfs_obj.write("/proj/a.txt", namespace_id=ns.id, data=b"needle\n", principal_id=agent.id)
     reader = await vfs_obj.create_principal("proj-reader")
     await vfs_obj.grant(
-        granter_id=agent.id,
-        target_principal_id=reader.id,
+        grantor_id=agent.id,
+        grantee_id=reader.id,
         namespace_id=ns.id,
         path_prefix="/proj/",
         operations={"read"},
@@ -1234,7 +1240,7 @@ async def test_grep_of_a_directory_path_under_a_directory_grant(env):
 async def test_grep_file_operand_over_max_read_bytes_is_refused(otel_env, monkeypatch):
     """GrepFileOperandOversizedRefused: the size comes from a stat through the session, before any content read."""
     vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/p/big.txt", b"needle\n" * 10, principal_id=agent.id)
+    await vfs_obj.write("/p/big.txt", namespace_id=ns.id, data=b"needle\n" * 10, principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=20))
     reads = count_blob_reads(vfs_obj, monkeypatch=monkeypatch)
     outside = record_store_calls_outside_operations(vfs_obj, monkeypatch=monkeypatch)
@@ -1251,7 +1257,7 @@ async def test_glob_in_path(env):
     """GlobInPath: glob searches the given path, and the current directory without one."""
     vfs_obj, session, ns, agent = env
     for path in ["/proj/a.py", "/b.py", "/proj/sub/c.py"]:
-        await vfs_obj.write(ns.id, path, b"x", principal_id=agent.id)
+        await vfs_obj.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits())
 
     in_path = await fs_ops.glob("*.py", path="/proj/")
@@ -1271,8 +1277,8 @@ async def test_glob_in_path(env):
 async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, verb):
     """ShellOperationsLayer: every store call a verb causes is made inside a VFS operation."""
     vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/d/a.txt", b"needle\nmore\n", principal_id=agent.id)
-    await vfs_obj.write(ns.id, "/d/sub/b.txt", b"needle\n", principal_id=agent.id)
+    await vfs_obj.write("/d/a.txt", namespace_id=ns.id, data=b"needle\nmore\n", principal_id=agent.id)
+    await vfs_obj.write("/d/sub/b.txt", namespace_id=ns.id, data=b"needle\n", principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=1000))
     calls = {
         "cd": lambda: fs_ops.cd("/d/"),
@@ -1298,7 +1304,7 @@ async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, 
 async def test_ls_long_of_directories_only_makes_no_size_lookup(otel_env):
     """LsLongIncludesSize: a page with no files has no sizes, so it costs no vfs.stat_many operation."""
     vfs_obj, session, ns, agent = otel_env
-    await vfs_obj.write(ns.id, "/top/sub/a.txt", b"a", principal_id=agent.id)
+    await vfs_obj.write("/top/sub/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
 
     with captured_spans() as exporter:
         result = await fs_operations_for(session, ResourceLimits()).ls("/top/", long=True)

@@ -625,7 +625,7 @@ async def check_child_listing_issues_one_statement_per_page(vfs: Any, *, monkeyp
     sa.event.listen(engine, "before_cursor_execute", record)
     try:
         pages, _ = await page_all(
-            lambda **kw: vfs.list_children(namespace.id, "/p/", principal_id=principal.id, **kw), 100
+            lambda **kw: vfs.list_children("/p/", namespace_id=namespace.id, principal_id=principal.id, **kw), 100
         )
     finally:
         sa.event.remove(engine, "before_cursor_execute", record)

@@ -27,6 +27,7 @@ _GC_LEASE_NAME = "gc:*"
 
 def evaluate_tier_retention(
     versions: Sequence[VersionMeta],
+    *,
     policy: RetentionPolicy,
     now: datetime,
     current_version_id: str | None = None,
@@ -62,7 +63,7 @@ def evaluate_tier_retention(
     is reclaimable.
     """
     ordered = sorted(versions, key=lambda v: (v.created_at, v.version_number))
-    windows = _TierWindows(policy, now, current_version_id, keep_first=True)
+    windows = _TierWindows(policy, now=now, current_version_id=current_version_id, keep_first=True)
     return {version.id for version in ordered if windows.reclaimable(version)}
 
 
@@ -77,9 +78,9 @@ class _TierWindows:
     def __init__(
         self,
         policy: RetentionPolicy,
+        *,
         now: datetime,
         current_version_id: str | None,
-        *,
         keep_first: bool,
     ) -> None:
         self._policy = policy
@@ -114,7 +115,7 @@ class _TierWindows:
 class GarbageCollector:
     """Two-phase garbage collector: version GC then blob GC."""
 
-    def __init__(self, meta_store, blob_store, config: VFSConfig) -> None:
+    def __init__(self, meta_store, *, blob_store, config: VFSConfig) -> None:
         self._meta = meta_store
         self._blob = blob_store
         self._config = config
@@ -161,7 +162,7 @@ class GarbageCollector:
                     max_recent_versions=self._config.retention_max_recent,
                     tiers=[RetentionTier.model_validate(d) for d in self._config.retention_tiers],
                 )
-                versions_reclaimed = await self._tier_version_gc(namespace_id, policy)
+                versions_reclaimed = await self._tier_version_gc(namespace_id, policy=policy)
             else:
                 versions_reclaimed = await self._version_gc(namespace_id)
             blobs_reclaimed = await self._blob_gc(owner)
@@ -209,6 +210,7 @@ class GarbageCollector:
     async def _tier_version_gc(
         self,
         namespace_id: str | None,
+        *,
         policy: RetentionPolicy,
         now: datetime | None = None,
     ) -> int:
@@ -230,13 +232,17 @@ class GarbageCollector:
         if resume_position is not None:
             resumed = await self._meta.get_file_by_id(file_id=parse_file_gc_cursor(files_after)[1])
             if resumed is not None:
-                count += await self._tier_gc_file(resumed, policy, now, cursor_name, resume_position)
+                count += await self._tier_gc_file(
+                    resumed, policy=policy, now=now, cursor_name=cursor_name, after=resume_position
+                )
         while True:
             page, next_files = await self._meta.list_files_for_gc(
                 namespace_id=namespace_id, after=files_after, limit=self._config.gc_batch_size
             )
             for file_meta in page:
-                count += await self._tier_gc_file(file_meta, policy, now, cursor_name, None)
+                count += await self._tier_gc_file(
+                    file_meta, policy=policy, now=now, cursor_name=cursor_name, after=None
+                )
             await self._renew_lease_or_stop("version")
             if next_files is None:
                 await self._meta.set_gc_cursor(key=cursor_name, cursor=None)
@@ -246,17 +252,18 @@ class GarbageCollector:
     async def _tier_gc_file(
         self,
         file_meta: FileMeta,
+        *,
         policy: RetentionPolicy,
         now: datetime,
         cursor_name: str,
         after: tuple[datetime, int] | None,
     ) -> int:
         """Reclaim one file's history in units of at most ``gc_batch_size`` versions read."""
-        file_cursor = format_file_gc_cursor(file_meta.namespace_id, file_id=file_meta.id)
+        file_cursor = format_file_gc_cursor(namespace_id=file_meta.namespace_id, file_id=file_meta.id)
         windows = _TierWindows(
             policy,
-            now,
-            await self._newest_content_version_id(file_meta.id),
+            now=now,
+            current_version_id=await self._newest_content_version_id(file_meta.id),
             keep_first=after is None,
         )
         pending: list[str] = []
@@ -274,7 +281,7 @@ class GarbageCollector:
                 deleted += len(pending)
                 pending, read = [], 0
                 position = format_tier_gc_cursor(
-                    file_meta.namespace_id,
+                    namespace_id=file_meta.namespace_id,
                     file_id=file_meta.id,
                     created_at=version.created_at,
                     version_number=version.version_number,

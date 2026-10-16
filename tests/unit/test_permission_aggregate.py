@@ -68,8 +68,8 @@ def test_visible_matches_per_path_check_property(rule_values, paths):
     rules = [permission(prefix, operations) for prefix, operations in rule_values.items()]
 
     expected = {path for path in paths if _reference_readable(rule_values, path)}
-    assert visible(rules, paths) == expected
-    assert {path for path in paths if allowed(rules, path, "read")} == expected
+    assert visible(rules, paths=paths) == expected
+    assert {path for path in paths if allowed(rules, path=path, operation="read")} == expected
 
 
 @pytest.mark.asyncio
@@ -97,12 +97,12 @@ async def test_predicate_compiler_matches_evaluator_on_sqlite(sqlite_store):
             await sqlite_store._db.execute(
                 select(files.c.path).where(
                     files.c.namespace_id == "namespace",
-                    sql_visible_predicate(rules, files.c.path),
+                    sql_visible_predicate(rules, path_column=files.c.path),
                 )
             )
         ).fetchall()
 
-    assert {row.path for row in rows} == visible(rules, paths)
+    assert {row.path for row in rows} == visible(rules, paths=paths)
 
 
 @pytest.mark.asyncio
@@ -131,12 +131,12 @@ async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_sto
                 await sqlite_store._db.execute(
                     select(files.c.path).where(
                         files.c.namespace_id == "namespace",
-                        sql_visible_predicate(rules, files.c.path),
+                        sql_visible_predicate(rules, path_column=files.c.path),
                     )
                 )
             ).fetchall()
 
-        assert {row.path for row in rows} == visible(rules, COMPILER_CORPUS), (
+        assert {row.path for row in rows} == visible(rules, paths=COMPILER_CORPUS), (
             f"SQL predicate diverged from the evaluator for rules {rule_values}"
         )
 
@@ -204,14 +204,14 @@ async def test_sql_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule
                 await store._db.execute(
                     select(files.c.path).where(
                         files.c.namespace_id == "namespace",
-                        sql_visible_predicate(rules, files.c.path),
+                        sql_visible_predicate(rules, path_column=files.c.path),
                     )
                 )
             ).fetchall()
     finally:
         await store.close()
 
-    assert {row.path for row in rows} == visible(rules, paths)
+    assert {row.path for row in rows} == visible(rules, paths=paths)
 
 
 @settings(max_examples=300)
@@ -222,7 +222,7 @@ def test_mongo_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule_val
 
     compiled = mongo_visible_predicate(rules)
 
-    assert {path for path in paths if _mongo_clause_matches(compiled, path, "path")} == visible(rules, paths)
+    assert {path for path in paths if _mongo_clause_matches(compiled, path, "path")} == visible(rules, paths=paths)
 
 
 def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
@@ -232,7 +232,7 @@ def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
         compiled = mongo_visible_predicate(rules)
         matched = {path for path in COMPILER_CORPUS if _mongo_clause_matches(compiled, path, "path")}
 
-        assert matched == visible(rules, COMPILER_CORPUS), (
+        assert matched == visible(rules, paths=COMPILER_CORPUS), (
             f"Mongo predicate diverged from the evaluator for rules {rule_values}"
         )
 
@@ -269,16 +269,16 @@ async def test_list_and_search_fetch_rules_once(vfs_instance, monkeypatch):
     namespace, principal = await self_admin(
         vfs_instance, {"read", "write"}, admin_name="permission-admin", namespace_name="permission-namespace"
     )
-    await vfs_instance.write(namespace.id, "/file.txt", b"content", principal_id=principal.id)
+    await vfs_instance.write("/file.txt", namespace_id=namespace.id, data=b"content", principal_id=principal.id)
     get_permissions = AsyncMock(wraps=vfs_instance._meta.get_permissions)
     monkeypatch.setattr(vfs_instance._meta, "get_permissions", get_permissions)
 
-    await vfs_instance.list(namespace.id, "/", principal_id=principal.id, recursive=True)
+    await vfs_instance.list("/", namespace_id=namespace.id, principal_id=principal.id, recursive=True)
     assert get_permissions.await_count == 1
 
     await vfs_instance.search(
-        namespace.id,
         "*.txt",
+        namespace_id=namespace.id,
         scope="/",
         search_type=SearchType.GLOB,
         principal_id=principal.id,
@@ -335,10 +335,10 @@ async def test_child_prefixes_follow_visibility(vfs_instance):
         reader_name="children-reader",
     )
     for path in ("/a.txt", "/private/hidden.txt", "/private/public/readable.txt", "/sealed/inner/x.txt"):
-        await vfs_instance.write(namespace.id, path, b"x", principal_id=admin.id)
+        await vfs_instance.write(path, namespace_id=namespace.id, data=b"x", principal_id=admin.id)
 
-    root = await vfs_instance.list_children(namespace.id, "/", principal_id=reader.id)
-    private = await vfs_instance.list_children(namespace.id, "/private/", principal_id=reader.id)
+    root = await vfs_instance.list_children("/", namespace_id=namespace.id, principal_id=reader.id)
+    private = await vfs_instance.list_children("/private/", namespace_id=namespace.id, principal_id=reader.id)
 
     assert [child.path for child in root.items] == ["/a.txt", "/private/"]
     assert all(isinstance(child, DirectoryEntry) for child in root.items[1:])

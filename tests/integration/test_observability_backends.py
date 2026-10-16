@@ -49,7 +49,7 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
     native_search = backend_vfs._meta.native_text_search() is not None
     calls = record_store_calls(backend_vfs, monkeypatch=monkeypatch)
     with captured_spans() as exporter:
-        await backend_vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+        await backend_vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
     [write_span] = spans_named(exporter, "vfs.write")
     children = {s.name for s in children_of(exporter, write_span)}
     expected = {"blob.put"}
@@ -80,7 +80,7 @@ async def test_write_child_span_names_same_on_every_backend(tmp_path):
             try:
                 ns, _, agent = await admin_and_agent(vfs, {"read", "write"}, namespace_name="otel-same")
                 with captured_spans() as exporter:
-                    await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+                    await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
                 [write_span] = spans_named(exporter, "vfs.write")
                 names[backend] = {s.name for s in children_of(exporter, write_span) if s.name.startswith("metadata.")}
             finally:

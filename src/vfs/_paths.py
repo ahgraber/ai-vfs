@@ -5,7 +5,7 @@ from __future__ import annotations
 import posixpath
 
 
-def require_canonical(path: str, name: str = "path") -> None:
+def require_canonical(path: str, *, name: str = "path") -> None:
     """Reject a path that is not absolute or not canonical: no ``.`` or ``..`` segments, no repeated slashes.
 
     One trailing ``/`` is allowed (directory form), and the root ``/`` is canonical.

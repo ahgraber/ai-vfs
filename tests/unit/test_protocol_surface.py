@@ -46,15 +46,20 @@ async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
         )
         ns, pid = namespace.id, principal.id
 
-        await vfs.write(ns, "/src/a.py", b"import os\n", principal_id=pid)
-        await vfs.write(ns, "/src/b.py", b"print('x')\n", principal_id=pid)
-        assert await vfs.read(ns, "/src/a.py", principal_id=pid) == b"import os\n"
-        assert [f.path for f in (await vfs.list(ns, "/src/", principal_id=pid)).items] == ["/src/a.py", "/src/b.py"]
-        assert len((await vfs.list_children(ns, "/", principal_id=pid)).items) == 1
+        await vfs.write("/src/a.py", namespace_id=ns, data=b"import os\n", principal_id=pid)
+        await vfs.write("/src/b.py", namespace_id=ns, data=b"print('x')\n", principal_id=pid)
+        assert await vfs.read("/src/a.py", namespace_id=ns, principal_id=pid) == b"import os\n"
+        assert [f.path for f in (await vfs.list("/src/", namespace_id=ns, principal_id=pid)).items] == [
+            "/src/a.py",
+            "/src/b.py",
+        ]
+        assert len((await vfs.list_children("/", namespace_id=ns, principal_id=pid)).items) == 1
         searches = {
             search_type: [
                 (r.path, r.line_number)
-                for r in (await vfs.search(ns, query, scope="/src/", search_type=search_type, principal_id=pid)).items
+                for r in (
+                    await vfs.search(query, namespace_id=ns, scope="/src/", search_type=search_type, principal_id=pid)
+                ).items
             ]
             for search_type, query in (
                 (SearchType.GLOB, "*.py"),
@@ -67,8 +72,8 @@ async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
             SearchType.FIND: [("/src/a.py", None)],
             SearchType.REGEX: [("/src/a.py", 1)],
         }
-        await vfs.move(ns, "/src/a.py", "/src/c.py", principal_id=pid)
-        await vfs.delete(ns, "/src/b.py", principal_id=pid)
+        await vfs.move(namespace_id=ns, src="/src/a.py", dst="/src/c.py", principal_id=pid)
+        await vfs.delete("/src/b.py", namespace_id=ns, principal_id=pid)
         await vfs.run_gc()
         assert await vfs.reindex(ns) == 0
     finally:
@@ -210,41 +215,41 @@ def test_protocol_keyword_only_parameters():
 
 
 def test_vfs_and_session_keyword_only_parameters():
-    """KeywordOnlyArguments: optional arguments of public VFS and Session methods are keyword-only; the exact signatures are pinned."""
+    """KeywordOnlyArguments: public VFS methods take at most their first argument by position; the exact VFS and Session signatures are pinned."""
     from vfs.session import Session
     from vfs.vfs import VFS
 
     vfs_expected = {
         "bootstrap_admin": "*, principal_id, namespace_id",
-        "copy": "namespace_id, src, dst, *, principal_id, expected_version",
-        "create_namespace": "display_name, *, created_by",
+        "copy": "*, src, dst, namespace_id, principal_id, expected_version",
+        "create_namespace": "display_name, *, principal_id",
         "create_principal": "display_name, *, principal_type",
-        "delete": "namespace_id, path, *, principal_id",
-        "execute": "code, namespace_id, *, principal_id, provider_name, timeout, resource_limits, cwd",
-        "grant": "*, granter_id, target_principal_id, namespace_id, path_prefix, operations",
+        "delete": "path, *, namespace_id, principal_id",
+        "execute": "code, *, namespace_id, principal_id, provider_name, timeout, resource_limits, cwd",
+        "grant": "*, grantor_id, grantee_id, namespace_id, path_prefix, operations",
         "index_profile_migrate": "provider_key, *, new_params_hash",
         "index_profile_retire": "provider_key, *, params_hash",
-        "iter_children": "namespace_id, path_prefix, *, principal_id",
-        "iter_list": "namespace_id, path_prefix, *, principal_id, recursive",
-        "iter_search": "namespace_id, query, *, scope, search_type, principal_id, find_predicates, match_mode, recursive",
-        "iter_versions": "namespace_id, path, *, principal_id",
-        "list": "namespace_id, path_prefix, *, principal_id, recursive, limit, cursor",
-        "list_children": "namespace_id, path_prefix, *, principal_id, limit, cursor",
-        "lookup": "namespace_id, path, *, principal_id",
-        "move": "namespace_id, src, dst, *, principal_id, replace",
-        "read": "namespace_id, path, *, principal_id, version_number",
+        "iter_children": "directory, *, namespace_id, principal_id",
+        "iter_list": "directory, *, namespace_id, principal_id, recursive",
+        "iter_search": "query, *, namespace_id, principal_id, scope, search_type, find_predicates, match_mode, recursive",
+        "iter_versions": "path, *, namespace_id, principal_id",
+        "list": "directory, *, namespace_id, principal_id, recursive, limit, cursor",
+        "list_children": "directory, *, namespace_id, principal_id, limit, cursor",
+        "lookup": "path, *, namespace_id, principal_id",
+        "move": "*, src, dst, namespace_id, principal_id, replace",
+        "read": "path, *, namespace_id, principal_id, version_number",
         "reindex": "namespace_id, *, scope",
-        "require_permission": "namespace_id, path, *, principal_id, operation",
-        "resolve_name": "entity_type, *, display_name",
-        "rollback": "namespace_id, path, target_version, *, principal_id",
+        "require_permission": "path, *, namespace_id, principal_id, operation",
+        "resolve_name": "display_name, *, entity_type",
+        "rollback": "path, *, namespace_id, principal_id, target_version",
         "run_gc": "*, namespace_id",
         "search": (
-            "namespace_id, query, *, scope, search_type, principal_id, find_predicates, match_mode, recursive, limit, cursor"
+            "query, *, namespace_id, principal_id, scope, search_type, find_predicates, match_mode, recursive, limit, cursor"
         ),
-        "stat": "namespace_id, path, *, principal_id",
-        "stat_many": "namespace_id, paths, *, principal_id",
-        "versions": "namespace_id, path, *, principal_id, limit, cursor",
-        "write": "namespace_id, path, content, *, principal_id, expected_version",
+        "stat": "path, *, namespace_id, principal_id",
+        "stat_many": "paths, *, namespace_id, principal_id",
+        "versions": "path, *, namespace_id, principal_id, limit, cursor",
+        "write": "path, *, namespace_id, principal_id, data, expected_version",
     }
     session_expected = {
         "copy": "src, dst, *, expected_version",

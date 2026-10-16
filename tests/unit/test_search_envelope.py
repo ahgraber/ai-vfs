@@ -223,7 +223,7 @@ async def _owner_without_native_search(vfs, monkeypatch):
 async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
     """EmptySearchMetaByDefault (write): without NativeTextSearch the written version's manifest is empty."""
     ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
-    version = await vfs_no_audit.write(ns.id, "/a.txt", b"text", principal_id=p.id)
+    version = await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"text", principal_id=p.id)
     stored = await vfs_no_audit._meta.get_version(file_id=version.file_id)
     assert (version.search_meta, stored.search_meta) == ({}, {})
 
@@ -233,17 +233,17 @@ async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit
 async def test_copy_and_rollback_publish_empty_search_meta_without_capability(vfs_no_audit, monkeypatch, operation):
     """EmptySearchMetaByDefault (copy, rollback): a manifest written while the capability existed is not carried forward."""
     ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
-    source = await vfs_no_audit.write(ns.id, "/a.txt", b"one", principal_id=p.id)
+    source = await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"one", principal_id=p.id)
     if operation == "rollback":
-        await vfs_no_audit.write(ns.id, "/a.txt", b"two", principal_id=p.id)
+        await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"two", principal_id=p.id)
     await set_search_meta(
         vfs_no_audit._meta, version_id=source.id, search_meta={"vfs.sqlite_fts5": {"status": "ready"}}
     )
 
     if operation == "copy":
-        published = await vfs_no_audit.copy(ns.id, "/a.txt", "/b.txt", principal_id=p.id)
+        published = await vfs_no_audit.copy(namespace_id=ns.id, src="/a.txt", dst="/b.txt", principal_id=p.id)
     else:
-        published = await vfs_no_audit.rollback(ns.id, "/a.txt", 1, principal_id=p.id)
+        published = await vfs_no_audit.rollback("/a.txt", namespace_id=ns.id, target_version=1, principal_id=p.id)
 
     assert published.search_meta == {}
     assert (await vfs_no_audit._meta.get_version(file_id=published.file_id)).search_meta == {}

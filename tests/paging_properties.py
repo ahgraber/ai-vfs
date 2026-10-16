@@ -137,7 +137,7 @@ def _visible(case: ListingCase, reader_id: str, namespace_id: str) -> list[str]:
         for prefix, operations in case.rules.items()
     ]
     return sorted(
-        (path for path in case.paths if path.startswith(case.scope) and allowed(rules, path, "read")),
+        (path for path in case.paths if path.startswith(case.scope) and allowed(rules, path=path, operation="read")),
         key=str.encode,
     )
 
@@ -164,16 +164,18 @@ async def check_listings_match_model(vfs: VFS, case: ListingCase) -> None:
     """
     namespace, admin, reader = await _namespace_with_reader(vfs, case.rules)
     for path in sorted(case.paths):
-        await vfs.write(namespace.id, path, b"x", principal_id=admin.id)
+        await vfs.write(path, namespace_id=namespace.id, data=b"x", principal_id=admin.id)
     visible = _visible(case, reader.id, namespace.id)
     direct_parent = case.scope.rstrip("/") or "/"
 
     list_pages, list_keys = await page_all(
-        lambda **kw: vfs.list(namespace.id, case.scope, principal_id=reader.id, recursive=case.recursive, **kw),
+        lambda **kw: vfs.list(
+            case.scope, namespace_id=namespace.id, principal_id=reader.id, recursive=case.recursive, **kw
+        ),
         case.page_size,
     )
     child_pages, child_keys = await page_all(
-        lambda **kw: vfs.list_children(namespace.id, case.scope, principal_id=reader.id, **kw),
+        lambda **kw: vfs.list_children(case.scope, namespace_id=namespace.id, principal_id=reader.id, **kw),
         case.page_size,
     )
 
@@ -190,10 +192,10 @@ async def check_versions_match_model(vfs: VFS, case: VersionsCase) -> None:
     """ListVersionsNewestFirst, CollectionPaging: pages concatenate to ``count..1``."""
     namespace, admin, _ = await _namespace_with_reader(vfs, {})
     for number in range(1, case.count + 1):
-        await vfs.write(namespace.id, "/history.txt", f"v{number}".encode(), principal_id=admin.id)
+        await vfs.write("/history.txt", namespace_id=namespace.id, data=f"v{number}".encode(), principal_id=admin.id)
 
     version_pages, _ = await page_all(
-        lambda **kw: vfs.versions(namespace.id, "/history.txt", principal_id=admin.id, **kw),
+        lambda **kw: vfs.versions("/history.txt", namespace_id=namespace.id, principal_id=admin.id, **kw),
         case.page_size,
     )
 

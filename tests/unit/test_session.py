@@ -60,7 +60,7 @@ class _MockVFS:
     def __init__(self, *, allow: bool = True) -> None:
         self.allow = allow
 
-    async def require_permission(self, namespace_id: str, path: str, *, principal_id: str, operation: str) -> None:
+    async def require_permission(self, path: str, *, namespace_id: str, principal_id: str, operation: str) -> None:
         if not self.allow:
             raise PermissionDeniedError(f"denied: {path}")
 
@@ -179,13 +179,15 @@ class TestSessionPathsOnRealVfs:
 
         await session.write("../config.py", b"settings")
 
-        assert await vfs_no_audit.read(namespace_id, "/src/config.py", principal_id=admin_id) == b"settings"
+        assert (
+            await vfs_no_audit.read("/src/config.py", namespace_id=namespace_id, principal_id=admin_id) == b"settings"
+        )
 
     @pytest.mark.asyncio
     async def test_absolute_path_passthrough(self, vfs_no_audit):
         """AbsolutePathPassthrough: an absolute path is used as given, whatever the cwd."""
         session, namespace_id, admin_id = await self._session(vfs_no_audit)
-        await vfs_no_audit.write(namespace_id, "/data/file.txt", b"x", principal_id=admin_id)
+        await vfs_no_audit.write("/data/file.txt", namespace_id=namespace_id, data=b"x", principal_id=admin_id)
         await session.cd("/src/")
 
         assert (await session.stat("/data/file.txt")).path == "/data/file.txt"
@@ -200,7 +202,7 @@ class TestSessionPathsOnRealVfs:
             vfs_no_audit, {"/a/": {"read"}}, namespace_name="as-principal"
         )
         for path in ("/a/open.txt", "/b/secret.txt"):
-            await vfs_no_audit.write(namespace.id, path, b"needle", principal_id=admin.id)
+            await vfs_no_audit.write(path, namespace_id=namespace.id, data=b"needle", principal_id=admin.id)
         session = Session(vfs_no_audit, namespace.id, reader.id)
 
         assert await session.read("/a/open.txt") == b"needle"
@@ -263,7 +265,7 @@ class TestSessionPathsOnRealVfs:
             assert session.pwd() == "/workspace/"
         else:
             await vfs_no_audit.require_permission(
-                namespace.id, session.pwd(), principal_id=reader.id, operation="read"
+                session.pwd(), namespace_id=namespace.id, principal_id=reader.id, operation="read"
             )
 
 
@@ -286,7 +288,9 @@ class TestSessionRequirePermission:
         await session.cd("/workspace/")
 
         await session.require_permission(relative, operation="write")
-        await vfs_no_audit.require_permission(namespace.id, resolved, principal_id=reader.id, operation="write")
+        await vfs_no_audit.require_permission(
+            resolved, namespace_id=namespace.id, principal_id=reader.id, operation="write"
+        )
         with pytest.raises(PermissionDeniedError):
             await session.require_permission("a.py", operation="write")
         # A file whose rule differs from its directory's: the check decides on the file itself.
@@ -327,8 +331,12 @@ async def test_session_collections_return_page(small_page_vfs):
     """SessionCollectionsReturnPage: list, list_children, search, and versions return a Page, with and without limit."""
     session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
     for index in range(3):
-        await small_page_vfs.write(namespace_id, f"/data/{index}.txt", b"needle", principal_id=admin_id)
-        await small_page_vfs.write(namespace_id, "/data/0.txt", f"needle {index}".encode(), principal_id=admin_id)
+        await small_page_vfs.write(
+            f"/data/{index}.txt", namespace_id=namespace_id, data=b"needle", principal_id=admin_id
+        )
+        await small_page_vfs.write(
+            "/data/0.txt", namespace_id=namespace_id, data=f"needle {index}".encode(), principal_id=admin_id
+        )
     calls = {
         "list": lambda **kw: session.list("/data/", recursive=True, **kw),
         "list_children": lambda **kw: session.list_children("/data/", **kw),
@@ -351,7 +359,7 @@ async def test_iter_list_spans_pages(small_page_vfs):
     session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
     paths = [f"/data/{index}.txt" for index in range(5)]
     for path in reversed(paths):
-        await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+        await small_page_vfs.write(path, namespace_id=namespace_id, data=b"x", principal_id=admin_id)
 
     entries = await _collect(session.iter_list("/data/", recursive=True))
 
@@ -364,7 +372,7 @@ async def test_iter_list_resolves_a_relative_prefix_through_cwd(small_page_vfs):
     session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
     paths = [f"/data/sub/{index}.txt" for index in range(3)]
     for path in [*paths, "/data/subway/x.txt", "/sub/x.txt"]:
-        await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+        await small_page_vfs.write(path, namespace_id=namespace_id, data=b"x", principal_id=admin_id)
     await session.cd("/data")
 
     entries = await _collect(session.iter_list("sub/", recursive=True))
@@ -377,7 +385,7 @@ async def test_iter_list_excludes_unreadable(small_page_vfs):
     """IterListExcludesUnreadable: only the files the principal may read are yielded."""
     session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/data/public/": {"read"}})
     for path in ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt", "/data/secret/d.txt"]:
-        await small_page_vfs.write(namespace_id, path, b"x", principal_id=admin_id)
+        await small_page_vfs.write(path, namespace_id=namespace_id, data=b"x", principal_id=admin_id)
 
     entries = await _collect(session.iter_list("/data/", recursive=True))
 
@@ -434,7 +442,9 @@ async def test_other_iterators_stop_early(small_page_vfs, monkeypatch, iterator)
     session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
     await seed_files(small_page_vfs._meta, namespace_id, {f"/data/{i:02}.txt": "h0" for i in range(30)}, indexed=False)
     for number in range(30):
-        await small_page_vfs.write(namespace_id, "/data/history.txt", f"v{number}".encode(), principal_id=admin_id)
+        await small_page_vfs.write(
+            "/data/history.txt", namespace_id=namespace_id, data=f"v{number}".encode(), principal_id=admin_id
+        )
     operation, start = _OTHER_ITERATORS[iterator]
     page_requests = []
     original = getattr(small_page_vfs, operation)
@@ -465,10 +475,14 @@ async def test_iter_matches_paged_results(small_page_vfs):
     """
     session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
     for path in ["/p/b.txt", "/p/a.txt", "/p/a/x.txt", "/p/d.txt", "/p/e.txt"]:
-        await small_page_vfs.write(namespace_id, path, b"alpha needle\nneedle\n", principal_id=admin_id)
-    await small_page_vfs.write(namespace_id, "/p/c/y.txt", b"needle", principal_id=admin_id)
+        await small_page_vfs.write(
+            path, namespace_id=namespace_id, data=b"alpha needle\nneedle\n", principal_id=admin_id
+        )
+    await small_page_vfs.write("/p/c/y.txt", namespace_id=namespace_id, data=b"needle", principal_id=admin_id)
     for number in range(5):
-        await small_page_vfs.write(namespace_id, "/p/b.txt", f"alpha needle {number}".encode(), principal_id=admin_id)
+        await small_page_vfs.write(
+            "/p/b.txt", namespace_id=namespace_id, data=f"alpha needle {number}".encode(), principal_id=admin_id
+        )
     await session.cd("/p")
     searches = {
         "glob-direct": ("*.txt", SearchType.GLOB, {"recursive": False}),
@@ -504,8 +518,8 @@ async def test_iter_matches_paged_results(small_page_vfs):
 async def _session_in_w(vfs) -> Session:
     """Return an owner's session whose cwd is ``/w/``, over ``/w/a.txt`` (5 bytes) and ``/b.txt``."""
     namespace, admin = await self_admin(vfs, {"read", "write"}, admin_name="admin", namespace_name="session-stat")
-    await vfs.write(namespace.id, "/w/a.txt", b"hello", principal_id=admin.id)
-    await vfs.write(namespace.id, "/b.txt", b"bee", principal_id=admin.id)
+    await vfs.write("/w/a.txt", namespace_id=namespace.id, data=b"hello", principal_id=admin.id)
+    await vfs.write("/b.txt", namespace_id=namespace.id, data=b"bee", principal_id=admin.id)
     session = Session(vfs, namespace.id, admin.id)
     await session.cd("/w/")
     return session

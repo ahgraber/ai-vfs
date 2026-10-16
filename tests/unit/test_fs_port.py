@@ -34,13 +34,13 @@ from vfs.session import Session
 @pytest_asyncio.fixture
 async def env(vfs_no_audit):
     """Namespace + full-access principal; returns (vfs, ns, admin, agent, port)."""
-    ns = await vfs_no_audit.create_namespace("testns", created_by="admin")
+    ns = await vfs_no_audit.create_namespace("testns", principal_id="admin")
     admin = await vfs_no_audit.create_principal("admin-user")
     await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent-user")
     await vfs_no_audit.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=ns.id,
         path_prefix="/",
         operations={"read", "write", "delete"},
@@ -109,8 +109,8 @@ class TestFsPortContract:
         vfs_no_audit, ns, admin, _, _ = env
         writer = await vfs_no_audit.create_principal("no-delete")
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=writer.id,
+            grantor_id=admin.id,
+            grantee_id=writer.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write"},
@@ -149,13 +149,13 @@ class TestFsPortContract:
 
     @pytest.mark.asyncio
     async def test_rejects_unauthorized_path(self, vfs_no_audit):
-        ns = await vfs_no_audit.create_namespace("ns2", created_by="admin")
+        ns = await vfs_no_audit.create_namespace("ns2", principal_id="admin")
         admin = await vfs_no_audit.create_principal("admin2")
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         author = await vfs_no_audit.create_principal("author")
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=author.id,
+            grantor_id=admin.id,
+            grantee_id=author.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write"},
@@ -164,8 +164,8 @@ class TestFsPortContract:
         # A principal granted only under /pub cannot read /secret.txt.
         outsider = await vfs_no_audit.create_principal("outsider")
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=outsider.id,
+            grantor_id=admin.id,
+            grantee_id=outsider.id,
             namespace_id=ns.id,
             path_prefix="/pub/",
             operations={"read"},

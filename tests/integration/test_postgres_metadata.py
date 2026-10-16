@@ -645,7 +645,7 @@ class TestPostgresNativeTextSearch:
         await pg_store.put_version(version=v, expected_version=None)
         assert await pg_store.has_version_references(content_hash=content_hash)
 
-        gc = GarbageCollector(pg_store, blob_store, VFSConfig(audit_log_enabled=False))
+        gc = GarbageCollector(pg_store, blob_store=blob_store, config=VFSConfig(audit_log_enabled=False))
         result = await gc.run()
 
         assert result.blobs_reclaimed == 0, "a live-referenced hash must not be swept"
@@ -1167,23 +1167,23 @@ async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
         await vfs.initialize()
         try:
             admin = await vfs.create_principal("mover")
-            namespace = await vfs.create_namespace("moves", created_by=admin.id)
+            namespace = await vfs.create_namespace("moves", principal_id=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
             await vfs.grant(
-                granter_id=admin.id,
-                target_principal_id=admin.id,
+                grantor_id=admin.id,
+                grantee_id=admin.id,
                 namespace_id=namespace.id,
                 path_prefix="/",
                 operations={"read", "write", "delete"},
             )
             for round_index in range(10):
                 a, b = f"/r{round_index}/a.md", f"/r{round_index}/b.md"
-                await vfs.write(namespace.id, a, b"a", principal_id=admin.id)
-                await vfs.write(namespace.id, b, b"b", principal_id=admin.id)
+                await vfs.write(a, namespace_id=namespace.id, data=b"a", principal_id=admin.id)
+                await vfs.write(b, namespace_id=namespace.id, data=b"b", principal_id=admin.id)
                 async with asyncio.timeout(30):
                     outcomes = await asyncio.gather(
-                        vfs.move(namespace.id, a, b, principal_id=admin.id, replace=True),
-                        vfs.move(namespace.id, b, a, principal_id=admin.id, replace=True),
+                        vfs.move(namespace_id=namespace.id, src=a, dst=b, principal_id=admin.id, replace=True),
+                        vfs.move(namespace_id=namespace.id, src=b, dst=a, principal_id=admin.id, replace=True),
                         return_exceptions=True,
                     )
                 assert not [outcome for outcome in outcomes if isinstance(outcome, Exception)], outcomes
@@ -1221,22 +1221,26 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
         await vfs.initialize()
         try:
             admin = await vfs.create_principal("searcher")
-            namespace = await vfs.create_namespace("stragglers", created_by=admin.id)
+            namespace = await vfs.create_namespace("stragglers", principal_id=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
             await vfs.grant(
-                granter_id=admin.id,
-                target_principal_id=admin.id,
+                grantor_id=admin.id,
+                grantee_id=admin.id,
                 namespace_id=namespace.id,
                 path_prefix="/",
                 operations={"read", "write"},
             )
             nts = vfs._meta.native_text_search()
 
-            await vfs.write(namespace.id, "/old.txt", b"shared phrase old", principal_id=admin.id)
+            await vfs.write("/old.txt", namespace_id=namespace.id, data=b"shared phrase old", principal_id=admin.id)
             await vfs.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
             during = (
                 await vfs.search(
-                    namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
+                    "shared phrase",
+                    namespace_id=namespace.id,
+                    scope="/",
+                    search_type=SearchType.REGEX,
+                    principal_id=admin.id,
                 )
             ).items
             assert [result.path for result in during] == ["/old.txt"]
@@ -1244,16 +1248,26 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
             await vfs.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
             with pytest.raises(ReindexRequiredError, match="reindex"):
                 await vfs.search(
-                    namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
+                    "shared phrase",
+                    namespace_id=namespace.id,
+                    scope="/",
+                    search_type=SearchType.REGEX,
+                    principal_id=admin.id,
                 )
 
             await vfs.reindex(namespace.id)
-            await vfs.write(namespace.id, "/straggler.txt", b"shared phrase new", principal_id=admin.id)
+            await vfs.write(
+                "/straggler.txt", namespace_id=namespace.id, data=b"shared phrase new", principal_id=admin.id
+            )
             straggler = await vfs._meta.get_file(namespace_id=namespace.id, path="/straggler.txt")
             await set_search_meta(vfs._meta, version_id=straggler.current_version_id, search_meta={})
             with pytest.raises(ReindexRequiredError, match="reindex"):
                 await vfs.search(
-                    namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
+                    "shared phrase",
+                    namespace_id=namespace.id,
+                    scope="/",
+                    search_type=SearchType.REGEX,
+                    principal_id=admin.id,
                 )
         finally:
             await vfs.close()

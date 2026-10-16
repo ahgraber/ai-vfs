@@ -42,13 +42,13 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal).
     The agent has read/write/execute on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("monty-ns", created_by="admin")
+    ns = await vfs_no_audit.create_namespace("monty-ns", principal_id="admin")
     admin = await vfs_no_audit.create_principal("admin")
     await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
     await vfs_no_audit.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=ns.id,
         path_prefix="/",
         operations={"read", "write", "delete", "execute"},
@@ -70,7 +70,7 @@ class TestSimpleExpressionReturnsOutput:
         vfs, ns, admin, agent = env
         result = await vfs.execute(
             "1 + 2",
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -125,7 +125,7 @@ class TestExecuteGrantedAllowsMonty:
         # env already grants execute on '/'
         result = await vfs.execute(
             "42",
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -222,12 +222,14 @@ class TestGrepBridgesAsyncSearch:
     async def test_grep_returns_results(self, env):
         """The sandbox's grep reaches VFS search and returns one page dict of matching lines."""
         vfs, ns, admin, agent = env
-        await vfs.write(ns.id, "/workspace/hello.py", b"def hello(): return 'hello world'", principal_id=agent.id)
+        await vfs.write(
+            "/workspace/hello.py", namespace_id=ns.id, data=b"def hello(): return 'hello world'", principal_id=agent.id
+        )
         code = "result = await grep('hello', '/workspace/')\nresult"
 
         result = await vfs.execute(
             code,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -245,13 +247,13 @@ class TestGrepBridgesAsyncSearch:
         from pyleak import no_task_leaks
 
         vfs, ns, admin, agent = env
-        await vfs.write(ns.id, "/workspace/hello.py", b"hello", principal_id=agent.id)
+        await vfs.write("/workspace/hello.py", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         async with no_task_leaks(action="raise"), heartbeat() as beat:
             slow_search, ticks_during_search = ticks_during_calls(beat, vfs.search)
             monkeypatch.setattr(vfs, "search", slow_search)
             result = await vfs.execute(
                 "await grep('hello', '/workspace/')",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="monty",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -288,7 +290,7 @@ class TestEventLoopHeartbeatDuringExecution:
             started, start_time = beat.ticks, time.monotonic()
             result = await vfs.execute(
                 code,
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="monty",
                 resource_limits=ResourceLimits(timeout_seconds=30.0),
@@ -324,14 +326,14 @@ class TestVfsErrorPropagation:
         vfs, ns, admin, agent = env
 
         # Write a file in /secret/ using agent (who has write permission on /)
-        await vfs.write(ns.id, "/secret/file.txt", b"top secret", principal_id=agent.id)
+        await vfs.write("/secret/file.txt", namespace_id=ns.id, data=b"top secret", principal_id=agent.id)
 
         # Create a restricted principal with execute+read on /workspace/ only.
         # This principal can cd into /workspace/ but NOT read from /secret/.
         restricted = await vfs.create_principal("restricted")
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=restricted.id,
+            grantor_id=admin.id,
+            grantee_id=restricted.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute", "read"},
@@ -342,7 +344,7 @@ class TestVfsErrorPropagation:
 
         result = await vfs.execute(
             code,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=restricted.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -370,18 +372,20 @@ class TestVfsErrorPropagation:
     async def test_caught_vfs_error_names_no_principal_or_namespace(self, env, read, message):
         """A script that catches a VFS error sees a fixed message, not the principal or namespace id."""
         vfs, ns, admin, agent = env
-        await vfs.write(ns.id, "/secret/file.txt", b"top secret", principal_id=agent.id)
+        await vfs.write("/secret/file.txt", namespace_id=ns.id, data=b"top secret", principal_id=agent.id)
         restricted = await vfs.create_principal("restricted")
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=restricted.id,
+            grantor_id=admin.id,
+            grantee_id=restricted.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute", "read"},
         )
         code = f"from pathlib import Path\ntry:\n    r = {read}\nexcept Exception as e:\n    r = str(e)\nr"
 
-        result = await vfs.execute(code, ns.id, principal_id=restricted.id, provider_name="monty", cwd="/workspace/")
+        result = await vfs.execute(
+            code, namespace_id=ns.id, principal_id=restricted.id, provider_name="monty", cwd="/workspace/"
+        )
 
         assert (result.success, result.output) == (True, message)
 
@@ -406,7 +410,7 @@ class TestWriteFromSandbox:
         vfs, ns, admin, agent = env
 
         # Write a seed file so the namespace is initialised
-        await vfs.write(ns.id, "/ws/seed.txt", b"seed", principal_id=agent.id)
+        await vfs.write("/ws/seed.txt", namespace_id=ns.id, data=b"seed", principal_id=agent.id)
 
         code = """
 result = await write('/ws/new_file.txt', b'hello from sandbox')
@@ -414,7 +418,7 @@ result
 """
         result = await vfs.execute(
             code,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -426,7 +430,7 @@ result
         assert "size" in result.output
 
         # Verify the file was actually written
-        raw = await vfs.read(ns.id, "/ws/new_file.txt", principal_id=agent.id)
+        raw = await vfs.read("/ws/new_file.txt", namespace_id=ns.id, principal_id=agent.id)
         assert raw == b"hello from sandbox"
 
     @skip_no_monty
@@ -442,7 +446,7 @@ cat_result
 """
         result = await vfs.execute(
             code,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -478,8 +482,8 @@ class TestSentinelDoesNotMaskUnrelatedErrors:
         # Create a restricted principal with execute+read on /workspace/ only.
         restricted = await vfs.create_principal("restricted-sentinel")
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=restricted.id,
+            grantor_id=admin.id,
+            grantee_id=restricted.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute", "read"},
@@ -495,7 +499,7 @@ undefined_name  # NameError: this is the actual terminating error
 """
         result = await vfs.execute(
             code,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=restricted.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -517,8 +521,8 @@ undefined_name  # NameError: this is the actual terminating error
 
         restricted = await vfs.create_principal("restricted-sentinel2")
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=restricted.id,
+            grantor_id=admin.id,
+            grantee_id=restricted.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"execute", "read"},
@@ -529,7 +533,7 @@ undefined_name  # NameError: this is the actual terminating error
 
         result = await vfs.execute(
             code,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=restricted.id,
             provider_name="monty",
             resource_limits=ResourceLimits(timeout_seconds=10.0),

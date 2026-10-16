@@ -81,13 +81,13 @@ async def env(tmp_path):
     )
     vfs = VFS(config)
     await vfs.initialize()
-    namespace = await vfs.create_namespace("codemode", created_by="system")
+    namespace = await vfs.create_namespace("codemode", principal_id="system")
     admin = await vfs.create_principal("admin")
     await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal("agent")
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations={"read", "write", "delete", "execute"},
@@ -107,7 +107,7 @@ class TestConsumerCodeModePattern:
         async with no_task_leaks(action="raise"):
             # One sandbox execute through the governed VFS.
             result = await vfs.execute(
-                code="6 * 7",
+                "6 * 7",
                 namespace_id=namespace_id,
                 principal_id=principal_id,
                 provider_name="monty",
@@ -118,13 +118,13 @@ class TestConsumerCodeModePattern:
             # A native write through the governed mount: the sandbox uses plain
             # open().write(), and the bytes land as a new governed version.
             await vfs.write(
+                "/greeting.txt",
                 namespace_id=namespace_id,
-                path="/greeting.txt",
-                content=b"hello\nworld\n",
+                data=b"hello\nworld\n",
                 principal_id=principal_id,
             )
             wrote = await vfs.execute(
-                code="open('/greeting.txt', 'w').write('HELLO\\nworld\\n')",
+                "open('/greeting.txt', 'w').write('HELLO\\nworld\\n')",
                 namespace_id=namespace_id,
                 principal_id=principal_id,
                 provider_name="monty",
@@ -132,5 +132,5 @@ class TestConsumerCodeModePattern:
             )
             assert wrote.success
 
-            content = await vfs.read(namespace_id=namespace_id, path="/greeting.txt", principal_id=principal_id)
+            content = await vfs.read("/greeting.txt", namespace_id=namespace_id, principal_id=principal_id)
             assert content == b"HELLO\nworld\n"

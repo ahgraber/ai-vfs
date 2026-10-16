@@ -125,7 +125,7 @@ class TestOptionalAdapterResolution:
         # 'json' stands in for an installed driver so the driver check passes.
         spec = ("fake", "json", "vfs.stores.does_not_exist", "Missing")
         with pytest.raises(ImportError, match="not available in this build"):
-            _load_optional_adapter("fake://", spec)
+            _load_optional_adapter("fake://", spec=spec)
 
     @pytest.mark.skipif(
         importlib.util.find_spec("asyncpg") is None,

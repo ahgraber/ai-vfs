@@ -73,7 +73,7 @@ def rules_from(rule_values: dict[str, set[str]]) -> list[Permission]:
 async def _may_read(vfs: VFS, namespace_id: str, path: str, *, principal_id: str) -> bool:
     """Return the public per-path read decision (access-control ``PermissionCheck``)."""
     try:
-        await vfs.require_permission(namespace_id, path, principal_id=principal_id, operation="read")
+        await vfs.require_permission(path, namespace_id=namespace_id, principal_id=principal_id, operation="read")
     except PermissionDeniedError:
         return False
     return True
@@ -113,7 +113,7 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     )
     paths = [f"{prefixes[i % len(prefixes)]}f{i:04}.md" for i in range(1000)]
     for path in paths:
-        await vfs.write(namespace.id, path, _CONTENT, principal_id=admin.id)
+        await vfs.write(path, namespace_id=namespace.id, data=_CONTENT, principal_id=admin.id)
     expected = {path for path in paths if await _may_read(vfs, namespace.id, path, principal_id=reader.id)}
     assert any(path.startswith("/secret/shared/") for path in expected)
     assert not any(path.startswith("/secret/f") for path in expected)
@@ -127,7 +127,11 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
         found = [
             result.path
             async for result in vfs.iter_search(
-                namespace.id, queries[search_type], scope="/", search_type=search_type, principal_id=reader.id
+                queries[search_type],
+                namespace_id=namespace.id,
+                scope="/",
+                search_type=search_type,
+                principal_id=reader.id,
             )
         ]
         assert len(found) == len(set(found)), f"{search_type.value}: a path repeats across pages"
@@ -170,8 +174,8 @@ async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[Se
             principal.id: [
                 result.path
                 async for result in vfs.iter_search(
-                    namespace.id,
                     queries[search_type],
+                    namespace_id=namespace.id,
                     scope="/.trash/",
                     search_type=search_type,
                     principal_id=principal.id,
@@ -196,7 +200,7 @@ async def check_stored_trash_rule_hides_nothing_from_stat(vfs: VFS) -> None:
     await store_rule(vfs, principal_id=outsider.id, namespace_id=namespace.id, prefix="/.trash/", operations={"read"})
 
     with pytest.raises(NotFoundError):
-        await vfs.stat(namespace.id, trash_path, principal_id=outsider.id)
+        await vfs.stat(trash_path, namespace_id=namespace.id, principal_id=outsider.id)
 
 
 async def check_scope_is_a_directory(vfs: VFS, search_types: list[SearchType]) -> None:
@@ -209,18 +213,22 @@ async def check_scope_is_a_directory(vfs: VFS, search_types: list[SearchType]) -
         vfs, {"admin", "read", "write"}, admin_name="scope-admin", namespace_name="scope-directory"
     )
     for path in ("/src/a.md", "/srcfoo/b.md"):
-        await vfs.write(namespace.id, path, _CONTENT, principal_id=admin.id)
+        await vfs.write(path, namespace_id=namespace.id, data=_CONTENT, principal_id=admin.id)
 
     queries = {SearchType.GLOB: "*.md", SearchType.REGEX: "token", SearchType.FULLTEXT: "token"}
     for search_type in search_types:
         page = await vfs.search(
-            namespace.id, queries[search_type], scope="/src", search_type=search_type, principal_id=admin.id
+            queries[search_type],
+            namespace_id=namespace.id,
+            scope="/src",
+            search_type=search_type,
+            principal_id=admin.id,
         )
         assert [result.path for result in page.items] == ["/src/a.md"], search_type.value
         with pytest.raises(ValueError, match="names the file"):
             await vfs.search(
-                namespace.id,
                 queries[search_type],
+                namespace_id=namespace.id,
                 scope="/src/a.md",
                 search_type=search_type,
                 principal_id=admin.id,

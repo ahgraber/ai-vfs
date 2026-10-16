@@ -111,7 +111,7 @@ class IndexMaintenance:
             )
         return {**source.search_meta, nts.provider_key: derived.to_dict()}
 
-    async def reindex(self, namespace_id: str, *, scope: str) -> int:
+    async def reindex(self, scope: str, *, namespace_id: str) -> int:
         """Backfill search metadata for the files in ``scope``; return the count of versions updated.
 
         Progress is saved after each page, so an interrupted run resumes after the last page

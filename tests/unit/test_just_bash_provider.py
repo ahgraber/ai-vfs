@@ -42,13 +42,13 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal); the agent has
     read/write/delete/execute on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("jb-ns", created_by="admin")
+    ns = await vfs_no_audit.create_namespace("jb-ns", principal_id="admin")
     admin = await vfs_no_audit.create_principal("admin")
     await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
     await vfs_no_audit.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=ns.id,
         path_prefix="/",
         operations={"read", "write", "delete", "execute"},
@@ -68,12 +68,12 @@ class TestBashCatReadsVfsFile:
     @pytest.mark.asyncio
     async def test_cat_reads_vfs_file(self, env):
         vfs, ns, admin, agent = env
-        await vfs.write(ns.id, "/work/a.txt", b"hello\nworld\n", principal_id=agent.id)
+        await vfs.write("/work/a.txt", namespace_id=ns.id, data=b"hello\nworld\n", principal_id=agent.id)
 
         async with no_task_leaks(action="raise"):
             result = await vfs.execute(
                 "cat /work/a.txt",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -101,7 +101,7 @@ class TestBashWritePersistsVersion:
         async with no_task_leaks(action="raise"):
             result = await vfs.execute(
                 "echo written > /work/b.txt",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -110,9 +110,9 @@ class TestBashWritePersistsVersion:
 
         assert result.success is True, f"redirection write failed: {result}"
         # The written content is readable as a new VFS version.
-        content = await vfs.read(ns.id, "/work/b.txt", principal_id=agent.id)
+        content = await vfs.read("/work/b.txt", namespace_id=ns.id, principal_id=agent.id)
         assert content == b"written\n"
-        meta = await vfs.stat(ns.id, "/work/b.txt", principal_id=agent.id)
+        meta = await vfs.stat("/work/b.txt", namespace_id=ns.id, principal_id=agent.id)
         assert meta.current_version_number >= 1
 
 
@@ -138,7 +138,12 @@ class TestGrepRoutesToSearchIndex:
         from vfs.session import Session
 
         vfs, ns, admin, agent = env
-        await vfs.write(ns.id, "/work/hello.py", b"def hello():\n    return 'hello world'\n", principal_id=agent.id)
+        await vfs.write(
+            "/work/hello.py",
+            namespace_id=ns.id,
+            data=b"def hello():\n    return 'hello world'\n",
+            principal_id=agent.id,
+        )
 
         provider = JustBashExecutionProvider()
         session = Session(vfs, ns.id, agent.id)
@@ -185,13 +190,13 @@ class TestBashRespectsPermissions:
     async def test_unauthorized_cat_denied(self, env):
         vfs, ns, admin, agent = env
         # Seed a secret file (agent can write under '/').
-        await vfs.write(ns.id, "/secret/file.txt", b"top secret", principal_id=agent.id)
+        await vfs.write("/secret/file.txt", namespace_id=ns.id, data=b"top secret", principal_id=agent.id)
 
         # A principal with execute+read on '/pub/' only — cannot read '/secret/'.
         restricted = await vfs.create_principal("restricted")
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=restricted.id,
+            grantor_id=admin.id,
+            grantee_id=restricted.id,
             namespace_id=ns.id,
             path_prefix="/pub/",
             operations={"execute", "read"},
@@ -200,7 +205,7 @@ class TestBashRespectsPermissions:
         async with no_task_leaks(action="raise"):
             result = await vfs.execute(
                 "cat /secret/file.txt",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=restricted.id,
                 provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -231,7 +236,7 @@ class TestBashNonZeroExitReportsFailure:
         async with no_task_leaks(action="raise"):
             result = await vfs.execute(
                 "echo oops >&2; exit 3",
-                ns.id,
+                namespace_id=ns.id,
                 principal_id=agent.id,
                 provider_name="just-bash",
                 resource_limits=ResourceLimits(timeout_seconds=10.0),
@@ -249,16 +254,18 @@ class TestBashMove:
     @pytest.mark.asyncio
     async def test_mv_refuses_occupied(self, env):
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
-        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
+        await vfs.write("/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
 
         async with no_task_leaks(action="raise"):
-            result = await vfs.execute("mv /src.txt /dst.txt", ns.id, principal_id=agent.id, provider_name="just-bash")
+            result = await vfs.execute(
+                "mv /src.txt /dst.txt", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash"
+            )
 
         assert result.success is False
         assert "destination" in (result.error_message or "").lower()
-        assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
-        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"occupant"
+        assert await vfs.read("/src.txt", namespace_id=ns.id, principal_id=agent.id) == b"source"
+        assert await vfs.read("/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"occupant"
 
     @skip_no_just_bash
     @pytest.mark.asyncio
@@ -267,19 +274,19 @@ class TestBashMove:
         """JustBashProvider: mv onto a free path moves the file itself, with its identity and every version."""
         vfs, ns, _, agent = env
         for content in (b"v1", b"v2", b"v3"):
-            await vfs.write(ns.id, "/src.txt", content, principal_id=agent.id)
-        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
+            await vfs.write("/src.txt", namespace_id=ns.id, data=content, principal_id=agent.id)
+        source = await vfs.stat("/src.txt", namespace_id=ns.id, principal_id=agent.id)
 
-        result = await vfs.execute(command, ns.id, principal_id=agent.id, provider_name="just-bash")
+        result = await vfs.execute(command, namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash")
 
         assert result.success is True, result
-        assert (await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)).id == source.id
-        history = (await vfs.versions(ns.id, "/dst.txt", principal_id=agent.id)).items
+        assert (await vfs.stat("/dst.txt", namespace_id=ns.id, principal_id=agent.id)).id == source.id
+        history = (await vfs.versions("/dst.txt", namespace_id=ns.id, principal_id=agent.id)).items
         assert [version.version_number for version in history] == [3, 2, 1]
-        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id, version_number=1) == b"v1"
-        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"v3"
+        assert await vfs.read("/dst.txt", namespace_id=ns.id, principal_id=agent.id, version_number=1) == b"v1"
+        assert await vfs.read("/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"v3"
         with pytest.raises(NotFoundError):
-            await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
+            await vfs.stat("/src.txt", namespace_id=ns.id, principal_id=agent.id)
 
     @skip_no_just_bash
     @pytest.mark.asyncio
@@ -287,26 +294,26 @@ class TestBashMove:
         """BashMvForceReplaces: the moved file keeps its identity and versions; the occupant goes to the trash."""
         vfs, ns, _, agent = env
         for content in (b"v1", b"v2", b"source"):
-            await vfs.write(ns.id, "/src.txt", content, principal_id=agent.id)
-        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
-        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
-        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+            await vfs.write("/src.txt", namespace_id=ns.id, data=content, principal_id=agent.id)
+        await vfs.write("/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
+        source = await vfs.stat("/src.txt", namespace_id=ns.id, principal_id=agent.id)
+        occupant = await vfs.stat("/dst.txt", namespace_id=ns.id, principal_id=agent.id)
 
         async with no_task_leaks(action="raise"):
             result = await vfs.execute(
-                "mv -f /src.txt /dst.txt", ns.id, principal_id=agent.id, provider_name="just-bash"
+                "mv -f /src.txt /dst.txt", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash"
             )
 
         assert result.success is True
-        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id) == b"source"
-        assert (await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)).id == source.id
-        history = (await vfs.versions(ns.id, "/dst.txt", principal_id=agent.id)).items
+        assert await vfs.read("/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"source"
+        assert (await vfs.stat("/dst.txt", namespace_id=ns.id, principal_id=agent.id)).id == source.id
+        history = (await vfs.versions("/dst.txt", namespace_id=ns.id, principal_id=agent.id)).items
         assert [version.version_number for version in history] == [3, 2, 1]
-        assert await vfs.read(ns.id, "/dst.txt", principal_id=agent.id, version_number=1) == b"v1"
+        assert await vfs.read("/dst.txt", namespace_id=ns.id, principal_id=agent.id, version_number=1) == b"v1"
         assert (
             await vfs.read(
-                ns.id,
                 f"/.trash/{occupant.id}/dst.txt",
+                namespace_id=ns.id,
                 principal_id=agent.id,
             )
             == b"occupant"
@@ -316,14 +323,14 @@ class TestBashMove:
     @pytest.mark.asyncio
     async def test_mv_resolves_relative_paths_against_shell_cwd(self, env):
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
+        await vfs.write("/ws/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
 
         result = await vfs.execute(
-            "cd /ws && mv src.txt dst.txt", ns.id, principal_id=agent.id, provider_name="just-bash"
+            "cd /ws && mv src.txt dst.txt", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash"
         )
 
         assert result.success is True
-        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"source"
+        assert await vfs.read("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"source"
 
     @skip_no_just_bash
     @pytest.mark.asyncio
@@ -346,15 +353,17 @@ class TestBashMove:
     )
     async def test_mv_failure_is_a_nonzero_exit_with_message(self, env, command, message):
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
 
-        result = await vfs.execute(f"{command}; echo exit=$?", ns.id, principal_id=agent.id, provider_name="just-bash")
+        result = await vfs.execute(
+            f"{command}; echo exit=$?", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash"
+        )
 
         assert result.success is True
         assert "exit=1" in (result.output or "")
         assert "mv:" in (result.stderr or "")
         assert message in (result.stderr or "")
-        assert await vfs.read(ns.id, "/src.txt", principal_id=agent.id) == b"source"
+        assert await vfs.read("/src.txt", namespace_id=ns.id, principal_id=agent.id) == b"source"
 
     @skip_no_just_bash
     @pytest.mark.asyncio
@@ -369,7 +378,7 @@ class TestBashMove:
             admin_name="mv-locked-admin",
             reader_name="mv-locked-agent",
         )
-        await vfs_no_audit.write(ns.id, "/locked/a.txt", b"kept\n", principal_id=admin.id)
+        await vfs_no_audit.write("/locked/a.txt", namespace_id=ns.id, data=b"kept\n", principal_id=admin.id)
 
         result = await _run((vfs_no_audit, ns, admin, agent), "mv /locked/a.txt /b.txt || echo refused")
 
@@ -378,7 +387,7 @@ class TestBashMove:
             "refused\n",
             "mv: cannot move '/locked/a.txt' to '/b.txt': Permission denied\n",
         )
-        assert await vfs_no_audit.read(ns.id, "/locked/a.txt", principal_id=admin.id) == b"kept\n"
+        assert await vfs_no_audit.read("/locked/a.txt", namespace_id=ns.id, principal_id=admin.id) == b"kept\n"
 
 
 # ---------------------------------------------------------------------------
@@ -422,14 +431,18 @@ async def _run(env, code: str, **limits) -> ExecutionResult:
     vfs, ns, _admin, agent = env
     async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
         return await vfs.execute(
-            code, ns.id, principal_id=agent.id, provider_name="just-bash", resource_limits=ResourceLimits(**limits)
+            code,
+            namespace_id=ns.id,
+            principal_id=agent.id,
+            provider_name="just-bash",
+            resource_limits=ResourceLimits(**limits),
         )
 
 
 async def _write(env, paths: list[str], content: bytes = b"needle\n") -> None:
     vfs, ns, _admin, agent = env
     for path in paths:
-        await vfs.write(ns.id, path, content, principal_id=agent.id)
+        await vfs.write(path, namespace_id=ns.id, data=content, principal_id=agent.id)
 
 
 @skip_no_just_bash
@@ -587,7 +600,7 @@ async def test_failure_inside_a_pipeline_or_subshell_stops_later_writes(env, fai
     assert (result.success, result.error_type) == (False, "budget_exceeded")
     assert result.stderr.startswith("early\n")
     with pytest.raises(NotFoundError):
-        await vfs.stat(ns.id, "/later.txt", principal_id=agent.id)
+        await vfs.stat("/later.txt", namespace_id=ns.id, principal_id=agent.id)
 
 
 @skip_no_just_bash
@@ -650,7 +663,7 @@ async def test_unreadable_file_fails_only_its_command(vfs_no_audit):
         admin_name="unreadable-admin",
         reader_name="unreadable-agent",
     )
-    await vfs_no_audit.write(ns.id, "/secret/plan.txt", b"top secret\n", principal_id=admin.id)
+    await vfs_no_audit.write("/secret/plan.txt", namespace_id=ns.id, data=b"top secret\n", principal_id=admin.id)
 
     result = await _run((vfs_no_audit, ns, admin, agent), "cat /secret/plan.txt || echo denied")
 
@@ -757,7 +770,7 @@ async def test_ls_missing_path(env):
     vfs, ns, admin, agent = env
     await _write(env, ["/secret/hidden.txt", "/pub/a.txt"])
     await vfs.grant(
-        granter_id=admin.id, target_principal_id=agent.id, namespace_id=ns.id, path_prefix="/secret/", operations=set()
+        grantor_id=admin.id, grantee_id=agent.id, namespace_id=ns.id, path_prefix="/secret/", operations=set()
     )
 
     for path in ["/nope", "/secret", "/secret/", "/secret/hidden.txt", "/secret/nope.txt"]:

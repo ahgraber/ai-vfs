@@ -58,13 +58,13 @@ async def demo_setup(tmp_dir: str) -> tuple[VFS, str, str]:
     vfs = VFS(config)
     await vfs.initialize()
 
-    namespace = await vfs.create_namespace("codemode", created_by="system")
+    namespace = await vfs.create_namespace("codemode", principal_id="system")
     admin = await vfs.create_principal("admin")
     await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal("agent")
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations={"read", "write", "delete", "execute"},
@@ -90,7 +90,7 @@ print(f"namespace={ns_id}\nagent={agent_id}")
 # %%
 if HAS_MONTY:
     result = await vfs.execute(
-        code="6 * 7",
+        "6 * 7",
         namespace_id=ns_id,
         principal_id=agent_id,
         provider_name="monty",
@@ -114,13 +114,13 @@ else:
 # not idempotent: re-running adds a version of /work/notes.txt
 if HAS_MONTY:
     await vfs.write(
+        "/work/notes.txt",
         namespace_id=ns_id,
-        path="/work/notes.txt",
-        content=b"alpha\nbeta\ngamma\n",
+        data=b"alpha\nbeta\ngamma\n",
         principal_id=agent_id,
     )
     seen = await vfs.execute(
-        code="open('/work/notes.txt').read()",
+        "open('/work/notes.txt').read()",
         namespace_id=ns_id,
         principal_id=agent_id,
         provider_name="monty",
@@ -147,14 +147,14 @@ if HAS_MONTY:
 # not idempotent: re-running adds a version of /work/notes.txt
 if HAS_MONTY:
     wrote = await vfs.execute(
-        code="open('/work/notes.txt', 'w').write('alpha\\nBETA\\ngamma\\n')",
+        "open('/work/notes.txt', 'w').write('alpha\\nBETA\\ngamma\\n')",
         namespace_id=ns_id,
         principal_id=agent_id,
         provider_name="monty",
         resource_limits=ResourceLimits(timeout_seconds=10.0),
     )
     print("sandbox write outcome:", wrote.success, wrote.error_type)
-    after = await vfs.read(namespace_id=ns_id, path="/work/notes.txt", principal_id=agent_id)
+    after = await vfs.read("/work/notes.txt", namespace_id=ns_id, principal_id=agent_id)
     print(f"--- file now ---\n{after.decode()}")
 
 # %% [markdown]
@@ -178,7 +178,7 @@ if HAS_MONTY:
 async def execute_python(code: str) -> str:
     """Run Python in the governed sandbox; return its result or a structured error."""
     outcome = await vfs.execute(
-        code=code,
+        code,
         namespace_id=ns_id,
         principal_id=agent_id,
         provider_name="monty",

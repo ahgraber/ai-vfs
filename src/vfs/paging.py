@@ -49,7 +49,7 @@ def _canonical(bind: dict[str, Any]) -> str:
     return json.dumps(bind, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def encode_cursor(op: str, bind: dict[str, Any], key: list[Any]) -> str:
+def encode_cursor(op: str, *, bind: dict[str, Any], key: list[Any]) -> str:
     """Return the opaque cursor that resumes ``op`` called with ``bind`` after ``key``.
 
     ``bind`` and ``key`` hold JSON values only; pass an enum as its ``.value``.
@@ -59,7 +59,7 @@ def encode_cursor(op: str, bind: dict[str, Any], key: list[Any]) -> str:
     return base64.urlsafe_b64encode(raw).decode()
 
 
-def decode_cursor(token: str, op: str, bind: dict[str, Any]) -> list[Any]:
+def decode_cursor(token: str, *, op: str, bind: dict[str, Any]) -> list[Any]:
     """Return the keyset position a cursor holds.
 
     Raises ``ValueError`` when the token is not a cursor of the current version, or when it

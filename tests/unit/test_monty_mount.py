@@ -30,13 +30,13 @@ skip_no_monty = pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not ins
 @pytest_asyncio.fixture
 async def env(vfs_no_audit):
     """Returns (vfs, ns, admin, agent); agent has full rights on '/'."""
-    ns = await vfs_no_audit.create_namespace("mount-ns", created_by="admin")
+    ns = await vfs_no_audit.create_namespace("mount-ns", principal_id="admin")
     admin = await vfs_no_audit.create_principal("admin")
     await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
     agent = await vfs_no_audit.create_principal("agent")
     await vfs_no_audit.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=ns.id,
         path_prefix="/",
         operations={"read", "write", "delete", "execute"},
@@ -49,12 +49,12 @@ class TestNativeFilesystemMount:
     @pytest.mark.asyncio
     async def test_native_rename_refuses_occupied_and_translates(self, env):
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
-        await vfs.write(ns.id, "/ws/dst.txt", b"occupant", principal_id=agent.id)
+        await vfs.write("/ws/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
+        await vfs.write("/ws/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
 
         result = await vfs.execute(
             "from pathlib import Path\nPath('/ws/src.txt').rename('/ws/dst.txt')",
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             cwd="/ws/",
@@ -62,8 +62,8 @@ class TestNativeFilesystemMount:
 
         assert result.success is False
         assert result.error_type == "destination_exists"
-        assert await vfs.read(ns.id, "/ws/src.txt", principal_id=agent.id) == b"source"
-        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"occupant"
+        assert await vfs.read("/ws/src.txt", namespace_id=ns.id, principal_id=agent.id) == b"source"
+        assert await vfs.read("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"occupant"
 
     @skip_no_monty
     @pytest.mark.asyncio
@@ -71,25 +71,25 @@ class TestNativeFilesystemMount:
         """MontyNativeFilesystemMount: a rename onto a free path moves the file itself, with its identity and every version."""
         vfs, ns, _, agent = env
         for content in (b"v1", b"v2", b"v3"):
-            await vfs.write(ns.id, "/ws/src.txt", content, principal_id=agent.id)
-        source = await vfs.stat(ns.id, "/ws/src.txt", principal_id=agent.id)
+            await vfs.write("/ws/src.txt", namespace_id=ns.id, data=content, principal_id=agent.id)
+        source = await vfs.stat("/ws/src.txt", namespace_id=ns.id, principal_id=agent.id)
 
         result = await vfs.execute(
             "from pathlib import Path\nPath('/ws/src.txt').rename('/ws/dst.txt')",
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             cwd="/ws/",
         )
 
         assert result.success is True, result
-        assert (await vfs.stat(ns.id, "/ws/dst.txt", principal_id=agent.id)).id == source.id
-        history = (await vfs.versions(ns.id, "/ws/dst.txt", principal_id=agent.id)).items
+        assert (await vfs.stat("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id)).id == source.id
+        history = (await vfs.versions("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id)).items
         assert [version.version_number for version in history] == [3, 2, 1]
-        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id, version_number=1) == b"v1"
-        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"v3"
+        assert await vfs.read("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id, version_number=1) == b"v1"
+        assert await vfs.read("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"v3"
         with pytest.raises(NotFoundError):
-            await vfs.stat(ns.id, "/ws/src.txt", principal_id=agent.id)
+            await vfs.stat("/ws/src.txt", namespace_id=ns.id, principal_id=agent.id)
 
     @skip_no_monty
     @pytest.mark.asyncio
@@ -102,30 +102,32 @@ class TestNativeFilesystemMount:
         the replacing path.
         """
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/src.txt", b"source", principal_id=agent.id)
-        await vfs.write(ns.id, "/ws/dst.txt", b"occupant", principal_id=agent.id)
+        await vfs.write("/ws/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
+        await vfs.write("/ws/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
 
         result = await vfs.execute(
             "from pathlib import Path\nPath('/ws/src.txt').replace('/ws/dst.txt')",
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name="monty",
             cwd="/ws/",
         )
 
         assert result.success is False
-        assert await vfs.read(ns.id, "/ws/src.txt", principal_id=agent.id) == b"source"
-        assert await vfs.read(ns.id, "/ws/dst.txt", principal_id=agent.id) == b"occupant"
-        entries = (await vfs.list(ns.id, "/.trash/", principal_id=agent.id, recursive=True, limit=10)).items
+        assert await vfs.read("/ws/src.txt", namespace_id=ns.id, principal_id=agent.id) == b"source"
+        assert await vfs.read("/ws/dst.txt", namespace_id=ns.id, principal_id=agent.id) == b"occupant"
+        entries = (
+            await vfs.list("/.trash/", namespace_id=ns.id, principal_id=agent.id, recursive=True, limit=10)
+        ).items
         assert entries == []
 
     @skip_no_monty
     @pytest.mark.asyncio
     async def test_native_pathlib_read(self, env):
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/a.txt", b"hello\nworld", principal_id=agent.id)
+        await vfs.write("/ws/a.txt", namespace_id=ns.id, data=b"hello\nworld", principal_id=agent.id)
         code = "from pathlib import Path\nPath('/ws/a.txt').read_text()"
-        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+        result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         assert result.output == "hello\nworld"
 
@@ -133,9 +135,9 @@ class TestNativeFilesystemMount:
     @pytest.mark.asyncio
     async def test_native_open_read(self, env):
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/a.txt", b"opened", principal_id=agent.id)
+        await vfs.write("/ws/a.txt", namespace_id=ns.id, data=b"opened", principal_id=agent.id)
         code = "open('/ws/a.txt').read()"
-        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+        result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         assert result.output == "opened"
 
@@ -144,9 +146,9 @@ class TestNativeFilesystemMount:
     async def test_native_write_persists_version(self, env):
         vfs, ns, _, agent = env
         code = "from pathlib import Path\nPath('/ws/new.txt').write_text('native write')\n'done'"
-        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+        result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
-        content = await vfs.read(ns.id, "/ws/new.txt", principal_id=agent.id)
+        content = await vfs.read("/ws/new.txt", namespace_id=ns.id, principal_id=agent.id)
         assert content == b"native write"
 
     @skip_no_monty
@@ -154,10 +156,10 @@ class TestNativeFilesystemMount:
     async def test_native_access_without_injected_verb(self, env):
         """MontyProviderIntegration/NativeFilesystemAccessFromSandbox."""
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/data.txt", b"42", principal_id=agent.id)
+        await vfs.write("/ws/data.txt", namespace_id=ns.id, data=b"42", principal_id=agent.id)
         # Uses pathlib only — no injected shell verb.
         code = "from pathlib import Path\nint(Path('/ws/data.txt').read_text())"
-        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+        result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
         assert result.success is True
         assert result.output == 42
 
@@ -165,30 +167,32 @@ class TestNativeFilesystemMount:
     @pytest.mark.asyncio
     async def test_mount_denial_translates_to_permission_denied(self, vfs_no_audit):
         """An unauthorized native read surfaces error_type='permission_denied'."""
-        ns = await vfs_no_audit.create_namespace("ns2", created_by="admin")
+        ns = await vfs_no_audit.create_namespace("ns2", principal_id="admin")
         admin = await vfs_no_audit.create_principal("admin2")
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         # Author a secret outside the agent's grant.
         author = await vfs_no_audit.create_principal("author")
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=author.id,
+            grantor_id=admin.id,
+            grantee_id=author.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write"},
         )
-        await vfs_no_audit.write(ns.id, "/secret/data.txt", b"top secret", principal_id=author.id)
+        await vfs_no_audit.write("/secret/data.txt", namespace_id=ns.id, data=b"top secret", principal_id=author.id)
         # Agent may execute + read only under /ws/.
         agent = await vfs_no_audit.create_principal("agent")
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=agent.id,
+            grantor_id=admin.id,
+            grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/ws/",
             operations={"read", "execute"},
         )
         code = "from pathlib import Path\nPath('/secret/data.txt').read_text()"
-        result = await vfs_no_audit.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+        result = await vfs_no_audit.execute(
+            code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/"
+        )
         assert result.success is False
         assert result.error_type == "permission_denied"
         assert "/Users" not in (result.error_message or "")
@@ -198,7 +202,7 @@ class TestNativeFilesystemMount:
     async def test_host_filesystem_not_reachable(self, env):
         vfs, ns, _, agent = env
         code = "from pathlib import Path\nPath('/etc/hosts').read_text()"
-        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/")
+        result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/")
         # Host file is not reachable: the mount routes to the VFS, which has no such file.
         assert result.success is False
         assert result.error_type == "not_found"
@@ -210,14 +214,16 @@ class TestNativeFilesystemMount:
         from pyleak import no_thread_leaks
 
         vfs, ns, _, agent = env
-        await vfs.write(ns.id, "/ws/a.txt", b"x" * 100, principal_id=agent.id)
+        await vfs.write("/ws/a.txt", namespace_id=ns.id, data=b"x" * 100, principal_id=agent.id)
         code = "\n".join(
             ["from pathlib import Path", "for _ in range(3):", "    Path('/ws/a.txt').read_text()", "'ok'"]
         )
         async with no_thread_leaks(action="raise"), heartbeat() as beat:
             slow_read, ticks_during_reads = ticks_during_calls(beat, vfs.read)
             monkeypatch.setattr(vfs, "read", slow_read)
-            result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+            result = await vfs.execute(
+                code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/"
+            )
 
         assert result.success is True, result
         assert len(ticks_during_reads) == 3, ticks_during_reads
@@ -229,7 +235,7 @@ async def _execute_without_leaks(vfs, code, ns, agent, **kwargs):
     from pyleak import no_task_leaks, no_thread_leaks
 
     async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
-        return await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", **kwargs)
+        return await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", **kwargs)
 
 
 @skip_no_monty
@@ -238,7 +244,7 @@ async def test_native_iterdir_shows_subdirectories(env):
     """NativeIterdirShowsSubdirectories: iterdir names the child directory and the file, in name order."""
     vfs, ns, _, agent = env
     for path in ["/p/b.txt", "/p/a/x.txt"]:
-        await vfs.write(ns.id, path, b"x", principal_id=agent.id)
+        await vfs.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
     code = "from pathlib import Path\n[child.name for child in Path('/p').iterdir()]"
 
     result = await _execute_without_leaks(vfs, code, ns, agent)
@@ -252,7 +258,7 @@ async def test_native_iterdir_over_ceiling_fails(env):
     """NativeIterdirOverCeilingFails: a directory above max_result_items fails the run as budget_exceeded."""
     vfs, ns, _, agent = env
     for index in range(4):
-        await vfs.write(ns.id, f"/big/{index}.txt", b"x", principal_id=agent.id)
+        await vfs.write(f"/big/{index}.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
     code = "from pathlib import Path\nlist(Path('/big').iterdir())"
 
     result = await _execute_without_leaks(vfs, code, ns, agent, resource_limits=ResourceLimits(max_result_items=3))
@@ -267,7 +273,7 @@ async def test_native_iterdir_refusal_caught_by_code_is_handled(env):
     """Python code that catches the listing refusal handled it, so the run succeeds (bash runs escalate)."""
     vfs, ns, _, agent = env
     for index in range(4):
-        await vfs.write(ns.id, f"/big/{index}.txt", b"x", principal_id=agent.id)
+        await vfs.write(f"/big/{index}.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
     code = "\n".join(
         [
             "from pathlib import Path",
@@ -297,7 +303,7 @@ async def test_opening_a_new_file_for_append_asks_without_a_failed_read(otel_vfs
     code = "f = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27x\x27)\nf = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27y\x27)\nopen(\x27/ws/new.txt\x27).read()"
 
     with captured_spans() as exporter:
-        result = await vfs.execute(code, ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
+        result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/")
 
     operations = [span for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
     assert (result.success, result.output) == (True, "xy"), result.error_message

@@ -38,20 +38,20 @@ class TestOTelTracing:
             mock_span = MagicMock()
             mock_tracer.start_as_current_span.return_value.__enter__ = MagicMock(return_value=mock_span)
             mock_tracer.start_as_current_span.return_value.__exit__ = MagicMock(return_value=False)
-            with vfs_span("write", {"path": "/a"}, otel_enabled=True) as span:
+            with vfs_span("write", attrs={"path": "/a"}, otel_enabled=True) as span:
                 assert span is not None
             mock_tracer.start_as_current_span.assert_called_once()
             assert mock_tracer.start_as_current_span.call_args[0][0] == "vfs.write"
 
     def test_no_span_when_disabled(self):
         with patch("vfs.observability.tracing._tracer") as mock_tracer:
-            with vfs_span("write", {"path": "/a"}, otel_enabled=False) as span:
+            with vfs_span("write", attrs={"path": "/a"}, otel_enabled=False) as span:
                 assert span is None
             mock_tracer.start_as_current_span.assert_not_called()
 
     def test_metrics_counter_incremented(self):
         with patch.object(op_counter, "add") as mock_add:
-            record_op("write", 10.0, {}, otel_enabled=True)
+            record_op("write", duration_ms=10.0, attrs={}, otel_enabled=True)
             mock_add.assert_called_once()
             args = mock_add.call_args[0]
             assert args[0] == 1
@@ -59,7 +59,7 @@ class TestOTelTracing:
 
     def test_metrics_duration_histogram_recorded(self):
         with patch.object(op_histogram, "record") as mock_record:
-            record_op("write", 15.5, {}, otel_enabled=True)
+            record_op("write", duration_ms=15.5, attrs={}, otel_enabled=True)
             mock_record.assert_called_once()
             assert mock_record.call_args[0][0] == 15.5
 
@@ -91,7 +91,7 @@ class TestContextPropagation:
         ):
             parent_ctx = parent.get_span_context()
             assert parent_ctx.trace_id != 0, "parent span should have a real SDK trace_id"
-            await vfs.write(ns.id, "/a.py", b"data", principal_id=principal.id)
+            await vfs.write("/a.py", namespace_id=ns.id, data=b"data", principal_id=principal.id)
 
         write_spans = spans_named(exporter, "vfs.write")
         assert write_spans, f"no vfs.write span captured; saw: {[s.name for s in exporter.get_finished_spans()]}"
@@ -104,9 +104,9 @@ class TestContextPropagation:
 
     def test_no_error_when_otel_not_configured(self):
         # Should not raise even without an SDK
-        with vfs_span("read", {}, otel_enabled=True):
+        with vfs_span("read", attrs={}, otel_enabled=True):
             pass
-        record_op("read", 1.0, {}, otel_enabled=True)
+        record_op("read", duration_ms=1.0, attrs={}, otel_enabled=True)
         record_blob_size(100, otel_enabled=True)
 
 
@@ -185,7 +185,7 @@ class TestAuditLog:
             operation="write",
         )
         with patch("vfs.observability.audit._current_trace_id", return_value="abc123"):
-            await audit(mock_store, event, audit_log_enabled=True)
+            await audit(mock_store, event=event, audit_log_enabled=True)
         stored = mock_store.append_audit_event.call_args.kwargs["event"]
         assert stored.trace_id == "abc123"
 
@@ -200,7 +200,7 @@ class TestAuditLog:
             operation="write",
         )
         # No span active → trace_id from _current_trace_id is None
-        await audit(mock_store, event, audit_log_enabled=True)
+        await audit(mock_store, event=event, audit_log_enabled=True)
         stored = mock_store.append_audit_event.call_args.kwargs["event"]
         assert stored.trace_id is None
 
@@ -230,8 +230,8 @@ class TestSpanAttributes:
         vfs = otel_vfs_instance
         ns, principal = await _agent_with(vfs, "span", {"read", "write", "delete", "execute"})
         # Pre-populate state required by read/list/stat/delete/copy/move/versions/rollback/search.
-        await vfs.write(ns.id, "/a.py", b"v1", principal_id=principal.id)
-        await vfs.write(ns.id, "/a.py", b"v2", principal_id=principal.id)
+        await vfs.write("/a.py", namespace_id=ns.id, data=b"v1", principal_id=principal.id)
+        await vfs.write("/a.py", namespace_id=ns.id, data=b"v2", principal_id=principal.id)
 
         captured: list[tuple[str, dict]] = []
 
@@ -246,26 +246,28 @@ class TestSpanAttributes:
 
         with patch("vfs.observability.tracing._tracer.start_as_current_span", side_effect=_capture):
             # Drive every public VFS method that opens a span.
-            await vfs.stat(ns.id, "/a.py", principal_id=principal.id)
-            await vfs.stat_many(ns.id, ["/a.py"], principal_id=principal.id)
-            await vfs.require_permission(ns.id, "/a.py", principal_id=principal.id, operation="read")
-            await vfs.list(ns.id, "/", principal_id=principal.id, recursive=True)
-            await vfs.write(ns.id, "/b.py", b"new", principal_id=principal.id)
-            await vfs.read(ns.id, "/a.py", principal_id=principal.id)
-            await vfs.copy(ns.id, "/a.py", "/copy_dst.py", principal_id=principal.id)
-            await vfs.move(ns.id, "/b.py", "/move_dst.py", principal_id=principal.id)
-            await vfs.versions(ns.id, "/a.py", principal_id=principal.id)
-            await vfs.rollback(ns.id, "/a.py", 1, principal_id=principal.id)
-            await vfs.delete(ns.id, "/a.py", principal_id=principal.id)
+            await vfs.stat("/a.py", namespace_id=ns.id, principal_id=principal.id)
+            await vfs.stat_many(["/a.py"], namespace_id=ns.id, principal_id=principal.id)
+            await vfs.require_permission("/a.py", namespace_id=ns.id, principal_id=principal.id, operation="read")
+            await vfs.list("/", namespace_id=ns.id, principal_id=principal.id, recursive=True)
+            await vfs.write("/b.py", namespace_id=ns.id, data=b"new", principal_id=principal.id)
+            await vfs.read("/a.py", namespace_id=ns.id, principal_id=principal.id)
+            await vfs.copy(namespace_id=ns.id, src="/a.py", dst="/copy_dst.py", principal_id=principal.id)
+            await vfs.move(namespace_id=ns.id, src="/b.py", dst="/move_dst.py", principal_id=principal.id)
+            await vfs.versions("/a.py", namespace_id=ns.id, principal_id=principal.id)
+            await vfs.rollback("/a.py", namespace_id=ns.id, target_version=1, principal_id=principal.id)
+            await vfs.delete("/a.py", namespace_id=ns.id, principal_id=principal.id)
             from vfs.models import SearchType
 
-            await vfs.search(ns.id, "*.py", scope="/", search_type=SearchType.GLOB, principal_id=principal.id)
+            await vfs.search(
+                "*.py", namespace_id=ns.id, scope="/", search_type=SearchType.GLOB, principal_id=principal.id
+            )
 
             # Drive vfs.execute with a fake provider so no optional extra is needed.
             from vfs.execution import registry
 
             with patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)):
-                await vfs.execute("noop", ns.id, principal_id=principal.id, provider_name="fake", cwd="/")
+                await vfs.execute("noop", namespace_id=ns.id, principal_id=principal.id, provider_name="fake", cwd="/")
 
         # Group captured spans by operation name.
         by_op: dict[str, list[dict]] = defaultdict(list)
@@ -335,7 +337,7 @@ async def _execute_with_window(vfs, ns_id, principal_id, act):
 
     provider = _CallbackProvider(timed)
     with captured_spans() as exporter, patch.object(registry, "resolve_execution_provider", return_value=provider):
-        await vfs.execute("noop", ns_id, principal_id=principal_id, provider_name="callback")
+        await vfs.execute("noop", namespace_id=ns_id, principal_id=principal_id, provider_name="callback")
     return exporter, provider.value, exporter.get_finished_spans()[window["start"] : window["end"]]
 
 
@@ -388,7 +390,7 @@ async def test_write_audit_event_records_content_hash_and_size(vfs_instance, mon
     ns, agent = await _agent_with(vfs_instance, "writeaudit", {"read", "write"})
     events = record_audit_events(vfs_instance, monkeypatch=monkeypatch)
 
-    version = await vfs_instance.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+    version = await vfs_instance.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
 
     [event] = [e for e in events if e.operation == "write"]
     assert (event.path, event.version_id) == ("/a.txt", version.id)
@@ -411,7 +413,7 @@ class TestExecuteObservabilityContract:
                 "resolve_execution_provider",
                 return_value=_CallbackProvider(lambda ops, _port: ops.write("/inner.txt", b"data")),
             ):
-                await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
+                await vfs.execute("noop", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
             finished = exporter.get_finished_spans()
             exec_spans = [s for s in finished if s.name == "vfs.execute"]
@@ -447,7 +449,9 @@ class TestExecuteObservabilityContract:
             patch("vfs.observability.tracing._tracer.start_as_current_span", side_effect=_capture),
             patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
         ):
-            result = await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
+            result = await vfs.execute(
+                "noop", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", cwd="/"
+            )
 
         assert result.success is True
         assert "vfs.execute" not in captured
@@ -466,7 +470,7 @@ class TestExecuteObservabilityContract:
                 "resolve_execution_provider",
                 return_value=_CallbackProvider(lambda ops, _port: ops.write("/inner.txt", b"data")),
             ):
-                await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
+                await vfs.execute("noop", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
 
             exec_events = [e for e in events if e.operation == "execute"]
             write_events = [e for e in events if e.operation == "write"]
@@ -488,7 +492,7 @@ class TestExecuteObservabilityContract:
             patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
             pytest.raises(PermissionDeniedError),
         ):
-            await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
+            await vfs.execute("noop", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
         assert not [e for e in events if e.operation == "execute"]
 
     @pytest.mark.asyncio
@@ -501,7 +505,7 @@ class TestExecuteObservabilityContract:
         ns, agent = await _agent_with(vfs, "execauditoff", {"read", "write", "execute"})
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
         with patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)):
-            await vfs.execute("noop", ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
+            await vfs.execute("noop", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", cwd="/")
         assert not [e for e in events if e.operation == "execute"]
 
 
@@ -512,9 +516,9 @@ class TestCopyMoveAudit:
     async def test_copy_audited(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "copyaud", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
-        new_ver = await vfs.copy(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
+        new_ver = await vfs.copy(namespace_id=ns.id, src="/src.txt", dst="/dst.txt", principal_id=agent.id)
         copy_events = [e for e in events if e.operation == "copy"]
         assert len(copy_events) == 1
         assert copy_events[0].path == "/dst.txt"
@@ -525,10 +529,10 @@ class TestCopyMoveAudit:
     async def test_single_file_move_audited(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaud", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src.txt", b"x", principal_id=agent.id)
-        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
+        source = await vfs.stat("/src.txt", namespace_id=ns.id, principal_id=agent.id)
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
-        await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id)
+        await vfs.move(namespace_id=ns.id, src="/src.txt", dst="/dst.txt", principal_id=agent.id)
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
         assert move_events[0].path == "/dst.txt"
@@ -543,13 +547,13 @@ class TestCopyMoveAudit:
     async def test_replace_move_audits_displaced_occupant(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudreplace", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
-        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
-        source = await vfs.stat(ns.id, "/src.txt", principal_id=agent.id)
-        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
+        await vfs.write("/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
+        source = await vfs.stat("/src.txt", namespace_id=ns.id, principal_id=agent.id)
+        occupant = await vfs.stat("/dst.txt", namespace_id=ns.id, principal_id=agent.id)
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
-        await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
+        await vfs.move(namespace_id=ns.id, src="/src.txt", dst="/dst.txt", principal_id=agent.id, replace=True)
 
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
@@ -569,13 +573,13 @@ class TestCopyMoveAudit:
     async def test_subtree_move_single_event_lists_all_files(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudtree", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
-        await vfs.write(ns.id, "/src/nested/b.txt", b"b", principal_id=agent.id)
-        source_a = await vfs.stat(ns.id, "/src/a.txt", principal_id=agent.id)
-        source_b = await vfs.stat(ns.id, "/src/nested/b.txt", principal_id=agent.id)
+        await vfs.write("/src/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
+        await vfs.write("/src/nested/b.txt", namespace_id=ns.id, data=b"b", principal_id=agent.id)
+        source_a = await vfs.stat("/src/a.txt", namespace_id=ns.id, principal_id=agent.id)
+        source_b = await vfs.stat("/src/nested/b.txt", namespace_id=ns.id, principal_id=agent.id)
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
-        await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id)
+        await vfs.move(namespace_id=ns.id, src="/src/", dst="/dst/", principal_id=agent.id)
 
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
@@ -600,18 +604,18 @@ class TestCopyMoveAudit:
         """
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudtreereplace", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
-        await vfs.write(ns.id, "/src/b.txt", b"b", principal_id=agent.id)
-        await vfs.write(ns.id, "/dst/a.txt", b"live occupant", principal_id=agent.id)
-        await vfs.write(ns.id, "/dst/b.txt", b"tombstoned occupant", principal_id=agent.id)
-        await vfs.delete(ns.id, "/dst/b.txt", principal_id=agent.id)
-        source_a = await vfs.stat(ns.id, "/src/a.txt", principal_id=agent.id)
-        source_b = await vfs.stat(ns.id, "/src/b.txt", principal_id=agent.id)
+        await vfs.write("/src/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
+        await vfs.write("/src/b.txt", namespace_id=ns.id, data=b"b", principal_id=agent.id)
+        await vfs.write("/dst/a.txt", namespace_id=ns.id, data=b"live occupant", principal_id=agent.id)
+        await vfs.write("/dst/b.txt", namespace_id=ns.id, data=b"tombstoned occupant", principal_id=agent.id)
+        await vfs.delete("/dst/b.txt", namespace_id=ns.id, principal_id=agent.id)
+        source_a = await vfs.stat("/src/a.txt", namespace_id=ns.id, principal_id=agent.id)
+        source_b = await vfs.stat("/src/b.txt", namespace_id=ns.id, principal_id=agent.id)
         live = await vfs._meta.get_file(namespace_id=ns.id, path="/dst/a.txt")
         tombstoned = await vfs._meta.get_file(namespace_id=ns.id, path="/dst/b.txt")
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
-        await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id, replace=True)
+        await vfs.move(namespace_id=ns.id, src="/src/", dst="/dst/", principal_id=agent.id, replace=True)
 
         [event] = [e for e in events if e.operation == "move"]
         assert event.path == "/dst/"
@@ -634,14 +638,14 @@ class TestCopyMoveAudit:
         """AuditLogStateChanges: restoring a trash entry is one move event from its trash path."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudrestore", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
-        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
-        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
-        await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
+        await vfs.write("/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
+        occupant = await vfs.stat("/dst.txt", namespace_id=ns.id, principal_id=agent.id)
+        await vfs.move(namespace_id=ns.id, src="/src.txt", dst="/dst.txt", principal_id=agent.id, replace=True)
         trash_path = f"/.trash/{occupant.id}/dst.txt"
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
-        await vfs.move(ns.id, trash_path, "/restored.txt", principal_id=agent.id)
+        await vfs.move(namespace_id=ns.id, src=trash_path, dst="/restored.txt", principal_id=agent.id)
 
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
@@ -661,9 +665,9 @@ class TestCopyMoveAudit:
         """
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudpartial", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src.txt", b"source", principal_id=agent.id)
-        await vfs.write(ns.id, "/dst.txt", b"occupant", principal_id=agent.id)
-        occupant = await vfs.stat(ns.id, "/dst.txt", principal_id=agent.id)
+        await vfs.write("/src.txt", namespace_id=ns.id, data=b"source", principal_id=agent.id)
+        await vfs.write("/dst.txt", namespace_id=ns.id, data=b"occupant", principal_id=agent.id)
+        occupant = await vfs.stat("/dst.txt", namespace_id=ns.id, principal_id=agent.id)
 
         @asynccontextmanager
         async def best_effort_transaction():
@@ -677,7 +681,7 @@ class TestCopyMoveAudit:
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
         with pytest.raises(RuntimeError, match="mid-move"):
-            await vfs.move(ns.id, "/src.txt", "/dst.txt", principal_id=agent.id, replace=True)
+            await vfs.move(namespace_id=ns.id, src="/src.txt", dst="/dst.txt", principal_id=agent.id, replace=True)
 
         move_events = [e for e in events if e.operation == "move"]
         assert len(move_events) == 1
@@ -698,8 +702,8 @@ class TestCopyMoveAudit:
     async def test_failed_transactional_move_writes_no_audit_event(self, otel_vfs_instance, monkeypatch):
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "moveaudrollback", {"read", "write", "delete"})
-        await vfs.write(ns.id, "/src/a.txt", b"a", principal_id=agent.id)
-        await vfs.write(ns.id, "/src/b.txt", b"b", principal_id=agent.id)
+        await vfs.write("/src/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
+        await vfs.write("/src/b.txt", namespace_id=ns.id, data=b"b", principal_id=agent.id)
         original_rename = vfs._meta.rename_file
 
         async def fail_second_rename(*, file_id, src, dst):
@@ -711,10 +715,10 @@ class TestCopyMoveAudit:
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
         with pytest.raises(RuntimeError, match="mid-move"):
-            await vfs.move(ns.id, "/src/", "/dst/", principal_id=agent.id)
+            await vfs.move(namespace_id=ns.id, src="/src/", dst="/dst/", principal_id=agent.id)
 
         assert [e for e in events if e.operation == "move"] == []
-        assert await vfs.read(ns.id, "/src/a.txt", principal_id=agent.id) == b"a"
+        assert await vfs.read("/src/a.txt", namespace_id=ns.id, principal_id=agent.id) == b"a"
 
 
 def _counted_operations(counter_mock):
@@ -729,9 +733,9 @@ class TestOperationCoverage:
         """ListChildrenSpan: list_children opens a span and counts as an operation."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "lschildren", {"read", "write"})
-        await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
+        await vfs.write("/docs/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
         with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
-            await vfs.list_children(ns.id, "/docs/", principal_id=agent.id)
+            await vfs.list_children("/docs/", namespace_id=ns.id, principal_id=agent.id)
         [span] = spans_named(exporter, "vfs.list_children")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
         assert _counted_operations(counted) == ["list_children"]
@@ -741,10 +745,10 @@ class TestOperationCoverage:
         """StatManySpan: one vfs.stat_many span at the paths' common directory; its store calls are its children."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "statmany", {"read", "write"})
-        await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=agent.id)
-        await vfs.write(ns.id, "/docs/sub/b.md", b"b", principal_id=agent.id)
+        await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"a", principal_id=agent.id)
+        await vfs.write("/docs/sub/b.md", namespace_id=ns.id, data=b"b", principal_id=agent.id)
         with captured_spans() as exporter:
-            await vfs.stat_many(ns.id, ["/docs/a.md", "/docs/sub/b.md"], principal_id=agent.id)
+            await vfs.stat_many(["/docs/a.md", "/docs/sub/b.md"], namespace_id=ns.id, principal_id=agent.id)
         [span] = spans_named(exporter, "vfs.stat_many")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
         spans = exporter.get_finished_spans()
@@ -757,9 +761,9 @@ class TestOperationCoverage:
         """OTelSpansOnAllOperations: one vfs.lookup span with the operation attributes; its store calls are its children."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "lookup", {"read", "write"})
-        await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=agent.id)
+        await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"a", principal_id=agent.id)
         with captured_spans() as exporter:
-            await vfs.lookup(ns.id, "/docs/a.md", principal_id=agent.id)
+            await vfs.lookup("/docs/a.md", namespace_id=ns.id, principal_id=agent.id)
         [span] = spans_named(exporter, "vfs.lookup")
         assert dict(span.attributes) == {
             "vfs.namespace": ns.id,
@@ -775,7 +779,7 @@ class TestOperationCoverage:
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "requireperm", {"read"})
         with captured_spans() as exporter:
-            await vfs.require_permission(ns.id, "/workspace/", principal_id=agent.id, operation="read")
+            await vfs.require_permission("/workspace/", namespace_id=ns.id, principal_id=agent.id, operation="read")
         [span] = spans_named(exporter, "vfs.require_permission")
         assert dict(span.attributes) == {
             "vfs.namespace": ns.id,
@@ -791,8 +795,8 @@ class TestOperationCoverage:
         """LsLongMetadataReadsTraced: every store call of ls -l is made inside a VFS operation within vfs.execute."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "lslong", {"read", "write", "execute"})
-        await vfs.write(ns.id, "/docs/a.md", b"aa", principal_id=agent.id)
-        await vfs.write(ns.id, "/docs/b.md", b"bbb", principal_id=agent.id)
+        await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"aa", principal_id=agent.id)
+        await vfs.write("/docs/b.md", namespace_id=ns.id, data=b"bbb", principal_id=agent.id)
         calls = record_store_calls(vfs, monkeypatch=monkeypatch)
 
         exporter, listing, window = await _execute_with_window(
@@ -815,11 +819,13 @@ class TestOperationCoverage:
         """ExecuteLongListingSpans: bash ls -l lists and sizes the directory through traced operations."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "bashls", {"read", "write", "execute"})
-        await vfs.write(ns.id, "/docs/a.md", b"aa", principal_id=agent.id)
+        await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"aa", principal_id=agent.id)
         calls = record_store_calls(vfs, monkeypatch=monkeypatch)
 
         with captured_spans() as exporter:
-            result = await vfs.execute("ls -l /docs/", ns.id, principal_id=agent.id, provider_name="just-bash")
+            result = await vfs.execute(
+                "ls -l /docs/", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash"
+            )
 
         assert result.success, result
         assert "a.md" in str(result.output)
@@ -832,8 +838,8 @@ class TestOperationCoverage:
         """FsPortStatThroughSession: the port's stat returns the current size, read inside a VFS operation."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "portstat", {"read", "write", "execute"})
-        await vfs.write(ns.id, "/f.bin", b"x" * 10, principal_id=agent.id)
-        await vfs.write(ns.id, "/f.bin", b"x" * 1234, principal_id=agent.id)
+        await vfs.write("/f.bin", namespace_id=ns.id, data=b"x" * 10, principal_id=agent.id)
+        await vfs.write("/f.bin", namespace_id=ns.id, data=b"x" * 1234, principal_id=agent.id)
 
         exporter, stat, window = await _execute_with_window(
             vfs, ns.id, agent.id, lambda _ops, port: port.stat("/f.bin")
@@ -854,10 +860,12 @@ class TestOperationCoverage:
         if vfs._meta.native_text_search() is None:
             pytest.skip("FTS5 trigram tokenizer not available")
         ns, agent = await _agent_with(vfs, f"searchspan-{search_type.lower()}", {"read", "write"})
-        await vfs.write(ns.id, "/a.md", b"needle here", principal_id=agent.id)
+        await vfs.write("/a.md", namespace_id=ns.id, data=b"needle here", principal_id=agent.id)
         outside = record_store_calls_outside_operations(vfs, monkeypatch=monkeypatch)
 
-        await vfs.search(ns.id, "needle", scope="/", search_type=_search_type(search_type), principal_id=agent.id)
+        await vfs.search(
+            "needle", namespace_id=ns.id, scope="/", search_type=_search_type(search_type), principal_id=agent.id
+        )
 
         assert outside == []
 
@@ -910,7 +918,7 @@ class TestOperationCoverage:
         """ReindexSpan: reindex opens vfs.reindex carrying the namespace and the scope."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "reindexspan", {"read", "write"})
-        await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
+        await vfs.write("/docs/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
         with captured_spans() as exporter, patch.object(op_counter, "add") as counted:
             await vfs.reindex(ns.id, scope="/docs/")
         [span] = spans_named(exporter, "vfs.reindex")
@@ -924,10 +932,12 @@ class TestOperationCoverage:
         pytest.importorskip("just_bash")
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "execls", {"read", "write", "execute"})
-        await vfs.write(ns.id, "/docs/a.txt", b"a", principal_id=agent.id)
+        await vfs.write("/docs/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
         calls = record_store_calls(vfs, monkeypatch=monkeypatch)
         with captured_spans() as exporter:
-            result = await vfs.execute("ls /docs/", ns.id, principal_id=agent.id, provider_name="just-bash")
+            result = await vfs.execute(
+                "ls /docs/", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash"
+            )
         assert result.success, result
         assert "a.txt" in str(result.output)
         [execute_span] = spans_named(exporter, "vfs.execute")
@@ -937,27 +947,32 @@ class TestOperationCoverage:
 
 # Each traced operation, the call that drives it, and a store method it awaits inside its span.
 _OPERATION_CASES = {
-    "stat": (lambda vfs, ns, who: vfs.stat(ns, "/a.py", principal_id=who), "get_file"),
-    "stat_many": (lambda vfs, ns, who: vfs.stat_many(ns, ["/a.py"], principal_id=who), "get_file"),
+    "stat": (lambda vfs, ns, who: vfs.stat("/a.py", namespace_id=ns, principal_id=who), "get_file"),
+    "stat_many": (lambda vfs, ns, who: vfs.stat_many(["/a.py"], namespace_id=ns, principal_id=who), "get_file"),
     "require_permission": (
-        lambda vfs, ns, who: vfs.require_permission(ns, "/", principal_id=who, operation="read"),
+        lambda vfs, ns, who: vfs.require_permission("/", namespace_id=ns, principal_id=who, operation="read"),
         "check_permission",
     ),
-    "list": (lambda vfs, ns, who: vfs.list(ns, "/", principal_id=who, recursive=True), "list_dir"),
-    "list_children": (lambda vfs, ns, who: vfs.list_children(ns, "/", principal_id=who), "list_children"),
-    "write": (lambda vfs, ns, who: vfs.write(ns, "/new.py", b"new", principal_id=who), "get_file"),
-    "read": (lambda vfs, ns, who: vfs.read(ns, "/a.py", principal_id=who), "get_file"),
-    "delete": (lambda vfs, ns, who: vfs.delete(ns, "/a.py", principal_id=who), "get_file"),
-    "copy": (lambda vfs, ns, who: vfs.copy(ns, "/a.py", "/c.py", principal_id=who), "get_file"),
-    "move": (lambda vfs, ns, who: vfs.move(ns, "/a.py", "/m.py", principal_id=who), "get_file"),
-    "versions": (lambda vfs, ns, who: vfs.versions(ns, "/a.py", principal_id=who), "get_file"),
-    "rollback": (lambda vfs, ns, who: vfs.rollback(ns, "/a.py", 1, principal_id=who), "get_file"),
+    "list": (lambda vfs, ns, who: vfs.list("/", namespace_id=ns, principal_id=who, recursive=True), "list_dir"),
+    "list_children": (lambda vfs, ns, who: vfs.list_children("/", namespace_id=ns, principal_id=who), "list_children"),
+    "write": (lambda vfs, ns, who: vfs.write("/new.py", namespace_id=ns, data=b"new", principal_id=who), "get_file"),
+    "read": (lambda vfs, ns, who: vfs.read("/a.py", namespace_id=ns, principal_id=who), "get_file"),
+    "delete": (lambda vfs, ns, who: vfs.delete("/a.py", namespace_id=ns, principal_id=who), "get_file"),
+    "copy": (lambda vfs, ns, who: vfs.copy(namespace_id=ns, src="/a.py", dst="/c.py", principal_id=who), "get_file"),
+    "move": (lambda vfs, ns, who: vfs.move(namespace_id=ns, src="/a.py", dst="/m.py", principal_id=who), "get_file"),
+    "versions": (lambda vfs, ns, who: vfs.versions("/a.py", namespace_id=ns, principal_id=who), "get_file"),
+    "rollback": (
+        lambda vfs, ns, who: vfs.rollback("/a.py", namespace_id=ns, target_version=1, principal_id=who),
+        "get_file",
+    ),
     "search": (
-        lambda vfs, ns, who: vfs.search(ns, "*.py", scope="/", search_type=_search_type("GLOB"), principal_id=who),
+        lambda vfs, ns, who: vfs.search(
+            "*.py", namespace_id=ns, scope="/", search_type=_search_type("GLOB"), principal_id=who
+        ),
         "list_search_files",
     ),
     "execute": (
-        lambda vfs, ns, who: vfs.execute("noop", ns, principal_id=who, provider_name="fake", cwd="/"),
+        lambda vfs, ns, who: vfs.execute("noop", namespace_id=ns, principal_id=who, provider_name="fake", cwd="/"),
         "append_audit_event",
     ),
     "gc": (lambda vfs, ns, who: vfs.run_gc(namespace_id=ns), "acquire_gc_lease"),
@@ -977,18 +992,18 @@ async def test_write_records_blob_size(otel_vfs_instance):
     ns, agent = await _agent_with(otel_vfs_instance, "blobsize", {"read", "write"})
 
     with patch.object(blob_histogram, "record") as recorded:
-        await otel_vfs_instance.write(ns.id, "/a.py", b"hello", principal_id=agent.id)
+        await otel_vfs_instance.write("/a.py", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
 
     assert [c.args for c in recorded.call_args_list] == [(5,)]
 
 
 # One call per paged operation, each with more than one result so it encodes a next cursor.
 _PAGED_CALLS = {
-    "list": lambda vfs, ns, who: vfs.list(ns, "/", principal_id=who, limit=1),
-    "list_children": lambda vfs, ns, who: vfs.list_children(ns, "/", principal_id=who, limit=1),
-    "versions": lambda vfs, ns, who: vfs.versions(ns, "/a.py", principal_id=who, limit=1),
+    "list": lambda vfs, ns, who: vfs.list("/", namespace_id=ns, principal_id=who, limit=1),
+    "list_children": lambda vfs, ns, who: vfs.list_children("/", namespace_id=ns, principal_id=who, limit=1),
+    "versions": lambda vfs, ns, who: vfs.versions("/a.py", namespace_id=ns, principal_id=who, limit=1),
     "search": lambda vfs, ns, who: vfs.search(
-        ns, "*.py", scope="/", search_type=_search_type("GLOB"), principal_id=who, limit=1
+        "*.py", namespace_id=ns, scope="/", search_type=_search_type("GLOB"), principal_id=who, limit=1
     ),
 }
 
@@ -1007,8 +1022,8 @@ class TestOperationMetric:
 
     async def _world(self, vfs):
         ns, agent = await _agent_with(vfs, "opmetric", {"read", "write", "delete", "execute"})
-        await vfs.write(ns.id, "/a.py", b"v1", principal_id=agent.id)
-        await vfs.write(ns.id, "/a.py", b"v2", principal_id=agent.id)
+        await vfs.write("/a.py", namespace_id=ns.id, data=b"v1", principal_id=agent.id)
+        await vfs.write("/a.py", namespace_id=ns.id, data=b"v2", principal_id=agent.id)
         return ns, agent
 
     @pytest.mark.asyncio
@@ -1079,8 +1094,8 @@ class TestOperationMetric:
         """Every paged operation records itself before it encodes the next cursor."""
         vfs = otel_vfs_instance
         ns, agent = await self._world(vfs)
-        await vfs.write(ns.id, "/b.py", b"b", principal_id=agent.id)
-        await vfs.write(ns.id, "/a.py", b"a2", principal_id=agent.id)
+        await vfs.write("/b.py", namespace_id=ns.id, data=b"b", principal_id=agent.id)
+        await vfs.write("/a.py", namespace_id=ns.id, data=b"a2", principal_id=agent.id)
 
         def fail_encode(*args, **kwargs):
             raise RuntimeError("encode failed")
@@ -1100,7 +1115,7 @@ class TestWriteSpan:
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "writeattrs", {"read", "write"})
         with captured_spans() as exporter:
-            version = await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+            version = await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         [span] = spans_named(exporter, "vfs.write")
         assert dict(span.attributes) == {
             "vfs.namespace": ns.id,
@@ -1119,7 +1134,7 @@ class TestWriteSpan:
         ns, agent = await _agent_with(vfs, "writechildren", {"read", "write"})
         calls = record_store_calls(vfs, monkeypatch=monkeypatch)
         with captured_spans() as exporter:
-            await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         [write_span] = spans_named(exporter, "vfs.write")
         children = {s.name for s in children_of(exporter, write_span)}
         assert any(name.startswith("metadata.") for name in children), children
@@ -1139,7 +1154,7 @@ class TestWriteSpan:
         monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
         ns, agent = await _agent_with(vfs, "nocapability", {"read", "write"})
         with captured_spans() as exporter:
-            await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         [write_span] = spans_named(exporter, "vfs.write")
         children = {s.name for s in children_of(exporter, write_span)}
         assert "blob.put" in children
@@ -1155,7 +1170,7 @@ class TestWriteSpan:
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, "oneroot", {"read", "write"})
         with captured_spans() as exporter:
-            await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         assert root_names(exporter) == ["vfs.write"]
 
     @pytest.mark.asyncio
@@ -1163,7 +1178,7 @@ class TestWriteSpan:
         """Store calls made by untraced administrative calls create no span of their own."""
         vfs = otel_vfs_instance
         with captured_spans() as exporter:
-            await vfs.create_namespace("quiet", created_by="creator")
+            await vfs.create_namespace("quiet", principal_id="creator")
             await vfs.create_principal("quiet-principal")
         assert exporter.get_finished_spans() == ()
 
@@ -1195,9 +1210,9 @@ class TestWriteSpan:
             assert isinstance(vfs._blob, CachedBlobStore)
             ns, agent = await _agent_with(vfs, "cachedspan", {"read", "write"})
             with captured_spans() as exporter:
-                await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+                await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
             assert len(spans_named(exporter, "blob.put")) == 1
-            assert await vfs.read(ns.id, "/a.txt", principal_id=agent.id) == b"hello"
+            assert await vfs.read("/a.txt", namespace_id=ns.id, principal_id=agent.id) == b"hello"
         finally:
             await vfs.close()
 
@@ -1208,7 +1223,7 @@ class TestWriteSpan:
         assert vfs._meta.native_text_search() is not None
         ns, agent = await _agent_with(vfs, "nativechild", {"read", "write"})
         with captured_spans() as exporter:
-            await vfs.write(ns.id, "/a.txt", b"hello words", principal_id=agent.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello words", principal_id=agent.id)
         [write_span] = spans_named(exporter, "vfs.write")
         assert "search.index_text" in {s.name for s in children_of(exporter, write_span)}
 
@@ -1222,9 +1237,11 @@ class TestWriteSpan:
         if vfs._meta.native_text_search() is None:
             pytest.skip("FTS5 trigram tokenizer not available")
         ns, agent = await _agent_with(vfs, "nativespans", {"read", "write"})
-        await vfs.write(ns.id, "/a.txt", b"hello words", principal_id=agent.id)
+        await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello words", principal_id=agent.id)
         with captured_spans() as exporter:
-            await vfs.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
+            await vfs.search(
+                "hello", namespace_id=ns.id, scope="/", search_type=SearchType.REGEX, principal_id=agent.id
+            )
         [search_span] = spans_named(exporter, "vfs.search")
         children = {s.name for s in children_of(exporter, search_span)}
         assert any(name.startswith("search.") for name in children), children
@@ -1245,7 +1262,7 @@ class TestWriteSpan:
             patch.object(SQLiteMetadataStore, "get_file", failing_get_file),
             pytest.raises(RuntimeError, match="class patch reached"),
         ):
-            await vfs.stat(ns.id, "/a.txt", principal_id=agent.id)
+            await vfs.stat("/a.txt", namespace_id=ns.id, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_no_child_spans_when_otel_disabled(self, vfs_instance):
@@ -1255,7 +1272,7 @@ class TestWriteSpan:
         assert "get_file" not in vars(vfs._meta)
         ns, agent = await _agent_with(vfs, "nochild", {"read", "write"})
         with captured_spans() as exporter:
-            await vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         assert exporter.get_finished_spans() == ()
 
 
@@ -1268,7 +1285,7 @@ class TestNamespaceCreationAudit:
         vfs = otel_vfs_instance
         creator = await vfs.create_principal("ns-creator")
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
-        ns = await vfs.create_namespace("team-a", created_by=creator.id)
+        ns = await vfs.create_namespace("team-a", principal_id=creator.id)
         [event] = events
         assert (event.operation, event.namespace_id, event.principal_id) == ("create_namespace", ns.id, creator.id)
         assert event.detail == {"display_name": "team-a"}
@@ -1279,8 +1296,8 @@ class TestNamespaceCreationAudit:
         from vfs.errors import ConflictError
 
         vfs = otel_vfs_instance
-        await vfs.create_namespace("team-a", created_by="creator")
+        await vfs.create_namespace("team-a", principal_id="creator")
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
         with pytest.raises(ConflictError):
-            await vfs.create_namespace("team-a", created_by="creator")
+            await vfs.create_namespace("team-a", principal_id="creator")
         assert events == []

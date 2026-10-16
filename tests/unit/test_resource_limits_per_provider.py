@@ -52,7 +52,7 @@ async def world(vfs_no_audit):
     ns, admin, agent = await admin_and_reader(
         vfs_no_audit, {"/": {"read", "write", "execute"}}, namespace_name="limits"
     )
-    await vfs_no_audit.write(ns.id, "/a.txt", b"hello\n", principal_id=admin.id)
+    await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"hello\n", principal_id=admin.id)
     return vfs_no_audit, ns, agent
 
 
@@ -66,7 +66,7 @@ async def test_breached_limit_ends_the_run_as_budget_exceeded(world, provider, l
     async with no_task_leaks(action="raise"):
         result = await vfs.execute(
             BREACHES[provider, limit],
-            ns.id,
+            namespace_id=ns.id,
             principal_id=agent.id,
             provider_name=provider,
             resource_limits=ResourceLimits(**{limit: 1}),

@@ -148,7 +148,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             source.c.params_hash.in_(accepted),
             source.c.content_hash.in_(
                 self._store._visible_content_hashes(
-                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
+                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
                 )
             ),
         ]
@@ -204,7 +204,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
                 source.c.params_hash.in_(accepted),
                 source.c.content_hash.in_(
                     self._store._visible_content_hashes(
-                        namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
+                        scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
                     )
                 ),
             )

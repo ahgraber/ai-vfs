@@ -31,12 +31,12 @@ def _read_rules_with_shadowing_denies(
             for candidate in materialized
             if "read" not in candidate.operations
             and len(candidate.path_prefix) > len(rule.path_prefix)
-            and prefix_matches(rule.path_prefix, candidate.path_prefix)
+            and prefix_matches(rule.path_prefix, path=candidate.path_prefix)
         ]
         yield rule, shadowing_denies
 
 
-def _sql_prefix(path_column: Any, prefix: str) -> Any:
+def _sql_prefix(path_column: Any, *, prefix: str) -> Any:
     """Compile ``prefix_matches(prefix, path)`` to SQL for ``path_column``.
 
     Mirrors the evaluator's two arms exactly: the path equals the prefix, or the path is
@@ -49,15 +49,15 @@ def _sql_prefix(path_column: Any, prefix: str) -> Any:
     )
 
 
-def sql_visible_predicate(rules: Iterable[Permission], path_column: Any) -> Any:
+def sql_visible_predicate(rules: Iterable[Permission], *, path_column: Any) -> Any:
     """Return a SQL expression equivalent to longest-prefix read evaluation."""
     clauses = []
     for rule, shadowing_denies in _read_rules_with_shadowing_denies(rules):
-        clause = _sql_prefix(path_column, rule.path_prefix)
+        clause = _sql_prefix(path_column, prefix=rule.path_prefix)
         if shadowing_denies:
             clause = sa.and_(
                 clause,
-                *[sa.not_(_sql_prefix(path_column, deny.path_prefix)) for deny in shadowing_denies],
+                *[sa.not_(_sql_prefix(path_column, prefix=deny.path_prefix)) for deny in shadowing_denies],
             )
         clauses.append(clause)
     return sa.or_(*clauses) if clauses else sa.false()
@@ -73,7 +73,7 @@ def _mongo_prefix_pattern(prefix: str) -> str:
     return f"^(?:{re.escape(prefix)}$|{re.escape(dir_prefix(prefix))})"
 
 
-def mongo_visible_predicate(rules: Iterable[Permission], field: str = "path") -> dict[str, Any]:
+def mongo_visible_predicate(rules: Iterable[Permission], *, field: str = "path") -> dict[str, Any]:
     """Return a Mongo query equivalent to longest-prefix read evaluation."""
     clauses: list[dict[str, Any]] = []
     for rule, shadowing_denies in _read_rules_with_shadowing_denies(rules):

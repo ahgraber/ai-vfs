@@ -39,13 +39,13 @@ async def test_lookup_reports_file(vfs_no_audit, monkeypatch):
     """LookupReportsFile: the result is the FileStat that stat returns, read without the blob store."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/docs/a.md", b"twelve bytes", principal_id=owner.id)
+    await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"twelve bytes", principal_id=owner.id)
     blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
 
-    entry = await vfs.lookup(ns.id, "/docs/a.md", principal_id=owner.id)
+    entry = await vfs.lookup("/docs/a.md", namespace_id=ns.id, principal_id=owner.id)
 
     assert isinstance(entry, FileStat)
-    assert entry == await vfs.stat(ns.id, "/docs/a.md", principal_id=owner.id)
+    assert entry == await vfs.stat("/docs/a.md", namespace_id=ns.id, principal_id=owner.id)
     assert entry.size == 12
     assert blob_reads == []
 
@@ -55,10 +55,10 @@ async def test_lookup_reports_directory(vfs_no_audit):
     """LookupReportsDirectory: a path with or without a slash names the directory a live file lies beneath."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=owner.id)
+    await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"a", principal_id=owner.id)
 
     for path in ("/docs", "/docs/"):
-        assert await vfs.lookup(ns.id, path, principal_id=owner.id) == DirectoryEntry(path="/docs/")
+        assert await vfs.lookup(path, namespace_id=ns.id, principal_id=owner.id) == DirectoryEntry(path="/docs/")
 
 
 @pytest.mark.asyncio
@@ -66,10 +66,10 @@ async def test_lookup_reports_nothing(vfs_no_audit):
     """LookupReportsNothing: absence is None, not an error."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=owner.id)
+    await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"a", principal_id=owner.id)
 
     for path in ("/missing", "/missing/", "/docs/a.md/"):
-        assert await vfs.lookup(ns.id, path, principal_id=owner.id) is None
+        assert await vfs.lookup(path, namespace_id=ns.id, principal_id=owner.id) is None
 
 
 @pytest.mark.asyncio
@@ -77,11 +77,11 @@ async def test_lookup_deleted_file_is_nothing(vfs_no_audit):
     """LookupDeletedFileIsNothing: a tombstoned file, and a directory holding only it, are nothing."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/d/x.txt", b"x", principal_id=owner.id)
-    await vfs.delete(ns.id, "/d/x.txt", principal_id=owner.id)
+    await vfs.write("/d/x.txt", namespace_id=ns.id, data=b"x", principal_id=owner.id)
+    await vfs.delete("/d/x.txt", namespace_id=ns.id, principal_id=owner.id)
 
-    assert await vfs.lookup(ns.id, "/d/x.txt", principal_id=owner.id) is None
-    assert await vfs.lookup(ns.id, "/d/", principal_id=owner.id) is None
+    assert await vfs.lookup("/d/x.txt", namespace_id=ns.id, principal_id=owner.id) is None
+    assert await vfs.lookup("/d/", namespace_id=ns.id, principal_id=owner.id) is None
 
 
 @pytest.mark.asyncio
@@ -89,13 +89,13 @@ async def test_lookup_denied_file_raises_as_stat_does(vfs_no_audit):
     """LookupDeniedFileRaises: a file the principal may not read raises ``PermissionDeniedError``, as ``stat`` does."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/secret/a.md", b"a", principal_id=owner.id)
+    await vfs.write("/secret/a.md", namespace_id=ns.id, data=b"a", principal_id=owner.id)
     _reader, outsider = await secret_reader_and_outsider(vfs, namespace=ns, admin=owner)
 
     with pytest.raises(PermissionDeniedError):
-        await vfs.stat(ns.id, "/secret/a.md", principal_id=outsider.id)
+        await vfs.stat("/secret/a.md", namespace_id=ns.id, principal_id=outsider.id)
     with pytest.raises(PermissionDeniedError):
-        await vfs.lookup(ns.id, "/secret/a.md", principal_id=outsider.id)
+        await vfs.lookup("/secret/a.md", namespace_id=ns.id, principal_id=outsider.id)
 
 
 @pytest.mark.asyncio
@@ -103,11 +103,11 @@ async def test_lookup_hidden_directory_is_nothing(vfs_no_audit):
     """LookupHiddenDirectoryIsNothing: a directory holding only unreadable files is ``None``, like a missing one."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/secret/a.md", b"a", principal_id=owner.id)
+    await vfs.write("/secret/a.md", namespace_id=ns.id, data=b"a", principal_id=owner.id)
     _reader, outsider = await secret_reader_and_outsider(vfs, namespace=ns, admin=owner)
 
-    assert await vfs.lookup(ns.id, "/secret/", principal_id=outsider.id) is None
-    assert await vfs.lookup(ns.id, "/nothing-here/", principal_id=outsider.id) is None
+    assert await vfs.lookup("/secret/", namespace_id=ns.id, principal_id=outsider.id) is None
+    assert await vfs.lookup("/nothing-here/", namespace_id=ns.id, principal_id=outsider.id) is None
 
 
 @pytest.mark.asyncio
@@ -121,9 +121,9 @@ async def test_lookup_hidden_trash_entry_is_nothing(vfs_no_audit):
     entry_dir = trash_path.rsplit("/", 1)[0] + "/"
 
     for path in (trash_path, entry_dir, entry_dir.rstrip("/"), "/.trash/no-such-entry/plan.md"):
-        assert await vfs.lookup(ns.id, path, principal_id=outsider.id) is None, path
+        assert await vfs.lookup(path, namespace_id=ns.id, principal_id=outsider.id) is None, path
     for path in ("/.trash", "/.trash/"):
-        assert await vfs.lookup(ns.id, path, principal_id=outsider.id) == DirectoryEntry(path="/.trash/")
+        assert await vfs.lookup(path, namespace_id=ns.id, principal_id=outsider.id) == DirectoryEntry(path="/.trash/")
 
 
 @pytest.mark.asyncio
@@ -135,8 +135,8 @@ async def test_lookup_trash_entry_visible_to_former_path_reader(vfs_no_audit):
     reader, _outsider = await secret_reader_and_outsider(vfs, namespace=ns, admin=owner)
     entry_dir = trash_path.rsplit("/", 1)[0] + "/"
 
-    assert isinstance(await vfs.lookup(ns.id, trash_path, principal_id=reader.id), FileStat)
-    assert await vfs.lookup(ns.id, entry_dir, principal_id=reader.id) == DirectoryEntry(path=entry_dir)
+    assert isinstance(await vfs.lookup(trash_path, namespace_id=ns.id, principal_id=reader.id), FileStat)
+    assert await vfs.lookup(entry_dir, namespace_id=ns.id, principal_id=reader.id) == DirectoryEntry(path=entry_dir)
 
 
 @pytest.mark.asyncio
@@ -144,12 +144,12 @@ async def test_lookup_file_wins_without_slash(vfs_no_audit):
     """LookupFileWinsWithoutSlash: where a file and a directory share ``/a``, ``/a`` is the file and ``/a/`` the directory."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/a", b"file", principal_id=owner.id)
-    await vfs.write(ns.id, "/a/b", b"child", principal_id=owner.id)
+    await vfs.write("/a", namespace_id=ns.id, data=b"file", principal_id=owner.id)
+    await vfs.write("/a/b", namespace_id=ns.id, data=b"child", principal_id=owner.id)
 
-    file_entry = await vfs.lookup(ns.id, "/a", principal_id=owner.id)
+    file_entry = await vfs.lookup("/a", namespace_id=ns.id, principal_id=owner.id)
     assert isinstance(file_entry, FileStat) and file_entry.path == "/a"
-    assert await vfs.lookup(ns.id, "/a/", principal_id=owner.id) == DirectoryEntry(path="/a/")
+    assert await vfs.lookup("/a/", namespace_id=ns.id, principal_id=owner.id) == DirectoryEntry(path="/a/")
 
 
 @pytest.mark.asyncio
@@ -157,9 +157,9 @@ async def test_lookup_slash_means_directory(vfs_no_audit):
     """LookupSlashMeansDirectory: ``/b/`` is ``None`` when ``/b`` is a file with nothing beneath it."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/b", b"file", principal_id=owner.id)
+    await vfs.write("/b", namespace_id=ns.id, data=b"file", principal_id=owner.id)
 
-    assert await vfs.lookup(ns.id, "/b/", principal_id=owner.id) is None
+    assert await vfs.lookup("/b/", namespace_id=ns.id, principal_id=owner.id) is None
 
 
 @pytest.mark.asyncio
@@ -167,11 +167,11 @@ async def test_deleted_file_falls_through_to_the_directory_beneath(vfs_no_audit)
     """LookupDeletedFileIsNothing: a deleted file at /a does not hide the live directory /a/."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/a", b"file", principal_id=owner.id)
-    await vfs.write(ns.id, "/a/b", b"child", principal_id=owner.id)
-    await vfs.delete(ns.id, "/a", principal_id=owner.id)
+    await vfs.write("/a", namespace_id=ns.id, data=b"file", principal_id=owner.id)
+    await vfs.write("/a/b", namespace_id=ns.id, data=b"child", principal_id=owner.id)
+    await vfs.delete("/a", namespace_id=ns.id, principal_id=owner.id)
 
-    assert await vfs.lookup(ns.id, "/a", principal_id=owner.id) == DirectoryEntry(path="/a/")
+    assert await vfs.lookup("/a", namespace_id=ns.id, principal_id=owner.id) == DirectoryEntry(path="/a/")
 
 
 async def _proj_reader(vfs):
@@ -180,8 +180,8 @@ async def _proj_reader(vfs):
     ``/proj/a.txt`` and ``/other/b.txt`` exist.
     """
     ns, admin, reader = await admin_and_reader(vfs, {"/proj/": {"read"}}, namespace_name="lookup-proj")
-    await vfs.write(ns.id, "/proj/a.txt", b"a", principal_id=admin.id)
-    await vfs.write(ns.id, "/other/b.txt", b"b", principal_id=admin.id)
+    await vfs.write("/proj/a.txt", namespace_id=ns.id, data=b"a", principal_id=admin.id)
+    await vfs.write("/other/b.txt", namespace_id=ns.id, data=b"b", principal_id=admin.id)
     return ns, reader
 
 
@@ -192,9 +192,9 @@ async def test_lookup_denied_path_with_readable_directory(vfs_no_audit):
     vfs = vfs_no_audit
     ns, reader = await _proj_reader(vfs)
 
-    assert await vfs.lookup(ns.id, "/proj", principal_id=reader.id) == DirectoryEntry(path="/proj/")
+    assert await vfs.lookup("/proj", namespace_id=ns.id, principal_id=reader.id) == DirectoryEntry(path="/proj/")
     with pytest.raises(PermissionDeniedError):
-        await vfs.lookup(ns.id, "/elsewhere", principal_id=reader.id)
+        await vfs.lookup("/elsewhere", namespace_id=ns.id, principal_id=reader.id)
 
 
 @pytest.mark.asyncio
@@ -204,7 +204,7 @@ async def test_lookup_denied_path_over_files_raises(vfs_no_audit):
     ns, reader = await _proj_reader(vfs)
 
     with pytest.raises(PermissionDeniedError):
-        await vfs.lookup(ns.id, "/other", principal_id=reader.id)
+        await vfs.lookup("/other", namespace_id=ns.id, principal_id=reader.id)
 
 
 @pytest.mark.asyncio
@@ -213,7 +213,7 @@ async def test_lookup_miss_beneath_a_readable_directory_is_nothing(vfs_no_audit)
     vfs = vfs_no_audit
     ns, reader = await _proj_reader(vfs)
 
-    assert await vfs.lookup(ns.id, "/proj/none", principal_id=reader.id) is None
+    assert await vfs.lookup("/proj/none", namespace_id=ns.id, principal_id=reader.id) is None
 
 
 # TODO: remove this test when the POSIX filesystem semantics change makes a path either a file or
@@ -223,12 +223,12 @@ async def test_denied_file_over_a_readable_directory_reports_the_directory(vfs_n
     """PathLookup: a file at /proj the principal may not read does not hide the readable directory /proj/."""
     vfs = vfs_no_audit
     ns, admin, reader = await admin_and_reader(vfs, {"/proj/": {"read"}}, namespace_name="lookup-collision")
-    await vfs.write(ns.id, "/proj", b"file", principal_id=admin.id)
-    await vfs.write(ns.id, "/proj/a.txt", b"a", principal_id=admin.id)
+    await vfs.write("/proj", namespace_id=ns.id, data=b"file", principal_id=admin.id)
+    await vfs.write("/proj/a.txt", namespace_id=ns.id, data=b"a", principal_id=admin.id)
 
     with pytest.raises(PermissionDeniedError):
-        await vfs.stat(ns.id, "/proj", principal_id=reader.id)
-    assert await vfs.lookup(ns.id, "/proj", principal_id=reader.id) == DirectoryEntry(path="/proj/")
+        await vfs.stat("/proj", namespace_id=ns.id, principal_id=reader.id)
+    assert await vfs.lookup("/proj", namespace_id=ns.id, principal_id=reader.id) == DirectoryEntry(path="/proj/")
 
 
 @pytest.mark.asyncio
@@ -237,11 +237,11 @@ async def test_lookup_works_on_a_store_with_only_the_protocol_members(tmp_path):
     vfs = await protocol_only_vfs(tmp_path)
     try:
         ns, owner = await _owner(vfs)
-        await vfs.write(ns.id, "/docs/a.md", b"a", principal_id=owner.id)
+        await vfs.write("/docs/a.md", namespace_id=ns.id, data=b"a", principal_id=owner.id)
 
-        assert isinstance(await vfs.lookup(ns.id, "/docs/a.md", principal_id=owner.id), FileStat)
-        assert await vfs.lookup(ns.id, "/docs", principal_id=owner.id) == DirectoryEntry(path="/docs/")
-        assert await vfs.lookup(ns.id, "/missing", principal_id=owner.id) is None
+        assert isinstance(await vfs.lookup("/docs/a.md", namespace_id=ns.id, principal_id=owner.id), FileStat)
+        assert await vfs.lookup("/docs", namespace_id=ns.id, principal_id=owner.id) == DirectoryEntry(path="/docs/")
+        assert await vfs.lookup("/missing", namespace_id=ns.id, principal_id=owner.id) is None
     finally:
         await vfs.close()
 
@@ -252,7 +252,7 @@ async def test_root_is_a_directory_in_an_empty_namespace(vfs_no_audit):
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
 
-    assert await vfs.lookup(ns.id, "/", principal_id=owner.id) == DirectoryEntry(path="/")
+    assert await vfs.lookup("/", namespace_id=ns.id, principal_id=owner.id) == DirectoryEntry(path="/")
 
 
 @pytest.mark.asyncio
@@ -263,7 +263,7 @@ async def test_lookup_non_canonical_path_refused_before_storage(vfs_no_audit, mo
     calls = record_store_calls(vfs, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError):
-        await vfs.lookup(ns.id, "/docs/../a.md", principal_id=owner.id)
+        await vfs.lookup("/docs/../a.md", namespace_id=ns.id, principal_id=owner.id)
 
     assert calls == []
 
@@ -276,7 +276,7 @@ async def test_lookup_is_one_operation_span(otel_vfs_instance):
     vfs = otel_vfs_instance
     ns, owner = await _owner(vfs)
     with captured_spans() as exporter:
-        assert await vfs.lookup(ns.id, "/missing", principal_id=owner.id) is None
+        assert await vfs.lookup("/missing", namespace_id=ns.id, principal_id=owner.id) is None
 
     spans = exporter.get_finished_spans()
     assert [span.name for span in spans if span.name.startswith("vfs.")] == ["vfs.lookup"]
@@ -288,7 +288,7 @@ async def test_session_lookup_resolved_through_cwd(vfs_no_audit):
     """SessionLookupResolved: a relative path is looked up as the VFS looks up the path resolved against cwd."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    await vfs.write(ns.id, "/workspace/src/a.py", b"a", principal_id=owner.id)
+    await vfs.write("/workspace/src/a.py", namespace_id=ns.id, data=b"a", principal_id=owner.id)
     session = Session(vfs, ns.id, owner.id)
     await session.cd("/workspace/")
 

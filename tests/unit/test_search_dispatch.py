@@ -116,12 +116,14 @@ class TestNativeCapabilityServesRegex:
     async def test_regex_over_fresh_artifacts_is_served_without_blob_reads(self, vfs_nts, monkeypatch):
         """NativeCapabilityServesRegex: regex over fresh artifacts returns the match and reads no blob."""
         ns, _, p = await _agent_with_read_write(vfs_nts)
-        await vfs_nts.write(ns.id, "/src/a.py", b"hello world", principal_id=p.id)
-        await vfs_nts.write(ns.id, "/src/b.py", b"goodbye", principal_id=p.id)
+        await vfs_nts.write("/src/a.py", namespace_id=ns.id, data=b"hello world", principal_id=p.id)
+        await vfs_nts.write("/src/b.py", namespace_id=ns.id, data=b"goodbye", principal_id=p.id)
         blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
-            await vfs_nts.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+            await vfs_nts.search(
+                "hello", namespace_id=ns.id, scope="/", search_type=SearchType.REGEX, principal_id=p.id
+            )
         ).items
 
         assert [(r.path, r.line_number, r.match_context) for r in results] == [("/src/a.py", 1, "hello world")]
@@ -131,13 +133,15 @@ class TestNativeCapabilityServesRegex:
     async def test_fulltext_routed_to_native_capability(self, vfs_no_audit):
         """Fulltext routes to the capability's candidate query when the capability is present."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/doc.txt", b"content", principal_id=p.id)
+        await vfs_no_audit.write("/doc.txt", namespace_id=ns.id, data=b"content", principal_id=p.id)
 
         stub_nts = _stub_nts(vfs_no_audit._meta.native_text_search())
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "content", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
+        await vfs_no_audit.search(
+            "content", namespace_id=ns.id, scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id
+        )
 
         stub_nts.fulltext_candidates.assert_called_once()
         assert (
@@ -148,15 +152,15 @@ class TestNativeCapabilityServesRegex:
     async def test_match_mode_any_reaches_the_candidate_query(self, vfs_no_audit):
         """vfs.search(FULLTEXT, match_mode=ANY) threads ANY through to fulltext_candidates."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/doc.txt", b"hello s3", principal_id=p.id)
+        await vfs_no_audit.write("/doc.txt", namespace_id=ns.id, data=b"hello s3", principal_id=p.id)
 
         stub_nts = _stub_nts(vfs_no_audit._meta.native_text_search())
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
         await vfs_no_audit.search(
-            ns.id,
             "hello s3",
+            namespace_id=ns.id,
             scope="/",
             search_type=SearchType.FULLTEXT,
             principal_id=p.id,
@@ -172,13 +176,15 @@ class TestNativeCapabilityServesRegex:
     async def test_match_mode_defaults_to_all_in_the_candidate_query(self, vfs_no_audit):
         """FulltextMatchModeDefaultIsAll (threading): vfs.search without match_mode sends ALL."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/doc.txt", b"hello s3", principal_id=p.id)
+        await vfs_no_audit.write("/doc.txt", namespace_id=ns.id, data=b"hello s3", principal_id=p.id)
 
         stub_nts = _stub_nts(vfs_no_audit._meta.native_text_search())
         stub_nts.fulltext_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
-        await vfs_no_audit.search(ns.id, "hello s3", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
+        await vfs_no_audit.search(
+            "hello s3", namespace_id=ns.id, scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id
+        )
 
         assert (
             _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["match_mode"]
@@ -190,14 +196,14 @@ class TestNativeCapabilityServesRegex:
         """The candidate query is scoped and pruned in the store: it receives the scope, the
         principal's read rules, and the non-recursive parent path."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/src/a.py", b"x", principal_id=p.id)
+        await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"x", principal_id=p.id)
 
         stub_nts = _stub_nts(vfs_no_audit._meta.native_text_search())
         stub_nts.regex_candidates = AsyncMock(return_value=[])
         vfs_no_audit._meta.native_text_search = lambda: stub_nts
 
         await vfs_no_audit.search(
-            ns.id, "xyz", scope="/src/", search_type=SearchType.REGEX, principal_id=p.id, recursive=False
+            "xyz", namespace_id=ns.id, scope="/src/", search_type=SearchType.REGEX, principal_id=p.id, recursive=False
         )
 
         arguments = _call_arguments(NativeTextSearch.regex_candidates, stub_nts.regex_candidates)
@@ -227,10 +233,12 @@ class TestGlobFindAlwaysAvailable:
             monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
         for path in ("/src/a.py", "/src/b.txt", "/src/sub/c.py"):
-            await vfs_no_audit.write(ns.id, path, b"x", principal_id=p.id)
+            await vfs_no_audit.write(path, namespace_id=ns.id, data=b"x", principal_id=p.id)
         blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
-        page = await vfs_no_audit.search(ns.id, "*.py", scope="/src/", search_type=search_type, principal_id=p.id)
+        page = await vfs_no_audit.search(
+            "*.py", namespace_id=ns.id, scope="/src/", search_type=search_type, principal_id=p.id
+        )
 
         assert [r.path for r in page.items] == expected
         assert blob_reads == []
@@ -262,15 +270,22 @@ class TestMatchModeIgnoredForNonFulltext:
     async def test_match_mode_ignored_for_non_fulltext(self, vfs_no_audit, search_type, query, scope):
         """match_mode=ANY yields the same result set as no match_mode for GLOB/FIND/REGEX."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/src/a.py", b"hello world\n", principal_id=p.id)
-        await vfs_no_audit.write(ns.id, "/src/b.txt", b"hello there\n", principal_id=p.id)
+        await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"hello world\n", principal_id=p.id)
+        await vfs_no_audit.write("/src/b.txt", namespace_id=ns.id, data=b"hello there\n", principal_id=p.id)
 
         default_results = (
-            await vfs_no_audit.search(ns.id, query, scope=scope, search_type=search_type, principal_id=p.id)
+            await vfs_no_audit.search(
+                query, namespace_id=ns.id, scope=scope, search_type=search_type, principal_id=p.id
+            )
         ).items
         any_results = (
             await vfs_no_audit.search(
-                ns.id, query, scope=scope, search_type=search_type, principal_id=p.id, match_mode=FullTextMatchMode.ANY
+                query,
+                namespace_id=ns.id,
+                scope=scope,
+                search_type=search_type,
+                principal_id=p.id,
+                match_mode=FullTextMatchMode.ANY,
             )
         ).items
 
@@ -300,13 +315,15 @@ class TestDispatchWithoutNativeCapability:
         to return None on an otherwise-live VFS instance.
         """
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/doc.txt", b"hello world", principal_id=p.id)
+        await vfs_no_audit.write("/doc.txt", namespace_id=ns.id, data=b"hello world", principal_id=p.id)
 
         # Simulate a no-NativeTextSearch backend (e.g. MongoDB).
         vfs_no_audit._meta.native_text_search = lambda: None
 
         with pytest.raises(SearchTypeUnsupportedError, match="fulltext") as raised:
-            await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
+            await vfs_no_audit.search(
+                "hello", namespace_id=ns.id, scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id
+            )
 
         # FulltextUnsupportedWithoutNativeCapability: the message names the capability, not a backend.
         assert_names_capability_only(str(raised.value))
@@ -318,14 +335,16 @@ class TestDispatchWithoutNativeCapability:
         Simulates a no-capability backend by patching native_text_search() to return None.
         """
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
-        await vfs_no_audit.write(ns.id, "/src/a.py", b"hello world\n", principal_id=p.id)
-        await vfs_no_audit.write(ns.id, "/src/b.py", b"goodbye world\n", principal_id=p.id)
+        await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"hello world\n", principal_id=p.id)
+        await vfs_no_audit.write("/src/b.py", namespace_id=ns.id, data=b"goodbye world\n", principal_id=p.id)
 
         # Simulate a no-NativeTextSearch backend (e.g. MongoDB).
         vfs_no_audit._meta.native_text_search = lambda: None
 
         results = (
-            await vfs_no_audit.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+            await vfs_no_audit.search(
+                "hello", namespace_id=ns.id, scope="/", search_type=SearchType.REGEX, principal_id=p.id
+            )
         ).items
         assert {r.path for r in results} == {"/src/a.py"}
 
@@ -334,7 +353,9 @@ class TestDispatchWithoutNativeCapability:
         """SEMANTIC search is rejected regardless of native capability."""
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
         with pytest.raises(ValueError, match="semantic") as raised:
-            await vfs_no_audit.search(ns.id, "meaning", scope="/", search_type=SearchType.SEMANTIC, principal_id=p.id)
+            await vfs_no_audit.search(
+                "meaning", namespace_id=ns.id, scope="/", search_type=SearchType.SEMANTIC, principal_id=p.id
+            )
 
         # UnknownCapabilityRejected: the message names the search types the VFS serves.
         assert all(name in str(raised.value) for name in ("find", "fulltext", "glob", "regex"))
@@ -516,7 +537,7 @@ async def test_glob_and_find_page_in_path_order(vfs_no_audit, monkeypatch, nativ
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs_no_audit.search(
-            ns.id, "*.py", scope="/data/", search_type=search_type, principal_id=p.id, **kw
+            "*.py", namespace_id=ns.id, scope="/data/", search_type=search_type, principal_id=p.id, **kw
         ),
         100,
     )
@@ -543,7 +564,7 @@ async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     page = await vfs_no_audit.search(
-        ns.id, "*.py", scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
+        "*.py", namespace_id=ns.id, scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
     )
 
     assert len(page.items) == 10
@@ -562,7 +583,7 @@ async def test_sparse_glob_last_page_scans_rest(vfs_no_audit, monkeypatch):
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     page = await vfs_no_audit.search(
-        ns.id, "a*.py", scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
+        "a*.py", namespace_id=ns.id, scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
     )
 
     assert len(page.items) == 10
@@ -591,11 +612,11 @@ async def test_non_recursive_search_limited_to_direct_files(vfs_no_audit, monkey
     if not native:
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
-    await vfs_no_audit.write(ns.id, "/src/sub/b.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src/sub/b.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
     page = await vfs_no_audit.search(
-        ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id, recursive=False
+        query, namespace_id=ns.id, scope="/src/", search_type=search_type, principal_id=p.id, recursive=False
     )
 
     assert [result.path for result in page.items] == ["/src/a.py"]
@@ -624,11 +645,15 @@ async def test_unslashed_scope_searches_the_directory(vfs_no_audit, monkeypatch,
     if not native:
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
-    await vfs_no_audit.write(ns.id, "/srcfoo/b.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/srcfoo/b.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
-    unslashed = await vfs_no_audit.search(ns.id, query, scope="/src", search_type=search_type, principal_id=p.id)
-    slashed = await vfs_no_audit.search(ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id)
+    unslashed = await vfs_no_audit.search(
+        query, namespace_id=ns.id, scope="/src", search_type=search_type, principal_id=p.id
+    )
+    slashed = await vfs_no_audit.search(
+        query, namespace_id=ns.id, scope="/src/", search_type=search_type, principal_id=p.id
+    )
 
     assert [result.path for result in unslashed.items] == ["/src/a.py"]
     assert unslashed.items == slashed.items
@@ -644,23 +669,25 @@ async def test_scope_naming_a_readable_file_is_refused(vfs_no_audit, monkeypatch
     if not native:
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
-    await vfs_no_audit.write(ns.id, "/lib", b"needle\n", principal_id=p.id)
-    await vfs_no_audit.write(ns.id, "/lib/c.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/lib", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/lib/c.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
     for scope, directory in (("/src/a.py", "/src/"), ("/lib", "/")):
         with pytest.raises(ValueError, match=f"names the file {scope!r}.*{directory!r}"):
-            await vfs_no_audit.search(ns.id, query, scope=scope, search_type=search_type, principal_id=p.id)
+            await vfs_no_audit.search(
+                query, namespace_id=ns.id, scope=scope, search_type=search_type, principal_id=p.id
+            )
 
 
 @pytest.mark.asyncio
 async def test_slashed_scope_naming_a_file_is_an_empty_directory(vfs_no_audit):
     """A scope with a trailing slash never names a file: "/src/a.py/" is a directory that holds nothing."""
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
     page = await vfs_no_audit.search(
-        ns.id, "needle", scope="/src/a.py/", search_type=SearchType.REGEX, principal_id=p.id
+        "needle", namespace_id=ns.id, scope="/src/a.py/", search_type=SearchType.REGEX, principal_id=p.id
     )
 
     assert (page.items, page.next_cursor) == ([], None)
@@ -679,13 +706,13 @@ async def test_scope_naming_a_hidden_file_looks_missing(vfs_no_audit, monkeypatc
         admin_name="scope-hidden-admin",
         reader_name="scope-hidden-reader",
     )
-    await vfs_no_audit.write(ns.id, "/secret/plan.py", b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write("/secret/plan.py", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
 
     hidden = await vfs_no_audit.search(
-        ns.id, query, scope="/secret/plan.py", search_type=search_type, principal_id=reader.id
+        query, namespace_id=ns.id, scope="/secret/plan.py", search_type=search_type, principal_id=reader.id
     )
     missing = await vfs_no_audit.search(
-        ns.id, query, scope="/secret/nothing.py", search_type=search_type, principal_id=reader.id
+        query, namespace_id=ns.id, scope="/secret/nothing.py", search_type=search_type, principal_id=reader.id
     )
 
     assert (hidden.items, hidden.next_cursor) == (missing.items, missing.next_cursor) == ([], None)
@@ -709,10 +736,12 @@ async def test_hidden_file_scope_searches_the_readable_directory_beneath(
         admin_name="scope-hidden-parent-admin",
         reader_name="scope-hidden-parent-reader",
     )
-    await vfs_no_audit.write(ns.id, "/src", b"needle\n", principal_id=admin.id)
-    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write("/src", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
 
-    page = await vfs_no_audit.search(ns.id, query, scope="/src", search_type=search_type, principal_id=reader.id)
+    page = await vfs_no_audit.search(
+        query, namespace_id=ns.id, scope="/src", search_type=search_type, principal_id=reader.id
+    )
 
     assert [result.path for result in page.items] == ["/src/a.py"]
 
@@ -723,11 +752,13 @@ async def test_deleted_file_scope_searches_the_directory(vfs_no_audit):
     ns, admin = await self_admin(
         vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="old-admin", namespace_name="scope-deleted"
     )
-    await vfs_no_audit.write(ns.id, "/old", b"needle\n", principal_id=admin.id)
-    await vfs_no_audit.write(ns.id, "/old/a.py", b"needle\n", principal_id=admin.id)
-    await vfs_no_audit.delete(ns.id, "/old", principal_id=admin.id)
+    await vfs_no_audit.write("/old", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.write("/old/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
+    await vfs_no_audit.delete("/old", namespace_id=ns.id, principal_id=admin.id)
 
-    page = await vfs_no_audit.search(ns.id, "*.py", scope="/old", search_type=SearchType.GLOB, principal_id=admin.id)
+    page = await vfs_no_audit.search(
+        "*.py", namespace_id=ns.id, scope="/old", search_type=SearchType.GLOB, principal_id=admin.id
+    )
 
     assert [result.path for result in page.items] == ["/old/a.py"]
 
@@ -743,14 +774,14 @@ async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
 
     with pytest.raises(ValueError, match="names the file"):
         await vfs_no_audit.search(
-            ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=former_path_reader.id
+            "*", namespace_id=ns.id, scope=trash_path, search_type=SearchType.GLOB, principal_id=former_path_reader.id
         )
     hidden = await vfs_no_audit.search(
-        ns.id, "*", scope=trash_path, search_type=SearchType.GLOB, principal_id=outsider.id
+        "*", namespace_id=ns.id, scope=trash_path, search_type=SearchType.GLOB, principal_id=outsider.id
     )
     missing = await vfs_no_audit.search(
-        ns.id,
         "*",
+        namespace_id=ns.id,
         scope="/.trash/no-such-entry/plan.md",
         search_type=SearchType.GLOB,
         principal_id=outsider.id,
@@ -764,15 +795,20 @@ async def test_scope_naming_a_readable_file_is_refused_on_a_cursor_page(vfs_no_a
     """ScopeNamingReadableFileRefused holds on every page: a file created at the scope between pages is refused."""
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
     for path in ("/src/a.py", "/src/b.py"):
-        await vfs_no_audit.write(ns.id, path, b"needle\n", principal_id=p.id)
+        await vfs_no_audit.write(path, namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
     first = await vfs_no_audit.search(
-        ns.id, "*.py", scope="/src", search_type=SearchType.GLOB, principal_id=p.id, limit=1
+        "*.py", namespace_id=ns.id, scope="/src", search_type=SearchType.GLOB, principal_id=p.id, limit=1
     )
-    await vfs_no_audit.write(ns.id, "/src", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
     with pytest.raises(ValueError, match="names the file"):
         await vfs_no_audit.search(
-            ns.id, "*.py", scope="/src", search_type=SearchType.GLOB, principal_id=p.id, cursor=first.next_cursor
+            "*.py",
+            namespace_id=ns.id,
+            scope="/src",
+            search_type=SearchType.GLOB,
+            principal_id=p.id,
+            cursor=first.next_cursor,
         )
 
 
@@ -791,13 +827,13 @@ async def test_argument_errors_precede_the_file_scope_refusal(
 ):
     """A bad limit, a malformed cursor, or an unservable search type is reported before the scope is checked for a file."""
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await vfs_no_audit.write(ns.id, "/src/a.py", b"needle\n", principal_id=p.id)
+    await vfs_no_audit.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
     if search_type is SearchType.FULLTEXT:
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
 
     with pytest.raises(error, match=message):
         await vfs_no_audit.search(
-            ns.id, "x", scope="/src/a.py", search_type=search_type, principal_id=p.id, **arguments
+            "x", namespace_id=ns.id, scope="/src/a.py", search_type=search_type, principal_id=p.id, **arguments
         )
 
 
@@ -835,11 +871,13 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
         ns, _, p = await _agent_with_read_write(vfs)
         contents = {f"/src/f{i}.py": f"needle {i}\n".encode() for i in range(5)}
         for path, content in contents.items():
-            await vfs.write(ns.id, path, content, principal_id=p.id)
+            await vfs.write(path, namespace_id=ns.id, data=content, principal_id=p.id)
         blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
 
         pages, _ = await paging_properties.page_all(
-            functools.partial(vfs.search, ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id),
+            functools.partial(
+                vfs.search, query, namespace_id=ns.id, scope="/src/", search_type=search_type, principal_id=p.id
+            ),
             2,
         )
 
@@ -858,12 +896,16 @@ async def test_brute_force_regex_never_reads_an_unreadable_file(vfs_no_audit, mo
     ns, admin, reader = await admin_and_reader(
         vfs_no_audit, {"/": {"read"}, "/hidden/": set()}, namespace_name="brute-force-scope"
     )
-    await vfs_no_audit.write(ns.id, "/hidden/x.txt", b"needle hidden", principal_id=admin.id)
-    await vfs_no_audit.write(ns.id, "/open/y.txt", b"needle open", principal_id=admin.id)
-    hidden = (await vfs_no_audit.versions(ns.id, "/hidden/x.txt", principal_id=admin.id)).items[0].content_hash
+    await vfs_no_audit.write("/hidden/x.txt", namespace_id=ns.id, data=b"needle hidden", principal_id=admin.id)
+    await vfs_no_audit.write("/open/y.txt", namespace_id=ns.id, data=b"needle open", principal_id=admin.id)
+    hidden = (
+        (await vfs_no_audit.versions("/hidden/x.txt", namespace_id=ns.id, principal_id=admin.id)).items[0].content_hash
+    )
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
-    page = await vfs_no_audit.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=reader.id)
+    page = await vfs_no_audit.search(
+        "needle", namespace_id=ns.id, scope="/", search_type=SearchType.REGEX, principal_id=reader.id
+    )
 
     assert {hit.path for hit in page.items} == {"/open/y.txt"}
     assert hidden not in blob_reads
@@ -874,7 +916,7 @@ async def test_brute_force_regex_reads_the_enumerated_version_not_a_later_one(vf
     """ReadsEnumeratedVersionNotLatest: a write after enumeration does not change what the search reads."""
     monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await vfs_no_audit.write(ns.id, "/f.txt", b"needle old\n", principal_id=p.id)
+    await vfs_no_audit.write("/f.txt", namespace_id=ns.id, data=b"needle old\n", principal_id=p.id)
     original = vfs_no_audit._meta.list_search_files
     wrote_after_enumeration = False
 
@@ -883,12 +925,14 @@ async def test_brute_force_regex_reads_the_enumerated_version_not_a_later_one(vf
         rows = await original(*args, **kwargs)
         if not wrote_after_enumeration:
             wrote_after_enumeration = True
-            await vfs_no_audit.write(ns.id, "/f.txt", b"needle new\n", principal_id=p.id)
+            await vfs_no_audit.write("/f.txt", namespace_id=ns.id, data=b"needle new\n", principal_id=p.id)
         return rows
 
     monkeypatch.setattr(vfs_no_audit._meta, "list_search_files", enumerate_then_write)
 
-    page = await vfs_no_audit.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
+    page = await vfs_no_audit.search(
+        "needle", namespace_id=ns.id, scope="/", search_type=SearchType.REGEX, principal_id=p.id
+    )
 
     assert wrote_after_enumeration
     assert [(hit.path, hit.version_number, hit.match_context) for hit in page.items] == [("/f.txt", 1, "needle old")]

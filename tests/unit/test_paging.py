@@ -21,17 +21,17 @@ _BIND = {"namespace": "ns1", "principal": "alice", "path": "/src/", "recursive":
 
 def test_cursor_round_trips_key():
     """A cursor decodes to the key it was minted with when op and bind match."""
-    token = encode_cursor("list", _BIND, ["/src/b.txt"])
+    token = encode_cursor("list", bind=_BIND, key=["/src/b.txt"])
 
-    assert decode_cursor(token, "list", dict(_BIND)) == ["/src/b.txt"]
+    assert decode_cursor(token, op="list", bind=dict(_BIND)) == ["/src/b.txt"]
 
 
 def test_cursor_round_trips_composite_key():
     """Composite keys (score, hash, path) survive the round trip."""
     key = [0.75, "sha256:abc", "/a/é.txt"]
-    token = encode_cursor("search", {"namespace": "ns1", "principal": "p"}, key)
+    token = encode_cursor("search", bind={"namespace": "ns1", "principal": "p"}, key=key)
 
-    assert decode_cursor(token, "search", {"namespace": "ns1", "principal": "p"}) == key
+    assert decode_cursor(token, op="search", bind={"namespace": "ns1", "principal": "p"}) == key
 
 
 @pytest.mark.parametrize(
@@ -47,10 +47,10 @@ def test_cursor_round_trips_composite_key():
 )
 def test_cursor_refused_for_other_op_or_bind(op, bind):
     """A cursor used with another op or argument is refused, naming what it was minted for."""
-    token = encode_cursor("list", _BIND, ["/src/b.txt"])
+    token = encode_cursor("list", bind=_BIND, key=["/src/b.txt"])
 
     with pytest.raises(ValueError, match=r"cursor was minted for list\(") as exc_info:
-        decode_cursor(token, op, bind)
+        decode_cursor(token, op=op, bind=bind)
 
     message = str(exc_info.value)
     assert "namespace='ns1'" in message
@@ -62,17 +62,17 @@ def test_cursor_refused_for_other_op_or_bind(op, bind):
 def test_cursor_round_trips_tuple_arguments():
     """A bind holding a tuple matches the same bind on decode, although JSON stores a list."""
     bind = {"namespace": "ns1", "principal": "alice", "paths": ("a", "b")}
-    token = encode_cursor("search", bind, ["k"])
+    token = encode_cursor("search", bind=bind, key=["k"])
 
-    assert decode_cursor(token, "search", dict(bind)) == ["k"]
+    assert decode_cursor(token, op="search", bind=dict(bind)) == ["k"]
 
 
 def test_cursor_distinguishes_bool_from_int_arguments():
     """``recursive=True`` and ``recursive=1`` are different arguments."""
-    token = encode_cursor("list", _BIND, ["/src/b.txt"])
+    token = encode_cursor("list", bind=_BIND, key=["/src/b.txt"])
 
     with pytest.raises(ValueError, match="minted for"):
-        decode_cursor(token, "list", {**_BIND, "recursive": 0})
+        decode_cursor(token, op="list", bind={**_BIND, "recursive": 0})
 
 
 def _b64(raw: bytes) -> str:
@@ -83,7 +83,7 @@ def _b64(raw: bytes) -> str:
     "token",
     [
         "not base64 !!",
-        "!" + encode_cursor("list", _BIND, ["/a"]),
+        "!" + encode_cursor("list", bind=_BIND, key=["/a"]),
         _b64(b"\xff\xfe"),
         _b64(json.dumps({"op": "list", "bind": _BIND, "key": ["/a"]}).encode()),
         _b64(json.dumps({"v": 2, "op": "list", "bind": _BIND, "key": ["/a"]}).encode()),
@@ -109,7 +109,7 @@ def _b64(raw: bytes) -> str:
 def test_malformed_cursors_refused(token):
     """Malformed and unversioned cursors raise ValueError."""
     with pytest.raises(ValueError, match="cursor"):
-        decode_cursor(token, "list", _BIND)
+        decode_cursor(token, op="list", bind=_BIND)
 
 
 _JSON_VALUES = st.recursive(
@@ -127,9 +127,9 @@ def _json(value) -> str:
 @given(op=st.text(max_size=8), bind=_BINDS, key=st.lists(_JSON_VALUES, max_size=4))
 def test_cursor_round_trips_any_json_key(op, bind, key):
     """Any JSON bind and key survive the round trip when op and bind match."""
-    token = encode_cursor(op, bind, key)
+    token = encode_cursor(op, bind=bind, key=key)
 
-    assert _json(decode_cursor(token, op, json.loads(json.dumps(bind)))) == _json(key)
+    assert _json(decode_cursor(token, op=op, bind=json.loads(json.dumps(bind)))) == _json(key)
 
 
 @st.composite
@@ -152,20 +152,20 @@ def _bind_and_other(draw):
 def test_cursor_accepted_exactly_for_an_equal_bind(binds, key):
     """A cursor decodes under a bind with the same JSON form and is refused under any other."""
     bind, other = binds
-    token = encode_cursor("list", bind, key)
+    token = encode_cursor("list", bind=bind, key=key)
 
     if _json(other) == _json(bind):
-        assert _json(decode_cursor(token, "list", other)) == _json(key)
+        assert _json(decode_cursor(token, op="list", bind=other)) == _json(key)
     else:
         with pytest.raises(ValueError, match=r"cursor was minted for list\("):
-            decode_cursor(token, "list", other)
+            decode_cursor(token, op="list", bind=other)
 
 
 @given(token=st.text() | st.binary().map(lambda raw: base64.urlsafe_b64encode(raw).decode()))
 def test_arbitrary_tokens_raise_only_value_error(token):
     """Decoding arbitrary text or base64 input returns a key or raises ValueError, nothing else."""
     try:
-        key = decode_cursor(token, "list", _BIND)
+        key = decode_cursor(token, op="list", bind=_BIND)
     except ValueError:
         return
     assert isinstance(key, list)

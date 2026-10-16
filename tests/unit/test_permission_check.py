@@ -17,7 +17,7 @@ async def test_permitted_check_returns_none(vfs_no_audit):
     namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/workspace/": {"read"}}, namespace_name="ok")
 
     result = await vfs_no_audit.require_permission(
-        namespace.id, "/workspace/", principal_id=reader.id, operation="read"
+        "/workspace/", namespace_id=namespace.id, principal_id=reader.id, operation="read"
     )
 
     assert result is None
@@ -26,15 +26,15 @@ async def test_permitted_check_returns_none(vfs_no_audit):
 async def _operation_outcome(vfs, operation: str, namespace_id: str, principal_id: str) -> type | None:
     """Run the VFS operation of type ``operation`` on ``/w/a.md`` and return the permission error it raised, if any."""
     calls = {
-        "read": lambda: vfs.read(namespace_id, "/w/a.md", principal_id=principal_id),
-        "write": lambda: vfs.write(namespace_id, "/w/a.md", b"new", principal_id=principal_id),
-        "delete": lambda: vfs.delete(namespace_id, "/w/a.md", principal_id=principal_id),
+        "read": lambda: vfs.read("/w/a.md", namespace_id=namespace_id, principal_id=principal_id),
+        "write": lambda: vfs.write("/w/a.md", namespace_id=namespace_id, data=b"new", principal_id=principal_id),
+        "delete": lambda: vfs.delete("/w/a.md", namespace_id=namespace_id, principal_id=principal_id),
         "execute": lambda: vfs.execute(
-            "1", namespace_id, principal_id=principal_id, provider_name="monty", cwd="/w/a.md"
+            "1", namespace_id=namespace_id, principal_id=principal_id, provider_name="monty", cwd="/w/a.md"
         ),
         "admin": lambda: vfs.grant(
-            granter_id=principal_id,
-            target_principal_id=principal_id,
+            grantor_id=principal_id,
+            grantee_id=principal_id,
             namespace_id=namespace_id,
             path_prefix="/w/a.md",
             operations={"read"},
@@ -62,10 +62,12 @@ async def test_check_matches_operation_decision(vfs_no_audit, operation, granted
         admin_name=f"a-{operation}-{granted}",
         reader_name=f"p-{operation}-{granted}",
     )
-    await vfs_no_audit.write(namespace.id, "/w/a.md", b"old", principal_id=admin.id)
+    await vfs_no_audit.write("/w/a.md", namespace_id=namespace.id, data=b"old", principal_id=admin.id)
 
     try:
-        await vfs_no_audit.require_permission(namespace.id, "/w/a.md", principal_id=principal.id, operation=operation)
+        await vfs_no_audit.require_permission(
+            "/w/a.md", namespace_id=namespace.id, principal_id=principal.id, operation=operation
+        )
         checked: type | None = None
     except (PermissionDeniedError, NotFoundError) as exc:
         checked = type(exc)
@@ -83,9 +85,13 @@ async def test_execute_check_requires_read_on_cwd(vfs_no_audit):
     )
 
     with pytest.raises(PermissionDeniedError):
-        await vfs_no_audit.require_permission(namespace.id, "/w/", principal_id=principal.id, operation="execute")
+        await vfs_no_audit.require_permission(
+            "/w/", namespace_id=namespace.id, principal_id=principal.id, operation="execute"
+        )
     with pytest.raises(PermissionDeniedError):
-        await vfs_no_audit.execute("1", namespace.id, principal_id=principal.id, provider_name="monty", cwd="/w/")
+        await vfs_no_audit.execute(
+            "1", namespace_id=namespace.id, principal_id=principal.id, provider_name="monty", cwd="/w/"
+        )
 
 
 async def _displaced_secret(vfs):
@@ -105,7 +111,9 @@ async def test_hidden_trash_entry_check_not_found(vfs_no_audit):
 
     for path in (trash_path, missing):
         with pytest.raises(NotFoundError):
-            await vfs_no_audit.require_permission(namespace.id, path, principal_id=outsider.id, operation="read")
+            await vfs_no_audit.require_permission(
+                path, namespace_id=namespace.id, principal_id=outsider.id, operation="read"
+            )
 
 
 @pytest.mark.asyncio
@@ -117,12 +125,14 @@ async def test_trash_directory_check_follows_readable_entry(vfs_no_audit):
 
     assert (
         await vfs_no_audit.require_permission(
-            namespace.id, entry_dir, principal_id=former_path_reader.id, operation="read"
+            entry_dir, namespace_id=namespace.id, principal_id=former_path_reader.id, operation="read"
         )
         is None
     )
     with pytest.raises(NotFoundError):
-        await vfs_no_audit.require_permission(namespace.id, entry_dir, principal_id=outsider.id, operation="read")
+        await vfs_no_audit.require_permission(
+            entry_dir, namespace_id=namespace.id, principal_id=outsider.id, operation="read"
+        )
 
 
 @pytest.mark.asyncio
@@ -132,7 +142,9 @@ async def test_unknown_operation_refused_before_storage(vfs_no_audit, monkeypatc
     calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="rename"):
-        await vfs_no_audit.require_permission(namespace.id, "/a.md", principal_id=reader.id, operation="rename")
+        await vfs_no_audit.require_permission(
+            "/a.md", namespace_id=namespace.id, principal_id=reader.id, operation="rename"
+        )
 
     assert calls == []
 
@@ -144,7 +156,9 @@ async def test_non_canonical_path_refused(vfs_no_audit, monkeypatch):
     calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="canonical"):
-        await vfs_no_audit.require_permission(namespace.id, "/a/../b.md", principal_id=reader.id, operation="read")
+        await vfs_no_audit.require_permission(
+            "/a/../b.md", namespace_id=namespace.id, principal_id=reader.id, operation="read"
+        )
 
     assert calls == []
 
@@ -158,17 +172,21 @@ async def test_trash_check_refuses_as_the_operation_does(vfs_no_audit, monkeypat
     """TrashCheckMatchesRefusal: an action refused on a trash entry is refused by the check with the same error."""
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
     actions = {
-        "write": lambda: vfs_no_audit.write(namespace.id, trash_path, b"edit", principal_id=admin.id),
-        "rollback": lambda: vfs_no_audit.rollback(namespace.id, trash_path, 1, principal_id=admin.id),
+        "write": lambda: vfs_no_audit.write(
+            trash_path, namespace_id=namespace.id, data=b"edit", principal_id=admin.id
+        ),
+        "rollback": lambda: vfs_no_audit.rollback(
+            trash_path, namespace_id=namespace.id, target_version=1, principal_id=admin.id
+        ),
         "grant": lambda: vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=admin.id,
+            grantor_id=admin.id,
+            grantee_id=admin.id,
             namespace_id=namespace.id,
             path_prefix=trash_path,
             operations={"read"},
         ),
         "execute": lambda: vfs_no_audit.execute(
-            "1", namespace.id, principal_id=admin.id, provider_name="monty", cwd=trash_path
+            "1", namespace_id=namespace.id, principal_id=admin.id, provider_name="monty", cwd=trash_path
         ),
     }
     with pytest.raises(ValueError) as by_operation:
@@ -176,7 +194,9 @@ async def test_trash_check_refuses_as_the_operation_does(vfs_no_audit, monkeypat
     calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError) as by_check:
-        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation=operation)
+        await vfs_no_audit.require_permission(
+            trash_path, namespace_id=namespace.id, principal_id=admin.id, operation=operation
+        )
 
     assert str(by_check.value) == str(by_operation.value)
     assert calls == []
@@ -189,10 +209,12 @@ async def test_trash_read_check_passes_where_read_works(vfs_no_audit):
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
 
     assert (
-        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation="read")
+        await vfs_no_audit.require_permission(
+            trash_path, namespace_id=namespace.id, principal_id=admin.id, operation="read"
+        )
         is None
     )
-    assert await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id) == b"secret"
+    assert await vfs_no_audit.read(trash_path, namespace_id=namespace.id, principal_id=admin.id) == b"secret"
 
 
 @pytest.mark.asyncio
@@ -202,9 +224,11 @@ async def test_trash_delete_check_passes_where_delete_works(vfs_no_audit):
     namespace, admin, trash_path = await _displaced_secret(vfs_no_audit)
 
     assert (
-        await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation="delete")
+        await vfs_no_audit.require_permission(
+            trash_path, namespace_id=namespace.id, principal_id=admin.id, operation="delete"
+        )
         is None
     )
-    await vfs_no_audit.delete(namespace.id, trash_path, principal_id=admin.id)
+    await vfs_no_audit.delete(trash_path, namespace_id=namespace.id, principal_id=admin.id)
     with pytest.raises(NotFoundError):
-        await vfs_no_audit.read(namespace.id, trash_path, principal_id=admin.id)
+        await vfs_no_audit.read(trash_path, namespace_id=namespace.id, principal_id=admin.id)

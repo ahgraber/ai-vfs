@@ -62,7 +62,7 @@ class TestGarbageCollector:
             v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(version=v, expected_version=ev)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         result = await gc.run("ns1")
         # Keep v1 (first), v4, v5 (2 most recent) → reclaim v2, v3
         assert result.versions_reclaimed == 2
@@ -91,7 +91,7 @@ class TestGarbageCollector:
         monkeypatch.setattr(meta, "renew_gc_lease", AsyncMock(return_value=False))
 
         with pytest.raises(RuntimeError, match="lease"):
-            await GarbageCollector(meta, blob, config).run("ns1")
+            await GarbageCollector(meta, blob_store=blob, config=config).run("ns1")
 
         remaining = [len((await meta.list_versions(file_id=file_meta.id, limit=10))[0]) for file_meta in files]
         assert sum(3 - count for count in remaining) <= 1
@@ -105,7 +105,7 @@ class TestGarbageCollector:
             v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(version=v, expected_version=ev)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         await gc.run("ns1")
         versions = (await meta.list_versions(file_id=file_meta.id, limit=10_000))[0]
         nums = {v.version_number for v in versions}
@@ -120,7 +120,7 @@ class TestGarbageCollector:
             v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(version=v, expected_version=ev)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         await gc.run("ns1")
         versions = (await meta.list_versions(file_id=file_meta.id, limit=10_000))[0]
         nums = {v.version_number for v in versions}
@@ -133,7 +133,7 @@ class TestGarbageCollector:
         content_hash = "orphaned_hash_0000000000000000"
         await meta.touch_blob(content_hash=content_hash)
         await blob.put(content_hash=content_hash, data=b"orphan data")
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         async with no_task_leaks(action="raise"):
             result = await gc.run()
         assert result.blobs_reclaimed == 1
@@ -149,7 +149,7 @@ class TestGarbageCollector:
         file_meta = await create_file(meta, ns="ns1", path="/a.py")
         v = make_version("ns1", file_id=file_meta.id, num=1, content_hash=content_hash)
         await meta.put_version(version=v, expected_version=None)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         result = await gc.run()
         assert result.blobs_reclaimed == 0
         assert await blob.exists(content_hash=content_hash)
@@ -158,7 +158,7 @@ class TestGarbageCollector:
     async def test_gc_skips_when_lease_held(self, make_stores):
         meta, blob = await make_stores()
         await meta.acquire_gc_lease(key="gc:*", owner="other-worker", ttl=timedelta(minutes=5))
-        gc = GarbageCollector(meta, blob, VFSConfig(audit_log_enabled=False))
+        gc = GarbageCollector(meta, blob_store=blob, config=VFSConfig(audit_log_enabled=False))
 
         async with no_task_leaks(action="raise"):
             result = await gc.run()
@@ -174,8 +174,8 @@ class TestGarbageCollector:
         """OnlyOneSweepAtATime: the lease is global, whatever namespace each sweep targets."""
         meta, blob = await make_stores()
         config = VFSConfig(audit_log_enabled=False)
-        running = GarbageCollector(meta, blob, config)
-        second = GarbageCollector(meta, blob, config)
+        running = GarbageCollector(meta, blob_store=blob, config=config)
+        second = GarbageCollector(meta, blob_store=blob, config=config)
         second_results = []
 
         async def version_gc_that_starts_a_second_sweep(namespace_id):
@@ -199,8 +199,8 @@ class TestGarbageCollector:
         monkeypatch.setattr(meta, "claim_blob_for_reclaim", claim)
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -221,8 +221,8 @@ class TestGarbageCollector:
         monkeypatch.setattr(meta, "has_version_references", AsyncMock(return_value=True))
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -257,8 +257,8 @@ class TestGarbageCollector:
             monkeypatch.setattr(blob, "delete", hang)
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, gc_blob_delete_timeout_seconds=1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, gc_blob_delete_timeout_seconds=1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -287,8 +287,10 @@ class TestGarbageCollector:
         monkeypatch.setattr(blob, "delete", slow_delete)
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, gc_claim_ttl_seconds=1, gc_batch_size=10, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(
+                gc_blob_grace_seconds=-1, gc_claim_ttl_seconds=1, gc_batch_size=10, audit_log_enabled=False
+            ),
         )
 
         async def second_replica_after_the_ttl():
@@ -334,8 +336,8 @@ class TestGarbageCollector:
         monkeypatch.setattr(nts, "delete_text_artifacts", stall_past_fence_ttl)
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, gc_claim_ttl_seconds=1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, gc_claim_ttl_seconds=1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -355,8 +357,8 @@ class TestGarbageCollector:
         monkeypatch.setattr(meta, "verify_and_renew_reclaim", AsyncMock(return_value=False))
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -375,8 +377,8 @@ class TestGarbageCollector:
         monkeypatch.setattr(meta, "delete_blob_row_if_owner", conditional_delete)
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -391,7 +393,9 @@ class TestGarbageCollector:
         content_hash = "recent-orphan"
         await meta.touch_blob(content_hash=content_hash)
         await blob.put(content_hash=content_hash, data=b"data")
-        gc = GarbageCollector(meta, blob, VFSConfig(gc_blob_grace_seconds=86400, audit_log_enabled=False))
+        gc = GarbageCollector(
+            meta, blob_store=blob, config=VFSConfig(gc_blob_grace_seconds=86400, audit_log_enabled=False)
+        )
 
         async with no_task_leaks(action="raise"):
             result = await gc.run()
@@ -421,8 +425,8 @@ class TestGarbageCollector:
         monkeypatch.setattr(meta, "delete_blob_row_if_owner", row_delete)
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(gc_blob_grace_seconds=-1, audit_log_enabled=False),
         )
 
         async with no_task_leaks(action="raise"):
@@ -451,7 +455,7 @@ class TestGarbageCollector:
             return await original_claim(content_hash=content_hash, owner=owner, ttl=ttl, grace=grace)
 
         monkeypatch.setattr(meta, "claim_blob_for_reclaim", interrupt_last)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         with pytest.raises(RuntimeError, match="interrupted"):
             async with no_task_leaks(action="raise"):
                 await gc.run()
@@ -482,8 +486,8 @@ class TestGarbageCollector:
                 )
         gc = GarbageCollector(
             meta,
-            blob,
-            VFSConfig(retention_max_recent=1, gc_batch_size=1, audit_log_enabled=False),
+            blob_store=blob,
+            config=VFSConfig(retention_max_recent=1, gc_batch_size=1, audit_log_enabled=False),
         )
         original_delete = meta.delete_versions
         delete_calls = 0
@@ -539,7 +543,7 @@ class TestGarbageCollector:
                 return None
 
         metadata = FakeMetadata()
-        gc = GarbageCollector(metadata, None, VFSConfig(gc_batch_size=1000))
+        gc = GarbageCollector(metadata, blob_store=None, config=VFSConfig(gc_batch_size=1000))
 
         async with no_task_leaks(action="raise"):
             reclaimed = await gc._version_gc(None)
@@ -551,7 +555,7 @@ class TestGarbageCollector:
     async def test_gc_creates_audit_event(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=True)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         await gc.run()
         rows = await meta._execute_fetchall("SELECT operation FROM audit_events")
         ops = [r[0] for r in rows]
@@ -566,7 +570,7 @@ class TestGarbageCollector:
         monkeypatch.setattr(setproctitle, "setproctitle", lambda t: captured.append(t))
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=False)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         await gc.run()
         assert "ai-vfs: gc" in captured
 
@@ -601,7 +605,7 @@ class TestGarbageCollector:
         before_ids = sorted(r[0] for r in before)
         assert seeded.event_id in before_ids
 
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         await gc.run("ns1")
 
         after = await meta._execute_fetchall("SELECT event_id FROM audit_events")
@@ -632,7 +636,7 @@ class TestGarbageCollector:
             v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await meta.put_version(version=v, expected_version=ev)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         result = await gc.run("ns1")
         # v1 kept (first + window survivor), v4 kept (current), v2+v3 reclaimed.
         assert result.versions_reclaimed == 2
@@ -657,7 +661,7 @@ class TestGarbageCollector:
         v_other = make_version("ns2", file_id=file_b.id, num=1, content_hash=shared_hash)
         await meta.put_version(version=v_other, expected_version=None)
 
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         result = await gc.run("ns1")
         # Some ns1 versions reclaimed, but blob retained because ns2 still references it.
         assert result.versions_reclaimed >= 1
@@ -734,7 +738,7 @@ class TestTierEvaluator:
         )
         current_version_id = max(versions, key=lambda v: v.version_number).id
 
-        reclaimable = evaluate_tier_retention(versions, policy, now, current_version_id)
+        reclaimable = evaluate_tier_retention(versions, policy=policy, now=now, current_version_id=current_version_id)
         retained = {v.id for v in versions} - reclaimable
 
         assert len(retained) == 7, f"expected 7 retained, got {len(retained)}"
@@ -787,7 +791,9 @@ class TestTierEvaluator:
         }
         current_version_id = versions["recent-current"].id
 
-        reclaimable = evaluate_tier_retention(list(versions.values()), policy, now, current_version_id)
+        reclaimable = evaluate_tier_retention(
+            list(versions.values()), policy=policy, now=now, current_version_id=current_version_id
+        )
 
         assert {label for label, version in versions.items() if version.id in reclaimable} == {
             "past-last-tier",
@@ -817,11 +823,11 @@ class TestTierEvaluator:
         )
 
         # In canonical order (oldest first):
-        reclaimable_fwd = evaluate_tier_retention([v12, v13, v14], policy, now, None)
+        reclaimable_fwd = evaluate_tier_retention([v12, v13, v14], policy=policy, now=now, current_version_id=None)
         # In reverse order:
-        reclaimable_rev = evaluate_tier_retention([v14, v13, v12], policy, now, None)
+        reclaimable_rev = evaluate_tier_retention([v14, v13, v12], policy=policy, now=now, current_version_id=None)
         # In shuffled order:
-        reclaimable_shuf = evaluate_tier_retention([v13, v14, v12], policy, now, None)
+        reclaimable_shuf = evaluate_tier_retention([v13, v14, v12], policy=policy, now=now, current_version_id=None)
 
         assert v12.id not in reclaimable_fwd
         assert v12.id not in reclaimable_rev
@@ -868,9 +874,9 @@ class TestTierEvaluator:
             admin_name="gc-tombstone-admin",
             agent_name="gc-tombstone-agent",
         )
-        await vfs_instance.write(ns.id, "/f.py", b"v1", principal_id=agent.id)
-        await vfs_instance.write(ns.id, "/f.py", b"v2", principal_id=agent.id)
-        await vfs_instance.delete(ns.id, "/f.py", principal_id=agent.id)
+        await vfs_instance.write("/f.py", namespace_id=ns.id, data=b"v1", principal_id=agent.id)
+        await vfs_instance.write("/f.py", namespace_id=ns.id, data=b"v2", principal_id=agent.id)
+        await vfs_instance.delete("/f.py", namespace_id=ns.id, principal_id=agent.id)
         file_meta = await vfs_instance._meta.get_file(namespace_id=ns.id, path="/f.py")
 
         collected = [
@@ -928,7 +934,7 @@ class TestTierEvaluator:
 
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=False)
-        gc = GarbageCollector(meta, blob, config)
+        gc = GarbageCollector(meta, blob_store=blob, config=config)
         file_meta = await create_file(meta, ns="ns", path="/f.py")
 
         now = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -953,9 +959,11 @@ class TestTierEvaluator:
 
         all_versions = sorted(versions, key=lambda v: (v.created_at, v.version_number))
         current_version_id = max(versions, key=lambda v: v.version_number).id
-        expected_reclaimable = evaluate_tier_retention(all_versions, policy, now, current_version_id)
+        expected_reclaimable = evaluate_tier_retention(
+            all_versions, policy=policy, now=now, current_version_id=current_version_id
+        )
 
-        reclaimed_count = await gc._tier_version_gc("ns", policy, now=now)
+        reclaimed_count = await gc._tier_version_gc("ns", policy=policy, now=now)
 
         assert reclaimed_count == len(expected_reclaimable)
         remaining = (await meta.list_versions(file_id=file_meta.id, limit=50))[0]
@@ -1017,13 +1025,15 @@ class TestTierEvaluator:
 
         monkeypatch.setattr(meta, "iter_versions_for_gc", counting_iter)
         monkeypatch.setattr(meta, "set_gc_cursor", recording_set_cursor)
-        gc = GarbageCollector(meta, blob, VFSConfig(gc_batch_size=3, audit_log_enabled=False))
+        gc = GarbageCollector(meta, blob_store=blob, config=VFSConfig(gc_batch_size=3, audit_log_enabled=False))
 
-        await gc._tier_version_gc("ns", policy, now=now)
+        await gc._tier_version_gc("ns", policy=policy, now=now)
 
         assert largest_unit <= 3
         current_id = max(versions, key=lambda v: v.version_number).id
-        expected = {v.id for v in versions} - evaluate_tier_retention(versions, policy, now, current_id)
+        expected = {v.id for v in versions} - evaluate_tier_retention(
+            versions, policy=policy, now=now, current_version_id=current_id
+        )
         assert {v.id for v in (await meta.list_versions(file_id=file_meta.id, limit=50))[0]} == expected
 
     @pytest.mark.asyncio
@@ -1046,7 +1056,7 @@ class TestTierEvaluator:
         monkeypatch.setattr(meta, "delete_versions", fail_second_delete)
         config = VFSConfig(gc_batch_size=3, audit_log_enabled=False)
         with pytest.raises(RuntimeError, match="interrupted"):
-            await GarbageCollector(meta, blob, config)._tier_version_gc("ns", policy, now=now)
+            await GarbageCollector(meta, blob_store=blob, config=config)._tier_version_gc("ns", policy=policy, now=now)
         monkeypatch.setattr(meta, "delete_versions", original_delete)
         read_on_resume = 0
         original_iter = meta.iter_versions_for_gc
@@ -1059,10 +1069,12 @@ class TestTierEvaluator:
 
         monkeypatch.setattr(meta, "iter_versions_for_gc", counting_iter)
 
-        await GarbageCollector(meta, blob, config)._tier_version_gc("ns", policy, now=now)
+        await GarbageCollector(meta, blob_store=blob, config=config)._tier_version_gc("ns", policy=policy, now=now)
 
         current_id = max(versions, key=lambda v: v.version_number).id
-        expected = {v.id for v in versions} - evaluate_tier_retention(versions, policy, now, current_id)
+        expected = {v.id for v in versions} - evaluate_tier_retention(
+            versions, policy=policy, now=now, current_version_id=current_id
+        )
         remaining = {v.id for v in (await meta.list_versions(file_id=file_meta.id, limit=50))[0]}
         assert expected <= remaining
         # The first unit (3 versions) completed before the failed delete; the resume reads only what follows it.
@@ -1086,6 +1098,6 @@ async def test_hash_registered_and_held_before_bytes_stored(vfs_no_audit, monkey
         return await original_put(content_hash=content_hash, data=data)
 
     monkeypatch.setattr(vfs._blob, "put", put)
-    await vfs.write(ns.id, "/new.txt", b"new content", principal_id=agent.id)
+    await vfs.write("/new.txt", namespace_id=ns.id, data=b"new content", principal_id=agent.id)
 
     assert seen == [(True, True)]

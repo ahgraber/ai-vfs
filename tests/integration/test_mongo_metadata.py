@@ -547,7 +547,7 @@ async def test_predicate_compiler_matches_evaluator_on_mongo(mongo_store):
         query = {"namespace_id": "ns1", **mongo_visible_predicate(rules)}
         matched = {doc["path"] async for doc in mongo_store._db.files.find(query)}
 
-        assert matched == visible(rules, COMPILER_CORPUS), rule_values
+        assert matched == visible(rules, paths=COMPILER_CORPUS), rule_values
 
 
 @pytest.mark.asyncio
@@ -843,7 +843,9 @@ async def test_fulltext_unsupported_names_capability(mongo_vfs):
 
     ns, _, agent = await admin_and_agent(mongo_vfs, {"read", "write"})
     with pytest.raises(SearchTypeUnsupportedError) as raised:
-        await mongo_vfs.search(ns.id, "hello", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
+        await mongo_vfs.search(
+            "hello", namespace_id=ns.id, scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id
+        )
 
     assert_names_capability_only(str(raised.value))
 
@@ -855,12 +857,12 @@ async def test_stat_reports_sizes_on_mongo(mongo_vfs):
 
     vfs = mongo_vfs
     ns, _, agent = await admin_and_agent(vfs, {"read", "write", "delete"})
-    await vfs.write(ns.id, "/a.md", b"x" * 1234, principal_id=agent.id)
-    await vfs.write(ns.id, "/gone.md", b"soon gone", principal_id=agent.id)
-    await vfs.delete(ns.id, "/gone.md", principal_id=agent.id)
+    await vfs.write("/a.md", namespace_id=ns.id, data=b"x" * 1234, principal_id=agent.id)
+    await vfs.write("/gone.md", namespace_id=ns.id, data=b"soon gone", principal_id=agent.id)
+    await vfs.delete("/gone.md", namespace_id=ns.id, principal_id=agent.id)
 
-    single = await vfs.stat(ns.id, "/gone.md", principal_id=agent.id)
-    batched = await vfs.stat_many(ns.id, ["/a.md", "/gone.md"], principal_id=agent.id)
+    single = await vfs.stat("/gone.md", namespace_id=ns.id, principal_id=agent.id)
+    batched = await vfs.stat_many(["/a.md", "/gone.md"], namespace_id=ns.id, principal_id=agent.id)
 
     assert (single.is_deleted, single.size) == (True, 0)
     assert {path: (stat.is_deleted, stat.size) for path, stat in batched.items()} == {

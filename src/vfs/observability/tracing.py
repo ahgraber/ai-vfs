@@ -22,7 +22,7 @@ _child_spans: ContextVar[bool] = ContextVar("vfs_child_spans", default=False)
 
 
 @contextmanager
-def vfs_span(operation: str, attrs: dict[str, Any], *, otel_enabled: bool, child_spans: bool = True):
+def vfs_span(operation: str, *, attrs: dict[str, Any], otel_enabled: bool, child_spans: bool = True):
     """Context manager that creates an OTel span when enabled.
 
     Store and native text search calls made inside the span get child spans unless ``child_spans``
@@ -39,7 +39,7 @@ def vfs_span(operation: str, attrs: dict[str, Any], *, otel_enabled: bool, child
         _child_spans.reset(token)
 
 
-def instrument_calls(obj: Any, prefix: str, protocol: type) -> None:
+def instrument_calls(obj: Any, *, prefix: str, protocol: type) -> None:
     """Make each coroutine method ``protocol`` declares open a ``<prefix>.<method>`` span on ``obj``.
 
     A call gets a span only inside a :func:`vfs_span` that allows child spans, so calls
@@ -51,27 +51,27 @@ def instrument_calls(obj: Any, prefix: str, protocol: type) -> None:
     for name, member in vars(protocol).items():
         if name.startswith("_") or not inspect.iscoroutinefunction(member) or not hasattr(type(obj), name):
             continue
-        setattr(obj, name, _traced_method(obj, f"{prefix}.{name}", name))
+        setattr(obj, name, _traced_method(obj, span_name=f"{prefix}.{name}", name=name))
 
 
-def _traced_method(obj: Any, span_name: str, name: str):
+def _traced_method(obj: Any, *, span_name: str, name: str):
     def call(*args: Any, **kwargs: Any) -> Any:
         attr = inspect.getattr_static(type(obj), name)
         method = attr.__get__(obj, type(obj)) if hasattr(attr, "__get__") else attr
         result = method(*args, **kwargs)
         if not inspect.isawaitable(result) or not _child_spans.get():
             return result
-        return _await_in_span(span_name, result)
+        return _await_in_span(span_name, awaitable=result)
 
     return call
 
 
-async def _await_in_span(span_name: str, awaitable: Any) -> Any:
+async def _await_in_span(span_name: str, *, awaitable: Any) -> Any:
     with _tracer.start_as_current_span(span_name):
         return await awaitable
 
 
-def record_op(operation: str, duration_ms: float, attrs: dict[str, Any], *, otel_enabled: bool) -> None:
+def record_op(operation: str, *, duration_ms: float, attrs: dict[str, Any], otel_enabled: bool) -> None:
     """Record operation count and duration metrics."""
     if not otel_enabled:
         return

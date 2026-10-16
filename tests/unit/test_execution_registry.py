@@ -139,17 +139,17 @@ async def main(root):
     )
     await vfs.initialize()
     admin = await vfs.create_principal("admin")
-    namespace = await vfs.create_namespace("registry", created_by=admin.id)
+    namespace = await vfs.create_namespace("registry", principal_id=admin.id)
     await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=admin.id,
+        grantor_id=admin.id,
+        grantee_id=admin.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations={"read", "write"},
     )
-    await vfs.write(namespace.id, "/doc.txt", b"hello", principal_id=admin.id)
-    assert await vfs.read(namespace.id, "/doc.txt", principal_id=admin.id) == b"hello"
+    await vfs.write("/doc.txt", namespace_id=namespace.id, data=b"hello", principal_id=admin.id)
+    assert await vfs.read("/doc.txt", namespace_id=namespace.id, principal_id=admin.id) == b"hello"
     await vfs.close()
     assert not BLOCKED & set(sys.modules)
     print("ok")

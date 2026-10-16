@@ -114,9 +114,9 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
 
     def _candidate_predicates(
         self,
-        namespace_id: str,
-        *,
         scope: str,
+        *,
+        namespace_id: str,
         parent_dir: str | None,
         read_rules: list[Permission] | None,
         accepted: list[str],
@@ -127,7 +127,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
             search_text_artifacts.c.params_hash.in_(accepted),
             search_text_artifacts.c.content_hash.in_(
                 self._store._visible_content_hashes(
-                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
+                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
                 )
             ),
         ]
@@ -150,7 +150,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         serving, accepted = await self._profiles()
         sta = search_text_artifacts
         predicates = self._candidate_predicates(
-            namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules, accepted=accepted
+            scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules, accepted=accepted
         )
         if literal is not None:
             # LIKE (served by the gin_trgm_ops index) has no line semantics. The prune must not
@@ -199,7 +199,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
             sa.select(sta.c.content_hash, sa.cast(sa.func.ts_rank(tsvector, tsquery), sa.Double).label("score"))
             .where(
                 *self._candidate_predicates(
-                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules, accepted=accepted
+                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules, accepted=accepted
                 ),
                 tsvector.op("@@")(tsquery),
             )

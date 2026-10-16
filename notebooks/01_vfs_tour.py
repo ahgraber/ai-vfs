@@ -60,7 +60,7 @@ async def demo_setup(tmp_dir: str) -> tuple:
     vfs = VFS(config)
     await vfs.initialize()
 
-    ns = await vfs.create_namespace("demo", created_by="system")
+    ns = await vfs.create_namespace("demo", principal_id="system")
     admin = await vfs.create_principal("admin", principal_type="user")
 
     # bootstrap_admin: one-time grant of `admin` on `/`; closes once any admin exists.
@@ -71,8 +71,8 @@ async def demo_setup(tmp_dir: str) -> tuple:
     # so this call replaces the bootstrap_admin row.  Keeping "admin" in the set preserves
     # the ability to call grant() again later in the demo.
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=admin.id,
+        grantor_id=admin.id,
+        grantee_id=admin.id,
         namespace_id=ns.id,
         path_prefix="/",
         operations={"admin", "read", "write", "delete", "execute"},
@@ -81,8 +81,8 @@ async def demo_setup(tmp_dir: str) -> tuple:
     # Reader: read-only on /docs/.  Every other path is invisible (silent pruning).
     reader = await vfs.create_principal("reader", principal_type="agent")
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=reader.id,
+        grantor_id=admin.id,
+        grantee_id=reader.id,
         namespace_id=ns.id,
         path_prefix="/docs/",
         operations={"read"},
@@ -116,9 +116,9 @@ vfs, ns_id, admin_id, reader_id = await demo_setup(tmp_dir)
 
 # %%
 v1 = await vfs.write(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
-    content=b"Hello, VFS!\n",
+    data=b"Hello, VFS!\n",
     principal_id=admin_id,
 )
 print(f"write v{v1.version_number}  size={v1.size}  hash={v1.content_hash[:12]}…")
@@ -132,8 +132,8 @@ print(f"write v{v1.version_number}  size={v1.size}  hash={v1.content_hash[:12]}�
 
 # %%
 content = await vfs.read(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     principal_id=admin_id,
 )
 print(f"read      : {content!r}")
@@ -147,8 +147,8 @@ print(f"read      : {content!r}")
 
 # %%
 meta = await vfs.stat(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     principal_id=admin_id,
 )
 print("stat:")
@@ -166,8 +166,8 @@ print("size in bytes:", meta.size)
 
 # %%
 files = await vfs.list(
+    "/docs/",
     namespace_id=ns_id,
-    path_prefix="/docs/",
     principal_id=admin_id,
 )
 print(f"list      : {[f.path for f in files.items]}")
@@ -182,9 +182,9 @@ print(f"list      : {[f.path for f in files.items]}")
 
 # %%
 v2 = await vfs.write(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
-    content=b"Hello, updated VFS!\n",
+    data=b"Hello, updated VFS!\n",
     principal_id=admin_id,
 )
 print(f"write v{v2.version_number}  (content changed, new blob)")
@@ -202,8 +202,8 @@ print(f"v2 hash   : {v2.content_hash[:12]}…")
 
 # %%
 history = await vfs.versions(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     principal_id=admin_id,
 )
 print(f"versions  : {[(h.version_number, h.content_hash[:12] + '…') for h in history.items]}  (newest first)")
@@ -218,21 +218,21 @@ print(f"versions  : {[(h.version_number, h.content_hash[:12] + '…') for h in h
 
 # %%
 rolled = await vfs.rollback(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     target_version=1,
     principal_id=admin_id,
 )
 content_back = await vfs.read(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     principal_id=admin_id,
 )
 print(f"rollback  : v{rolled.version_number} restores v1 content → {content_back!r}")
 
 history = await vfs.versions(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     principal_id=admin_id,
 )
 print(
@@ -249,8 +249,8 @@ print(
 
 # %%
 tomb = await vfs.delete(
+    "/docs/hello.txt",
     namespace_id=ns_id,
-    path="/docs/hello.txt",
     principal_id=admin_id,
 )
 print(f"delete    : tombstone v{tomb.version_number}  is_tombstone={tomb.is_tombstone}")
@@ -264,9 +264,9 @@ print(f"delete    : tombstone v{tomb.version_number}  is_tombstone={tomb.is_tomb
 
 # %%
 await vfs.write(
+    "/docs/src.txt",
     namespace_id=ns_id,
-    path="/docs/src.txt",
-    content=b"source content",
+    data=b"source content",
     principal_id=admin_id,
 )
 cp = await vfs.copy(
@@ -279,8 +279,8 @@ print(f"copy      : /docs/src.txt → /docs/dst.txt  v{cp.version_number}")
 
 # read dst.txt
 content = await vfs.read(
+    "/docs/dst.txt",
     namespace_id=ns_id,
-    path="/docs/dst.txt",
     principal_id=admin_id,
 )
 print(f"read      : {content!r}")
@@ -305,8 +305,8 @@ print(f"move      : /docs/dst.txt → /docs/moved.txt  still v{mv.version_number
 
 # The history follows the file to its new path, newest first.
 moved_versions = await vfs.versions(
+    "/docs/moved.txt",
     namespace_id=ns_id,
-    path="/docs/moved.txt",
     principal_id=admin_id,
 )
 print(f"history   : {[v.version_number for v in moved_versions.items]}  (newest first)")
@@ -314,8 +314,8 @@ print(f"history   : {[v.version_number for v in moved_versions.items]}  (newest 
 # The old path is gone: read() raises NotFoundError.
 try:
     await vfs.read(
+        "/docs/dst.txt",
         namespace_id=ns_id,
-        path="/docs/dst.txt",
         principal_id=admin_id,
     )
     print("unexpected: read succeeded")
@@ -334,14 +334,14 @@ except NotFoundError:
 # %%
 # Setup: write an initial version and capture its number as our "lock".
 await vfs.write(
+    "/docs/cas.txt",
     namespace_id=ns_id,
-    path="/docs/cas.txt",
-    content=b"initial",
+    data=b"initial",
     principal_id=admin_id,
 )
 cas_meta = await vfs.stat(
+    "/docs/cas.txt",
     namespace_id=ns_id,
-    path="/docs/cas.txt",
     principal_id=admin_id,
 )
 stale_version = cas_meta.current_version_number  # 1
@@ -350,9 +350,9 @@ print(f"captured version {stale_version} as our expected_version guard")
 # %%
 # A racing write advances the file to v2 while we were "thinking".
 await vfs.write(
+    "/docs/cas.txt",
     namespace_id=ns_id,
-    path="/docs/cas.txt",
-    content=b"racing update",
+    data=b"racing update",
     principal_id=admin_id,
 )
 print("racing write committed → file is now at v2")
@@ -367,9 +367,9 @@ print("racing write committed → file is now at v2")
 # %%
 try:
     await vfs.write(
+        "/docs/cas.txt",
         namespace_id=ns_id,
-        path="/docs/cas.txt",
-        content=b"my conflicting write",
+        data=b"my conflicting write",
         principal_id=admin_id,
         expected_version=stale_version,
     )
@@ -388,15 +388,15 @@ except ConflictError as exc:
 # %%
 # Setup: one file the reader can read (/docs/) and one it cannot (/private/).
 await vfs.write(
+    "/docs/public.txt",
     namespace_id=ns_id,
-    path="/docs/public.txt",
-    content=b"public content",
+    data=b"public content",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/private/secret.txt",
     namespace_id=ns_id,
-    path="/private/secret.txt",
-    content=b"secret",
+    data=b"secret",
     principal_id=admin_id,
 )
 print("seeded /docs/public.txt and /private/secret.txt")
@@ -409,8 +409,8 @@ print("seeded /docs/public.txt and /private/secret.txt")
 
 # %%
 pub_content = await vfs.read(
+    "/docs/public.txt",
     namespace_id=ns_id,
-    path="/docs/public.txt",
     principal_id=reader_id,
 )
 print(f"reader read /docs/public.txt: {pub_content!r}")
@@ -424,8 +424,8 @@ print(f"reader read /docs/public.txt: {pub_content!r}")
 
 # %%
 visible = await vfs.list(
+    "/",
     namespace_id=ns_id,
-    path_prefix="/",
     principal_id=reader_id,
     recursive=True,
 )
@@ -441,9 +441,9 @@ print("reader cannot see /private/ — invisible pruning omits it from list resu
 # %%
 try:
     await vfs.write(
+        "/docs/public.txt",
         namespace_id=ns_id,
-        path="/docs/public.txt",
-        content=b"unauthorized",
+        data=b"unauthorized",
         principal_id=reader_id,
     )
     print("unexpected: write succeeded")
@@ -460,8 +460,8 @@ except PermissionDeniedError:
 # %%
 try:
     await vfs.read(
+        "/private/secret.txt",
         namespace_id=ns_id,
-        path="/private/secret.txt",
         principal_id=reader_id,
     )
     print("unexpected: read succeeded")
@@ -487,27 +487,27 @@ except PermissionDeniedError:
 # %%
 # Seed files with varied content to exercise all four search types.
 await vfs.write(
+    "/src/main.py",
     namespace_id=ns_id,
-    path="/src/main.py",
-    content=b"def main():\n    print('hello world')\n",
+    data=b"def main():\n    print('hello world')\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/src/utils.py",
     namespace_id=ns_id,
-    path="/src/utils.py",
-    content=b"def helper():\n    return 42\n",
+    data=b"def helper():\n    return 42\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/src/tests/test_main.py",
     namespace_id=ns_id,
-    path="/src/tests/test_main.py",
-    content=b"def test_main():\n    assert True\n",
+    data=b"def test_main():\n    assert True\n",
     principal_id=admin_id,
 )
 await vfs.write(
+    "/docs/readme.txt",
     namespace_id=ns_id,
-    path="/docs/readme.txt",
-    content=b"Welcome to the demo VFS\nhello from readme\n",
+    data=b"Welcome to the demo VFS\nhello from readme\n",
     principal_id=admin_id,
 )
 print("seeded /src/main.py, /src/utils.py, /src/tests/test_main.py, /docs/readme.txt")
@@ -521,8 +521,8 @@ print("seeded /src/main.py, /src/utils.py, /src/tests/test_main.py, /docs/readme
 
 # %%
 glob_results = await vfs.search(
+    "**/*.py",
     namespace_id=ns_id,
-    query="**/*.py",
     scope="/src/",
     search_type=SearchType.GLOB,
     principal_id=admin_id,
@@ -538,8 +538,8 @@ print(f"GLOB **/*.py under /src/: {sorted(r.path for r in glob_results.items)}")
 
 # %%
 find_results = await vfs.search(
+    "*",
     namespace_id=ns_id,
-    query="*",
     scope="/src/",
     search_type=SearchType.FIND,
     principal_id=admin_id,
@@ -556,8 +556,8 @@ print(f"FIND name=test_*.py: {[r.path for r in find_results.items]}")
 
 # %%
 regex_results = await vfs.search(
+    r"def \w+\(\)",
     namespace_id=ns_id,
-    query=r"def \w+\(\)",
     scope="/src/",
     search_type=SearchType.REGEX,
     principal_id=admin_id,
@@ -576,8 +576,8 @@ for r in sorted(regex_results.items, key=lambda x: (x.path, x.line_number or 0))
 
 # %%
 ft_results = await vfs.search(
+    "hello world",
     namespace_id=ns_id,
-    query="hello world",
     scope="/",
     search_type=SearchType.FULLTEXT,
     principal_id=admin_id,
@@ -654,9 +654,9 @@ print(f"stat /src/session_new.py: version={new_file.current_version_number}")
 if HAS_MONTY:
     limits = ResourceLimits(timeout_seconds=15.0)
     await vfs.write(
+        "/ws/greet.py",
         namespace_id=ns_id,
-        path="/ws/greet.py",
-        content=b"# greeting module\ndef greet(name):\n    return f'Hello, {name}!'\n",
+        data=b"# greeting module\ndef greet(name):\n    return f'Hello, {name}!'\n",
         principal_id=admin_id,
     )
     print("Monty sandbox ready — /ws/greet.py seeded")
@@ -673,7 +673,7 @@ else:
 # %%
 if HAS_MONTY:
     result = await vfs.execute(
-        code="1 + 2",
+        "1 + 2",
         namespace_id=ns_id,
         principal_id=admin_id,
         provider_name="monty",
@@ -693,7 +693,7 @@ if HAS_MONTY:
 # %%
 if HAS_MONTY:
     result = await vfs.execute(
-        code="await ls('/')",
+        "await ls('/')",
         namespace_id=ns_id,
         principal_id=admin_id,
         provider_name="monty",
@@ -712,7 +712,7 @@ if HAS_MONTY:
 # %%
 if HAS_MONTY:
     result = await vfs.execute(
-        code="await grep('def greet', '/ws/')",
+        "await grep('def greet', '/ws/')",
         namespace_id=ns_id,
         principal_id=admin_id,
         provider_name="monty",
@@ -734,7 +734,7 @@ if HAS_MONTY:
 # %%
 if HAS_MONTY:
     result = await vfs.execute(
-        code="await cat('/ws/greet.py')",
+        "await cat('/ws/greet.py')",
         namespace_id=ns_id,
         principal_id=admin_id,
         provider_name="monty",
@@ -757,7 +757,7 @@ if HAS_MONTY:
 if HAS_MONTY:
     code = "from pathlib import Path\nPath('/ws/greet.py').write_text('def greet(name, greeting=\"Hello\"):\\n')\n"
     result = await vfs.execute(
-        code=code,
+        code,
         namespace_id=ns_id,
         principal_id=admin_id,
         provider_name="monty",
@@ -780,7 +780,7 @@ if HAS_MONTY:
 if HAS_MONTY:
     try:
         await vfs.execute(
-            code="1 + 1",
+            "1 + 1",
             namespace_id=ns_id,
             principal_id=reader_id,
             provider_name="monty",
@@ -803,7 +803,7 @@ if HAS_MONTY:
 if HAS_MONTY:
     tight = ResourceLimits(timeout_seconds=10.0, max_operations=2)
     result = await vfs.execute(
-        code="await ls('/')\nawait ls('/')\nawait ls('/')",
+        "await ls('/')\nawait ls('/')\nawait ls('/')",
         namespace_id=ns_id,
         principal_id=admin_id,
         provider_name="monty",
@@ -825,20 +825,20 @@ if HAS_MONTY:
 gc_path = "/gc_test/file.txt"
 for i in range(6):
     await vfs.write(
+        gc_path,
         namespace_id=ns_id,
-        path=gc_path,
-        content=f"version {i}".encode(),
+        data=f"version {i}".encode(),
         principal_id=admin_id,
     )
 
-before_gc = await vfs.versions(namespace_id=ns_id, path=gc_path, principal_id=admin_id)
+before_gc = await vfs.versions(gc_path, namespace_id=ns_id, principal_id=admin_id)
 print(f"before GC : {len(before_gc.items)} versions  {[v.version_number for v in before_gc.items]}")
 
 # %%
 gc = await vfs.run_gc(namespace_id=ns_id)
 print(f"GC result : versions_reclaimed={gc.versions_reclaimed}  blobs_reclaimed={gc.blobs_reclaimed}")
 
-after_gc = await vfs.versions(namespace_id=ns_id, path=gc_path, principal_id=admin_id)
+after_gc = await vfs.versions(gc_path, namespace_id=ns_id, principal_id=admin_id)
 print(f"after GC  : {len(after_gc.items)} versions remaining  {[v.version_number for v in after_gc.items]}")
 
 # %% [markdown]

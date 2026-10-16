@@ -141,7 +141,7 @@ async def _make_world(vfs):
         namespace_name="builtins",
     )
     for path, content in (("/denied/plan.txt", SECRET), ("/out/log.txt", b"kept\n"), ("/p/a.txt", b"a\n")):
-        await vfs.write(ns.id, path, content, principal_id=admin.id)
+        await vfs.write(path, namespace_id=ns.id, data=content, principal_id=admin.id)
     return vfs, ns, admin, reader
 
 
@@ -161,7 +161,11 @@ async def _run(world, code: str) -> ExecutionResult:
     vfs, ns, _admin, reader = world
     async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
         return await vfs.execute(
-            code, ns.id, principal_id=reader.id, provider_name="just-bash", resource_limits=ResourceLimits()
+            code,
+            namespace_id=ns.id,
+            principal_id=reader.id,
+            provider_name="just-bash",
+            resource_limits=ResourceLimits(),
         )
 
 
@@ -225,7 +229,7 @@ async def test_run_level_error_inside_a_builtin_still_ends_the_run(world):
     async with no_task_leaks(action="raise"):
         result = await vfs.execute(
             "wc /p/a.txt; echo after",
-            ns.id,
+            namespace_id=ns.id,
             principal_id=reader.id,
             provider_name="just-bash",
             resource_limits=ResourceLimits(max_read_bytes=1),
@@ -244,7 +248,7 @@ async def test_appending_to_an_unreadable_file_keeps_its_content(world, script):
 
     assert (result.success, result.output.endswith("after\n")) == (True, True)
     assert "Permission denied" in result.stderr
-    assert await vfs.read(ns.id, "/out/log.txt", principal_id=admin.id) == b"kept\n"
+    assert await vfs.read("/out/log.txt", namespace_id=ns.id, principal_id=admin.id) == b"kept\n"
 
 
 @pytest.mark.asyncio
@@ -271,8 +275,8 @@ async def test_touch_creates_only_missing_files(world):
     result = await _run(world, "touch /p/a.txt /p/new.txt")
 
     assert (result.success, result.stderr) == (True, "")
-    assert await vfs.read(ns.id, "/p/new.txt", principal_id=admin.id) == b""
-    assert len((await vfs.versions(ns.id, "/p/a.txt", principal_id=admin.id)).items) == 1
+    assert await vfs.read("/p/new.txt", namespace_id=ns.id, principal_id=admin.id) == b""
+    assert len((await vfs.versions("/p/a.txt", namespace_id=ns.id, principal_id=admin.id)).items) == 1
 
 
 @pytest.mark.asyncio
@@ -298,7 +302,7 @@ async def test_cp_copies_content_into_a_new_file(world, script, copies):
 
     assert (result.success, result.stderr) == (True, "")
     for path, content in copies.items():
-        assert await vfs.read(ns.id, path, principal_id=admin.id) == content
+        assert await vfs.read(path, namespace_id=ns.id, principal_id=admin.id) == content
 
 
 @pytest.mark.asyncio
@@ -311,7 +315,7 @@ async def test_cp_to_an_unwritable_destination_fails_and_writes_nothing(world, d
 
     assert (result.output, "Permission denied" in result.stderr) == ("exit=1\n", True)
     with pytest.raises(NotFoundError):
-        await vfs.stat(ns.id, destination, principal_id=admin.id)
+        await vfs.stat(destination, namespace_id=ns.id, principal_id=admin.id)
 
 
 @pytest.mark.asyncio
@@ -347,7 +351,7 @@ async def test_refused_operation_spends_budget(world):
     vfs, ns, _admin, reader = world
     result = await vfs.execute(
         "ln -s /p/a.txt /p/l; ln -s /p/a.txt /p/l; cat /p/a.txt",
-        ns.id,
+        namespace_id=ns.id,
         principal_id=reader.id,
         provider_name="just-bash",
         resource_limits=ResourceLimits(max_operations=2),
@@ -362,7 +366,7 @@ async def _smallest_budget(world, script: str) -> int:
     for budget in range(10):
         result = await vfs.execute(
             script,
-            ns.id,
+            namespace_id=ns.id,
             principal_id=reader.id,
             provider_name="just-bash",
             resource_limits=ResourceLimits(max_operations=budget),

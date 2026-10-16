@@ -125,7 +125,7 @@ async def test_provider_without_reset_satisfies_protocol(vfs_no_audit):
     ns, _admin, agent = await admin_and_agent(vfs_no_audit, {"read", "execute"}, namespace_name="no-reset")
 
     with patch.object(registry, "resolve_execution_provider", return_value=provider):
-        result = await vfs_no_audit.execute("ran", ns.id, principal_id=agent.id, provider_name="minimal")
+        result = await vfs_no_audit.execute("ran", namespace_id=ns.id, principal_id=agent.id, provider_name="minimal")
 
     declared = get_protocol_members(ExecutionProvider)
     assert isinstance(provider, ExecutionProvider)

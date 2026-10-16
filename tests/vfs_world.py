@@ -24,11 +24,11 @@ async def self_admin(
     The principal is also the namespace's bootstrap admin.
     """
     principal = await vfs.create_principal(admin_name)
-    namespace = await vfs.create_namespace(namespace_name, created_by=principal.id)
+    namespace = await vfs.create_namespace(namespace_name, principal_id=principal.id)
     await vfs.bootstrap_admin(principal_id=principal.id, namespace_id=namespace.id)
     await vfs.grant(
-        granter_id=principal.id,
-        target_principal_id=principal.id,
+        grantor_id=principal.id,
+        grantee_id=principal.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations=set(operations),
@@ -55,8 +55,8 @@ async def admin_and_reader(
     reader = await vfs.create_principal(reader_name)
     for prefix, operations in grants.items():
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=reader.id,
+            grantor_id=admin.id,
+            grantee_id=reader.id,
             namespace_id=namespace.id,
             path_prefix=prefix,
             operations=set(operations),
@@ -84,8 +84,8 @@ async def secret_reader_and_outsider(
         (outsider, "/secret/", set()),
     ):
         await vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=principal.id,
+            grantor_id=admin.id,
+            grantee_id=principal.id,
             namespace_id=namespace.id,
             path_prefix=prefix,
             operations=operations,
@@ -98,10 +98,12 @@ async def displace_secret(vfs: VFS, *, namespace: Namespace, admin: Principal, c
 
     ``admin`` must hold read, write, and delete on ``/``.  Returns the entry's trash path.
     """
-    await vfs.write(namespace.id, "/source.md", b"source", principal_id=admin.id)
-    await vfs.write(namespace.id, "/secret/plan.md", content, principal_id=admin.id)
-    occupant = await vfs.stat(namespace.id, "/secret/plan.md", principal_id=admin.id)
-    await vfs.move(namespace.id, "/source.md", "/secret/plan.md", principal_id=admin.id, replace=True)
+    await vfs.write("/source.md", namespace_id=namespace.id, data=b"source", principal_id=admin.id)
+    await vfs.write("/secret/plan.md", namespace_id=namespace.id, data=content, principal_id=admin.id)
+    occupant = await vfs.stat("/secret/plan.md", namespace_id=namespace.id, principal_id=admin.id)
+    await vfs.move(
+        namespace_id=namespace.id, src="/source.md", dst="/secret/plan.md", principal_id=admin.id, replace=True
+    )
     return f"/.trash/{occupant.id}/plan.md"
 
 
@@ -131,13 +133,13 @@ async def admin_and_agent(
 
     Returns ``(namespace, admin, agent)``.
     """
-    namespace = await vfs.create_namespace(namespace_name, created_by="admin")
+    namespace = await vfs.create_namespace(namespace_name, principal_id="admin")
     admin = await vfs.create_principal(admin_name)
     await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=namespace.id)
     agent = await vfs.create_principal(agent_name)
     await vfs.grant(
-        granter_id=admin.id,
-        target_principal_id=agent.id,
+        grantor_id=admin.id,
+        grantee_id=agent.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations=set(operations),

@@ -40,13 +40,13 @@ async def check_prefix_queries_match_literally(vfs: VFS, directories: list[str],
     )
     paths = sorted({f"{directory}f.txt" for directory in directories} | {f"{prefix}f.txt"})
     for path in paths:
-        await vfs.write(namespace.id, path, b"x", principal_id=admin.id)
+        await vfs.write(path, namespace_id=namespace.id, data=b"x", principal_id=admin.id)
     expected = {path for path in paths if path.startswith(prefix)}
 
-    listed = await vfs.list(namespace.id, prefix, principal_id=admin.id, recursive=True, limit=100)
+    listed = await vfs.list(prefix, namespace_id=namespace.id, principal_id=admin.id, recursive=True, limit=100)
     assert {item.path for item in listed.items} == expected
 
-    children = await vfs.list_children(namespace.id, prefix, principal_id=admin.id, limit=100)
+    children = await vfs.list_children(prefix, namespace_id=namespace.id, principal_id=admin.id, limit=100)
     rests = [path[len(prefix) :] for path in expected]
     assert {item.path for item in children.items} == {
         prefix + rest.split("/")[0] + ("/" if "/" in rest else "") for rest in rests
@@ -54,7 +54,7 @@ async def check_prefix_queries_match_literally(vfs: VFS, directories: list[str],
     assert all(isinstance(item, DirectoryEntry) == item.path.endswith("/") for item in children.items)
 
     found = await vfs.search(
-        namespace.id, "*", scope=prefix, search_type=SearchType.FIND, principal_id=admin.id, limit=100
+        "*", namespace_id=namespace.id, scope=prefix, search_type=SearchType.FIND, principal_id=admin.id, limit=100
     )
     assert {item.path for item in found.items} == expected
 
@@ -64,11 +64,11 @@ async def check_prefix_queries_match_literally(vfs: VFS, directories: list[str],
     assert {item.path for item in reindex_listing} == expected
 
     destination = f"/moved-{uuid.uuid4().hex}/"
-    await vfs.move(namespace.id, prefix, destination, principal_id=admin.id)
-    moved = await vfs.list(namespace.id, destination, principal_id=admin.id, recursive=True, limit=100)
+    await vfs.move(namespace_id=namespace.id, src=prefix, dst=destination, principal_id=admin.id)
+    moved = await vfs.list(destination, namespace_id=namespace.id, principal_id=admin.id, recursive=True, limit=100)
     assert {item.path for item in moved.items} == {destination + path[len(prefix) :] for path in expected}
     for path in set(paths) - expected:
-        assert (await vfs.stat(namespace.id, path, principal_id=admin.id)).path == path
+        assert (await vfs.stat(path, namespace_id=namespace.id, principal_id=admin.id)).path == path
 
 
 async def check_spec_examples(vfs: VFS) -> None:

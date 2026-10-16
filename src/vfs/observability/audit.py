@@ -19,7 +19,7 @@ def _current_trace_id() -> str | None:
     return None
 
 
-async def audit(meta_store, event: AuditEvent, *, audit_log_enabled: bool) -> None:
+async def audit(meta_store, *, event: AuditEvent, audit_log_enabled: bool) -> None:
     """Persist an audit event if auditing is enabled."""
     if not audit_log_enabled:
         return
@@ -53,7 +53,7 @@ async def audit_write(
         version_id=version_id,
         detail={"content_hash": content_hash, "size": size},
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_delete(
@@ -75,7 +75,7 @@ async def audit_delete(
         path=path,
         version_id=version_id,
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_rollback(
@@ -99,7 +99,7 @@ async def audit_rollback(
         version_id=version_id,
         detail={"target_version_id": target_version_id},
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_copy(
@@ -123,7 +123,7 @@ async def audit_copy(
         version_id=version_id,
         detail={"src_path": src_path},
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_move(
@@ -164,7 +164,7 @@ async def audit_move(
         path=event_path,
         detail=detail,
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_execute(
@@ -197,15 +197,15 @@ async def audit_execute(
         path=path,
         detail=detail,
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_permission_change(
     meta_store,
     *,
     namespace_id: str,
-    principal_id: str,
-    target_principal_id: str,
+    grantor_id: str,
+    grantee_id: str,
     path_prefix: str,
     operations: set[str],
     audit_log_enabled: bool,
@@ -215,15 +215,15 @@ async def audit_permission_change(
         event_id=str(ULID()),
         timestamp=_now(),
         namespace_id=namespace_id,
-        principal_id=principal_id,
+        principal_id=grantor_id,
         operation="permission_change",
         detail={
-            "target_principal_id": target_principal_id,
+            "grantee_id": grantee_id,
             "path_prefix": path_prefix,
             "operations": sorted(operations),
         },
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_namespace_creation(
@@ -243,7 +243,7 @@ async def audit_namespace_creation(
         operation="create_namespace",
         detail={"display_name": display_name},
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
 
 async def audit_gc_run(
@@ -266,4 +266,4 @@ async def audit_gc_run(
             "blobs_reclaimed": blobs_reclaimed,
         },
     )
-    await audit(meta_store, event, audit_log_enabled=audit_log_enabled)
+    await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)

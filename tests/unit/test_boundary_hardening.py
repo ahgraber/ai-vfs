@@ -112,42 +112,42 @@ class TestVFSCanonicalEnforcement:
     @pytest.mark.asyncio
     async def test_stat_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.stat("ns", "/public/../secret", principal_id="p")
+            await vfs_no_audit.stat("/public/../secret", namespace_id="ns", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_write_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.write("ns", "/a/../b", b"data", principal_id="p")
+            await vfs_no_audit.write("/a/../b", namespace_id="ns", data=b"data", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_read_rejects_double_slash(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.read("ns", "/foo//bar", principal_id="p")
+            await vfs_no_audit.read("/foo//bar", namespace_id="ns", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_list_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.list("ns", "/src/../etc/", principal_id="p")
+            await vfs_no_audit.list("/src/../etc/", namespace_id="ns", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_delete_rejects_dotdot(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.delete("ns", "/a/../b", principal_id="p")
+            await vfs_no_audit.delete("/a/../b", namespace_id="ns", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_copy_rejects_dotdot_src(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.copy("ns", "/a/../b", "/c", principal_id="p")
+            await vfs_no_audit.copy(namespace_id="ns", src="/a/../b", dst="/c", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_copy_rejects_dotdot_dst(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.copy("ns", "/a", "/b/../c", principal_id="p")
+            await vfs_no_audit.copy(namespace_id="ns", src="/a", dst="/b/../c", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_move_rejects_dotdot_src(self, vfs_no_audit):
         with pytest.raises(ValueError):
-            await vfs_no_audit.move("ns", "/a/../b", "/c", principal_id="p")
+            await vfs_no_audit.move(namespace_id="ns", src="/a/../b", dst="/c", principal_id="p")
 
     @pytest.mark.asyncio
     async def test_list_trailing_slash_accepted(self, vfs_no_audit):
@@ -158,7 +158,7 @@ class TestVFSCanonicalEnforcement:
 
         with contextlib.suppress(PermissionDeniedError, Exception):
             try:
-                await vfs_no_audit.list("ns", "/src/", principal_id="p")
+                await vfs_no_audit.list("/src/", namespace_id="ns", principal_id="p")
             except ValueError:
                 pytest.fail("ValueError raised for /src/ — trailing slash should be accepted")
 
@@ -169,12 +169,12 @@ class TestGrantRejectsNonCanonicalPrefix:
     @pytest.mark.asyncio
     async def test_grant_rejects_dotdot_prefix(self, vfs_no_audit):
         admin = await vfs_no_audit.create_principal("admin")
-        ns = await vfs_no_audit.create_namespace("ns", created_by=admin.id)
+        ns = await vfs_no_audit.create_namespace("ns", principal_id=admin.id)
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         with pytest.raises(ValueError):
             await vfs_no_audit.grant(
-                granter_id=admin.id,
-                target_principal_id="other",
+                grantor_id=admin.id,
+                grantee_id="other",
                 namespace_id=ns.id,
                 path_prefix="/a/../b",
                 operations={"read"},
@@ -183,13 +183,13 @@ class TestGrantRejectsNonCanonicalPrefix:
     @pytest.mark.asyncio
     async def test_grant_accepts_canonical_prefix(self, vfs_no_audit):
         admin = await vfs_no_audit.create_principal("admin2")
-        ns = await vfs_no_audit.create_namespace("ns2", created_by=admin.id)
+        ns = await vfs_no_audit.create_namespace("ns2", principal_id=admin.id)
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         other = await vfs_no_audit.create_principal("other2")
         # Should not raise.
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=other.id,
+            grantor_id=admin.id,
+            grantee_id=other.id,
             namespace_id=ns.id,
             path_prefix="/workspace/",
             operations={"read"},
@@ -253,7 +253,7 @@ class TestHelperParity:
         """The shared evaluator preserves segment-aware prefix behavior."""
         from vfs.access.evaluate import prefix_matches
 
-        assert prefix_matches(prefix, path) is expected
+        assert prefix_matches(prefix, path=path) is expected
 
 
 # ---------------------------------------------------------------------------
@@ -355,12 +355,12 @@ class TestSegmentAwarePermissions:
         admin = await vfs_no_audit.create_principal("root_admin")
         team_admin = await vfs_no_audit.create_principal("team_admin")
         user = await vfs_no_audit.create_principal("team_user")
-        ns = await vfs_no_audit.create_namespace("team-ns", created_by=admin.id)
+        ns = await vfs_no_audit.create_namespace("team-ns", principal_id=admin.id)
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         # Grant team_admin admin rights on '/team/' only (not root).
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=team_admin.id,
+            grantor_id=admin.id,
+            grantee_id=team_admin.id,
             namespace_id=ns.id,
             path_prefix="/team/",
             operations={"admin", "write", "read"},
@@ -368,8 +368,8 @@ class TestSegmentAwarePermissions:
         # team_admin must be able to grant on '/team/' without PermissionDeniedError.
         try:
             await vfs_no_audit.grant(
-                granter_id=team_admin.id,
-                target_principal_id=user.id,
+                grantor_id=team_admin.id,
+                grantee_id=user.id,
                 namespace_id=ns.id,
                 path_prefix="/team/",
                 operations={"read"},
@@ -659,18 +659,18 @@ class TestVersionCollisionError:
         """VFS.write retries when the store signals VersionCollisionError, and the
         write ultimately lands at version N+2 after the race at N+1."""
         admin = await racing_vfs.create_principal("admin")
-        ns = await racing_vfs.create_namespace("ns-race", created_by=admin.id)
+        ns = await racing_vfs.create_namespace("ns-race", principal_id=admin.id)
         await racing_vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         await racing_vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=admin.id,
+            grantor_id=admin.id,
+            grantee_id=admin.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"write"},
         )
 
         # First write: creates version 1.
-        v1 = await racing_vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+        v1 = await racing_vfs.write("/a.txt", namespace_id=ns.id, data=b"v1", principal_id=admin.id)
         assert v1.version_number == 1
 
         # Second write: the racing metadata store will inject a competing version 2 between
@@ -678,7 +678,7 @@ class TestVersionCollisionError:
         # attempt. The retry reads version 2 (from the injected racer) and
         # successfully writes version 3.
         async with no_task_leaks(action="raise"):
-            v_retry = await racing_vfs.write(ns.id, "/a.txt", b"v_retry", principal_id=admin.id)
+            v_retry = await racing_vfs.write("/a.txt", namespace_id=ns.id, data=b"v_retry", principal_id=admin.id)
         # The injected racer took version 2; VFS retry lands at 3.
         assert v_retry.version_number == 3
 
@@ -687,42 +687,42 @@ class TestVersionCollisionError:
         """RollbackCollisionRetries: a rollback that loses the version number to a racing
         writer retries and lands on top of it, restoring the target's content."""
         admin = await racing_vfs.create_principal("admin")
-        ns = await racing_vfs.create_namespace("ns-race", created_by=admin.id)
+        ns = await racing_vfs.create_namespace("ns-race", principal_id=admin.id)
         await racing_vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         await racing_vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=admin.id,
+            grantor_id=admin.id,
+            grantee_id=admin.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"read", "write"},
         )
-        v1 = await racing_vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+        v1 = await racing_vfs.write("/a.txt", namespace_id=ns.id, data=b"v1", principal_id=admin.id)
 
         async with no_task_leaks(action="raise"):
-            restored = await racing_vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id)
+            restored = await racing_vfs.rollback("/a.txt", namespace_id=ns.id, target_version=1, principal_id=admin.id)
 
         assert restored.version_number == 3
         assert restored.parent_version_id == v1.id
-        assert await racing_vfs.read(ns.id, "/a.txt", principal_id=admin.id) == b"v1"
+        assert await racing_vfs.read("/a.txt", namespace_id=ns.id, principal_id=admin.id) == b"v1"
 
     @pytest.mark.asyncio
     async def test_vfs_delete_retries_on_injected_race(self, racing_vfs):
         """DeleteCollisionRetries: a delete that loses the version number to a racing
         writer retries and tombstones the file on top of it."""
         admin = await racing_vfs.create_principal("admin")
-        ns = await racing_vfs.create_namespace("ns-race", created_by=admin.id)
+        ns = await racing_vfs.create_namespace("ns-race", principal_id=admin.id)
         await racing_vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         await racing_vfs.grant(
-            granter_id=admin.id,
-            target_principal_id=admin.id,
+            grantor_id=admin.id,
+            grantee_id=admin.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"write", "delete"},
         )
-        await racing_vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+        await racing_vfs.write("/a.txt", namespace_id=ns.id, data=b"v1", principal_id=admin.id)
 
         async with no_task_leaks(action="raise"):
-            tombstone = await racing_vfs.delete(ns.id, "/a.txt", principal_id=admin.id)
+            tombstone = await racing_vfs.delete("/a.txt", namespace_id=ns.id, principal_id=admin.id)
 
         assert tombstone.version_number == 3
         assert tombstone.is_tombstone
@@ -733,23 +733,23 @@ class TestVersionCollisionError:
         racing writer retries and lands on top of it."""
         async with _racing_vfs(tmp_path, store_class=_InjectRaceStore, inject_path="/b.txt") as vfs:
             admin = await vfs.create_principal("admin")
-            ns = await vfs.create_namespace("ns-race", created_by=admin.id)
+            ns = await vfs.create_namespace("ns-race", principal_id=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
             await vfs.grant(
-                granter_id=admin.id,
-                target_principal_id=admin.id,
+                grantor_id=admin.id,
+                grantee_id=admin.id,
                 namespace_id=ns.id,
                 path_prefix="/",
                 operations={"read", "write"},
             )
-            await vfs.write(ns.id, "/a.txt", b"source", principal_id=admin.id)
-            await vfs.write(ns.id, "/b.txt", b"old", principal_id=admin.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"source", principal_id=admin.id)
+            await vfs.write("/b.txt", namespace_id=ns.id, data=b"old", principal_id=admin.id)
 
             async with no_task_leaks(action="raise"):
-                copied = await vfs.copy(ns.id, "/a.txt", "/b.txt", principal_id=admin.id)
+                copied = await vfs.copy(namespace_id=ns.id, src="/a.txt", dst="/b.txt", principal_id=admin.id)
 
             assert copied.version_number == 3
-            assert await vfs.read(ns.id, "/b.txt", principal_id=admin.id) == b"source"
+            assert await vfs.read("/b.txt", namespace_id=ns.id, principal_id=admin.id) == b"source"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("replacement", ["another file", "no file"])
@@ -767,19 +767,19 @@ class TestVersionCollisionError:
 
         async with _racing_vfs(tmp_path, store_class=_ReplacedAfterRaceStore, inject_path="/a.txt") as vfs:
             admin = await vfs.create_principal("admin")
-            ns = await vfs.create_namespace("ns-race", created_by=admin.id)
+            ns = await vfs.create_namespace("ns-race", principal_id=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
             await vfs.grant(
-                granter_id=admin.id,
-                target_principal_id=admin.id,
+                grantor_id=admin.id,
+                grantee_id=admin.id,
                 namespace_id=ns.id,
                 path_prefix="/",
                 operations={"write"},
             )
-            await vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"v1", principal_id=admin.id)
 
             with pytest.raises(ConflictError):
-                await vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id)
+                await vfs.rollback("/a.txt", namespace_id=ns.id, target_version=1, principal_id=admin.id)
 
             file_meta = await SQLiteMetadataStore.get_file(vfs._meta, namespace_id=ns.id, path="/a.txt")
             history, _ = await vfs._meta.list_versions(file_id=file_meta.id, limit=10)
@@ -798,20 +798,22 @@ class TestVersionCollisionError:
 
         async with _racing_vfs(tmp_path, store_class=_AlwaysRacingStore, inject_path="/a.txt") as vfs:
             admin = await vfs.create_principal("admin")
-            ns = await vfs.create_namespace("ns-race", created_by=admin.id)
+            ns = await vfs.create_namespace("ns-race", principal_id=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
             await vfs.grant(
-                granter_id=admin.id,
-                target_principal_id=admin.id,
+                grantor_id=admin.id,
+                grantee_id=admin.id,
                 namespace_id=ns.id,
                 path_prefix="/",
                 operations={"write", "delete"},
             )
-            await vfs.write(ns.id, "/a.txt", b"v1", principal_id=admin.id)
+            await vfs.write("/a.txt", namespace_id=ns.id, data=b"v1", principal_id=admin.id)
             calls = {
-                "write": lambda: vfs.write(ns.id, "/a.txt", b"v2", principal_id=admin.id),
-                "rollback": lambda: vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id),
-                "delete": lambda: vfs.delete(ns.id, "/a.txt", principal_id=admin.id),
+                "write": lambda: vfs.write("/a.txt", namespace_id=ns.id, data=b"v2", principal_id=admin.id),
+                "rollback": lambda: vfs.rollback(
+                    "/a.txt", namespace_id=ns.id, target_version=1, principal_id=admin.id
+                ),
+                "delete": lambda: vfs.delete("/a.txt", namespace_id=ns.id, principal_id=admin.id),
             }
 
             with pytest.raises(VersionCollisionError):
@@ -821,44 +823,46 @@ class TestVersionCollisionError:
     async def test_vfs_write_cas_conflict_not_retried(self, vfs_no_audit):
         """ConflictError from expected_version CAS must propagate immediately."""
         admin = await vfs_no_audit.create_principal("admin3")
-        ns = await vfs_no_audit.create_namespace("ns-cas", created_by=admin.id)
+        ns = await vfs_no_audit.create_namespace("ns-cas", principal_id=admin.id)
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=admin.id,
+            grantor_id=admin.id,
+            grantee_id=admin.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"write"},
         )
 
-        await vfs_no_audit.write(ns.id, "/c.txt", b"v1", principal_id=admin.id)
-        await vfs_no_audit.write(ns.id, "/c.txt", b"v2", principal_id=admin.id)
+        await vfs_no_audit.write("/c.txt", namespace_id=ns.id, data=b"v1", principal_id=admin.id)
+        await vfs_no_audit.write("/c.txt", namespace_id=ns.id, data=b"v2", principal_id=admin.id)
 
         with pytest.raises(ConflictError):
-            await vfs_no_audit.write(ns.id, "/c.txt", b"stale", principal_id=admin.id, expected_version=1)
+            await vfs_no_audit.write(
+                "/c.txt", namespace_id=ns.id, data=b"stale", principal_id=admin.id, expected_version=1
+            )
 
     @pytest.mark.asyncio
     async def test_concurrent_no_cas_writes_both_succeed(self, vfs_no_audit):
         """Two concurrent no-CAS writes on the same file both succeed with
         distinct version numbers (last-writer-wins semantics with retry)."""
         admin = await vfs_no_audit.create_principal("admin4")
-        ns = await vfs_no_audit.create_namespace("ns-concurrent", created_by=admin.id)
+        ns = await vfs_no_audit.create_namespace("ns-concurrent", principal_id=admin.id)
         await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         await vfs_no_audit.grant(
-            granter_id=admin.id,
-            target_principal_id=admin.id,
+            grantor_id=admin.id,
+            grantee_id=admin.id,
             namespace_id=ns.id,
             path_prefix="/",
             operations={"write"},
         )
 
         # Seed the file.
-        await vfs_no_audit.write(ns.id, "/d.txt", b"seed", principal_id=admin.id)
+        await vfs_no_audit.write("/d.txt", namespace_id=ns.id, data=b"seed", principal_id=admin.id)
 
         async with no_task_leaks(action="raise"):
             results = await asyncio.gather(
-                vfs_no_audit.write(ns.id, "/d.txt", b"writer_a", principal_id=admin.id),
-                vfs_no_audit.write(ns.id, "/d.txt", b"writer_b", principal_id=admin.id),
+                vfs_no_audit.write("/d.txt", namespace_id=ns.id, data=b"writer_a", principal_id=admin.id),
+                vfs_no_audit.write("/d.txt", namespace_id=ns.id, data=b"writer_b", principal_id=admin.id),
             )
 
         version_numbers = {r.version_number for r in results}

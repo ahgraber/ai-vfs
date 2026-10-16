@@ -102,9 +102,9 @@ def _fence_released() -> list[dict[str, Any]]:
 
 
 def _search_file_clauses(
-    namespace_id: str,
-    *,
     scope: str,
+    *,
+    namespace_id: str,
     parent_dir: str | None,
     read_rules: list[Permission] | None,
 ) -> list[dict[str, Any]]:
@@ -130,8 +130,8 @@ def _visible_files(read_rules: list[Permission]) -> dict[str, Any]:
     trash_with_former = {"path": {"$regex": _TRASH_REGEX}, "former_path": {"$type": "string"}}
     return {
         "$or": [
-            {"$and": [{"$nor": [trash_with_former]}, mongo_visible_predicate(read_rules, "path")]},
-            {"$and": [trash_with_former, mongo_visible_predicate(read_rules, "former_path")]},
+            {"$and": [{"$nor": [trash_with_former]}, mongo_visible_predicate(read_rules, field="path")]},
+            {"$and": [trash_with_former, mongo_visible_predicate(read_rules, field="former_path")]},
         ]
     }
 
@@ -431,7 +431,7 @@ class MongoMetadataStore:
         limit: int,
     ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
         """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
-        clauses = _search_file_clauses(namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules)
+        clauses = _search_file_clauses(scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules)
         if after is not None:
             clauses.append({"path": {"$gt": after}})
         pipeline: list[dict[str, Any]] = [
@@ -554,7 +554,9 @@ class MongoMetadataStore:
     async def check_permission(self, *, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
         return allowed(
-            await self.get_permissions(principal_id=principal_id, namespace_id=namespace_id), path, operation
+            await self.get_permissions(principal_id=principal_id, namespace_id=namespace_id),
+            path=path,
+            operation=operation,
         )
 
     async def get_permissions(self, *, principal_id: str, namespace_id: str) -> list[Permission]:
@@ -715,13 +717,13 @@ class MongoMetadataStore:
             if len(reclaimable) == limit:
                 last = reclaimable[-1]
                 return reclaimable, format_version_gc_cursor(
-                    last.namespace_id, file_id=last.file_id, version_number=last.version_number
+                    namespace_id=last.namespace_id, file_id=last.file_id, version_number=last.version_number
                 )
         if len(file_docs) <= limit:
             return reclaimable, None
         last_file = file_docs[limit - 1]
         return reclaimable, format_version_gc_cursor(
-            last_file["namespace_id"], file_id=last_file["id"], version_number=None
+            namespace_id=last_file["namespace_id"], file_id=last_file["id"], version_number=None
         )
 
     async def list_files_for_gc(
@@ -743,7 +745,11 @@ class MongoMetadataStore:
             ]
         docs = [doc async for doc in self._db.files.find(query).sort([("namespace_id", 1), ("id", 1)]).limit(limit)]
         page = [self._doc_to_file(doc) for doc in docs]
-        cursor = format_file_gc_cursor(page[-1].namespace_id, file_id=page[-1].id) if len(page) == limit else None
+        cursor = (
+            format_file_gc_cursor(namespace_id=page[-1].namespace_id, file_id=page[-1].id)
+            if len(page) == limit
+            else None
+        )
         return page, cursor
 
     async def iter_versions_for_gc(

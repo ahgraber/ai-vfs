@@ -12,7 +12,7 @@ import logging
 import posixpath
 import tempfile
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Protocol, TypeVar
 import uuid
 
 import blake3
@@ -107,7 +107,7 @@ _BLOB_OPTIONAL = {
 }
 
 
-def _op_attrs(namespace_id: str, path: str, principal_id: str) -> dict[str, str]:
+def _op_attrs(path: str, *, namespace_id: str, principal_id: str) -> dict[str, str]:
     """Return the span attributes of an operation on ``path`` in a namespace."""
     return {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
 
@@ -124,7 +124,7 @@ class _MovePlan:
     occupants: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _load_optional_adapter(scheme: str, spec: tuple[str, str, str, str]) -> type:
+def _load_optional_adapter(scheme: str, *, spec: tuple[str, str, str, str]) -> type:
     """Import and return an optional adapter class, or raise a clear, actionable error.
 
     Both the driver and the adapter module are probed before import so neither a missing
@@ -200,7 +200,13 @@ _TRASH_GRANT_REFUSAL = (
 )
 
 
-def _governing_path(path: str, meta: FileMeta) -> str:
+class _ReadableCheck(Protocol):
+    """Return whether the principal may read the file ``meta`` describes at ``path``."""
+
+    def __call__(self, *, path: str, meta: FileMeta) -> bool: ...
+
+
+def _governing_path(path: str, *, meta: FileMeta) -> str:
     """Return the path whose rules govern access to ``meta`` at ``path``.
 
     A trash entry is governed by the path it held before displacement, which every displacement
@@ -237,7 +243,7 @@ def _require_grantable(path_prefix: str) -> None:
     raise PathRefusedError(_TRASH_GRANT_REFUSAL)
 
 
-def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
+def _new_file_meta(path: str, *, namespace_id: str) -> FileMeta:
     """Return a new ``FileMeta`` for ``path``; ``current_version_number`` 0 means no version exists yet."""
     now = datetime.now(timezone.utc)
     return FileMeta(
@@ -250,20 +256,20 @@ def _new_file_meta(namespace_id: str, path: str) -> FileMeta:
     )
 
 
-def _grants_uniform_over_subtree(rules: list[Permission], prefix: str, operations: set[str]) -> bool:
+def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operations: set[str]) -> bool:
     """Return whether every path under ``prefix`` allows ``operations``.
 
     Holds when the rule governing ``prefix`` allows them and no narrower rule below it
     takes any of them away. A rule in the trash prefix never counts: no move places a file
     in the trash, and a trash entry is governed by its former path.
     """
-    if not all(allowed(rules, prefix, operation) for operation in operations):
+    if not all(allowed(rules, path=prefix, operation=operation) for operation in operations):
         return False
     return all(
         operations <= rule.operations
         for rule in rules
         if rule.path_prefix.rstrip("/") != prefix.rstrip("/")
-        and prefix_matches(prefix, rule.path_prefix)
+        and prefix_matches(prefix, path=rule.path_prefix)
         and not in_trash(rule.path_prefix)
     )
 
@@ -276,7 +282,7 @@ _LISTING_REFUSED = "Directory listing exceeded max_result_items; list a subdirec
 
 
 async def _run_until_timeout(
-    run: Awaitable[ExecutionResult], timeout: float, diagnostics: RunDiagnostics
+    run: Awaitable[ExecutionResult], *, timeout: float, diagnostics: RunDiagnostics
 ) -> ExecutionResult:
     """Await ``run`` within ``timeout``; a run that recorded a VFS failure before timing out raises that failure.
 
@@ -292,7 +298,7 @@ async def _run_until_timeout(
 
 
 def _apply_run_diagnostics(
-    result: ExecutionResult, diagnostics: RunDiagnostics, provider: ExecutionProvider
+    result: ExecutionResult, *, diagnostics: RunDiagnostics, provider: ExecutionProvider
 ) -> ExecutionResult:
     """Return ``result`` with the run's truncation flag and a failed run's stderr, failing a refused bash listing.
 
@@ -332,8 +338,8 @@ class VFS:
         # Store calls made inside an operation get child spans; the native text search
         # capability exists only after initialize(), which instruments it.
         if self._config.otel_enabled:
-            instrument_calls(self._meta, "metadata", MetadataStore)
-            instrument_calls(self._blob, "blob", BlobStore)
+            instrument_calls(self._meta, prefix="metadata", protocol=MetadataStore)
+            instrument_calls(self._blob, prefix="blob", protocol=BlobStore)
 
     def _resolve_metadata_store(self):
         uri = self._config.metadata_store_uri
@@ -342,7 +348,7 @@ class VFS:
                 return cls(uri[len(scheme) :], pool_size=1)
         for scheme, spec in _METADATA_OPTIONAL.items():
             if uri.startswith(scheme):
-                adapter = _load_optional_adapter(scheme, spec)
+                adapter = _load_optional_adapter(scheme, spec=spec)
                 if scheme.startswith("postgresql"):
                     return adapter(uri, pool_size=self._config.metadata_pool_size)
                 return adapter(uri)
@@ -353,15 +359,15 @@ class VFS:
         uri = self._config.blob_store_uri
         for scheme, cls in _BLOB_SCHEMES.items():
             if uri.startswith(scheme):
-                return self._maybe_wrap_cache(cls(uri[len(scheme) :]), uri)
+                return self._maybe_wrap_cache(cls(uri[len(scheme) :]), uri=uri)
         for scheme, spec in _BLOB_OPTIONAL.items():
             if uri.startswith(scheme):
-                store = _load_optional_adapter(scheme, spec)(uri)
-                return self._maybe_wrap_cache(store, uri)
+                store = _load_optional_adapter(scheme, spec=spec)(uri)
+                return self._maybe_wrap_cache(store, uri=uri)
         supported = ", ".join([*_BLOB_SCHEMES, *_BLOB_OPTIONAL])
         raise ValueError(f"Unsupported blob URI {uri!r}. Supported: {supported}")
 
-    def _maybe_wrap_cache(self, store, uri: str):
+    def _maybe_wrap_cache(self, store, *, uri: str):
         cache_enabled = self._config.blob_cache_enabled
         if cache_enabled is None:
             if uri.startswith("file:///"):
@@ -377,7 +383,7 @@ class VFS:
         await self._meta.initialize()
         nts = self._meta.native_text_search()
         if self._config.otel_enabled and nts is not None:
-            instrument_calls(nts, "search", NativeTextSearch)
+            instrument_calls(nts, prefix="search", protocol=NativeTextSearch)
         if set_proc_title:
             setproctitle.setproctitle("ai-vfs: service")
 
@@ -398,7 +404,7 @@ class VFS:
     # --- Telemetry helper ---
 
     @contextmanager
-    def _op(self, operation: str, attrs: dict[str, Any], *, child_spans: bool = True) -> Iterator[Any]:
+    def _op(self, operation: str, *, attrs: dict[str, Any], child_spans: bool = True) -> Iterator[Any]:
         """Open the timed ``vfs.<operation>`` span and record the operation metric on normal exit.
 
         Yields the span (``None`` when OTel is disabled).  An exception leaves the span
@@ -406,14 +412,19 @@ class VFS:
         attribute when it has one, and no other attribute.
         """
         t0 = time.monotonic()
-        with vfs_span(operation, attrs, otel_enabled=self._config.otel_enabled, child_spans=child_spans) as span:
+        with vfs_span(operation, attrs=attrs, otel_enabled=self._config.otel_enabled, child_spans=child_spans) as span:
             yield span
             metric_attrs = {"vfs.namespace": attrs["vfs.namespace"]} if "vfs.namespace" in attrs else {}
-            record_op(operation, (time.monotonic() - t0) * 1000, metric_attrs, otel_enabled=self._config.otel_enabled)
+            record_op(
+                operation,
+                duration_ms=(time.monotonic() - t0) * 1000,
+                attrs=metric_attrs,
+                otel_enabled=self._config.otel_enabled,
+            )
 
     # --- Permission check ---
 
-    async def require_permission(self, namespace_id: str, path: str, *, principal_id: str, operation: str) -> None:
+    async def require_permission(self, path: str, *, namespace_id: str, principal_id: str, operation: str) -> None:
         """Return when ``principal_id`` may perform ``operation`` on ``path``; raise the error an operation would.
 
         The decision is the one a VFS operation of that type makes on that single path, so
@@ -433,13 +444,17 @@ class VFS:
             _require_runnable_cwd(path)
         elif operation == "admin":
             _require_grantable(path)
-        with self._op("require_permission", _op_attrs(namespace_id, path, principal_id)):
-            await self._require_perm(principal_id, namespace_id, path, operation)
+        with self._op(
+            "require_permission", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)
+        ):
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation=operation)
             if operation == "execute":
                 # A run also reads its cwd: execute binds its session there with cd, which checks read.
-                await self._require_perm(principal_id, namespace_id, dir_prefix(path), "read")
+                await self._require_perm(
+                    dir_prefix(path), principal_id=principal_id, namespace_id=namespace_id, operation="read"
+                )
 
-    async def _require_perm(self, principal_id: str, namespace_id: str, path: str, operation: str) -> None:
+    async def _require_perm(self, path: str, *, principal_id: str, namespace_id: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
 
         A trash entry is governed by the path it held before displacement, so a rule on the
@@ -454,7 +469,7 @@ class VFS:
         if in_trash(path) and path.endswith("/") and operation == "read":
             # A trash directory holds no record of its own; it is readable when it holds an
             # entry the principal may read.
-            if not await self._has_visible_file_beneath(principal_id, namespace_id, path):
+            if not await self._has_visible_file_beneath(path, principal_id=principal_id, namespace_id=namespace_id):
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
         if in_trash(path):
@@ -462,7 +477,7 @@ class VFS:
             if entry is None or not await self._meta.check_permission(
                 principal_id=principal_id,
                 namespace_id=namespace_id,
-                path=_governing_path(path, entry),
+                path=_governing_path(path, meta=entry),
                 operation=operation,
             ):
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
@@ -472,7 +487,7 @@ class VFS:
         ):
             raise PermissionDeniedError(f"Principal {principal_id!r} lacks {operation!r} on {namespace_id}:{path}")
 
-    async def _has_visible_file_beneath(self, principal_id: str, namespace_id: str, prefix: str) -> bool:
+    async def _has_visible_file_beneath(self, prefix: str, *, principal_id: str, namespace_id: str) -> bool:
         """Return whether a live file the principal may read lies beneath the directory ``prefix``.
 
         One row settles it, under the same pruning ``list`` applies (``InvisiblePruning``).
@@ -483,7 +498,7 @@ class VFS:
         )
         return bool(visible)
 
-    async def _check_subtree_move_perm(self, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
+    async def _check_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
         """Raise unless the principal's grants allow the whole subtree move.
 
         Grants are path prefixes, so a move changes which grants govern each file. A move
@@ -494,9 +509,9 @@ class VFS:
         names no path below the two prefixes.
         """
         rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
-        if not _grants_uniform_over_subtree(rules, src, {"read", "delete"}) or not _grants_uniform_over_subtree(
-            rules, dst, {"write"}
-        ):
+        if not _grants_uniform_over_subtree(
+            rules, prefix=src, operations={"read", "delete"}
+        ) or not _grants_uniform_over_subtree(rules, prefix=dst, operations={"write"}):
             raise PermissionDeniedError(
                 f"Principal {principal_id!r} lacks read and delete across {namespace_id}:{src} "
                 f"or write across {namespace_id}:{dst}"
@@ -519,11 +534,11 @@ class VFS:
             waited += delay
             delay = min(delay * 2, _FENCE_WAIT_MAX_DELAY_SECONDS)
 
-    async def _register_and_put_blob(self, content_hash: str, content: bytes) -> None:
+    async def _register_and_put_blob(self, content_hash: str, *, data: bytes) -> None:
         """Register a hash before storing bytes, waiting out a GC fence within the budget."""
         await self._touch_within_fence_wait_budget(content_hash)
-        await self._blob.put(content_hash=content_hash, data=content)
-        record_blob_size(len(content), otel_enabled=self._config.otel_enabled)
+        await self._blob.put(content_hash=content_hash, data=data)
+        record_blob_size(len(data), otel_enabled=self._config.otel_enabled)
 
     async def _publish(self, version: VersionMeta, *, observed: FileMeta, expected_version: int | None = None) -> None:
         """Publish ``version`` and make it current only while the file is still at a known version.
@@ -619,7 +634,7 @@ class VFS:
     # --- stat / list ---
 
     async def _current_stats(
-        self, namespace_id: str, paths: list[str], *, readable: Callable[[str, FileMeta], bool]
+        self, paths: list[str], *, namespace_id: str, readable: _ReadableCheck
     ) -> dict[str, FileStat]:
         """Return the record and current size of the file at each path that ``readable`` accepts.
 
@@ -635,7 +650,7 @@ class VFS:
             records: dict[str, FileMeta] = {}
             for path in pending:
                 meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                if meta is not None and readable(path, meta):
+                if meta is not None and readable(path=path, meta=meta):
                     records[path] = meta
             versions = await self._meta.get_current_versions(
                 namespace_id=namespace_id, file_ids=[meta.id for meta in records.values()]
@@ -653,7 +668,7 @@ class VFS:
                 return result
         raise ConflictError(f"{namespace_id}:{pending[0]} changed on every attempt to read its current version")
 
-    async def stat(self, namespace_id: str, path: str, *, principal_id: str) -> FileStat:
+    async def stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return the file record and its current version's size, reading no blob.
 
         Raises ``PermissionDeniedError``, or ``NotFoundError`` when no file holds ``path`` or
@@ -661,18 +676,18 @@ class VFS:
         changing while it was read.
         """
         require_canonical(path)
-        with self._op("stat", _op_attrs(namespace_id, path, principal_id)):
-            return await self._file_stat(namespace_id, path, principal_id)
+        with self._op("stat", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
+            return await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
 
-    async def _file_stat(self, namespace_id: str, path: str, principal_id: str) -> FileStat:
+    async def _file_stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return ``stat``'s result inside the caller's span; raises as ``stat`` does."""
-        await self._require_perm(principal_id, namespace_id, path, "read")
-        stats = await self._current_stats(namespace_id, [path], readable=lambda _path, _meta: True)
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        stats = await self._current_stats([path], namespace_id=namespace_id, readable=lambda *, path, meta: True)
         if path not in stats:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
         return stats[path]
 
-    async def lookup(self, namespace_id: str, path: str, *, principal_id: str) -> FileStat | DirectoryEntry | None:
+    async def lookup(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat | DirectoryEntry | None:
         """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``.
 
         Absence the principal may observe is ``None``, not an error.  Without a trailing ``/``
@@ -687,11 +702,11 @@ class VFS:
         """
         require_canonical(path)
         prefix = dir_prefix(path)
-        with self._op("lookup", _op_attrs(namespace_id, path, principal_id)):
+        with self._op("lookup", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             denied: PermissionDeniedError | None = None
             if not path.endswith("/"):
                 try:
-                    file_stat = await self._file_stat(namespace_id, path, principal_id)
+                    file_stat = await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
                 except NotFoundError:
                     pass  # no file, or a trash path the principal may not use
                 except PermissionDeniedError as exc:
@@ -702,14 +717,14 @@ class VFS:
                     if not file_stat.is_deleted:
                         return file_stat
             if prefix in ("/", TRASH_PREFIX) or await self._has_visible_file_beneath(
-                principal_id, namespace_id, prefix
+                prefix, principal_id=principal_id, namespace_id=namespace_id
             ):
                 return DirectoryEntry(path=prefix)
             if denied is not None:
                 raise denied
             return None
 
-    async def stat_many(self, namespace_id: str, paths: list[str], *, principal_id: str) -> dict[str, FileStat]:
+    async def stat_many(self, paths: list[str], *, namespace_id: str, principal_id: str) -> dict[str, FileStat]:
         """Return ``stat`` of each path the principal may read, keyed by path, as one operation.
 
         A path that is missing or that the principal may not read is absent, so the result
@@ -723,73 +738,77 @@ class VFS:
         for path in paths:
             require_canonical(path)
         common = dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
-        with self._op("stat_many", _op_attrs(namespace_id, common, principal_id)):
+        with self._op("stat_many", attrs=_op_attrs(common, namespace_id=namespace_id, principal_id=principal_id)):
             rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
 
-            def readable(path: str, meta: FileMeta) -> bool:
-                return allowed(rules, _governing_path(path, meta), "read")
+            def readable(*, path: str, meta: FileMeta) -> bool:
+                return allowed(rules, path=_governing_path(path, meta=meta), operation="read")
 
-            return await self._current_stats(namespace_id, paths, readable=readable)
+            return await self._current_stats(paths, namespace_id=namespace_id, readable=readable)
 
     async def list(
         self,
-        namespace_id: str,
-        path_prefix: str,
+        directory: str,
         *,
+        namespace_id: str,
         principal_id: str,
         recursive: bool = False,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta]:
-        """Return one page of visible files under ``path_prefix``, in byte order of path.
+        """Return one page of visible files under ``directory``, in byte order of path.
 
         ``limit`` defaults to ``VFSConfig.page_size``.  ``next_cursor`` is ``None`` exactly
         on the last page, and a cursor is accepted only by ``list`` with the same namespace,
         principal, path, and ``recursive``.  The cursor holds the path of the last file the
         principal was shown, so it names no path the principal cannot read.
         """
-        require_canonical(path_prefix)
+        require_canonical(directory)
         page_limit = self._page_limit(limit)
-        bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix, "recursive": recursive}
-        after = decode_cursor(cursor, "list", bind)[0] if cursor is not None else None
-        with self._op("list", _op_attrs(namespace_id, path_prefix, principal_id)):
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": directory, "recursive": recursive}
+        after = decode_cursor(cursor, op="list", bind=bind)[0] if cursor is not None else None
+        with self._op("list", attrs=_op_attrs(directory, namespace_id=namespace_id, principal_id=principal_id)):
             rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
             result, has_more = await self._meta.list_dir(
                 namespace_id=namespace_id,
-                directory=path_prefix,
+                directory=directory,
                 recursive=recursive,
                 after=after,
                 limit=page_limit,
                 read_rules=rules,
             )
-        next_cursor = encode_cursor("list", bind, [result[-1].path]) if has_more else None
+        next_cursor = encode_cursor("list", bind=bind, key=[result[-1].path]) if has_more else None
         return Page(items=result, next_cursor=next_cursor)
 
     async def list_children(
         self,
-        namespace_id: str,
-        path_prefix: str,
+        directory: str,
         *,
+        namespace_id: str,
         principal_id: str,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta | DirectoryEntry]:
-        """Return one page of the visible direct files and child directories of ``path_prefix``.
+        """Return one page of the visible direct files and child directories of ``directory``.
 
         Files and directories interleave by name in byte order, a file before a directory
         of the same name.  A child directory is listed once, and only when it holds a file
         the principal may read.  Paging and cursor binding follow :meth:`list`.
         """
-        require_canonical(path_prefix)
+        require_canonical(directory)
         page_limit = self._page_limit(limit)
-        bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
-        after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
-        with self._op("list_children", _op_attrs(namespace_id, path_prefix, principal_id)):
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": directory}
+        after = tuple(decode_cursor(cursor, op="list_children", bind=bind)) if cursor is not None else None
+        with self._op(
+            "list_children", attrs=_op_attrs(directory, namespace_id=namespace_id, principal_id=principal_id)
+        ):
             rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
             children, has_more = await self._meta.list_children(
-                namespace_id=namespace_id, directory=path_prefix, after=after, limit=page_limit, read_rules=rules
+                namespace_id=namespace_id, directory=directory, after=after, limit=page_limit, read_rules=rules
             )
-        next_cursor = encode_cursor("list_children", bind, list(_child_key(children[-1]))) if has_more else None
+        next_cursor = (
+            encode_cursor("list_children", bind=bind, key=list(_child_key(children[-1]))) if has_more else None
+        )
         return Page(items=children, next_cursor=next_cursor)
 
     def _page_limit(self, limit: int | None) -> int:
@@ -803,11 +822,11 @@ class VFS:
 
     async def write(
         self,
-        namespace_id: str,
         path: str,
-        content: bytes,
         *,
+        namespace_id: str,
         principal_id: str,
+        data: bytes,
         expected_version: int | None = None,
     ) -> VersionMeta:
         """Write content and create a new immutable version.
@@ -823,13 +842,13 @@ class VFS:
         """
         require_canonical(path)
         _require_writable(path)
-        with self._op("write", _op_attrs(namespace_id, path, principal_id)) as span:
-            await self._require_perm(principal_id, namespace_id, path, "write")
-            content_hash = blake3.blake3(content).hexdigest()
-            await self._register_and_put_blob(content_hash, content)
+        with self._op("write", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)) as span:
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+            content_hash = blake3.blake3(data).hexdigest()
+            await self._register_and_put_blob(content_hash, data=data)
 
             existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-            file_meta = existing or _new_file_meta(namespace_id, path)
+            file_meta = existing or _new_file_meta(path, namespace_id=namespace_id)
 
             # Native text search: decode content once (content is immutable across retries).
             nts = self._meta.native_text_search()
@@ -840,7 +859,7 @@ class VFS:
                 nts_params_hash = await self._indexing.serving_params_hash(nts)
                 # Content that is not valid UTF-8 records an unsupported artifact; the write succeeds.
                 nts_text, nts_unsupported = decode_for_index(
-                    content,
+                    data,
                     nts=nts,
                     params_hash=nts_params_hash,
                     namespace_id=namespace_id,
@@ -856,7 +875,7 @@ class VFS:
                 nonlocal existing, file_meta
                 if n > 0:
                     existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                    file_meta = existing or _new_file_meta(namespace_id, path)
+                    file_meta = existing or _new_file_meta(path, namespace_id=namespace_id)
                 version_number = 1 if existing is None else existing.current_version_number + 1
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
@@ -882,7 +901,7 @@ class VFS:
                         namespace_id=namespace_id,
                         version_number=version_number,
                         content_hash=content_hash,
-                        size=len(content),
+                        size=len(data),
                         created_at=now,
                         created_by=principal_id,
                         search_meta=version_search_meta,
@@ -896,7 +915,7 @@ class VFS:
             version = await self._publish_with_retries(
                 attempt,
                 content_hash=content_hash,
-                refresh=lambda: self._register_and_put_blob(content_hash, content),
+                refresh=lambda: self._register_and_put_blob(content_hash, data=data),
                 expected_version=expected_version,
             )
 
@@ -925,16 +944,16 @@ class VFS:
 
     async def read(
         self,
-        namespace_id: str,
         path: str,
         *,
+        namespace_id: str,
         principal_id: str,
         version_number: int | None = None,
     ) -> bytes:
         """Return blob content for the current version, or a specific version if version_number is given."""
         require_canonical(path)
-        with self._op("read", _op_attrs(namespace_id, path, principal_id)):
-            await self._require_perm(principal_id, namespace_id, path, "read")
+        with self._op("read", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
             file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
             if file_meta is None:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
@@ -946,7 +965,7 @@ class VFS:
 
     # --- delete ---
 
-    async def delete(self, namespace_id: str, path: str, *, principal_id: str) -> VersionMeta:
+    async def delete(self, path: str, *, namespace_id: str, principal_id: str) -> VersionMeta:
         """Create a tombstone version marking the file deleted; preserves prior versions.
 
         Raises ``NotFoundError`` when the path holds no file.  A race with another writer
@@ -954,8 +973,8 @@ class VFS:
         runs out.
         """
         require_canonical(path)
-        with self._op("delete", _op_attrs(namespace_id, path, principal_id)):
-            await self._require_perm(principal_id, namespace_id, path, "delete")
+        with self._op("delete", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
             # retry after a version-number collision re-reads the path.
             for attempt in range(_MAX_PUBLISH_ATTEMPTS):
@@ -994,10 +1013,10 @@ class VFS:
 
     async def copy(
         self,
-        namespace_id: str,
+        *,
         src: str,
         dst: str,
-        *,
+        namespace_id: str,
         principal_id: str,
         expected_version: int | None = None,
     ) -> VersionMeta:
@@ -1014,9 +1033,9 @@ class VFS:
         require_canonical(src)
         require_canonical(dst)
         _require_writable(dst)
-        with self._op("copy", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
-            await self._require_perm(principal_id, namespace_id, src, "read")
-            await self._require_perm(principal_id, namespace_id, dst, "write")
+        with self._op("copy", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
+            await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+            await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
 
             src_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
             src_version = None if src_file is None else await self._meta.get_version(file_id=src_file.id)
@@ -1027,7 +1046,7 @@ class VFS:
             async def attempt(n: int) -> VersionMeta:
                 dst_file = await self._meta.get_file(namespace_id=namespace_id, path=dst)
                 dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
-                dst_file = dst_file or _new_file_meta(namespace_id, dst)
+                dst_file = dst_file or _new_file_meta(dst, namespace_id=namespace_id)
                 now = datetime.now(timezone.utc)
                 version_id = str(ULID())
                 async with self._meta.transaction():
@@ -1073,10 +1092,10 @@ class VFS:
 
     async def _move_metadata_once(
         self,
+        *,
         namespace_id: str,
         src: str,
         dst: str,
-        *,
         replace: bool,
         plan: _MovePlan,
     ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
@@ -1159,10 +1178,10 @@ class VFS:
 
     async def _audit_partial_move(
         self,
-        namespace_id: str,
-        principal_id: str,
         plan: _MovePlan,
         *,
+        namespace_id: str,
+        principal_id: str,
         replace: bool,
     ) -> None:
         """Audit the part of a failed move that persisted, if any did.
@@ -1194,10 +1213,10 @@ class VFS:
 
     async def move(
         self,
-        namespace_id: str,
+        *,
         src: str,
         dst: str,
-        *,
+        namespace_id: str,
         principal_id: str,
         replace: bool = False,
     ) -> VersionMeta:
@@ -1225,21 +1244,23 @@ class VFS:
         # cannot see, so entries leave the trash one file at a time.
         if src.endswith("/") and src.startswith(TRASH_PREFIX):
             raise PathRefusedError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
-        with self._op("move", _op_attrs(namespace_id, f"{src}->{dst}", principal_id)):
+        with self._op("move", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
             if src.endswith("/"):
-                await self._check_subtree_move_perm(principal_id, namespace_id, src, dst)
+                await self._check_subtree_move_perm(
+                    principal_id=principal_id, namespace_id=namespace_id, src=src, dst=dst
+                )
             else:
-                await self._require_perm(principal_id, namespace_id, src, "read")
-                await self._require_perm(principal_id, namespace_id, src, "delete")
-                await self._require_perm(principal_id, namespace_id, dst, "write")
+                await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+                await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
+                await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
 
             for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
                 plan = _MovePlan()
                 try:
                     moved, displaced = await self._move_metadata_once(
-                        namespace_id,
-                        src,
-                        dst,
+                        namespace_id=namespace_id,
+                        src=src,
+                        dst=dst,
                         replace=replace,
                         plan=plan,
                     )
@@ -1248,7 +1269,9 @@ class VFS:
                     if isinstance(exc, RetryableTransactionError) and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
                         await asyncio.sleep(0)
                         continue
-                    await self._audit_partial_move(namespace_id, principal_id, plan, replace=replace)
+                    await self._audit_partial_move(
+                        plan, namespace_id=namespace_id, principal_id=principal_id, replace=replace
+                    )
                     raise
 
             current_version = await self._meta.get_version(file_id=moved[0][0])
@@ -1269,9 +1292,9 @@ class VFS:
 
     async def versions(
         self,
-        namespace_id: str,
         path: str,
         *,
+        namespace_id: str,
         principal_id: str,
         limit: int | None = None,
         cursor: str | None = None,
@@ -1287,23 +1310,23 @@ class VFS:
         require_canonical(path)
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
-        after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
-        with self._op("versions", _op_attrs(namespace_id, path, principal_id)):
-            await self._require_perm(principal_id, namespace_id, path, "read")
+        after = decode_cursor(cursor, op="versions", bind=bind)[0] if cursor is not None else None
+        with self._op("versions", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
             file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
             if file_meta is None:
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             result, has_more = await self._meta.list_versions(file_id=file_meta.id, after=after, limit=page_limit)
-        next_cursor = encode_cursor("versions", bind, [result[-1].version_number]) if has_more else None
+        next_cursor = encode_cursor("versions", bind=bind, key=[result[-1].version_number]) if has_more else None
         return Page(items=result, next_cursor=next_cursor)
 
     async def rollback(
         self,
-        namespace_id: str,
         path: str,
-        target_version: int,
         *,
+        namespace_id: str,
         principal_id: str,
+        target_version: int,
     ) -> VersionMeta:
         """Create a new version restoring target_version's content.
 
@@ -1316,8 +1339,8 @@ class VFS:
         """
         require_canonical(path)
         _require_writable(path)
-        with self._op("rollback", _op_attrs(namespace_id, path, principal_id)):
-            await self._require_perm(principal_id, namespace_id, path, "write")
+        with self._op("rollback", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
             existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
             target = (
                 None
@@ -1381,12 +1404,12 @@ class VFS:
 
     async def search(
         self,
-        namespace_id: str,
         query: str,
         *,
+        namespace_id: str,
+        principal_id: str,
         scope: str,
         search_type: SearchType,
-        principal_id: str,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
@@ -1423,8 +1446,8 @@ class VFS:
         require_canonical(scope)
         named_path, scope = scope, dir_prefix(scope)
         page_limit = self._page_limit(limit)
-        with self._op("search", _op_attrs(namespace_id, scope, principal_id)):
-            nts = self._native_search_for(search_type, query)
+        with self._op("search", attrs=_op_attrs(scope, namespace_id=namespace_id, principal_id=principal_id)):
+            nts = self._native_search_for(search_type, query=query)
             bind = search_bind(
                 namespace_id=namespace_id,
                 principal_id=principal_id,
@@ -1440,7 +1463,7 @@ class VFS:
             parent_dir = None if recursive else scope
             start = (
                 validated_search_start(
-                    decode_cursor(cursor, "search", bind),
+                    decode_cursor(cursor, op="search", bind=bind),
                     search_type=search_type,
                     native=nts is not None,
                     scope=scope,
@@ -1450,7 +1473,9 @@ class VFS:
                 else None
             )
             if named_path != scope:
-                await self._refuse_readable_file_scope(namespace_id, named_path, principal_id)
+                await self._refuse_readable_file_scope(
+                    named_path, namespace_id=namespace_id, principal_id=principal_id
+                )
             run = SearchRun(
                 namespace_id=namespace_id,
                 query=query,
@@ -1465,10 +1490,10 @@ class VFS:
             )
             await SearchPipeline(self._meta, blob=self._blob).dispatch(nts, run=run)
         items, next_key = run.page()
-        next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
+        next_cursor = encode_cursor("search", bind=bind, key=list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)
 
-    async def _refuse_readable_file_scope(self, namespace_id: str, path: str, principal_id: str) -> None:
+    async def _refuse_readable_file_scope(self, path: str, *, namespace_id: str, principal_id: str) -> None:
         """Raise ``ValueError`` when ``path``, a scope given without a trailing slash, names a readable file.
 
         A file the principal may not read is not refused, so the search answers as it would
@@ -1478,7 +1503,7 @@ class VFS:
         if file_meta is None or file_meta.is_deleted:
             return
         try:
-            await self._require_perm(principal_id, namespace_id, path, "read")
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
         except (PermissionDeniedError, NotFoundError):
             return
         raise PathRefusedError(
@@ -1486,7 +1511,7 @@ class VFS:
             f"search its directory {dir_prefix(posixpath.dirname(path))!r} or read the file"
         )
 
-    def _native_search_for(self, search_type: SearchType, query: str) -> NativeTextSearch | None:
+    def _native_search_for(self, search_type: SearchType, *, query: str) -> NativeTextSearch | None:
         """Return the store's native text search for ``search_type``, refusing a search this VFS cannot serve.
 
         Returns ``None`` for GLOB and FIND, and for REGEX when the store lacks the capability.
@@ -1528,7 +1553,7 @@ class VFS:
                 return
 
     def iter_list(
-        self, namespace_id: str, path_prefix: str, *, principal_id: str, recursive: bool = False
+        self, directory: str, *, namespace_id: str, principal_id: str, recursive: bool = False
     ) -> AsyncIterator[FileMeta]:
         """Yield every file :meth:`list` pages through, in the same order, one page at a time.
 
@@ -1537,26 +1562,28 @@ class VFS:
         """
         return self._iter_pages(
             lambda cursor: self.list(
-                namespace_id, path_prefix, principal_id=principal_id, recursive=recursive, cursor=cursor
+                directory, namespace_id=namespace_id, principal_id=principal_id, recursive=recursive, cursor=cursor
             )
         )
 
     def iter_children(
-        self, namespace_id: str, path_prefix: str, *, principal_id: str
+        self, directory: str, *, namespace_id: str, principal_id: str
     ) -> AsyncIterator[FileMeta | DirectoryEntry]:
         """Yield every entry :meth:`list_children` pages through; fetching follows :meth:`iter_list`."""
         return self._iter_pages(
-            lambda cursor: self.list_children(namespace_id, path_prefix, principal_id=principal_id, cursor=cursor)
+            lambda cursor: self.list_children(
+                directory, namespace_id=namespace_id, principal_id=principal_id, cursor=cursor
+            )
         )
 
     def iter_search(
         self,
-        namespace_id: str,
         query: str,
         *,
+        namespace_id: str,
+        principal_id: str,
         scope: str,
         search_type: SearchType,
-        principal_id: str,
         find_predicates: FindPredicates | None = None,
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
@@ -1564,8 +1591,8 @@ class VFS:
         """Yield every result :meth:`search` pages through; fetching follows :meth:`iter_list`."""
         return self._iter_pages(
             lambda cursor: self.search(
-                namespace_id,
                 query,
+                namespace_id=namespace_id,
                 scope=scope,
                 search_type=search_type,
                 principal_id=principal_id,
@@ -1576,10 +1603,10 @@ class VFS:
             )
         )
 
-    def iter_versions(self, namespace_id: str, path: str, *, principal_id: str) -> AsyncIterator[VersionMeta]:
+    def iter_versions(self, path: str, *, namespace_id: str, principal_id: str) -> AsyncIterator[VersionMeta]:
         """Yield every version :meth:`versions` pages through, newest first; fetching follows :meth:`iter_list`."""
         return self._iter_pages(
-            lambda cursor: self.versions(namespace_id, path, principal_id=principal_id, cursor=cursor)
+            lambda cursor: self.versions(path, namespace_id=namespace_id, principal_id=principal_id, cursor=cursor)
         )
 
     # --- execute ---
@@ -1587,8 +1614,8 @@ class VFS:
     async def execute(
         self,
         code: str,
-        namespace_id: str,
         *,
+        namespace_id: str,
         principal_id: str,
         provider_name: str,
         timeout: float | None = None,
@@ -1633,7 +1660,7 @@ class VFS:
         # Permission check on cwd (raises PermissionDeniedError — Tier 1).
         # Must precede provider construction so that no provider is instantiated
         # when the principal lacks execute permission.
-        await self._require_perm(principal_id, namespace_id, cwd, "execute")
+        await self._require_perm(cwd, principal_id=principal_id, namespace_id=namespace_id, operation="execute")
 
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
         provider = registry.resolve_execution_provider(provider_name)
@@ -1642,7 +1669,7 @@ class VFS:
         # exceptions to a structured result, then audit + record the invocation once
         # (success or failure).  The span parents the cwd check and the inner
         # file-operation spans, so the invocation and its inner operations form one trace.
-        with self._op("execute", _op_attrs(namespace_id, cwd, principal_id)):
+        with self._op("execute", attrs=_op_attrs(cwd, namespace_id=namespace_id, principal_id=principal_id)):
             # --- Construct session, FsOperations, and the FS-port the provider mounts ---
             session = Session(self, namespace_id, principal_id)
             # session.cd enforces read permission on cwd; it runs before the try, so a
@@ -1657,7 +1684,9 @@ class VFS:
             fs_port = SessionFsPort(session, effective_limits, counter, diagnostics)
             try:
                 result = await _run_until_timeout(
-                    provider.execute(code, fs_ops, fs_port, effective_limits), effective_timeout, diagnostics
+                    provider.execute(code, fs_ops, fs_port, effective_limits),
+                    timeout=effective_timeout,
+                    diagnostics=diagnostics,
                 )
             except asyncio.TimeoutError:
                 result = ExecutionResult(success=False, error_type="timeout", error_message="Execution timed out")
@@ -1738,7 +1767,7 @@ class VFS:
             except Exception:  # noqa: BLE001
                 _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)
                 result = ExecutionResult(success=False, error_type="internal_error", error_message="Execution error")
-            result = _apply_run_diagnostics(result, diagnostics, provider)
+            result = _apply_run_diagnostics(result, diagnostics=diagnostics, provider=provider)
 
             # Invocation-level audit + metrics, distinct from the per-operation audit
             # events of any state-changing file operations the executed code performed.
@@ -1758,9 +1787,9 @@ class VFS:
 
     async def run_gc(self, *, namespace_id: str | None = None):
         """Run garbage collection and return a GCResult."""
-        gc = GarbageCollector(self._meta, self._blob, self._config)
+        gc = GarbageCollector(self._meta, blob_store=self._blob, config=self._config)
         attrs = {"vfs.namespace": namespace_id} if namespace_id is not None else {}
-        with self._op("gc", attrs, child_spans=False):
+        with self._op("gc", attrs=attrs, child_spans=False):
             result = await gc.run(namespace_id)
         return result
 
@@ -1774,8 +1803,8 @@ class VFS:
         index profile is unchanged.
         """
         require_canonical(scope)
-        with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
-            count = await self._indexing.reindex(namespace_id, scope=scope)
+        with self._op("reindex", attrs={"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
+            count = await self._indexing.reindex(scope, namespace_id=namespace_id)
         return count
 
     async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:
@@ -1791,15 +1820,15 @@ class VFS:
     async def grant(
         self,
         *,
-        granter_id: str,
-        target_principal_id: str,
+        grantor_id: str,
+        grantee_id: str,
         namespace_id: str,
         path_prefix: str,
         operations: set[str],
     ) -> None:
-        """Grant `target_principal_id` the given operations on `path_prefix`.
+        """Grant `grantee_id` the given operations on `path_prefix`.
 
-        The `granter_id` principal MUST hold the `admin` operation on
+        The `grantor_id` principal MUST hold the `admin` operation on
         `path_prefix` (or a less-specific prefix that covers it) within the
         namespace; otherwise `PermissionDeniedError` is raised and no permission
         row is written.
@@ -1811,14 +1840,14 @@ class VFS:
         require_canonical(path_prefix)
         _require_grantable(path_prefix)
         if not await self._meta.check_permission(
-            principal_id=granter_id, namespace_id=namespace_id, path=path_prefix, operation="admin"
+            principal_id=grantor_id, namespace_id=namespace_id, path=path_prefix, operation="admin"
         ):
             raise PermissionDeniedError(
-                f"principal {granter_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"
+                f"principal {grantor_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"
             )
         perm = Permission(
             id=str(ULID()),
-            principal_id=target_principal_id,
+            principal_id=grantee_id,
             namespace_id=namespace_id,
             path_prefix=path_prefix,
             operations=operations,
@@ -1828,8 +1857,8 @@ class VFS:
         await audit_permission_change(
             self._meta,
             namespace_id=namespace_id,
-            principal_id=granter_id,
-            target_principal_id=target_principal_id,
+            grantor_id=grantor_id,
+            grantee_id=grantee_id,
             path_prefix=path_prefix,
             operations=operations,
             audit_log_enabled=self._config.audit_log_enabled,
@@ -1864,11 +1893,12 @@ class VFS:
             operation="bootstrap_admin",
             detail={"path_prefix": "/", "operations": ["admin"]},
         )
-        await audit(self._meta, event, audit_log_enabled=self._config.audit_log_enabled)
+        await audit(self._meta, event=event, audit_log_enabled=self._config.audit_log_enabled)
 
-    async def create_namespace(self, display_name: str, *, created_by: str) -> Namespace:
+    async def create_namespace(self, display_name: str, *, principal_id: str) -> Namespace:
         """Create and register a namespace, returning the Namespace record.
 
+        ``principal_id`` is recorded as the namespace's creator.
         Raises ``ConflictError`` when ``display_name`` is taken.  With auditing enabled,
         records a ``create_namespace`` audit event in the new namespace.
         """
@@ -1876,7 +1906,7 @@ class VFS:
             id=str(ULID()),
             display_name=display_name,
             created_at=datetime.now(timezone.utc),
-            created_by=created_by,
+            created_by=principal_id,
         )
         # set_name() is the uniqueness gate: a duplicate display_name raises ConflictError
         # and writes nothing, so claiming the name BEFORE persisting the namespace prevents
@@ -1888,7 +1918,7 @@ class VFS:
             await audit_namespace_creation(
                 self._meta,
                 namespace_id=ns.id,
-                principal_id=created_by,
+                principal_id=principal_id,
                 display_name=display_name,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
@@ -1911,6 +1941,6 @@ class VFS:
             await self._meta.put_principal(principal=p)
         return p
 
-    async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
+    async def resolve_name(self, display_name: str, *, entity_type: str) -> str | None:
         """Return the entity ID for a display name, or None."""
         return await self._meta.resolve_name(entity_type=entity_type, display_name=display_name)

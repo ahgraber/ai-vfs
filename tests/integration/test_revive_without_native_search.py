@@ -43,23 +43,23 @@ async def vfs_without_native(request, tmp_path, monkeypatch) -> AsyncIterator[VF
 async def test_write_revives_a_tombstoned_file_with_its_identity_and_history(vfs_without_native):
     vfs = vfs_without_native
     principal = await vfs.create_principal("revive-admin")
-    namespace = await vfs.create_namespace("revive", created_by=principal.id)
+    namespace = await vfs.create_namespace("revive", principal_id=principal.id)
     await vfs.bootstrap_admin(principal_id=principal.id, namespace_id=namespace.id)
     await vfs.grant(
-        granter_id=principal.id,
-        target_principal_id=principal.id,
+        grantor_id=principal.id,
+        grantee_id=principal.id,
         namespace_id=namespace.id,
         path_prefix="/",
         operations={"admin", "read", "write", "delete"},
     )
-    await vfs.write(namespace.id, "/x.md", b"one", principal_id=principal.id)
-    before = await vfs.stat(namespace.id, "/x.md", principal_id=principal.id)
-    await vfs.delete(namespace.id, "/x.md", principal_id=principal.id)
+    await vfs.write("/x.md", namespace_id=namespace.id, data=b"one", principal_id=principal.id)
+    before = await vfs.stat("/x.md", namespace_id=namespace.id, principal_id=principal.id)
+    await vfs.delete("/x.md", namespace_id=namespace.id, principal_id=principal.id)
 
-    revived = await vfs.write(namespace.id, "/x.md", b"three", principal_id=principal.id)
+    revived = await vfs.write("/x.md", namespace_id=namespace.id, data=b"three", principal_id=principal.id)
 
-    after = await vfs.stat(namespace.id, "/x.md", principal_id=principal.id)
-    history = (await vfs.versions(namespace.id, "/x.md", principal_id=principal.id)).items
+    after = await vfs.stat("/x.md", namespace_id=namespace.id, principal_id=principal.id)
+    history = (await vfs.versions("/x.md", namespace_id=namespace.id, principal_id=principal.id)).items
     assert (after.id, after.is_deleted, revived.version_number) == (before.id, False, 3)
     assert [version.version_number for version in history] == [3, 2, 1]
-    assert await vfs.read(namespace.id, "/x.md", principal_id=principal.id) == b"three"
+    assert await vfs.read("/x.md", namespace_id=namespace.id, principal_id=principal.id) == b"three"

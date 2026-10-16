@@ -64,7 +64,7 @@ class Session:
             resolved += "/"
         # Check the stored form itself: resolving it again can change a path that starts with "//".
         await self._vfs.require_permission(
-            self._namespace_id, resolved, principal_id=self._principal_id, operation="read"
+            resolved, namespace_id=self._namespace_id, principal_id=self._principal_id, operation="read"
         )
         self._cwd = resolved
 
@@ -76,23 +76,28 @@ class Session:
         Raises the error the action itself would raise otherwise.
         """
         await self._vfs.require_permission(
-            self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id, operation=operation
+            resolve_path(self._cwd, path),
+            namespace_id=self._namespace_id,
+            principal_id=self._principal_id,
+            operation=operation,
         )
 
     async def stat(self, path: str) -> FileStat:
         """Return the file record and current size for ``path``."""
-        return await self._vfs.stat(self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id)
+        return await self._vfs.stat(
+            resolve_path(self._cwd, path), namespace_id=self._namespace_id, principal_id=self._principal_id
+        )
 
     async def lookup(self, path: str) -> FileStat | DirectoryEntry | None:
         """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``."""
         return await self._vfs.lookup(
-            self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id
+            resolve_path(self._cwd, path), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
 
     async def stat_many(self, paths: list[str]) -> dict[str, FileStat]:
         """Return ``stat`` of each readable path, keyed by the path resolved through cwd."""
         resolved = [resolve_path(self._cwd, path) for path in paths]
-        return await self._vfs.stat_many(self._namespace_id, resolved, principal_id=self._principal_id)
+        return await self._vfs.stat_many(resolved, namespace_id=self._namespace_id, principal_id=self._principal_id)
 
     async def list(
         self,
@@ -104,8 +109,8 @@ class Session:
     ) -> Page[FileMeta]:
         """Return one page of files under ``path_prefix``."""
         return await self._vfs.list(
-            self._namespace_id,
             resolve_path(self._cwd, path_prefix),
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
             recursive=recursive,
             limit=limit,
@@ -121,8 +126,8 @@ class Session:
     ) -> Page[FileMeta | DirectoryEntry]:
         """Return one page of the direct files and child directories of ``path_prefix``."""
         return await self._vfs.list_children(
-            self._namespace_id,
             resolve_path(self._cwd, path_prefix),
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
             limit=limit,
             cursor=cursor,
@@ -131,8 +136,8 @@ class Session:
     async def read(self, path: str, *, version_number: int | None = None) -> bytes:
         """Read content of ``path``."""
         return await self._vfs.read(
-            self._namespace_id,
             resolve_path(self._cwd, path),
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
             version_number=version_number,
         )
@@ -146,9 +151,9 @@ class Session:
     ) -> VersionMeta:
         """Write ``content`` to ``path``."""
         return await self._vfs.write(
-            self._namespace_id,
             resolve_path(self._cwd, path),
-            content,
+            namespace_id=self._namespace_id,
+            data=content,
             principal_id=self._principal_id,
             expected_version=expected_version,
         )
@@ -156,7 +161,7 @@ class Session:
     async def delete(self, path: str) -> VersionMeta:
         """Tombstone ``path``."""
         return await self._vfs.delete(
-            self._namespace_id, resolve_path(self._cwd, path), principal_id=self._principal_id
+            resolve_path(self._cwd, path), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
 
     async def copy(
@@ -168,9 +173,9 @@ class Session:
     ) -> VersionMeta:
         """Copy ``src`` to ``dst``."""
         return await self._vfs.copy(
-            self._namespace_id,
-            resolve_path(self._cwd, src),
-            resolve_path(self._cwd, dst),
+            namespace_id=self._namespace_id,
+            src=resolve_path(self._cwd, src),
+            dst=resolve_path(self._cwd, dst),
             principal_id=self._principal_id,
             expected_version=expected_version,
         )
@@ -178,9 +183,9 @@ class Session:
     async def move(self, src: str, dst: str, *, replace: bool = False) -> VersionMeta:
         """Move ``src`` to ``dst``."""
         return await self._vfs.move(
-            self._namespace_id,
-            resolve_path(self._cwd, src),
-            resolve_path(self._cwd, dst),
+            namespace_id=self._namespace_id,
+            src=resolve_path(self._cwd, src),
+            dst=resolve_path(self._cwd, dst),
             principal_id=self._principal_id,
             replace=replace,
         )
@@ -194,8 +199,8 @@ class Session:
     ) -> Page[VersionMeta]:
         """Return one page of the version history of ``path``, newest first."""
         return await self._vfs.versions(
-            self._namespace_id,
             resolve_path(self._cwd, path),
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
             limit=limit,
             cursor=cursor,
@@ -204,9 +209,9 @@ class Session:
     async def rollback(self, path: str, target_version: int) -> VersionMeta:
         """Roll ``path`` back to ``target_version``."""
         return await self._vfs.rollback(
-            self._namespace_id,
             resolve_path(self._cwd, path),
-            target_version,
+            namespace_id=self._namespace_id,
+            target_version=target_version,
             principal_id=self._principal_id,
         )
 
@@ -228,8 +233,8 @@ class Session:
         ``ANY`` = ranked-OR) and is ignored for GLOB, FIND, and REGEX.
         """
         return await self._vfs.search(
-            self._namespace_id,
             query,
+            namespace_id=self._namespace_id,
             scope=resolve_path(self._cwd, scope),
             search_type=search_type,
             principal_id=self._principal_id,
@@ -245,8 +250,8 @@ class Session:
     def iter_list(self, path_prefix: str, *, recursive: bool = False) -> AsyncIterator[FileMeta]:
         """Yield every file under ``path_prefix``, one page at a time."""
         return self._vfs.iter_list(
-            self._namespace_id,
             resolve_path(self._cwd, path_prefix),
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
             recursive=recursive,
         )
@@ -254,7 +259,7 @@ class Session:
     def iter_children(self, path_prefix: str) -> AsyncIterator[FileMeta | DirectoryEntry]:
         """Yield every direct file and child directory of ``path_prefix``."""
         return self._vfs.iter_children(
-            self._namespace_id, resolve_path(self._cwd, path_prefix), principal_id=self._principal_id
+            resolve_path(self._cwd, path_prefix), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
 
     def iter_search(
@@ -269,8 +274,8 @@ class Session:
     ) -> AsyncIterator[SearchResult]:
         """Yield every result for ``query`` in ``scope``."""
         return self._vfs.iter_search(
-            self._namespace_id,
             query,
+            namespace_id=self._namespace_id,
             scope=resolve_path(self._cwd, scope),
             search_type=search_type,
             principal_id=self._principal_id,
@@ -282,8 +287,8 @@ class Session:
     def iter_versions(self, path: str) -> AsyncIterator[VersionMeta]:
         """Yield every version of ``path``, newest first."""
         return self._vfs.iter_versions(
-            self._namespace_id,
             resolve_path(self._cwd, path),
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
         )
 
@@ -303,7 +308,7 @@ class Session:
         """
         return await self._vfs.execute(
             code,
-            self._namespace_id,
+            namespace_id=self._namespace_id,
             principal_id=self._principal_id,
             provider_name=provider_name,
             timeout=timeout,
