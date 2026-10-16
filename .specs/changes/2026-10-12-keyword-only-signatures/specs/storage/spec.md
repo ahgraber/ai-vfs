@@ -12,7 +12,7 @@ The protocol SHALL declare every method the VFS calls on a metadata store, and S
 A method that only native text search uses SHALL belong to the optional `NativeTextSearch` capability (search `NativeTextSearchCapability`), not to this protocol.
 A search artifact update SHALL replace the artifact of one provider key on one version and SHALL keep the artifacts of all other provider keys on that version.
 `close()` SHALL release the connections and other resources that the store holds; when the VFS is closed, it SHALL close its metadata store.
-Every protocol method SHALL take its arguments as file-operations `KeywordOnlyArguments` states, and the VFS SHALL pass every argument after the first by name.
+Every protocol method SHALL take its arguments as file-operations `KeywordOnlyArguments` states, and the VFS SHALL pass every argument by name.
 The protocol spans two backend families — **relational** (SQLite, Postgres, and any other RDBMS) and **document** (MongoDB-wire stores, including Azure Cosmos DB for MongoDB) — and is defined at the **weakest common denominator** of the two, so any backend in either family is substitutable behind it (see `MetadataTransactions`, `MetadataCASSemantics`).
 The shipped exemplar adapters are SQLite, Postgres, and MongoDB; each round-trips files and versions identically and persists the extensible `search_meta` and `detail` fields as backend-native structures (JSON for SQLite, JSONB for Postgres, subdocuments for document stores).
 
@@ -101,7 +101,7 @@ Serves: store-contract-by-name
 
 #### Scenario: MinimalAdapterRunsEndToEnd
 
-- **GIVEN** a third-party metadata store that implements every method of the MetadataStore protocol with the protocol's parameter names, declares every parameter after the first keyword-only, implements no other method, and whose `native_text_search()` returns `None`
+- **GIVEN** a third-party metadata store that implements every method of the MetadataStore protocol with the protocol's parameter names, declares every parameter keyword-only, implements no other method, and whose `native_text_search()` returns `None`
 - **WHEN** a VFS over it initializes, writes, reads, lists, runs GLOB, FIND, and REGEX searches, moves, deletes, runs GC and reindex, and closes
 - **THEN** every operation completes without an `AttributeError` or `TypeError`, and the store's `close()` ran once
 
@@ -114,7 +114,7 @@ Serves: store-contract-by-name
 #### Scenario: OptionalArgumentIsKeywordOnly
 
 - **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a file F with three versions
-- **WHEN** `get_version(F.id, 2)` is called with the version number as a positional argument, and then `get_version(F.id, version_number=2)` is called
+- **WHEN** `get_version(F.id, 2)` is called with the version number as a positional argument, and then `get_version(file_id=F.id, version_number=2)` is called
 - **THEN** the first call raises `TypeError`, and the second returns version 2
 
 #### Scenario: ArtifactUpdateKeepsOtherProviderKeys
@@ -123,10 +123,10 @@ Serves: store-contract-by-name
 - **WHEN** the artifact under A is updated
 - **THEN** the version holds the new artifact under A and the unchanged artifact under B
 
-#### Scenario: SecondArgumentByName
+#### Scenario: EveryArgumentByName
 
 - **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a file at `/a.md` in namespace N
-- **WHEN** `get_file(N, "/a.md")` is called with the path positional, and then `get_file(N, path="/a.md")` is called
+- **WHEN** `get_file(N, path="/a.md")` is called with the namespace positional, and then `get_file(namespace_id=N, path="/a.md")` is called
 - **THEN** the first call raises `TypeError`, and the second returns the file
 
 ### Requirement: BlobStoreProtocol
@@ -151,7 +151,7 @@ Serves: store-contract-by-name
 #### Scenario: S3AdapterRoundTrip
 
 - **GIVEN** an S3BlobStore initialized against blob_store_uri="s3://my-bucket/aifs"
-- **WHEN** `put(content_hash, data=data)` is called and then `get(content_hash)`
+- **WHEN** `put(content_hash=content_hash, data=data)` is called and then `get(content_hash=content_hash)`
 - **THEN** the returned bytes equal `data`, and a second `put` of the same hash is a no-op
 
 #### Scenario: LocalStoreCloseHasNoEffect
@@ -172,8 +172,8 @@ Serves: store-contract-by-name
 - **WHEN** a VFS over it is closed
 - **THEN** the store's `close()` ran once
 
-#### Scenario: BlobPutDataByName
+#### Scenario: BlobPutArgumentsByName
 
 - **GIVEN** a local FS or S3 blob store
-- **WHEN** `put(content_hash, data)` is called with the data positional
+- **WHEN** `put(content_hash, data=data)` is called with the content hash positional
 - **THEN** the call raises `TypeError`, and no blob is stored under `content_hash`

@@ -86,6 +86,8 @@ For multi-step tasks, state a brief plan defining the step task and associated v
 - Make parameters keyword-only.
   A function may take at most one positional parameter, its first; make every other parameter keyword-only.
   In a new signature, put first the value the call acts on (a path, a query, the code to run), and pass context such as a namespace or principal by keyword.
+  An operation on a source and a destination takes both by keyword.
+  Methods of a protocol take every parameter by keyword.
   A function whose caller is code this project does not own (the Python data model, a third-party library, a sandbox runtime, or pytest) keeps the signature that caller uses.
 - Use structured logging where the project uses logging.
 - Run lint/format/test through project tooling when available; do not hand-format code.

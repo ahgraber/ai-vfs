@@ -139,7 +139,9 @@ Serves: calls-name-their-values
 
 A function or method of the public surface of the `vfs` package SHALL accept at most one argument by position, for its first parameter; every other parameter SHALL be keyword-only, so a caller names every value after the first.
 The public surface is every function, method, and class constructor that the `vfs` package exports, and every method of the protocols that third-party stores and providers implement: `MetadataStore`, `BlobStore`, and `NativeTextSearch` (storage `MetadataStoreProtocol`, `BlobStoreProtocol`; search `NativeTextSearchCapability`), `ExecutionProvider` (execution `ExecutionProtocol`), and the FS-port (execution `FsPortContract`).
-A `VFS` method that a `Session` method mirrors (session `SessionProxiesVFS`) SHALL take as its first parameter the argument that the `Session` method takes first, and SHALL take `namespace_id` and `principal_id` by keyword, so the two calls have the same form.
+A `VFS` method that a `Session` method mirrors (session `SessionProxiesVFS`) SHALL take by position the same parameter as the `Session` method, if any, and SHALL take `namespace_id` and `principal_id` by keyword, so the two calls have the same form.
+`copy` and `move` on `VFS` and `Session` SHALL take both `src` and `dst` by keyword.
+Every method of a protocol that stores and providers implement SHALL take every parameter by keyword.
 The injected verbs that sandboxed code calls (execution `ShellOperationsLayer`) are outside this rule: each keeps the positional arguments of the shell command it replicates.
 
 Serves: calls-name-their-values, store-contract-by-name
@@ -147,7 +149,7 @@ Serves: calls-name-their-values, store-contract-by-name
 #### Scenario: LeadingArgumentByPosition
 
 - **GIVEN** a `Session` whose principal may write `/a.md`
-- **WHEN** the principal calls `session.write("/a.md", content=b"text")`
+- **WHEN** the principal calls `session.write("/a.md", data=b"text")`
 - **THEN** the call writes a new version of `/a.md`
 
 #### Scenario: PositionalOptionalArgumentRefused

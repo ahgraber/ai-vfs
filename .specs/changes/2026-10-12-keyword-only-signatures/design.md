@@ -21,10 +21,12 @@ That change has not been applied, so its text can still change before it syncs.
 
 **Chosen:** A function or method takes at most one positional parameter, its first; every other parameter is keyword-only.
 The first parameter may be required or optional.
+"At most one" includes none: `SourceAndDestinationByName` and `ProtocolsTakeKeywordsOnly` name the functions that take no argument by position.
 
 **Rationale:** This is the common Python form for a verb with options, such as `subprocess.run(args, *, ...)` and `json.dumps(obj, *, ...)`.
 Every method then has one predictable call form: only the first value may be unnamed.
-It closes the silent swaps this codebase has, because every swappable pair has its second member after the first position: `move` and `copy` (`src`, `dst`), and the store's `rename_file`, `rename_prefix`, and `restore_from_trash`. ruff `PLR0917` with `max-positional-args = 1` checks exactly this line, so no project code is needed to enforce it (`RuffChecksTheRule`).
+It closes the silent swaps this codebase has, because every swappable pair has its second member after the first position: `move` and `copy` (`src`, `dst`), and the store's `rename_file`, `rename_prefix`, and `restore_from_trash`.
+The subject that takes the positional slot is a reviewer's judgment, but a wrong choice only makes a call read worse: with at most one positional parameter, no pair can bind silently, so the contradiction that sank the role-based line does not return. ruff `PLR0917` with `max-positional-args = 1` checks exactly this line, so no project code is needed to enforce it (`RuffChecksTheRule`).
 
 **Alternatives considered:**
 
@@ -34,7 +36,7 @@ It closes the silent swaps this codebase has, because every swappable pair has i
 
 ### Decision: VfsLeadsWithThePath
 
-**Chosen:** Each `VFS` method that a `Session` method mirrors takes as its first parameter the argument the `Session` method takes first (the path, the source path, the query, or the code), and takes `namespace_id` and `principal_id` by keyword: `read(path, *, namespace_id, principal_id, version_number=None)`, `move(src, *, dst, namespace_id, principal_id, replace=False)`.
+**Chosen:** Each `VFS` method that a `Session` method mirrors takes the same positional parameter as the `Session` method (the path, the query, or the code), and takes `namespace_id` and `principal_id` by keyword: `read(path, *, namespace_id, principal_id, version_number=None)`, `move(*, src, dst, namespace_id, principal_id, replace=False)`.
 
 **Rationale:** Under `OneLeadingPositional`, the first parameter is the one a caller may leave unnamed, so it should be the value the call is about.
 A namespace is context, like the principal; the path names what the call acts on.
@@ -45,19 +47,71 @@ The reorder cannot rebind an old call silently: an old call passes the namespace
 
 - Keep the namespace first: `vfs.read(ns, path="/a.md", principal_id=p)` leaves the least informative value unnamed and keeps two call forms for one operation.
 
-### Decision: StoresKeepTheirOrder
+### Decision: SourceAndDestinationByName
 
-**Chosen:** Store protocol methods keep their parameter order; the first parameter stays positional and the rest become keyword-only, for example `get_file(namespace_id, *, path)` and `rename_file(file_id, *, src_path, dst_path)`.
-The VFS passes every argument after the first by name.
-The `NativeTextSearch` capability already has this shape and does not change.
+**Chosen:** `copy` and `move` on `VFS` and `Session` take both `src` and `dst` by keyword: `session.move(src="/a.md", dst="/b.md")`.
+The user decided this on 2026-10-15.
 
-**Rationale:** Store authors are few, and the VFS is the only caller, so a reorder would cost every adapter and buy no readability at call sites that users never write.
-Passing by name from the VFS gives the store-author story its outcome: an adapter with the protocol's names receives each value under its name.
+**Rationale:** A source and a destination have equal standing, so leaving one unnamed (`copy("/a", dst="/b")`) reads lopsided.
+Their swap is the harm the `calls-name-their-values` story names: `move` with the two exchanged and `replace=True` overwrites the wrong file.
+The convention for their order is clear; the risk is a slip, not an ambiguity, and naming both refuses the slip.
+The injected shell verbs keep their shell-style positional arguments under `ExemptionByCaller`, so sandboxed code is unaffected.
+The signature pins in `tests/unit/test_protocol_surface.py` check the zero-positional form, which ruff `PLR0917` cannot tell from a one-positional one.
 
 **Alternatives considered:**
 
-- Reorder store methods to lead with the path, like `VFS`: more churn in three adapters for no caller-visible gain.
-- Require only that the VFS passes by name, and leave adapters free to declare positional parameters: weaker than the rule the rest of the package follows, and the shipped adapters are pinned to the protocol's parameter kinds by `test_store_signatures_match_protocol`.
+- `copy(src, *, dst)`: follows `OneLeadingPositional` mechanically, but names only one of two equal values.
+- `copy(src, dst, *, ...)`, as `shutil.copy` and `os.rename` do: keeps the swap this change exists to refuse, and returns to where the protocol-surface-cleanup change left `src` and `dst`.
+
+### Decision: ProtocolsTakeKeywordsOnly
+
+**Chosen:** Every method of a protocol that stores and providers implement takes every parameter by keyword: `MetadataStore`, `BlobStore`, the `NativeTextSearch` capability, `ExecutionProvider`, and the FS-port.
+For example `get_file(*, namespace_id, path)`, `put(*, content_hash, data)`, `execute(*, code, fs_ops, fs_port, resource_limits)`, and `read(*, path)`.
+The FS-port methods that refuse an operation (`symlink`, `readlink`, `chmod`, `utime`) declare `(self, *, path)`.
+Parameter order does not change; with every parameter keyword-only it is not part of the contract.
+The VFS and the sandbox adapters pass every argument by name.
+A test checks that no protocol method takes a parameter by position.
+The user decided this on 2026-10-15, replacing the decision that store methods keep their first parameter positional.
+
+**Rationale:** Many store methods look a value up by a composite key, such as a file by `(namespace_id, path)` or a permission by principal, namespace, and path; no part of the key is the subject, so leaving one part unnamed is arbitrary.
+Python practice offers both orders for such keys (`configparser.get(section, option)` against `re.search(pattern, string)`), so convention does not settle it; the closest storage precedent, the boto3 clients, refuses positional arguments outright.
+Keyword-only names fix the identifier vocabulary (`namespace_id`, `file_id`, `content_hash`) that every implementation shares.
+One rule for every protocol needs no per-method judgment, and a test checks it completely.
+The calls are longer, but the VFS and the sandbox adapters write all of them.
+
+**Alternatives considered:**
+
+- Keep the first parameter positional, leading with the key the method looks up by, outermost scope first (`get_file(namespace_id, *, path)`): a Fable assessor recommended it on 2026-10-15 as the "scope, then item" convention; it needs the criterion written where store authors read it, and it leaves one part of a composite key unnamed.
+- Lead with the path or scope, as the `VFS` does (`get_file(path, *, namespace_id)`): about a third of the namespace-scoped methods (`check_permission`, `list_search_files`, the native-search candidate queries) have no clear subject and would need the keyword-only form anyway, so it mixes two forms by per-method judgment.
+- Keyword-only for the FS-port and `ExecutionProvider` excepted, as verbs on a file or on code: the rule would then depend on classifying each protocol, and the callers are this project's adapters, so the shorter calls buy little.
+
+### Decision: ParameterNamesStandardized
+
+**Chosen:** This change renames the parameters listed in the proposal's Scope, following four conventions:
+
+- A `bytes` parameter is named `data`.
+- A parameter that names a directory is named `directory`, or ends in `_dir` in a compound name; `scope` keeps its name, because a search root is possibly recursive.
+- A call with one principal names it `principal_id`; a call with two principals names each by its role, as `grant` takes `grantor_id` and `grantee_id`.
+- The identifier of a stored progress record is a `key`; a `name` is human-readable.
+
+The user decided each rename on 2026-10-15.
+The conventions are recorded here, not in `AGENTS.md`.
+
+**Rationale:** Keyword-only makes every parameter name part of the contract, and on the protocols every caller and every implementation writes each name; a rename after this change breaks them, and no release exists yet.
+`data` is the blob store's and the FS-port's existing name for bytes, and `text` already names `str` content (`index_text`).
+`directory` and `_dir` survive the posix-filesystem-semantics change, which makes directories records: "prefix" describes today's string matching, not the object.
+`src` and `dst` are neutral about the object type; the method name (`rename_file`, `rename_dir`) carries it.
+The audit log already records every acting principal as `principal_id`.
+`dir` alone would shadow a Python builtin, which the project's ruff configuration (`A002`) flags.
+
+**Alternatives considered:**
+
+- Keep the names: freezes `batch` beside `limit`, `mode` beside `match_mode`, and `name` beside `key` for the same roles.
+- `content` for bytes everywhere: matches `content_hash`, but the user reads `content` as text.
+- `granted_by` and `granted_to`: visually distinct, but drops the `_id` suffix every other identifier has; `grantor` and `grantee` are the established pair, also used by SQL privilege views.
+- Rename the model fields with the parameters: needs a schema migration for no caller-visible gain.
+
+The injected `write` verb's code takes `content` while the execution spec states `write(path, data)`; the code changes to match the spec.
 
 ### Decision: ExemptionByCaller
 
@@ -101,10 +155,10 @@ If the check becomes a burden, for example if `noqa` comments keep spreading or 
 
 ### Decision: RuleStatedOnce
 
-**Chosen:** file-operations `KeywordOnlyArguments` states the rule, the public surface, and the `VFS`-mirrors-`Session` shape.
-The storage and execution protocol requirements refer to it.
+**Chosen:** file-operations `KeywordOnlyArguments` states the rule, the public surface, the `VFS`-mirrors-`Session` shape, the source-and-destination form, and the keyword-only protocol methods.
+The storage, search, and execution protocol requirements refer to it.
 A requirement that only cites a method (`BatchedStat`, `PathLookup`, `PermissionCheck`, `HumanFriendlyNames`) drops its restated signature.
-A requirement that defines a protocol member (`ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, `TierBasedRetention`, `VfsExecutePermission`) shows the new form.
+A requirement that defines a protocol member (`ExecutionProtocol`, `FsPortContract`, `FsOperationsFactory`, `TierBasedRetention`, `VfsExecutePermission`, `NativeTextSearchCapability`) shows the new form.
 
 **Rationale:** One statement of the rule cannot drift between capabilities, and a restated signature in a citing requirement goes stale when the code changes.
 
@@ -167,7 +221,7 @@ Each group updates its own call sites and tests, so the suite passes after each 
 ```text
 dataclasses (models, paging, execution results and limits)
   └─ storage protocols and stores (MetadataStore, BlobStore, retention queries)
-       └─ search pipeline (internal functions; the capability keeps its shape)
+       └─ search pipeline and the NativeTextSearch capability (keyword-only)
             └─ VFS (path first) and its internal helpers (access, gc, observability)
                  └─ Session and resolve_path
                       └─ execution (ExecutionProvider, FS-port, fs_operations_for, providers)
@@ -183,9 +237,9 @@ dataclasses (models, paging, execution results and limits)
   Mitigation: nine such sites exist in `src/vfs` and `demo/backend`; a task reviews each one.
 - **The demo agent's tool descriptions or prompts show `VFS` calls in the old order.**
   Mitigation: a task searches the demo's prompt and docstring text.
-- **Parameter names become part of the public contract while some are inconsistent** (`Session.write(path, content)` against `FsPort.write(path, data)`; `path_prefix` on `list` against `path` on `lookup`; `after` on store pagers against `cursor` on `VFS` pagers).
+- **Parameter names become part of the public contract.**
   A later rename breaks callers.
-  Mitigation: the CHANGELOG entry says so; renaming is a separate decision that is cheapest before the first release.
+  Mitigation: `ParameterNamesStandardized` settles the inconsistent names before the first release; the names it keeps differ on purpose (`after`, `cursor`, and `start_at` are three kinds of position; `path` and `directory` name different objects), and the CHANGELOG entry lists the renames.
 - **A preview rule changes between ruff releases.**
   Mitigation: the `ruff-pre-commit` revision pins the version; a bump that changes the rule shows up as new hook failures in the bump's own commit.
 - **A third-party store or provider written against the old protocols fails on its first call.**
