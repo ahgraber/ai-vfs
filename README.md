@@ -52,7 +52,7 @@ On a large database, run it in a maintenance window.
 
 ## File operations at scale
 
-`move(src, dst, replace=False)` keeps the file identity and version history.
+`move(src=..., dst=..., replace=False)` keeps the file identity and version history.
 It creates no version.
 By default, a live destination raises `DestinationExistsError`.
 With `replace=True`, the destination owner moves to `/.trash/<file_id>/<basename>` and retains its history.
@@ -73,7 +73,7 @@ Cursors are opaque.
 Each cursor is bound to the principal, the operation, and the arguments of the call that minted it.
 A cursor passed to a different call, or whose cursor version is not the current one, raises `ValueError`; start again without a cursor.
 
-`list(path_prefix)` returns the files directly under the prefix; pass `recursive=True` for the whole subtree.
+`list(directory)` returns the files directly under the directory; pass `recursive=True` for the whole subtree.
 `list_children` returns the direct files and the child directories (paths ending in `/`).
 `versions(path)` returns history newest first; to read a known version, pass `version_number=N` to `read`.
 `list` and `list_children` order paths by byte order (what `LC_ALL=C ls` prints) on every backend.

@@ -107,10 +107,18 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 8. Notebooks and documentation
 
-- [ ] 8.1 Run the type checker once over Python the tests do not cover (`uvx ty check src demo/backend notebooks`), and fix each reported call that passes a keyword-only argument by position (design `CallSitesFoundByTestsAndOneTypeCheck`).
-- [ ] 8.2 Update the calls in `notebooks/01_vfs_tour.py`, `02_remote_backends.py`, `03_pydantic_ai_codemode.py`, and `langgraph_smoke.py`, and run each notebook that needs no external service.
-- [ ] 8.3 Search the docs site pages and `notebooks/README.md` for call examples, and update each one.
-- [ ] 8.4 Update docstrings in `src/vfs` and `demo/backend` that show a call in the old form.
+- [x] 8.1 Run the type checker once over Python the tests do not cover (`uv run ty check src demo/backend notebooks`), and fix each reported call that passes a keyword-only argument by position (design `CallSitesFoundByTestsAndOneTypeCheck`).
+  Result (2026-10-16): no call passes a keyword-only argument by position; the earlier groups fixed each one.
+- [x] 8.2 Update the calls in `notebooks/01_vfs_tour.py`, `02_remote_backends.py`, `03_pydantic_ai_codemode.py`, and `langgraph_smoke.py`, and run each notebook that needs no external service.
+  Result (2026-10-16): the earlier groups updated the calls; the `list()` prose in `01_vfs_tour.py` names `directory`.
+  `01_vfs_tour.py`, `03_pydantic_ai_codemode.py`, and `langgraph_smoke.py` (run with `uv run --with langgraph`) ran to the end with top-level `await`.
+  `02_remote_backends.py` needs the Postgres and MinIO demo stack and did not run.
+- [x] 8.3 Search the docs site pages and `notebooks/README.md` for call examples, and update each one.
+  Result (2026-10-16): the docs site builds from `README.md` and the docstrings; `README.md` names the `list` parameter `directory` and passes `move` its `src` and `dst` by keyword.
+  `notebooks/README.md` shows no call.
+- [x] 8.4 Update docstrings in `src/vfs` and `demo/backend` that show a call in the old form.
+  Result (2026-10-16): the two docstrings in `access/predicate.py` show `prefix_matches(prefix, path=path)`.
+  The other call forms in docstrings and comments already match the current signatures, or are SQL, standard library calls, or sandbox verbs, which keep their positional shape.
 
 ## 9. Test helpers
 

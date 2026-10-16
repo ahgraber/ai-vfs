@@ -37,7 +37,7 @@ def _read_rules_with_shadowing_denies(
 
 
 def _sql_prefix(path_column: Any, *, prefix: str) -> Any:
-    """Compile ``prefix_matches(prefix, path)`` to SQL for ``path_column``.
+    """Compile ``prefix_matches(prefix, path=path)`` to SQL for ``path_column``.
 
     Mirrors the evaluator's two arms exactly: the path equals the prefix, or the path is
     under the prefix at a segment boundary.  ``path_startswith`` matches the prefix literally, so a ``_``,
@@ -64,7 +64,7 @@ def sql_visible_predicate(rules: Iterable[Permission], *, path_column: Any) -> A
 
 
 def _mongo_prefix_pattern(prefix: str) -> str:
-    """Compile ``prefix_matches(prefix, path)`` to a regex, matching the evaluator's two arms.
+    """Compile ``prefix_matches(prefix, path=path)`` to a regex, matching the evaluator's two arms.
 
     The path equals the prefix, or it starts with the prefix's directory form.  Both arms
     are escaped, so a ``.`` or other regex metacharacter in a granted prefix matches

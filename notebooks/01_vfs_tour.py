@@ -158,7 +158,7 @@ print("size in bytes:", meta.size)
 # %% [markdown]
 # ### list
 #
-# `list()` returns one page of the files directly under `path_prefix`, in byte
+# `list()` returns one page of the files directly under `directory`, in byte
 # order of path, as a `Page` (`items`, `next_cursor`); `iter_list()` yields every
 # file.  Entries the acting principal cannot read are silently omitted (invisible
 # pruning); the result shape never reveals inaccessible paths.  Add

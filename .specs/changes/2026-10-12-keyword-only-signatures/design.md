@@ -220,15 +220,15 @@ The first task compares each copy with the synced baseline and copies again any 
 ### Decision: CallSitesFoundByTestsAndOneTypeCheck
 
 **Chosen:** The test suite finds the call sites it executes.
-For Python the tests do not execute (notebooks, branches without a test), a one-time type-checker run (`uvx ty check src demo/backend notebooks`) reports each call that passes a keyword-only argument by position.
+For Python the tests do not execute (notebooks, branches without a test), a one-time type-checker run (`uv run ty check src demo/backend notebooks`) reports each call that passes a keyword-only argument by position.
 Markdown examples in the docs site are searched by hand.
-The type checker is not added to the project's tooling.
+`ty` is in the `lint` dependency group (decided with the user on 2026-10-16), and no hook or CI step runs it.
 
 **Rationale:** A positional call into a keyword-only function fails only when it runs, and a type checker reports these calls without running them.
 
 **Alternatives considered:**
 
-- Add a type checker to the project's tooling: a separate decision with its own cost in annotation fixes.
+- Run the type checker in a hook or CI: a separate decision with its own cost in annotation fixes.
 - Rely on `grep`: misses indirect calls such as `asyncio.to_thread(func, a, b)` and `functools.partial`.
 
 ## Architecture
