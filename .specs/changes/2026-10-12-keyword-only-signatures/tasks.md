@@ -137,8 +137,10 @@ A test that pins a signature shape changes with the signature, because this chan
   Four are module-level or nested methods whose `self` ruff counts as a positional parameter.
 - [x] 9.2 Update the callers of each changed helper, and run the full suite.
   Result (2026-10-16): the integration suite found one call that the rewrite missed, through the `admin_factory` fixture, and it is fixed.
-- [ ] 9.3 Test: add a smoke test in `demo/tests/` that runs the demo's startup in `demo/backend/__main__.py` with the model endpoint, the web server, and tracing replaced, and checks the arguments each startup call receives.
+- [x] 9.3 Test: add a smoke test in `demo/tests/` that runs the demo's startup in `demo/backend/__main__.py` with the model endpoint, the web server, and tracing replaced, and checks the arguments each startup call receives.
   No test runs that startup today, so a call there that the rewrite misses (such as one made through `asyncio.to_thread`) fails only when the demo starts.
+  Result (2026-10-16): `demo/tests/test_demo_startup.py` runs `serve` with the world, agent, and app real.
+  With the `asyncio.to_thread` call reverted to positional arguments, the test fails with a `TypeError`.
 
 ## 10. Enforcement
 
