@@ -26,7 +26,8 @@ The first parameter may be required or optional.
 **Rationale:** This is the common Python form for a verb with options, such as `subprocess.run(args, *, ...)` and `json.dumps(obj, *, ...)`.
 Every method then has one predictable call form: only the first value may be unnamed.
 It closes the silent swaps this codebase has, because every swappable pair has its second member after the first position: `move` and `copy` (`src`, `dst`), and the store's `rename_file`, `rename_prefix`, and `restore_from_trash`.
-The subject that takes the positional slot is a reviewer's judgment, but a wrong choice only makes a call read worse: with at most one positional parameter, no pair can bind silently, so the contradiction that sank the role-based line does not return. ruff `PLR0917` with `max-positional-args = 1` checks exactly this line, so no project code is needed to enforce it (`RuffChecksTheRule`).
+The subject that takes the positional slot is a reviewer's judgment, but a wrong choice only makes a call read worse: with at most one positional parameter, no pair can bind silently, so the contradiction that sank the role-based line does not return.
+The ruff rule `PLR0917` with `max-positional-args = 1` reports exactly this line, so an audit needs no project code (`InternalsCheckedByReview`).
 
 **Alternatives considered:**
 
@@ -155,21 +156,24 @@ The `noqa` comment puts the exemption next to the signature it exempts.
 
 - The earlier wording ("replicates an existing interface with an identical signature"): leaves dunders, fixtures, and library callbacks to judgment on each review.
 
-### Decision: RuffChecksTheRule
+### Decision: InternalsCheckedByReview
 
-**Chosen:** A second hook in `.pre-commit-config.yaml`, under the pinned `ruff-pre-commit` repository, runs `ruff check --no-fix --preview --select PLR0917` with `lint.pylint.max-positional-args = 1` over `src/vfs` and `demo/backend`.
-`.ruff.toml` keeps `preview = false`, so preview affects no other rule.
-The hook's comment states that the check is low urgency and that the project reassesses it if meeting it becomes a burden (decided with the user on 2026-10-12).
+**Chosen:** No hook or test checks the rule for internal functions.
+`AGENTS.md` states the rule, and review enforces it.
+The signature pins in `tests/unit/test_protocol_surface.py` check the public surface (file-operations `KeywordOnlyArguments`).
+Each exempt function keeps `# noqa: PLR0917`, so an audit by hand reports only the functions that break the rule: `uv run ruff check --no-fix --preview --select PLR0917 --config 'lint.pylint.max-positional-args=1' src/vfs demo/backend`.
+The user decided this on 2026-10-16, replacing a ruff `PLR0917` pre-commit hook that the change first planned as a low-urgency trial.
 
-**Rationale:** The rule is a style preference for internal functions and a spec contract only on the public surface, which its own tests pin (file-operations `KeywordOnlyArguments`).
-The check stops new code from drifting without project code to maintain.
-The `ruff-pre-commit` revision pins the ruff version, so a change to the preview rule reaches the project only through a deliberate version bump.
-If the check becomes a burden, for example if `noqa` comments keep spreading or changes wait on it for reasons no reviewer would raise, removing the hook loses only the check on internal functions.
+**Rationale:** The rule is a contract only on the public surface, and tests already pin that surface.
+For internal functions the rule is a style preference.
+A separate hook for one preview rule adds its own configuration, depends on a rule that can change between ruff releases, and runs only at commit time.
 
 **Alternatives considered:**
 
+- A second ruff hook in `.pre-commit-config.yaml` over `src/vfs` and `demo/backend`: the plan this decision replaces.
+- `PLR0917` in `.ruff.toml`, with `lint.preview` and `lint.explicit-preview-rules` set so that only named preview rules run: preview mode also changes some stable rules, and the test functions that pytest calls need a per-file ignore.
+- A test that runs ruff: hides a lint inside the test suite and slows it.
 - An `ast`-based test with a list of exempt functions: needed only for the first draft's line, which ruff cannot express.
-- No check: the rule depends on review alone, and 270 functions show how far code drifts without one.
 
 ### Decision: RuleStatedOnce
 
@@ -244,7 +248,6 @@ dataclasses (models, paging, execution results and limits)
                  └─ Session and resolve_path
                       └─ execution (ExecutionProvider, FS-port, fs_operations_for, providers)
                            └─ demo backend, notebooks, docs
-                                └─ PLR0917 hook
 ```
 
 ## Risks
@@ -258,7 +261,7 @@ dataclasses (models, paging, execution results and limits)
 - **Parameter names become part of the public contract.**
   A later rename breaks callers.
   Mitigation: `ParameterNamesStandardized` settles the inconsistent names before the first release; the names it keeps differ on purpose (`after`, `cursor`, and `start_at` are three kinds of position; `path` and `directory` name different objects), and the CHANGELOG entry lists the renames.
-- **A preview rule changes between ruff releases.**
-  Mitigation: the `ruff-pre-commit` revision pins the version; a bump that changes the rule shows up as new hook failures in the bump's own commit.
+- **New internal functions drift back to several positional parameters.**
+  Mitigation: `AGENTS.md` states the rule, and the audit command in `InternalsCheckedByReview` reports each function that breaks it.
 - **A third-party store or provider written against the old protocols fails on its first call.**
   Mitigation: the CHANGELOG entry gives the migration, and the package has no release.

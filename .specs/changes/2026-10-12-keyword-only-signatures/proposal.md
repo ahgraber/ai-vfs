@@ -42,7 +42,7 @@ Ladders to the north star's design principle 4, "Portable and embeddable": one c
 - Affected capabilities, in build-dependency order: storage (the `MetadataStore` and `BlobStore` protocols and their stores), versioning (the retention queries of the `MetadataStore` protocol), search (the `NativeTextSearch` capability), file-operations (`VFS` and the rule itself), access-control, session, and execution.
 - The VFS passes every argument to a store, capability, or provider by name.
 - Constructors of the classes that the `vfs` package exports, such as `Session`, and every dataclass (`kw_only=True`).
-- Internal functions, methods, and class constructors across `src/` and `demo/backend/`, checked by ruff `PLR0917`.
+- Internal functions, methods, and class constructors across `src/` and `demo/backend/`.
 - Every call site in `src/`, `tests/`, `demo/`, `notebooks/`, and the docs site.
 - The spec states the rule once, in file-operations `KeywordOnlyArguments`.
   The storage and execution protocol requirements refer to it.
@@ -89,7 +89,7 @@ Ladders to the north star's design principle 4, "Portable and embeddable": one c
   Update each layer's call sites and tests with it, so the suite passes after each group.
 - The scenarios cover the cases the rule names: the first argument by position, an optional argument refused by position, a second required argument refused by position, the namespace refused in first position on `VFS`, and a constructor.
 - Internal functions are not in the spec.
-  `AGENTS.md` states the rule for them, and ruff `PLR0917` checks it.
+  `AGENTS.md` states the rule for them, and review enforces it.
 - Measured on 2026-10-12 with ruff `PLR0917` (`max-positional-args = 1`), which checks exactly this rule: 270 functions in `src/` and `demo/backend/` have more than one positional parameter.
   `vfs.py` and `just_bash_provider.py` have 39 each; most in `just_bash_provider.py` fall under the exemption.
 
@@ -99,7 +99,8 @@ Ladders to the north star's design principle 4, "Portable and embeddable": one c
   It replaces a draft line that made every argument keyword-only once a function required two, after an adversarial review found that line stricter than Python practice and uneven across sibling methods.
 - `VFS` methods that `Session` mirrors take the path first, with `namespace_id` and `principal_id` by keyword (decided with the user on 2026-10-12).
 - Internal functions and methods follow the rule (decided with the user on 2026-10-12).
-- ruff `PLR0917` checks the rule as a low-urgency trial; the project reassesses the check if meeting it becomes a burden (decided with the user on 2026-10-12).
+- No hook or test checks the rule for internal functions; `AGENTS.md` states it and review enforces it (decided with the user on 2026-10-16).
+  This replaces the decision that a ruff `PLR0917` hook checks the rule as a low-urgency trial (decided with the user on 2026-10-12).
 - The spec states the general rule, replacing the optional-arguments rule (decided with the user on 2026-10-12).
 - The exemption covers a function whose caller is code this project does not own, and `AGENTS.md` states it that way (decided with the user on 2026-10-12).
 - Every method of a protocol takes every parameter by keyword, replacing the decision that store methods keep their first parameter positional (decided with the user on 2026-10-15).

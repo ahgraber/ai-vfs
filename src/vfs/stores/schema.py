@@ -67,13 +67,13 @@ class _PathStartsWith(sa.sql.expression.ColumnElement):
 
 
 @compiles(_PathStartsWith)
-def _compile_path_starts_with_like(element: _PathStartsWith, compiler: Any, **kw: Any) -> str:
+def _compile_path_starts_with_like(element: _PathStartsWith, compiler: Any, **kw: Any) -> str:  # noqa: PLR0917
     column = compiler.process(element.column, **kw)
     return f"{column} LIKE {compiler.process(element.like_pattern, **kw)} ESCAPE '\\'"
 
 
 @compiles(_PathStartsWith, "sqlite")
-def _compile_path_starts_with_glob(element: _PathStartsWith, compiler: Any, **kw: Any) -> str:
+def _compile_path_starts_with_glob(element: _PathStartsWith, compiler: Any, **kw: Any) -> str:  # noqa: PLR0917
     return f"{compiler.process(element.column, **kw)} GLOB {compiler.process(element.glob_pattern, **kw)}"
 
 
@@ -89,7 +89,7 @@ class _DatabaseUtcIso(sa.sql.expression.ColumnElement):
 
 
 @compiles(_DatabaseUtcIso)
-def _compile_database_utc_iso_postgresql(element: _DatabaseUtcIso, compiler: Any, **kw: Any) -> str:
+def _compile_database_utc_iso_postgresql(element: _DatabaseUtcIso, compiler: Any, **kw: Any) -> str:  # noqa: PLR0917
     # clock_timestamp(), not now(): now() is frozen at transaction start, and the version
     # transaction's re-touch must record the time it actually ran.
     offset = compiler.process(element.offset_seconds, **kw)
@@ -100,7 +100,7 @@ def _compile_database_utc_iso_postgresql(element: _DatabaseUtcIso, compiler: Any
 
 
 @compiles(_DatabaseUtcIso, "sqlite")
-def _compile_database_utc_iso_sqlite(element: _DatabaseUtcIso, compiler: Any, **kw: Any) -> str:
+def _compile_database_utc_iso_sqlite(element: _DatabaseUtcIso, compiler: Any, **kw: Any) -> str:  # noqa: PLR0917
     offset = compiler.process(element.offset_seconds, **kw)
     return f"strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', printf('%+.6f seconds', {offset}))"
 
@@ -141,12 +141,12 @@ class _PathOrder(sa.sql.expression.ColumnElement):
 
 
 @compiles(_PathOrder)
-def _compile_path_order_collate_c(element: _PathOrder, compiler: Any, **kw: Any) -> str:
+def _compile_path_order_collate_c(element: _PathOrder, compiler: Any, **kw: Any) -> str:  # noqa: PLR0917
     return f'{compiler.process(element.column, **kw)} COLLATE "C"'
 
 
 @compiles(_PathOrder, "sqlite")
-def _compile_path_order_sqlite(element: _PathOrder, compiler: Any, **kw: Any) -> str:
+def _compile_path_order_sqlite(element: _PathOrder, compiler: Any, **kw: Any) -> str:  # noqa: PLR0917
     return compiler.process(element.column, **kw)
 
 

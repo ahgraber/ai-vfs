@@ -142,12 +142,15 @@ A test that pins a signature shape changes with the signature, because this chan
   Result (2026-10-16): `demo/tests/test_demo_startup.py` runs `serve` with the world, agent, and app real.
   With the `asyncio.to_thread` call reverted to positional arguments, the test fails with a `TypeError`.
 
-## 10. Enforcement
+## 10. Audit
 
-- [ ] 10.1 Add a second hook under the `ruff-pre-commit` repository in `.pre-commit-config.yaml`: `ruff check --no-fix --preview --select PLR0917 --config 'lint.pylint.max-positional-args=1'`, limited to `src/vfs` and `demo/backend` (design `RuffChecksTheRule`).
-  Its comment states that the check is low urgency, that the rule is a style preference for internal functions, and that the project reassesses the hook if meeting it becomes a burden.
-- [ ] 10.2 Add `# noqa: PLR0917` to each exempt function the hook reports (data-model methods and the functions in design `ExemptionByCaller`), and fix every other function it reports.
-- [ ] 10.3 Run the hooks on the files this change touched (`prek run --files $(git diff --name-only <base>..HEAD)`); the new hook passes.
+- [x] 10.1 Run the audit command in design `InternalsCheckedByReview` over `src/vfs` and `demo/backend`.
+  Add `# noqa: PLR0917` to each exempt function it reports (data-model methods and the functions in design `ExemptionByCaller`), and fix every other function it reports.
+  Result (2026-10-16): the audit reported only the six SQLAlchemy `@compiles` functions in `stores/schema.py`, which SQLAlchemy calls as `(element, compiler, **kw)`.
+  Each now carries `# noqa: PLR0917`, and the audit reports nothing.
+  The earlier groups had already fixed or marked every other function.
+- [x] 10.2 Run the hooks on the files this change touched (`prek run --files $(git diff --name-only <base>..HEAD)`).
+  Result (2026-10-16): every hook passes on the 176 files changed since the commit before this change's proposal.
 
 ## 11. Changelog
 
