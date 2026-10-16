@@ -73,6 +73,7 @@ docs = [
 lint = [
     "complexipy>=3.0.0",
     "ruff>=0.12.0",
+    "ty>=0.0.86",
 ]
 test = [
     "coverage>=7.6.9",
