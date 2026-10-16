@@ -50,6 +50,32 @@ class TestAccessControl:
             await vfs_instance.read("/file.py", namespace_id=ns_b.id, principal_id=p.id)
 
     @pytest.mark.asyncio
+    async def test_read_only_principal_cannot_write(self, vfs_instance, admin_factory):
+        """ReadOnlyPrincipal: a principal with only read may read a file but neither change it nor create one."""
+        ns = await vfs_instance.create_namespace("ws-read-only", principal_id="admin")
+        admin = await admin_factory(ns.id)
+        author = await vfs_instance.create_principal("author")
+        reader = await vfs_instance.create_principal("reader")
+        await vfs_instance.grant(
+            grantor_id=admin.id,
+            grantee_id=author.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write"},
+        )
+        await vfs_instance.grant(
+            grantor_id=admin.id, grantee_id=reader.id, namespace_id=ns.id, path_prefix="/", operations={"read"}
+        )
+        await vfs_instance.write("/file.py", namespace_id=ns.id, data=b"original", principal_id=author.id)
+
+        assert await vfs_instance.read("/file.py", namespace_id=ns.id, principal_id=reader.id) == b"original"
+        with pytest.raises(PermissionDeniedError):
+            await vfs_instance.write("/file.py", namespace_id=ns.id, data=b"changed", principal_id=reader.id)
+        with pytest.raises(PermissionDeniedError):
+            await vfs_instance.write("/new.py", namespace_id=ns.id, data=b"new", principal_id=reader.id)
+        assert await vfs_instance.read("/file.py", namespace_id=ns.id, principal_id=author.id) == b"original"
+
+    @pytest.mark.asyncio
     async def test_admin_grants_subtree(self, vfs_instance, admin_factory):
         ns = await vfs_instance.create_namespace("ws", principal_id="admin")
         admin = await admin_factory(ns.id)
