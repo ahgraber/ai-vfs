@@ -103,6 +103,7 @@ def _fence_released() -> list[dict[str, Any]]:
 
 def _search_file_clauses(
     namespace_id: str,
+    *,
     scope: str,
     parent_path: str | None,
     read_rules: list[Permission] | None,
@@ -198,78 +199,78 @@ class MongoMetadataStore:
 
     # --- File operations ---
 
-    async def put_file(self, file_meta: FileMeta) -> None:
+    async def put_file(self, *, file: FileMeta) -> None:
         """Insert or update a file record; ``DestinationExistsError`` when another file owns the path.
 
         On update only the mutable pointer/state fields are overwritten, so re-putting an
         existing path keeps its original ``created_at``.
         """
         owner = await self._db.files.find_one(
-            {"namespace_id": file_meta.namespace_id, "path": file_meta.path},
+            {"namespace_id": file.namespace_id, "path": file.path},
             {"id": 1},
         )
-        if owner is not None and owner["id"] != file_meta.id:
-            raise DestinationExistsError(f"path is owned by another file: {file_meta.namespace_id}:{file_meta.path}")
+        if owner is not None and owner["id"] != file.id:
+            raise DestinationExistsError(f"path is owned by another file: {file.namespace_id}:{file.path}")
         await self._db.files.update_one(
-            {"id": file_meta.id},
+            {"id": file.id},
             {
                 "$set": {
-                    "namespace_id": file_meta.namespace_id,
-                    "path": file_meta.path,
-                    "parent_path": posixpath.dirname(file_meta.path),
-                    "former_path": file_meta.former_path,
-                    "current_version_id": file_meta.current_version_id,
-                    "current_version_number": file_meta.current_version_number,
-                    "updated_at": file_meta.updated_at.isoformat(),
-                    "is_deleted": file_meta.is_deleted,
+                    "namespace_id": file.namespace_id,
+                    "path": file.path,
+                    "parent_path": posixpath.dirname(file.path),
+                    "former_path": file.former_path,
+                    "current_version_id": file.current_version_id,
+                    "current_version_number": file.current_version_number,
+                    "updated_at": file.updated_at.isoformat(),
+                    "is_deleted": file.is_deleted,
                 },
                 "$setOnInsert": {
-                    "id": file_meta.id,
-                    "created_at": file_meta.created_at.isoformat(),
+                    "id": file.id,
+                    "created_at": file.created_at.isoformat(),
                 },
             },
             upsert=True,
         )
 
-    async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
+    async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
         """Return the file record for namespace_id/path, or None if absent."""
         doc = await self._db.files.find_one({"namespace_id": namespace_id, "path": path})
         if doc is None:
             return None
         return self._doc_to_file(doc)
 
-    async def get_file_by_id(self, file_id: str) -> FileMeta | None:
+    async def get_file_by_id(self, *, file_id: str) -> FileMeta | None:
         """Return a file by stable identity, including tombstones."""
         doc = await self._db.files.find_one({"id": file_id})
         return None if doc is None else self._doc_to_file(doc)
 
-    async def lock_files_for_update(self, file_ids: list[str]) -> list[FileMeta]:
+    async def lock_files_for_update(self, *, file_ids: list[str]) -> list[FileMeta]:
         """Return files in identity order; Mongo uses document-level atomic CAS on writes."""
         cursor = self._db.files.find({"id": {"$in": file_ids}}).sort("id", 1)
         return [self._doc_to_file(doc) async for doc in cursor]
 
-    async def rename_file(self, file_id: str, src_path: str, dst_path: str) -> None:
+    async def rename_file(self, *, file_id: str, src: str, dst: str) -> None:
         """Rename one file with a compare-and-swap on the observed source path."""
         try:
             result = await self._db.files.update_one(
-                {"id": file_id, "path": src_path},
-                {"$set": {"path": dst_path, "parent_path": posixpath.dirname(dst_path)}},
+                {"id": file_id, "path": src},
+                {"$set": {"path": dst, "parent_path": posixpath.dirname(dst)}},
             )
         except DuplicateKeyError as exc:
-            raise DestinationExistsError(f"destination is already owned: {dst_path}") from exc
+            raise DestinationExistsError(f"destination is already owned: {dst}") from exc
         if result.matched_count == 0:
             raise ConflictError(f"rename source changed for file {file_id}")
 
-    async def rename_prefix(self, namespace_id: str, src_prefix: str, dst_prefix: str) -> list[tuple[str, str, str]]:
+    async def rename_dir(self, *, namespace_id: str, src: str, dst: str) -> list[tuple[str, str, str]]:
         """Rename live prefix members in destination order on the best-effort store."""
         cursor = self._db.files.find(
             {
                 "namespace_id": namespace_id,
-                "path": {"$regex": f"^{re.escape(src_prefix)}"},
+                "path": {"$regex": f"^{re.escape(src)}"},
                 "is_deleted": False,
             }
         )
-        moved = [(doc["id"], doc["path"], dst_prefix + doc["path"][len(src_prefix) :]) async for doc in cursor]
+        moved = [(doc["id"], doc["path"], dst + doc["path"][len(src) :]) async for doc in cursor]
         moved.sort(key=lambda item: item[2])
         source_ids = [file_id for file_id, _, _ in moved]
         destinations = [dst for _, _, dst in moved]
@@ -283,12 +284,12 @@ class MongoMetadataStore:
         if occupied is not None:
             raise DestinationExistsError(f"destination is already owned: {occupied['path']}")
         completed = []
-        for file_id, src, dst in moved:
-            await self.rename_file(file_id, src, dst)
-            completed.append((file_id, src, dst))
+        for file_id, old_path, new_path in moved:
+            await self.rename_file(file_id=file_id, src=old_path, dst=new_path)
+            completed.append((file_id, old_path, new_path))
         return completed
 
-    async def displace_to_trash(self, file_id: str) -> FileMeta:
+    async def displace_to_trash(self, *, file_id: str) -> FileMeta:
         """Move an owner to its collision-free trash path."""
         doc = await self._db.files.find_one({"id": file_id})
         if doc is None:
@@ -309,27 +310,27 @@ class MongoMetadataStore:
             raise ConflictError(f"displacement source changed for file {file_id}")
         return self._doc_to_file(updated)
 
-    async def restore_from_trash(self, file_id: str, src_path: str, dst_path: str) -> None:
+    async def restore_from_trash(self, *, file_id: str, src: str, dst: str) -> None:
         """Restore a displaced file from its observed trash path and clear its former path.
 
-        One conditional update on ``(id, src_path)``, so a concurrent move of the entry
+        One conditional update on ``(id, src)``, so a concurrent move of the entry
         raises ``ConflictError`` instead of being overridden.
         """
         try:
             result = await self._db.files.update_one(
-                {"id": file_id, "path": src_path},
-                {"$set": {"path": dst_path, "parent_path": posixpath.dirname(dst_path), "former_path": None}},
+                {"id": file_id, "path": src},
+                {"$set": {"path": dst, "parent_path": posixpath.dirname(dst), "former_path": None}},
             )
         except DuplicateKeyError as exc:
-            raise DestinationExistsError(f"destination is already owned: {dst_path}") from exc
+            raise DestinationExistsError(f"destination is already owned: {dst}") from exc
         if result.matched_count == 0:
             raise ConflictError(f"restore source changed for file {file_id}")
 
     async def list_dir(
         self,
-        namespace_id: str,
-        path_prefix: str,
         *,
+        namespace_id: str,
+        directory: str,
         recursive: bool = False,
         after: str | None = None,
         limit: int,
@@ -339,10 +340,10 @@ class MongoMetadataStore:
         """Return up to ``limit`` live files after path ``after`` in byte order, and whether more follow."""
         query: dict[str, Any] = {"namespace_id": namespace_id, "is_deleted": False}
         if recursive:
-            query["path"] = {"$regex": f"^{re.escape(path_prefix)}"}
+            query["path"] = {"$regex": f"^{re.escape(directory)}"}
         else:
-            query["parent_path"] = parent_key(path_prefix)
-        if not include_trash and not in_trash(path_prefix):
+            query["parent_path"] = parent_key(directory)
+        if not include_trash and not in_trash(directory):
             query.setdefault("$and", []).append({"path": {"$not": {"$regex": _TRASH_REGEX}}})
         if read_rules is not None:
             query.setdefault("$and", []).append(_visible_files(read_rules))
@@ -353,16 +354,16 @@ class MongoMetadataStore:
 
     async def list_children(
         self,
-        namespace_id: str,
-        path_prefix: str,
         *,
+        namespace_id: str,
+        directory: str,
         after: tuple[str, bool] | None = None,
         limit: int,
         include_trash: bool = False,
         read_rules: list[Permission] | None = None,
     ) -> tuple[list[FileMeta | DirectoryEntry], bool]:
-        """Return direct files and child directories of ``path_prefix`` by name, file first on a tie."""
-        prefix = dir_prefix(path_prefix)
+        """Return direct files and child directories of ``directory`` by name, file first on a tie."""
+        prefix = dir_prefix(directory)
         clauses: list[dict[str, Any]] = [
             {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(prefix)}"}}
         ]
@@ -421,16 +422,16 @@ class MongoMetadataStore:
 
     async def list_search_files(
         self,
+        *,
         namespace_id: str,
         scope: str,
-        *,
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
         read_rules: list[Permission] | None = None,
         after: str | None = None,
         limit: int,
     ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
         """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
-        clauses = _search_file_clauses(namespace_id, scope, parent_path, read_rules)
+        clauses = _search_file_clauses(namespace_id, scope=scope, parent_path=parent_dir, read_rules=read_rules)
         if after is not None:
             clauses.append({"path": {"$gt": after}})
         pipeline: list[dict[str, Any]] = [
@@ -455,7 +456,7 @@ class MongoMetadataStore:
 
     # --- Version operations ---
 
-    async def put_version(self, version: VersionMeta, *, expected_version: int | None = None) -> None:
+    async def put_version(self, *, version: VersionMeta, expected_version: int | None = None) -> None:
         """Persist a new version and advance the file's current-version pointer.
 
         With ``expected_version`` set, the pointer advances only while the file's current
@@ -492,7 +493,7 @@ class MongoMetadataStore:
             await self._db.versions.delete_one({"id": version.id})
             raise ConflictError(f"CAS conflict for file {version.file_id}")
 
-    async def get_version(self, file_id: str, *, version_number: int | None = None) -> VersionMeta | None:
+    async def get_version(self, *, file_id: str, version_number: int | None = None) -> VersionMeta | None:
         """Return the specified version, or the latest for a stable file identity."""
         query: dict[str, Any] = {"file_id": file_id}
         if version_number is not None:
@@ -504,8 +505,8 @@ class MongoMetadataStore:
 
     async def list_versions(
         self,
-        file_id: str,
         *,
+        file_id: str,
         after: int | None = None,
         limit: int,
     ) -> tuple[list[VersionMeta], bool]:
@@ -517,7 +518,7 @@ class MongoMetadataStore:
         docs = [doc async for doc in cursor]
         return [self._doc_to_version(doc) for doc in docs[:limit]], len(docs) > limit
 
-    async def get_current_versions(self, namespace_id: str, file_ids: list[str]) -> dict[str, VersionMeta]:
+    async def get_current_versions(self, *, namespace_id: str, file_ids: list[str]) -> dict[str, VersionMeta]:
         """Return the current version of each file among ``file_ids``."""
         file_docs = self._db.files.find(
             {"namespace_id": namespace_id, "id": {"$in": file_ids}},
@@ -532,9 +533,9 @@ class MongoMetadataStore:
 
     async def list_files_for_reindex(
         self,
+        *,
         namespace_id: str,
         scope: str,
-        *,
         after: str | None,
         limit: int,
     ) -> list[FileMeta]:
@@ -550,16 +551,18 @@ class MongoMetadataStore:
 
     # --- Permissions ---
 
-    async def check_permission(self, principal_id: str, namespace_id: str, path: str, *, operation: str) -> bool:
+    async def check_permission(self, *, principal_id: str, namespace_id: str, path: str, operation: str) -> bool:
         """Return True if the principal's most-specific matching rule allows operation."""
-        return allowed(await self.get_permissions(principal_id, namespace_id), path, operation)
+        return allowed(
+            await self.get_permissions(principal_id=principal_id, namespace_id=namespace_id), path, operation
+        )
 
-    async def get_permissions(self, principal_id: str, namespace_id: str) -> list[Permission]:
+    async def get_permissions(self, *, principal_id: str, namespace_id: str) -> list[Permission]:
         """Return all permission rules for one principal and namespace."""
         cursor = self._db.permissions.find({"principal_id": principal_id, "namespace_id": namespace_id})
         return [self._doc_to_permission(doc) async for doc in cursor]
 
-    async def set_permission(self, permission: Permission) -> None:
+    async def set_permission(self, *, permission: Permission) -> None:
         """Insert or replace the permission entry for the (principal, namespace, path_prefix) scope."""
         require_canonical(permission.path_prefix, name="path_prefix")
         await self._db.permissions.update_one(
@@ -581,14 +584,14 @@ class MongoMetadataStore:
             upsert=True,
         )
 
-    async def has_any_admin(self, namespace_id: str) -> bool:
+    async def has_any_admin(self, *, namespace_id: str) -> bool:
         """Return True if any permission in the namespace lists `admin` among its operations."""
         doc = await self._db.permissions.find_one({"namespace_id": namespace_id, "operations": "admin"})
         return doc is not None
 
     # --- Audit ---
 
-    async def append_audit_event(self, event: AuditEvent) -> None:
+    async def append_audit_event(self, *, event: AuditEvent) -> None:
         """Append an immutable audit record."""
         await self._db.audit_events.insert_one(
             {
@@ -614,7 +617,7 @@ class MongoMetadataStore:
         """
         return None
 
-    async def update_search_artifact(self, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
+    async def update_search_artifact(self, *, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
         """Merge a single provider artifact into the search_meta manifest."""
         # A dotted $set key overwrites only this provider's entry.
         await self._db.versions.update_one(
@@ -624,7 +627,7 @@ class MongoMetadataStore:
 
     # --- Name resolution ---
 
-    async def set_name(self, entity_type: str, entity_id: str, *, display_name: str) -> None:
+    async def set_name(self, *, entity_type: str, entity_id: str, display_name: str) -> None:
         """Register or replace the display name for an entity.
 
         Registering or renaming the same entity updates its display name; a name held by
@@ -641,7 +644,7 @@ class MongoMetadataStore:
                 f"display name {display_name!r} is already in use for entity_type {entity_type!r}"
             ) from exc
 
-    async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
+    async def resolve_name(self, *, entity_type: str, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None if not found."""
         doc = await self._db.names.find_one({"entity_type": entity_type, "display_name": display_name})
         return doc["entity_id"] if doc else None
@@ -650,8 +653,8 @@ class MongoMetadataStore:
 
     async def list_reclaimable_versions(
         self,
-        policy: RetentionPolicy,
         *,
+        policy: RetentionPolicy,
         namespace_id: str | None = None,
         after: str | None = None,
         limit: int,
@@ -711,16 +714,20 @@ class MongoMetadataStore:
             )
             if len(reclaimable) == limit:
                 last = reclaimable[-1]
-                return reclaimable, format_version_gc_cursor(last.namespace_id, last.file_id, last.version_number)
+                return reclaimable, format_version_gc_cursor(
+                    last.namespace_id, file_id=last.file_id, version_number=last.version_number
+                )
         if len(file_docs) <= limit:
             return reclaimable, None
         last_file = file_docs[limit - 1]
-        return reclaimable, format_version_gc_cursor(last_file["namespace_id"], last_file["id"], None)
+        return reclaimable, format_version_gc_cursor(
+            last_file["namespace_id"], file_id=last_file["id"], version_number=None
+        )
 
     async def list_files_for_gc(
         self,
-        namespace_id: str | None,
         *,
+        namespace_id: str | None,
         after: str | None,
         limit: int,
     ) -> tuple[list[FileMeta], str | None]:
@@ -736,14 +743,14 @@ class MongoMetadataStore:
             ]
         docs = [doc async for doc in self._db.files.find(query).sort([("namespace_id", 1), ("id", 1)]).limit(limit)]
         page = [self._doc_to_file(doc) for doc in docs]
-        cursor = format_file_gc_cursor(page[-1].namespace_id, page[-1].id) if len(page) == limit else None
+        cursor = format_file_gc_cursor(page[-1].namespace_id, file_id=page[-1].id) if len(page) == limit else None
         return page, cursor
 
     async def iter_versions_for_gc(
         self,
+        *,
         namespace_id: str,
         file_id: str,
-        *,
         after: tuple[datetime, int] | None = None,
     ) -> AsyncIterator[VersionMeta]:
         """Yield a file's non-tombstone versions ordered by (created_at, version_number), after ``after``."""
@@ -758,18 +765,18 @@ class MongoMetadataStore:
         async for doc in cursor:
             yield self._doc_to_version(doc)
 
-    async def delete_versions(self, version_ids: list[str]) -> None:
+    async def delete_versions(self, *, version_ids: list[str]) -> None:
         """Hard-delete version records by ID."""
         if not version_ids:
             return
         await self._db.versions.delete_many({"id": {"$in": version_ids}})
 
-    async def has_version_references(self, content_hash: str) -> bool:
+    async def has_version_references(self, *, content_hash: str) -> bool:
         """Return True if any version record references the given content hash."""
         doc = await self._db.versions.find_one({"content_hash": content_hash})
         return doc is not None
 
-    async def touch_blob(self, content_hash: str) -> bool:
+    async def touch_blob(self, *, content_hash: str) -> bool:
         """Register or refresh a blob unless a live reclaim claim owns it.
 
         Returns ``False`` on a race with a concurrent writer or an expiring fence; the
@@ -798,7 +805,7 @@ class MongoMetadataStore:
             return False
         return result.upserted_id is not None
 
-    async def retouch_blob_in_txn(self, content_hash: str) -> bool:
+    async def retouch_blob_in_txn(self, *, content_hash: str) -> bool:
         """Refresh an existing blob unless a live reclaim claim owns it."""
         return await self._refresh_unfenced_blob(content_hash)
 
@@ -820,8 +827,8 @@ class MongoMetadataStore:
 
     async def list_reclaimable_blobs(
         self,
-        grace: timedelta,
         *,
+        grace: timedelta,
         after: str | None,
         limit: int,
     ) -> list[str]:
@@ -851,8 +858,8 @@ class MongoMetadataStore:
 
     async def claim_blob_for_reclaim(
         self,
-        content_hash: str,
         *,
+        content_hash: str,
         owner: str,
         ttl: timedelta,
         grace: timedelta,
@@ -868,7 +875,7 @@ class MongoMetadataStore:
         )
         return result.matched_count > 0
 
-    async def verify_and_renew_reclaim(self, content_hash: str, *, owner: str, ttl: timedelta) -> bool:
+    async def verify_and_renew_reclaim(self, *, content_hash: str, owner: str, ttl: timedelta) -> bool:
         """Renew a still-live reclaim claim owned by ``owner``."""
         result = await self._db.blobs.update_one(
             {
@@ -880,14 +887,14 @@ class MongoMetadataStore:
         )
         return result.matched_count > 0
 
-    async def clear_reclaim(self, content_hash: str, *, owner: str) -> None:
+    async def clear_reclaim(self, *, content_hash: str, owner: str) -> None:
         """Clear a reclaim claim only when owned by ``owner``."""
         await self._db.blobs.update_one(
             {"content_hash": content_hash, "reclaim_owner": owner},
             {"$set": {"reclaim_owner": None, "reclaim_expires_at": None}},
         )
 
-    async def delete_blob_row_if_owner(self, content_hash: str, *, owner: str) -> bool:
+    async def delete_blob_row_if_owner(self, *, content_hash: str, owner: str) -> bool:
         """Delete a registry row only while its claim is owned by ``owner``."""
         result = await self._db.blobs.delete_one({"content_hash": content_hash, "reclaim_owner": owner})
         return result.deleted_count > 0
@@ -897,13 +904,13 @@ class MongoMetadataStore:
         cursor = self._db.blobs.find({}, {"content_hash": 1}).sort("content_hash", 1)
         return [doc["content_hash"] async for doc in cursor]
 
-    async def acquire_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
+    async def acquire_gc_lease(self, *, key: str, owner: str, ttl: timedelta) -> bool:
         """Acquire an absent, expired, or already-owned GC lease."""
         # As in touch_blob, the server-clock expiry check cannot sit in an upsert's filter:
         # take over an expired or owned lease first, then create an absent one.
         taken = await self._db.gc_leases.update_one(
             {
-                "name": name,
+                "name": key,
                 "$or": [{"$expr": {"$lte": ["$expires_at", _server_utc_iso()]}}, {"owner": owner}],
             },
             [{"$set": {"owner": {"$literal": owner}, "expires_at": _server_utc_iso(ttl)}}],
@@ -912,7 +919,7 @@ class MongoMetadataStore:
             return True
         try:
             created = await self._db.gc_leases.update_one(
-                {"name": name},
+                {"name": key},
                 [
                     {
                         "$set": {
@@ -927,37 +934,37 @@ class MongoMetadataStore:
             return False
         return created.upserted_id is not None
 
-    async def renew_gc_lease(self, name: str, *, owner: str, ttl: timedelta) -> bool:
+    async def renew_gc_lease(self, *, key: str, owner: str, ttl: timedelta) -> bool:
         """Renew an owned, live GC lease."""
         result = await self._db.gc_leases.update_one(
-            {"name": name, "owner": owner, "$expr": {"$gt": ["$expires_at", _server_utc_iso()]}},
+            {"name": key, "owner": owner, "$expr": {"$gt": ["$expires_at", _server_utc_iso()]}},
             [{"$set": {"expires_at": _server_utc_iso(ttl)}}],
         )
         return result.matched_count > 0
 
-    async def release_gc_lease(self, name: str, *, owner: str) -> None:
+    async def release_gc_lease(self, *, key: str, owner: str) -> None:
         """Release an owned GC lease."""
-        await self._db.gc_leases.delete_one({"name": name, "owner": owner})
+        await self._db.gc_leases.delete_one({"name": key, "owner": owner})
 
-    async def get_gc_cursor(self, name: str) -> str | None:
+    async def get_gc_cursor(self, *, key: str) -> str | None:
         """Return a persisted GC cursor."""
-        doc = await self._db.gc_progress.find_one({"name": name})
+        doc = await self._db.gc_progress.find_one({"name": key})
         return None if doc is None else doc.get("cursor")
 
-    async def set_gc_cursor(self, name: str, *, cursor: str | None) -> None:
+    async def set_gc_cursor(self, *, key: str, cursor: str | None) -> None:
         """Persist a GC cursor."""
         await self._db.gc_progress.update_one(
-            {"name": name},
-            {"$set": {"cursor": cursor}, "$setOnInsert": {"name": name}},
+            {"name": key},
+            {"$set": {"cursor": cursor}, "$setOnInsert": {"name": key}},
             upsert=True,
         )
 
-    async def get_reindex_cursor(self, key: str) -> str | None:
+    async def get_reindex_cursor(self, *, key: str) -> str | None:
         """Return a persisted reindex cursor."""
         doc = await self._db.reindex_progress.find_one({"key": key})
         return None if doc is None else doc.get("cursor")
 
-    async def set_reindex_cursor(self, key: str, *, cursor: str | None) -> None:
+    async def set_reindex_cursor(self, *, key: str, cursor: str | None) -> None:
         """Persist a reindex cursor."""
         await self._db.reindex_progress.update_one(
             {"key": key},
@@ -965,18 +972,18 @@ class MongoMetadataStore:
             upsert=True,
         )
 
-    async def clear_reindex_cursor(self, key: str) -> None:
+    async def clear_reindex_cursor(self, *, key: str) -> None:
         """Remove a completed reindex cursor."""
         await self._db.reindex_progress.delete_one({"key": key})
 
-    async def get_index_profile(self, provider_key: str) -> tuple[str, set[str]] | None:
+    async def get_index_profile(self, *, provider_key: str) -> tuple[str, set[str]] | None:
         """Return serving and accepted hashes for a provider."""
         doc = await self._db.index_profiles.find_one({"provider_key": provider_key})
         if doc is None:
             return None
         return doc["serving_params_hash"], set(doc["accepted_params_hashes"])
 
-    async def set_index_profile(self, provider_key: str, *, serving: str, accepted: set[str]) -> None:
+    async def set_index_profile(self, *, provider_key: str, serving: str, accepted: set[str]) -> None:
         """Persist serving and accepted hashes for a provider."""
         await self._db.index_profiles.update_one(
             {"provider_key": provider_key},
@@ -992,7 +999,7 @@ class MongoMetadataStore:
 
     # --- Entity persistence ---
 
-    async def put_namespace(self, namespace: Namespace) -> None:
+    async def put_namespace(self, *, namespace: Namespace) -> None:
         """Persist a namespace record, keyed by id."""
         retention = namespace.retention_policy.model_dump() if namespace.retention_policy else None
         await self._db.namespaces.update_one(
@@ -1009,7 +1016,7 @@ class MongoMetadataStore:
             upsert=True,
         )
 
-    async def put_principal(self, principal: Principal) -> None:
+    async def put_principal(self, *, principal: Principal) -> None:
         """Persist a principal record, keyed by id."""
         await self._db.principals.update_one(
             {"id": principal.id},

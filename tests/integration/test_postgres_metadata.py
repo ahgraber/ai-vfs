@@ -102,7 +102,7 @@ async def test_round_trip_jsonb(pg_store):
     with non-empty detail, and a permission with operations all round-trip via JSONB."""
     now = utc_now()
     search_meta = {"lang": "python", "tags": ["a", "b"], "nested": {"score": 0.5}}
-    file_meta = await create_file(pg_store, "ns1", "/src/a.py")
+    file_meta = await create_file(pg_store, ns="ns1", path="/src/a.py")
     version = VersionMeta(
         id=str(ULID()),
         file_id=file_meta.id,
@@ -114,14 +114,14 @@ async def test_round_trip_jsonb(pg_store):
         created_by="principal1",
         search_meta=search_meta,
     )
-    await pg_store.put_version(version, expected_version=None)
+    await pg_store.put_version(version=version, expected_version=None)
 
-    file_meta = await pg_store.get_file("ns1", "/src/a.py")
+    file_meta = await pg_store.get_file(namespace_id="ns1", path="/src/a.py")
     assert file_meta is not None
     assert file_meta.path == "/src/a.py"
     assert file_meta.current_version_number == 1
 
-    fetched_version = await pg_store.get_version(file_meta.id, version_number=1)
+    fetched_version = await pg_store.get_version(file_id=file_meta.id, version_number=1)
     assert fetched_version is not None
     assert fetched_version.search_meta == search_meta
 
@@ -136,7 +136,7 @@ async def test_round_trip_jsonb(pg_store):
         version_id=version.id,
         detail=detail,
     )
-    await pg_store.append_audit_event(event)
+    await pg_store.append_audit_event(event=event)
 
     # Read the audit detail back through SQLAlchemy Core for a typed JSONB round-trip.
     from sqlalchemy import select
@@ -158,10 +158,25 @@ async def test_round_trip_jsonb(pg_store):
         operations={"read", "write"},
         created_at=now,
     )
-    await pg_store.set_permission(permission)
-    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", operation="read") is True
-    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", operation="write") is True
-    assert await pg_store.check_permission("principal1", "ns1", "/src/a.py", operation="delete") is False
+    await pg_store.set_permission(permission=permission)
+    assert (
+        await pg_store.check_permission(
+            principal_id="principal1", namespace_id="ns1", path="/src/a.py", operation="read"
+        )
+        is True
+    )
+    assert (
+        await pg_store.check_permission(
+            principal_id="principal1", namespace_id="ns1", path="/src/a.py", operation="write"
+        )
+        is True
+    )
+    assert (
+        await pg_store.check_permission(
+            principal_id="principal1", namespace_id="ns1", path="/src/a.py", operation="delete"
+        )
+        is False
+    )
 
 
 @pytest.mark.asyncio
@@ -173,7 +188,7 @@ async def test_read_leaves_no_open_transaction(pg_store):
 async def test_cas_conflict_at_write_site(pg_store):
     """CASConflictDetected: a file advanced to version 5 rejects put_version(expected=3),
     leaves the pointer at 5, and inserts no orphan version row."""
-    file_meta = await create_file(pg_store, "ns1", "/a.py")
+    file_meta = await create_file(pg_store, ns="ns1", path="/a.py")
     for i in range(1, 6):
         version = VersionMeta(
             id=str(ULID()),
@@ -185,7 +200,7 @@ async def test_cas_conflict_at_write_site(pg_store):
             created_at=utc_now(),
             created_by="principal1",
         )
-        await pg_store.put_version(version, expected_version=None if i == 1 else i - 1)
+        await pg_store.put_version(version=version, expected_version=None if i == 1 else i - 1)
 
     stale = VersionMeta(
         id=str(ULID()),
@@ -198,11 +213,11 @@ async def test_cas_conflict_at_write_site(pg_store):
         created_by="principal1",
     )
     with pytest.raises(ConflictError):
-        await pg_store.put_version(stale, expected_version=3)
+        await pg_store.put_version(version=stale, expected_version=3)
 
-    refreshed_file = await pg_store.get_file("ns1", "/a.py")
+    refreshed_file = await pg_store.get_file(namespace_id="ns1", path="/a.py")
     assert refreshed_file.current_version_number == 5
-    versions = (await pg_store.list_versions(file_meta.id, limit=100))[0]
+    versions = (await pg_store.list_versions(file_id=file_meta.id, limit=100))[0]
     assert len(versions) == 5
     assert stale.id not in {v.id for v in versions}
 
@@ -219,12 +234,12 @@ async def test_transaction_rollback_on_error(pg_store):
         created_at=utc_now(),
         updated_at=utc_now(),
     )
-    await pg_store.put_file(base)
+    await pg_store.put_file(file=base)
 
     with pytest.raises(RuntimeError):
         async with pg_store.transaction():
             await pg_store.put_file(
-                FileMeta(
+                file=FileMeta(
                     namespace_id="ns1",
                     path="/in_txn.py",
                     current_version_id="v1",
@@ -236,8 +251,8 @@ async def test_transaction_rollback_on_error(pg_store):
             raise RuntimeError("boom")
 
     # The pre-transaction write survives; the in-transaction write was rolled back.
-    assert await pg_store.get_file("ns1", "/base.py") is not None
-    assert await pg_store.get_file("ns1", "/in_txn.py") is None
+    assert await pg_store.get_file(namespace_id="ns1", path="/base.py") is not None
+    assert await pg_store.get_file(namespace_id="ns1", path="/in_txn.py") is None
 
 
 @pytest.mark.asyncio
@@ -580,13 +595,13 @@ class TestPostgresNativeTextSearch:
 
         content = b"keep me alive"
         content_hash = _ch("keep me alive")
-        await blob_store.put(content_hash, content)
+        await blob_store.put(content_hash=content_hash, data=content)
         await nts.index_text(
             str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
         )
 
         # A live (non-tombstone) version references the content.
-        file_meta = await create_file(pg_store, "ns", "/live.txt")
+        file_meta = await create_file(pg_store, ns="ns", path="/live.txt")
         v = VersionMeta(
             id=str(ULID()),
             file_id=file_meta.id,
@@ -597,14 +612,16 @@ class TestPostgresNativeTextSearch:
             created_at=utc_now(),
             created_by="tester",
         )
-        await pg_store.put_version(v, expected_version=None)
-        assert await pg_store.has_version_references(content_hash)
+        await pg_store.put_version(version=v, expected_version=None)
+        assert await pg_store.has_version_references(content_hash=content_hash)
 
         gc = GarbageCollector(pg_store, blob_store, VFSConfig(audit_log_enabled=False))
         result = await gc.run()
 
         assert result.blobs_reclaimed == 0, "a live-referenced hash must not be swept"
-        assert await blob_store.get(content_hash) == content, "blob for a live-referenced hash must survive"
+        assert await blob_store.get(content_hash=content_hash) == content, (
+            "blob for a live-referenced hash must survive"
+        )
         # The text artifact must survive too — search still finds the content.
         entry = _search_meta_entry("/live.txt", content_hash)
         resp = await native_search(nts, "keep", SearchType.REGEX, [entry])
@@ -811,19 +828,19 @@ async def test_concurrent_creators_of_one_path_cannot_overwrite_the_winner(pg_st
 
     async def second_creator():
         try:
-            await pg_store.put_file(loser)
+            await pg_store.put_file(file=loser)
             outcome.append(None)
         except BaseException as exc:  # noqa: BLE001 — the test inspects the exception type
             outcome.append(exc)
 
     async with pg_store.transaction():
-        await pg_store.put_file(winner)
+        await pg_store.put_file(file=winner)
         racer = asyncio.create_task(second_creator())
         await asyncio.sleep(0.5)  # B reads no owner, then waits on A's uncommitted row
     await racer
 
     assert isinstance(outcome[0], DestinationExistsError)
-    stored = await pg_store.get_file("ns1", "/x.md")
+    stored = await pg_store.get_file(namespace_id="ns1", path="/x.md")
     assert (stored.id, stored.current_version_id) == (winner.id, "")
 
 
@@ -832,19 +849,19 @@ async def test_concurrent_operations_use_multiple_connections(pg_store):
     """PooledConnections: one open transaction does not serialize other operations."""
     import asyncio
 
-    await pg_store.put_file(_file_meta("/a.md"))
+    await pg_store.put_file(file=_file_meta("/a.md"))
     transaction_open, release = asyncio.Event(), asyncio.Event()
 
     async def hold_transaction():
         async with pg_store.transaction():
-            await pg_store.get_file("ns1", "/a.md")
+            await pg_store.get_file(namespace_id="ns1", path="/a.md")
             transaction_open.set()
             await release.wait()
 
     holder = asyncio.create_task(hold_transaction())
     await transaction_open.wait()
     async with asyncio.timeout(10):
-        stats = await asyncio.gather(*(pg_store.get_file("ns1", "/a.md") for _ in range(20)))
+        stats = await asyncio.gather(*(pg_store.get_file(namespace_id="ns1", path="/a.md") for _ in range(20)))
     release.set()
     await holder
 
@@ -976,17 +993,17 @@ async def test_rename_cas_and_destination_exists(pg_store):
     from vfs.errors import DestinationExistsError
 
     moving = _file_meta("/a.md")
-    await pg_store.put_file(moving)
-    await pg_store.put_file(_file_meta("/b.md"))
+    await pg_store.put_file(file=moving)
+    await pg_store.put_file(file=_file_meta("/b.md"))
 
     with pytest.raises(ConflictError):
         async with pg_store.transaction():
-            await pg_store.rename_file(moving.id, "/not-its-path.md", "/c.md")
+            await pg_store.rename_file(file_id=moving.id, src="/not-its-path.md", dst="/c.md")
     with pytest.raises(DestinationExistsError):
         async with pg_store.transaction():
-            await pg_store.rename_file(moving.id, "/a.md", "/b.md")
+            await pg_store.rename_file(file_id=moving.id, src="/a.md", dst="/b.md")
 
-    assert (await pg_store.get_file_by_id(moving.id)).path == "/a.md"
+    assert (await pg_store.get_file_by_id(file_id=moving.id)).path == "/a.md"
 
 
 @pytest.mark.asyncio
@@ -999,18 +1016,21 @@ async def test_retouch_fails_under_live_fence_and_succeeds_after_expiry(pg_store
     collector = PostgresMetadataStore(worker_dsn)
     await collector.initialize()
     try:
-        assert await pg_store.touch_blob("hash") is True
+        assert await pg_store.touch_blob(content_hash="hash") is True
         assert await collector.claim_blob_for_reclaim(
-            "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
+            content_hash="hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
         )
         async with pg_store.transaction():
-            assert await pg_store.retouch_blob_in_txn("hash") is False
+            assert await pg_store.retouch_blob_in_txn(content_hash="hash") is False
 
         # The owner's renewal with a negative ttl stands in for the fence running out.
-        assert await collector.verify_and_renew_reclaim("hash", owner="gc", ttl=timedelta(seconds=-1))
+        assert await collector.verify_and_renew_reclaim(content_hash="hash", owner="gc", ttl=timedelta(seconds=-1))
         async with pg_store.transaction():
-            assert await pg_store.retouch_blob_in_txn("hash") is True
-        assert await collector.verify_and_renew_reclaim("hash", owner="gc", ttl=timedelta(minutes=5)) is False
+            assert await pg_store.retouch_blob_in_txn(content_hash="hash") is True
+        assert (
+            await collector.verify_and_renew_reclaim(content_hash="hash", owner="gc", ttl=timedelta(minutes=5))
+            is False
+        )
     finally:
         await collector.close()
 
@@ -1020,9 +1040,9 @@ async def test_fence_survives_gc_transaction_abort(pg_store):
     """BlobClaimFence: the fence is durable, so an aborted GC transaction leaves it in place."""
     from datetime import timedelta
 
-    assert await pg_store.touch_blob("hash") is True
+    assert await pg_store.touch_blob(content_hash="hash") is True
     assert await pg_store.claim_blob_for_reclaim(
-        "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
+        content_hash="hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
     )
 
     with pytest.raises(RuntimeError, match="abort"):
@@ -1032,7 +1052,7 @@ async def test_fence_survives_gc_transaction_abort(pg_store):
             )
             raise RuntimeError("abort the GC transaction")
 
-    assert await pg_store.touch_blob("hash") is False
+    assert await pg_store.touch_blob(content_hash="hash") is False
 
 
 @pytest.mark.asyncio
@@ -1040,14 +1060,14 @@ async def test_claim_cas_rejects_recently_touched_hash(pg_store):
     """BlobClaimFence: the claim re-checks the grace window atomically."""
     from datetime import timedelta
 
-    assert await pg_store.touch_blob("hash") is True
+    assert await pg_store.touch_blob(content_hash="hash") is True
 
     claimed = await pg_store.claim_blob_for_reclaim(
-        "hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(hours=1)
+        content_hash="hash", owner="gc", ttl=timedelta(minutes=5), grace=timedelta(hours=1)
     )
 
     assert claimed is False
-    assert await pg_store.touch_blob("hash") is True
+    assert await pg_store.touch_blob(content_hash="hash") is True
 
 
 @pytest.mark.asyncio
@@ -1077,7 +1097,7 @@ async def test_list_dir_prefix_page_uses_byte_order_path_index(pg_store):
     from sqlalchemy import event
 
     event.listen(pg_store._engine.sync_engine, "before_cursor_execute", record)
-    entries, _cursor = await pg_store.list_dir("ns1", "/dir-7/", recursive=True, limit=50)
+    entries, _cursor = await pg_store.list_dir(namespace_id="ns1", directory="/dir-7/", recursive=True, limit=50)
     event.remove(pg_store._engine.sync_engine, "before_cursor_execute", record)
 
     [(statement, parameters)] = captured
@@ -1129,7 +1149,9 @@ async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
                         return_exceptions=True,
                     )
                 assert not [outcome for outcome in outcomes if isinstance(outcome, Exception)], outcomes
-            listed, _ = await vfs._meta.list_dir(namespace.id, "/", recursive=True, include_trash=True, limit=10_000)
+            listed, _ = await vfs._meta.list_dir(
+                namespace_id=namespace.id, directory="/", recursive=True, include_trash=True, limit=10_000
+            )
         finally:
             await vfs.close()
 
@@ -1189,8 +1211,8 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
 
             await vfs.reindex(namespace.id)
             await vfs.write(namespace.id, "/straggler.txt", b"shared phrase new", principal_id=admin.id)
-            straggler = await vfs._meta.get_file(namespace.id, "/straggler.txt")
-            await set_search_meta(vfs._meta, straggler.current_version_id, {})
+            straggler = await vfs._meta.get_file(namespace_id=namespace.id, path="/straggler.txt")
+            await set_search_meta(vfs._meta, version_id=straggler.current_version_id, search_meta={})
             with pytest.raises(ReindexRequiredError, match="reindex"):
                 await vfs.search(
                     namespace.id, "shared phrase", scope="/", search_type=SearchType.REGEX, principal_id=admin.id
@@ -1391,8 +1413,8 @@ async def test_list_dir_excludes_deleted(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(pg_store):
-    await store_collection_contract.check_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(pg_store)
+async def test_rename_dir_refuses_an_occupied_destination_and_moves_nothing(pg_store):
+    await store_collection_contract.check_rename_dir_refuses_an_occupied_destination_and_moves_nothing(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1401,14 +1423,26 @@ async def test_restore_from_trash_refuses_a_source_moved_concurrently(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_every_argument_by_name(pg_store):
+    await store_collection_contract.check_every_argument_by_name(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_optional_argument_is_keyword_only(pg_store):
+    await store_collection_contract.check_optional_argument_is_keyword_only(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch):
-    await store_collection_contract.check_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch)
+    await store_collection_contract.check_child_listing_issues_one_statement_per_page(pg_vfs, monkeypatch=monkeypatch)
 
 
 @pytest.mark.asyncio
 async def test_vfs_close_closes_metadata_store(pg_vfs):
     """StoreClosedWithVfs (PostgreSQL): the store's ``close()`` ran once and the engine is disposed."""
-    await store_collection_contract.check_vfs_close_closes_metadata_store(pg_vfs, lambda store: store._engine is None)
+    await store_collection_contract.check_vfs_close_closes_metadata_store(
+        pg_vfs, released=lambda store: store._engine is None
+    )
 
 
 @pytest.mark.asyncio
@@ -1460,7 +1494,7 @@ async def test_serialization_failure_in_statement_translated(pg_store):
 
     from vfs.errors import RetryableTransactionError
 
-    file_meta = await create_file(pg_store, "ns1", "/a.md")
+    file_meta = await create_file(pg_store, ns="ns1", path="/a.md")
     snapshot_taken, other_committed = asyncio.Event(), asyncio.Event()
     raised_at_statement = False
 
@@ -1468,11 +1502,11 @@ async def test_serialization_failure_in_statement_translated(pg_store):
         nonlocal raised_at_statement
         async with pg_store.transaction():
             await _isolation(pg_store, "REPEATABLE READ")
-            await pg_store.get_file_by_id(file_meta.id)
+            await pg_store.get_file_by_id(file_id=file_meta.id)
             snapshot_taken.set()
             await other_committed.wait()
             try:
-                await pg_store.rename_file(file_meta.id, "/a.md", "/c.md")
+                await pg_store.rename_file(file_id=file_meta.id, src="/a.md", dst="/c.md")
             except RetryableTransactionError:
                 raised_at_statement = True
                 raise
@@ -1483,7 +1517,7 @@ async def test_serialization_failure_in_statement_translated(pg_store):
             await snapshot_taken.wait()
             async with pg_store.transaction():
                 await _isolation(pg_store, "REPEATABLE READ")
-                await pg_store.rename_file(file_meta.id, "/a.md", "/b.md")
+                await pg_store.rename_file(file_id=file_meta.id, src="/a.md", dst="/b.md")
             other_committed.set()
             with pytest.raises(RetryableTransactionError) as raised:
                 await stale
@@ -1492,7 +1526,7 @@ async def test_serialization_failure_in_statement_translated(pg_store):
 
     assert raised_at_statement
     assert isinstance(raised.value.__cause__, sa.exc.DBAPIError)
-    assert (await pg_store.get_file_by_id(file_meta.id)).path == "/b.md"
+    assert (await pg_store.get_file_by_id(file_id=file_meta.id)).path == "/b.md"
 
 
 @pytest.mark.asyncio
@@ -1504,8 +1538,8 @@ async def test_serialization_failure_at_commit_translated(pg_store):
 
     from vfs.errors import RetryableTransactionError
 
-    first = await create_file(pg_store, "ns1", "/x.md")
-    second = await create_file(pg_store, "ns1", "/y.md")
+    first = await create_file(pg_store, ns="ns1", path="/x.md")
+    second = await create_file(pg_store, ns="ns1", path="/y.md")
     both_read, first_wrote, second_wrote, first_committed = (asyncio.Event() for _ in range(4))
     reads = 0
 
@@ -1515,19 +1549,19 @@ async def test_serialization_failure_at_commit_translated(pg_store):
         nonlocal reads
         async with pg_store.transaction():
             await _isolation(pg_store, "SERIALIZABLE")
-            await pg_store.get_file_by_id(first.id)
-            await pg_store.get_file_by_id(second.id)
+            await pg_store.get_file_by_id(file_id=first.id)
+            await pg_store.get_file_by_id(file_id=second.id)
             reads += 1
             if reads == 2:
                 both_read.set()
             await both_read.wait()
             if goes_first:
-                await pg_store.rename_file(own.id, own.path, own_dst)
+                await pg_store.rename_file(file_id=own.id, src=own.path, dst=own_dst)
                 first_wrote.set()
                 await second_wrote.wait()
             else:
                 await first_wrote.wait()
-                await pg_store.rename_file(own.id, own.path, own_dst)
+                await pg_store.rename_file(file_id=own.id, src=own.path, dst=own_dst)
                 second_wrote.set()
                 await first_committed.wait()
         if goes_first:
@@ -1545,8 +1579,8 @@ async def test_serialization_failure_at_commit_translated(pg_store):
 
     assert isinstance(raised.value.__cause__, sa.exc.DBAPIError)
     assert second_wrote.is_set(), "the failure happened at commit, after every statement succeeded"
-    assert (await pg_store.get_file_by_id(first.id)).path == "/x2.md"
-    assert (await pg_store.get_file_by_id(second.id)).path == "/y.md"
+    assert (await pg_store.get_file_by_id(file_id=first.id)).path == "/x2.md"
+    assert (await pg_store.get_file_by_id(file_id=second.id)).path == "/y.md"
 
 
 @pytest.mark.asyncio
@@ -1556,20 +1590,20 @@ async def test_deadlock_in_lock_files_for_update_translated(pg_store):
 
     from vfs.errors import RetryableTransactionError
 
-    first = await create_file(pg_store, "ns1", "/p.md")
-    second = await create_file(pg_store, "ns1", "/q.md")
+    first = await create_file(pg_store, ns="ns1", path="/p.md")
+    second = await create_file(pg_store, ns="ns1", path="/q.md")
     both_hold_one = asyncio.Event()
     holders = 0
 
     async def lock_in_order(a, b) -> None:
         nonlocal holders
         async with pg_store.transaction():
-            await pg_store.lock_files_for_update([a.id])
+            await pg_store.lock_files_for_update(file_ids=[a.id])
             holders += 1
             if holders == 2:
                 both_hold_one.set()
             await both_hold_one.wait()
-            await pg_store.lock_files_for_update([b.id])
+            await pg_store.lock_files_for_update(file_ids=[b.id])
 
     async with asyncio.timeout(15):
         outcomes = await asyncio.gather(

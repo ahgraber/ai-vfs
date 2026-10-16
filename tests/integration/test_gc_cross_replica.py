@@ -80,8 +80,8 @@ async def _admin_with_admin_read_write_delete(vfs: VFS) -> tuple[str, str]:
 async def _seed_orphan(vfs: VFS, content: bytes) -> str:
     """Register and store ``content`` with no version referencing it."""
     content_hash = blake3.blake3(content).hexdigest()
-    assert await vfs._meta.touch_blob(content_hash)
-    await vfs._blob.put(content_hash, content)
+    assert await vfs._meta.touch_blob(content_hash=content_hash)
+    await vfs._blob.put(content_hash=content_hash, data=content)
     return content_hash
 
 
@@ -101,16 +101,16 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
     gc_paused, release_gc = asyncio.Event(), asyncio.Event()
     original_has_refs = collector._meta.has_version_references
 
-    async def pause_after_claim(content_hash):
+    async def pause_after_claim(*, content_hash):
         gc_paused.set()
         await release_gc.wait()
-        return await original_has_refs(content_hash)
+        return await original_has_refs(content_hash=content_hash)
 
     writer_fenced = asyncio.Event()
     original_touch = writer._meta.touch_blob
 
-    async def observe_fence(content_hash):
-        touched = await original_touch(content_hash)
+    async def observe_fence(*, content_hash):
+        touched = await original_touch(content_hash=content_hash)
         if not touched:
             writer_fenced.set()
         return touched
@@ -152,13 +152,13 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
     original_retouch = writer._meta.retouch_blob_in_txn
     retouch_calls = 0
 
-    async def pause_before_first_retouch(content_hash):
+    async def pause_before_first_retouch(*, content_hash):
         nonlocal retouch_calls
         retouch_calls += 1
         if retouch_calls == 1:
             writer_paused.set()
             await release_writer.wait()
-        return await original_retouch(content_hash)
+        return await original_retouch(content_hash=content_hash)
 
     monkeypatch.setattr(writer._meta, "retouch_blob_in_txn", pause_before_first_retouch)
 
@@ -188,7 +188,7 @@ async def test_live_referenced_content_never_swept(replicas):
         result = await collector.run_gc()
 
     assert result.blobs_reclaimed == 1
-    assert not await collector._blob.exists(orphan_hash)
+    assert not await collector._blob.exists(content_hash=orphan_hash)
     assert await writer.read(namespace_id, "/live.txt", principal_id=principal_id) == b"referenced content"
 
 

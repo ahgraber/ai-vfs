@@ -213,9 +213,9 @@ class SearchPipeline:
     async def _search_files(self, run: SearchRun, *, after: str | None, limit: int) -> tuple[list[Any], bool]:
         """Return a path-ordered batch of the run's visible, live search files after ``after``."""
         return await self._meta.list_search_files(
-            run.namespace_id,
-            run.scope,
-            parent_path=run.parent_path,
+            namespace_id=run.namespace_id,
+            scope=run.scope,
+            parent_dir=run.parent_path,
             read_rules=run.read_rules,
             after=after,
             limit=limit,
@@ -229,9 +229,9 @@ class SearchPipeline:
         first row, since a path sorts before every longer path it prefixes.
         """
         rows, _ = await self._meta.list_search_files(
-            run.namespace_id,
-            path,
-            parent_path=posixpath.dirname(path),
+            namespace_id=run.namespace_id,
+            scope=path,
+            parent_dir=posixpath.dirname(path),
             read_rules=run.read_rules,
             limit=1,
         )
@@ -295,7 +295,7 @@ class SearchPipeline:
                     return
                 # Read the enumerated version by its immutable hash, so a concurrent write to
                 # the path cannot change what this page matches.
-                content = await self._blob.get(version.content_hash)
+                content = await self._blob.get(content_hash=version.content_hash)
                 budget -= 1
                 previous_read, last_read = last_read, file.path
                 text = content.decode("utf-8", errors="replace")

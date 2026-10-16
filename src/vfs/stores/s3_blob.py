@@ -106,7 +106,7 @@ class S3BlobStore:
 
     # --- BlobStore protocol ---
 
-    async def put(self, content_hash: str, data: bytes) -> None:
+    async def put(self, *, content_hash: str, data: bytes) -> None:
         """Upload ``data`` under the content-hash key; no-op if it already exists."""
         client = await self._ensure_client()
         key = self._key(content_hash)
@@ -119,7 +119,7 @@ class S3BlobStore:
             return  # Already present; idempotent put is a no-op.
         await client.put_object(Bucket=self._bucket, Key=key, Body=data)
 
-    async def get(self, content_hash: str) -> bytes:
+    async def get(self, *, content_hash: str) -> bytes:
         """Return the blob bytes; raise :class:`NotFoundError` when the key is absent."""
         client = await self._ensure_client()
         key = self._key(content_hash)
@@ -132,7 +132,7 @@ class S3BlobStore:
         async with response["Body"] as body:
             return await body.read()
 
-    async def delete(self, content_hash: str) -> None:
+    async def delete(self, *, content_hash: str) -> None:
         """Delete the object; no-op when the key is absent."""
         client = await self._ensure_client()
         key = self._key(content_hash)
@@ -143,7 +143,7 @@ class S3BlobStore:
             if not _is_not_found(exc):
                 raise
 
-    async def exists(self, content_hash: str) -> bool:
+    async def exists(self, *, content_hash: str) -> bool:
         """Return True when ``head_object`` succeeds; False on 404/NoSuchKey."""
         client = await self._ensure_client()
         key = self._key(content_hash)
@@ -155,11 +155,11 @@ class S3BlobStore:
             raise
         return True
 
-    async def put_stream(self, content_hash: str, stream: AsyncIterator[bytes]) -> None:
+    async def put_stream(self, *, content_hash: str, stream: AsyncIterator[bytes]) -> None:
         """Not implemented for the S3 store."""
         raise NotImplementedError
 
-    async def get_stream(self, content_hash: str) -> AsyncIterator[bytes]:
+    async def get_stream(self, *, content_hash: str) -> AsyncIterator[bytes]:
         """Not implemented for the S3 store."""
         raise NotImplementedError
         yield b""  # make this an async generator  # pragma: no cover

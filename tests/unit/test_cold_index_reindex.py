@@ -49,15 +49,15 @@ async def _setup_vfs(vfs: VFS):
 
 async def _get_version(vfs: VFS, ns_id: str, path: str):
     """Look up a version by path via the file's stable identity."""
-    file = await vfs._meta.get_file(ns_id, path)
-    return await vfs._meta.get_version(file.id) if file else None
+    file = await vfs._meta.get_file(namespace_id=ns_id, path=path)
+    return await vfs._meta.get_version(file_id=file.id) if file else None
 
 
 async def _clear_search_meta(vfs: VFS, ns_id: str, path: str) -> None:
     """Remove all search artifacts from a version's search_meta (simulates un-indexed state)."""
     ver = await _get_version(vfs, ns_id, path)
     if ver:
-        await set_search_meta(vfs._meta, ver.id, {})
+        await set_search_meta(vfs._meta, version_id=ver.id, search_meta={})
 
 
 @pytest.mark.asyncio
@@ -94,7 +94,7 @@ async def test_reindex_resumes_from_cursor_without_rereading(vfs_nts, monkeypatc
         )
     await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
-    blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+    blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
     original_list = vfs_nts._meta.list_files_for_reindex
     calls = 0
 
@@ -124,12 +124,12 @@ async def test_accepted_set_holds_only_previous_profiles(vfs_nts):
     original = nts.params_hash
 
     await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
-    after_migrate = await vfs_nts._meta.get_index_profile(nts.provider_key)
+    after_migrate = await vfs_nts._meta.get_index_profile(provider_key=nts.provider_key)
     await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v3")
-    after_second_migrate = await vfs_nts._meta.get_index_profile(nts.provider_key)
+    after_second_migrate = await vfs_nts._meta.get_index_profile(provider_key=nts.provider_key)
     await vfs_nts.index_profile_retire(nts.provider_key, params_hash=original)
     await vfs_nts.index_profile_retire(nts.provider_key, params_hash="profile-v2")
-    after_retire = await vfs_nts._meta.get_index_profile(nts.provider_key)
+    after_retire = await vfs_nts._meta.get_index_profile(provider_key=nts.provider_key)
 
     assert after_migrate == ("profile-v2", {original})
     assert after_second_migrate == ("profile-v3", {original, "profile-v2"})
@@ -166,7 +166,7 @@ async def test_trash_scoped_reindex_clears_trash_stragglers(vfs_nts):
     ns, agent = await _setup_vfs(vfs_nts)
     await vfs_nts.write(ns.id, "/b.txt", b"displaced content", principal_id=agent.id)
     occupant = await vfs_nts.stat(ns.id, "/b.txt", principal_id=agent.id)
-    await vfs_nts._meta.displace_to_trash(occupant.id)
+    await vfs_nts._meta.displace_to_trash(file_id=occupant.id)
     trash_path = f"/.trash/{occupant.id}/b.txt"
     await _clear_search_meta(vfs_nts, ns.id, trash_path)
 
@@ -220,7 +220,7 @@ async def test_rollback_to_stale_profile_version_derives_fresh_artifact(vfs_nts,
     await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     await vfs_nts.write(ns.id, "/file.txt", b"new content", principal_id=agent.id)
     await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
-    blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+    blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
     rolled_back = await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
     results = (
@@ -240,7 +240,7 @@ async def test_copy_from_stale_profile_version_derives_fresh_artifact(vfs_nts, m
     await vfs_nts.write(ns.id, "/source.txt", b"old content", principal_id=agent.id)
     await vfs_nts.index_profile_migrate(nts.provider_key, new_params_hash="profile-v2")
     await vfs_nts.index_profile_retire(nts.provider_key, params_hash=nts.params_hash)
-    blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+    blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
     copied = await vfs_nts.copy(
         ns.id,
@@ -287,7 +287,7 @@ async def test_malformed_stored_artifact_is_derived_again(vfs_nts, operation):
     source = await vfs_nts.write(ns.id, "/file.txt", b"malformed artifact content", principal_id=agent.id)
     if operation == "rollback":
         await vfs_nts.write(ns.id, "/file.txt", b"other content", principal_id=agent.id)
-    await set_search_meta(vfs_nts._meta, source.id, {nts.provider_key: {"unexpected": "shape"}})
+    await set_search_meta(vfs_nts._meta, version_id=source.id, search_meta={nts.provider_key: {"unexpected": "shape"}})
 
     if operation == "copy":
         derived = await vfs_nts.copy(ns.id, "/file.txt", "/copied.txt", principal_id=agent.id)
@@ -311,7 +311,7 @@ async def test_retiring_the_serving_profile_is_refused(vfs_nts):
     with pytest.raises(ValueError, match="serving"):
         await vfs_nts.index_profile_retire(nts.provider_key, params_hash="profile-v2")
 
-    assert await vfs_nts._meta.get_index_profile(nts.provider_key) == ("profile-v2", {nts.params_hash})
+    assert await vfs_nts._meta.get_index_profile(provider_key=nts.provider_key) == ("profile-v2", {nts.params_hash})
 
 
 # ---------------------------------------------------------------------------
@@ -328,7 +328,7 @@ class TestFreshIndexCompleteNoBlobReads:
         await vfs_nts.write(ns.id, "/b.txt", b"unique phrase beta", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/c.txt", b"something else entirely", principal_id=agent.id)
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
             await vfs_nts.search(
@@ -346,7 +346,7 @@ class TestFreshIndexCompleteNoBlobReads:
         await vfs_nts.write(ns.id, "/a.txt", b"galaxy clusters", principal_id=agent.id)
         await vfs_nts.write(ns.id, "/b.txt", b"stellar winds", principal_id=agent.id)
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
             await vfs_nts.search(ns.id, "galaxy", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
@@ -372,7 +372,7 @@ class TestAnyStragglerFailsLoud:
         await vfs_nts.write(ns.id, "/straggler.txt", b"straggler phrase here", principal_id=agent.id)
         await _clear_search_meta(vfs_nts, ns.id, "/straggler.txt")
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(ns.id, "phrase", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
@@ -386,7 +386,7 @@ class TestAnyStragglerFailsLoud:
         await vfs_nts.write(ns.id, "/straggler.txt", b"galaxy winds", principal_id=agent.id)
         await _clear_search_meta(vfs_nts, ns.id, "/straggler.txt")
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(ns.id, "galaxy", scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id)
@@ -410,7 +410,9 @@ class TestAnyStragglerFailsLoud:
             storage="external",
             artifact_ref=f"{nts.provider_key}:{nts.params_hash}:stale_hash_that_does_not_match",
         )
-        await vfs_nts._meta.update_search_artifact(ver.id, nts.provider_key, stale_artifact)
+        await vfs_nts._meta.update_search_artifact(
+            version_id=ver.id, provider_key=nts.provider_key, artifact=stale_artifact
+        )
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(
@@ -442,9 +444,11 @@ class TestDecidedNonMatchExcluded:
             error_code="too_large",
             error_message="content exceeds index size limit",
         )
-        await vfs_nts._meta.update_search_artifact(ver.id, nts.provider_key, failed_artifact)
+        await vfs_nts._meta.update_search_artifact(
+            version_id=ver.id, provider_key=nts.provider_key, artifact=failed_artifact
+        )
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
             await vfs_nts.search(ns.id, "target", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
@@ -708,7 +712,7 @@ async def test_reindex_without_capability_changes_nothing(vfs_nts, monkeypatch):
     for path in ("/a.txt", "/b.txt"):
         await vfs_nts.write(ns.id, path, path.encode(), principal_id=agent.id)
     seeded = await _get_version(vfs_nts, ns.id, "/a.txt")
-    await set_search_meta(vfs_nts._meta, seeded.id, {"vfs.sqlite_fts5": {"status": "ready"}})
+    await set_search_meta(vfs_nts._meta, version_id=seeded.id, search_meta={"vfs.sqlite_fts5": {"status": "ready"}})
     before = {path: (await _get_version(vfs_nts, ns.id, path)).search_meta for path in ("/a.txt", "/b.txt")}
 
     assert await vfs_nts.reindex(ns.id) == 0
@@ -749,7 +753,7 @@ class TestBatchReindex:
 
         await vfs_nts.reindex(ns.id)
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
             await vfs_nts.search(ns.id, "reindexed", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
@@ -821,7 +825,7 @@ class TestSearchPerformsNoLazyBackfill:
 
         # reindex is the remedy — afterward the search succeeds with zero blob reads.
         await vfs_nts.reindex(ns.id)
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
         results = (
             await vfs_nts.search(ns.id, "recoverable", scope="/", search_type=SearchType.REGEX, principal_id=agent.id)
         ).items
@@ -861,7 +865,7 @@ class TestRollbackCopiesSearchMeta:
         await vfs_nts.write(ns.id, "/file.txt", b"interim content", principal_id=agent.id)
         await vfs_nts.rollback(ns.id, "/file.txt", 1, principal_id=agent.id)
 
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
             await vfs_nts.search(
@@ -964,9 +968,9 @@ async def test_resumed_path_with_decided_non_match_is_excluded(vfs_nts):
     assert [(r.path, r.line_number) for r in first.items] == [("/a.py", 1), ("/a.py", 3), ("/b.py", 1)]
     nts = vfs_nts._meta.native_text_search()
     await vfs_nts._meta.update_search_artifact(
-        version.id,
-        nts.provider_key,
-        SearchArtifact(
+        version_id=version.id,
+        provider_key=nts.provider_key,
+        artifact=SearchArtifact(
             status="failed",
             schema_version=1,
             provider_key=nts.provider_key,

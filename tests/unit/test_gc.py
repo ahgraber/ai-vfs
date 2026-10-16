@@ -41,8 +41,8 @@ class TestGarbageCollector:
     async def test_repair_finds_unregistered_blob_and_deletes_nothing(self, vfs_instance):
         unregistered = "unregistered-hash"
         missing = "missing-hash"
-        await vfs_instance._blob.put(unregistered, b"orphan")
-        await vfs_instance._meta.touch_blob(missing)
+        await vfs_instance._blob.put(content_hash=unregistered, data=b"orphan")
+        await vfs_instance._meta.touch_blob(content_hash=missing)
 
         report = await vfs_instance.repair_blob_registry()
 
@@ -50,18 +50,18 @@ class TestGarbageCollector:
             "unregistered_blobs": [unregistered],
             "missing_blobs": [missing],
         }
-        assert await vfs_instance._blob.exists(unregistered)
+        assert await vfs_instance._blob.exists(content_hash=unregistered)
         assert missing in await vfs_instance._meta.list_registered_blob_hashes()
 
     @pytest.mark.asyncio
     async def test_version_gc_respects_max_recent(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=2, audit_log_enabled=False)
-        file_meta = await create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, ns="ns1", path="/a.py")
         for i in range(1, 6):
-            v = make_version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await meta.put_version(v, expected_version=ev)
+            await meta.put_version(version=v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
         result = await gc.run("ns1")
         # Keep v1 (first), v4, v5 (2 most recent) → reclaim v2, v3
@@ -81,10 +81,10 @@ class TestGarbageCollector:
         )
         files = []
         for index in range(3):
-            file_meta = await create_file(meta, "ns1", f"/{index}.py")
+            file_meta = await create_file(meta, ns="ns1", path=f"/{index}.py")
             for number in range(1, 4):
                 await meta.put_version(
-                    make_version("ns1", file_meta.id, number, f"h{index}-{number}"),
+                    version=make_version("ns1", file_id=file_meta.id, num=number, content_hash=f"h{index}-{number}"),
                     expected_version=None if number == 1 else number - 1,
                 )
             files.append(file_meta)
@@ -93,21 +93,21 @@ class TestGarbageCollector:
         with pytest.raises(RuntimeError, match="lease"):
             await GarbageCollector(meta, blob, config).run("ns1")
 
-        remaining = [len((await meta.list_versions(file_meta.id, limit=10))[0]) for file_meta in files]
+        remaining = [len((await meta.list_versions(file_id=file_meta.id, limit=10))[0]) for file_meta in files]
         assert sum(3 - count for count in remaining) <= 1
 
     @pytest.mark.asyncio
     async def test_version_gc_keeps_first_version(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=1, audit_log_enabled=False)
-        file_meta = await create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, ns="ns1", path="/a.py")
         for i in range(1, 4):
-            v = make_version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await meta.put_version(v, expected_version=ev)
+            await meta.put_version(version=v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
         await gc.run("ns1")
-        versions = (await meta.list_versions(file_meta.id, limit=10_000))[0]
+        versions = (await meta.list_versions(file_id=file_meta.id, limit=10_000))[0]
         nums = {v.version_number for v in versions}
         assert 1 in nums  # first version kept
 
@@ -115,14 +115,14 @@ class TestGarbageCollector:
     async def test_version_gc_keeps_current(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=1, audit_log_enabled=False)
-        file_meta = await create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, ns="ns1", path="/a.py")
         for i in range(1, 4):
-            v = make_version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await meta.put_version(v, expected_version=ev)
+            await meta.put_version(version=v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
         await gc.run("ns1")
-        versions = (await meta.list_versions(file_meta.id, limit=10_000))[0]
+        versions = (await meta.list_versions(file_id=file_meta.id, limit=10_000))[0]
         nums = {v.version_number for v in versions}
         assert 3 in nums  # current version kept
 
@@ -131,33 +131,33 @@ class TestGarbageCollector:
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, gc_blob_grace_seconds=-1, audit_log_enabled=False)
         content_hash = "orphaned_hash_0000000000000000"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"orphan data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"orphan data")
         gc = GarbageCollector(meta, blob, config)
         async with no_task_leaks(action="raise"):
             result = await gc.run()
         assert result.blobs_reclaimed == 1
-        assert not await blob.exists(content_hash)
+        assert not await blob.exists(content_hash=content_hash)
 
     @pytest.mark.asyncio
     async def test_blob_gc_keeps_referenced_blobs(self, make_stores):
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=False)
         content_hash = "referenced_hash_00000000000000"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
-        file_meta = await create_file(meta, "ns1", "/a.py")
-        v = make_version("ns1", file_meta.id, 1, content_hash)
-        await meta.put_version(v, expected_version=None)
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
+        file_meta = await create_file(meta, ns="ns1", path="/a.py")
+        v = make_version("ns1", file_id=file_meta.id, num=1, content_hash=content_hash)
+        await meta.put_version(version=v, expected_version=None)
         gc = GarbageCollector(meta, blob, config)
         result = await gc.run()
         assert result.blobs_reclaimed == 0
-        assert await blob.exists(content_hash)
+        assert await blob.exists(content_hash=content_hash)
 
     @pytest.mark.asyncio
     async def test_gc_skips_when_lease_held(self, make_stores):
         meta, blob = await make_stores()
-        await meta.acquire_gc_lease("gc:*", owner="other-worker", ttl=timedelta(minutes=5))
+        await meta.acquire_gc_lease(key="gc:*", owner="other-worker", ttl=timedelta(minutes=5))
         gc = GarbageCollector(meta, blob, VFSConfig(audit_log_enabled=False))
 
         async with no_task_leaks(action="raise"):
@@ -193,8 +193,8 @@ class TestGarbageCollector:
     async def test_blob_gc_skips_hash_when_claim_cas_fails(self, make_stores, monkeypatch):
         meta, blob = await make_stores()
         content_hash = "claim-race"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         claim = AsyncMock(return_value=False)
         monkeypatch.setattr(meta, "claim_blob_for_reclaim", claim)
         gc = GarbageCollector(
@@ -207,7 +207,7 @@ class TestGarbageCollector:
             result = await gc.run()
 
         assert result.blobs_reclaimed == 0
-        assert await blob.exists(content_hash)
+        assert await blob.exists(content_hash=content_hash)
         claim.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -216,8 +216,8 @@ class TestGarbageCollector:
         content survives and a writer can touch the hash at once instead of waiting it out."""
         meta, blob = await make_stores()
         content_hash = "referenced-after-claim"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         monkeypatch.setattr(meta, "has_version_references", AsyncMock(return_value=True))
         gc = GarbageCollector(
             meta,
@@ -229,8 +229,8 @@ class TestGarbageCollector:
             result = await gc.run()
 
         assert result.blobs_reclaimed == 0
-        assert await blob.exists(content_hash)
-        assert await meta.touch_blob(content_hash) is True
+        assert await blob.exists(content_hash=content_hash)
+        assert await meta.touch_blob(content_hash=content_hash) is True
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("abandoned_by", ["fence-lost", "blob-delete-timeout"])
@@ -242,14 +242,14 @@ class TestGarbageCollector:
         if nts is None:
             pytest.skip("FTS5 trigram tokenizer not available")
         content_hash = "abandoned-hash"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         await nts.index_text("v-gone", content_hash=content_hash, params_hash=nts.params_hash, text="indexed text")
         if abandoned_by == "fence-lost":
             monkeypatch.setattr(meta, "verify_and_renew_reclaim", AsyncMock(return_value=False))
         else:
 
-            async def hang(_content_hash):
+            async def hang(*, content_hash):
                 await asyncio.sleep(3600)
 
             monkeypatch.setattr(blob, "delete", hang)
@@ -263,9 +263,9 @@ class TestGarbageCollector:
             await gc.run()
 
         rows = await meta._execute_fetchall(
-            "SELECT COUNT(*) FROM search_text_artifacts WHERE content_hash = ?", (content_hash,)
+            "SELECT COUNT(*) FROM search_text_artifacts WHERE content_hash = ?", params=(content_hash,)
         )
-        assert await blob.exists(content_hash)
+        assert await blob.exists(content_hash=content_hash)
         assert rows[0][0] == 1
 
     @pytest.mark.asyncio
@@ -274,13 +274,13 @@ class TestGarbageCollector:
         between pages, so a slow page never lets a second replica start sweeping."""
         meta, blob = await make_stores()
         for index in range(4):
-            await meta.touch_blob(f"slow-{index}")
-            await blob.put(f"slow-{index}", b"data")
+            await meta.touch_blob(content_hash=f"slow-{index}")
+            await blob.put(content_hash=f"slow-{index}", data=b"data")
         original_delete = blob.delete
 
-        async def slow_delete(content_hash):
+        async def slow_delete(*, content_hash):
             await asyncio.sleep(0.4)
-            await original_delete(content_hash)
+            await original_delete(content_hash=content_hash)
 
         monkeypatch.setattr(blob, "delete", slow_delete)
         gc = GarbageCollector(
@@ -291,7 +291,7 @@ class TestGarbageCollector:
 
         async def second_replica_after_the_ttl():
             await asyncio.sleep(1.3)
-            return await meta.acquire_gc_lease("gc:*", owner="second-replica", ttl=timedelta(seconds=1))
+            return await meta.acquire_gc_lease(key="gc:*", owner="second-replica", ttl=timedelta(seconds=1))
 
         async with no_task_leaks(action="raise"):
             result, second_acquired = await asyncio.gather(gc.run(), second_replica_after_the_ttl())
@@ -309,8 +309,8 @@ class TestGarbageCollector:
         if nts is None:
             pytest.skip("FTS5 trigram tokenizer not available")
         content_hash = "stalled-text-delete"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         await nts.index_text("v-gone", content_hash=content_hash, params_hash=nts.params_hash, text="indexed text")
         events: list[str] = []
         writer: list[asyncio.Task] = []
@@ -318,7 +318,7 @@ class TestGarbageCollector:
 
         async def writer_touch():
             await asyncio.sleep(1.2)  # past the 1 s fence ttl, while GC is still stalled
-            took_over = await meta.touch_blob(content_hash)
+            took_over = await meta.touch_blob(content_hash=content_hash)
             events.append(f"writer touched: {took_over}")
 
         async def stall_past_fence_ttl(*, content_hashes, retired_params_hashes):
@@ -346,8 +346,8 @@ class TestGarbageCollector:
     async def test_blob_gc_does_not_delete_blob_after_fence_expired(self, make_stores, monkeypatch):
         meta, blob = await make_stores()
         content_hash = "expired-fence"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         monkeypatch.setattr(meta, "verify_and_renew_reclaim", AsyncMock(return_value=False))
         gc = GarbageCollector(
             meta,
@@ -359,14 +359,14 @@ class TestGarbageCollector:
             result = await gc.run()
 
         assert result.blobs_reclaimed == 0
-        assert await blob.exists(content_hash)
+        assert await blob.exists(content_hash=content_hash)
 
     @pytest.mark.asyncio
     async def test_blob_gc_row_delete_is_owner_conditional(self, make_stores, monkeypatch):
         meta, blob = await make_stores()
         content_hash = "owner-changed"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         conditional_delete = AsyncMock(return_value=False)
         monkeypatch.setattr(meta, "delete_blob_row_if_owner", conditional_delete)
         gc = GarbageCollector(
@@ -385,33 +385,33 @@ class TestGarbageCollector:
     async def test_blob_gc_respects_grace_window(self, make_stores):
         meta, blob = await make_stores()
         content_hash = "recent-orphan"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         gc = GarbageCollector(meta, blob, VFSConfig(gc_blob_grace_seconds=86400, audit_log_enabled=False))
 
         async with no_task_leaks(action="raise"):
             result = await gc.run()
 
         assert result.blobs_reclaimed == 0
-        assert await blob.exists(content_hash)
+        assert await blob.exists(content_hash=content_hash)
 
     @pytest.mark.asyncio
     async def test_blob_gc_deletes_blob_before_row_and_commit(self, make_stores, monkeypatch):
         meta, blob = await make_stores()
         content_hash = "ordered-delete"
-        await meta.touch_blob(content_hash)
-        await blob.put(content_hash, b"data")
+        await meta.touch_blob(content_hash=content_hash)
+        await blob.put(content_hash=content_hash, data=b"data")
         calls = []
         original_blob_delete = blob.delete
         original_row_delete = meta.delete_blob_row_if_owner
 
-        async def blob_delete(value):
+        async def blob_delete(*, content_hash):
             calls.append("blob")
-            await original_blob_delete(value)
+            await original_blob_delete(content_hash=content_hash)
 
-        async def row_delete(value, *, owner):
+        async def row_delete(*, content_hash, owner):
             calls.append("row")
-            return await original_row_delete(value, owner=owner)
+            return await original_row_delete(content_hash=content_hash, owner=owner)
 
         monkeypatch.setattr(blob, "delete", blob_delete)
         monkeypatch.setattr(meta, "delete_blob_row_if_owner", row_delete)
@@ -432,8 +432,8 @@ class TestGarbageCollector:
         meta, blob = await make_stores()
         hashes = ["hash-a", "hash-b", "hash-c"]
         for content_hash in hashes:
-            await meta.touch_blob(content_hash)
-            await blob.put(content_hash, content_hash.encode())
+            await meta.touch_blob(content_hash=content_hash)
+            await blob.put(content_hash=content_hash, data=content_hash.encode())
         config = VFSConfig(
             gc_blob_grace_seconds=-1,
             gc_batch_size=2,
@@ -441,10 +441,10 @@ class TestGarbageCollector:
         )
         original_claim = meta.claim_blob_for_reclaim
 
-        async def interrupt_last(content_hash, *, owner, ttl, grace):
+        async def interrupt_last(*, content_hash, owner, ttl, grace):
             if content_hash == "hash-c":
                 raise RuntimeError("interrupted")
-            return await original_claim(content_hash, owner=owner, ttl=ttl, grace=grace)
+            return await original_claim(content_hash=content_hash, owner=owner, ttl=ttl, grace=grace)
 
         monkeypatch.setattr(meta, "claim_blob_for_reclaim", interrupt_last)
         gc = GarbageCollector(meta, blob, config)
@@ -452,26 +452,28 @@ class TestGarbageCollector:
             async with no_task_leaks(action="raise"):
                 await gc.run()
 
-        assert await meta.get_gc_cursor("gc:*:blobs") == "hash-b"
+        assert await meta.get_gc_cursor(key="gc:*:blobs") == "hash-b"
         monkeypatch.setattr(meta, "claim_blob_for_reclaim", original_claim)
 
         async with no_task_leaks(action="raise"):
             result = await gc.run()
 
         assert result.blobs_reclaimed == 1
-        assert await meta.get_gc_cursor("gc:*:blobs") is None
-        assert all([not await blob.exists(content_hash) for content_hash in hashes])
+        assert await meta.get_gc_cursor(key="gc:*:blobs") is None
+        assert all([not await blob.exists(content_hash=content_hash) for content_hash in hashes])
 
     @pytest.mark.asyncio
     async def test_interrupted_version_sweep_resumes_from_cursor(self, make_stores, monkeypatch):
         meta, blob = await make_stores()
         file_metas = {}
         for path in ("/a.py", "/b.py", "/c.py"):
-            file_meta = await create_file(meta, "ns1", path)
+            file_meta = await create_file(meta, ns="ns1", path=path)
             file_metas[path] = file_meta
             for version_number in range(1, 4):
                 await meta.put_version(
-                    make_version("ns1", file_meta.id, version_number, f"{path}-{version_number}"),
+                    version=make_version(
+                        "ns1", file_id=file_meta.id, num=version_number, content_hash=f"{path}-{version_number}"
+                    ),
                     expected_version=None if version_number == 1 else version_number - 1,
                 )
         gc = GarbageCollector(
@@ -482,51 +484,54 @@ class TestGarbageCollector:
         original_delete = meta.delete_versions
         delete_calls = 0
 
-        async def interrupt_second_page(version_ids):
+        async def interrupt_second_page(*, version_ids):
             nonlocal delete_calls
             delete_calls += 1
             if delete_calls == 2:
                 raise RuntimeError("interrupted")
-            await original_delete(version_ids)
+            await original_delete(version_ids=version_ids)
 
         monkeypatch.setattr(meta, "delete_versions", interrupt_second_page)
         with pytest.raises(RuntimeError, match="interrupted"):
             async with no_task_leaks(action="raise"):
                 await gc.run("ns1")
 
-        assert await meta.get_gc_cursor("gc:ns1:versions") is not None
+        assert await meta.get_gc_cursor(key="gc:ns1:versions") is not None
         monkeypatch.setattr(meta, "delete_versions", original_delete)
 
         async with no_task_leaks(action="raise"):
             resumed = await gc.run("ns1")
 
         assert resumed.versions_reclaimed == 2
-        assert await meta.get_gc_cursor("gc:ns1:versions") is None
+        assert await meta.get_gc_cursor(key="gc:ns1:versions") is None
         for path in ("/a.py", "/b.py", "/c.py"):
             assert [
-                version.version_number for version in (await meta.list_versions(file_metas[path].id, limit=10_000))[0]
+                version.version_number
+                for version in (await meta.list_versions(file_id=file_metas[path].id, limit=10_000))[0]
             ] == [3, 1]
 
     @pytest.mark.asyncio
     async def test_delete_versions_batched_under_bind_limit(self):
-        versions = [make_version("ns", f"/file-{index}", 1, f"hash-{index}") for index in range(5000)]
+        versions = [
+            make_version("ns", file_id=f"/file-{index}", num=1, content_hash=f"hash-{index}") for index in range(5000)
+        ]
 
         class FakeMetadata:
             def __init__(self):
                 self.batch_sizes = []
 
-            async def list_reclaimable_versions(self, policy, *, namespace_id, after, limit):
+            async def list_reclaimable_versions(self, *, policy, namespace_id, after, limit):
                 if after is not None:
                     return [], None
                 return versions, None
 
-            async def delete_versions(self, version_ids):
+            async def delete_versions(self, *, version_ids):
                 self.batch_sizes.append(len(version_ids))
 
-            async def get_gc_cursor(self, name):
+            async def get_gc_cursor(self, *, key):
                 return None
 
-            async def set_gc_cursor(self, name, *, cursor):
+            async def set_gc_cursor(self, *, key, cursor):
                 return None
 
         metadata = FakeMetadata()
@@ -580,13 +585,13 @@ class TestGarbageCollector:
             operation="write",
             path="/a.py",
         )
-        await meta.append_audit_event(seeded)
-        file_meta = await create_file(meta, "ns1", "/a.py")
+        await meta.append_audit_event(event=seeded)
+        file_meta = await create_file(meta, ns="ns1", path="/a.py")
         for i in range(1, 5):
-            v = make_version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await meta.put_version(v, expected_version=ev)
-        await blob.put("orphan_hash_xxxxxxxxxxxxxxxxxxxxx", b"orphan")
+            await meta.put_version(version=v, expected_version=ev)
+        await blob.put(content_hash="orphan_hash_xxxxxxxxxxxxxxxxxxxxx", data=b"orphan")
 
         before = await meta._execute_fetchall("SELECT event_id FROM audit_events")
         before_ids = sorted(r[0] for r in before)
@@ -618,11 +623,11 @@ class TestGarbageCollector:
             retention_tiers=[{"max_age": _10yr_secs, "keep_every": _10yr_secs}],
             audit_log_enabled=False,
         )
-        file_meta = await create_file(meta, "ns1", "/a.py")
+        file_meta = await create_file(meta, ns="ns1", path="/a.py")
         for i in range(1, 5):
-            v = make_version("ns1", file_meta.id, i, f"h{i}")
+            v = make_version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await meta.put_version(v, expected_version=ev)
+            await meta.put_version(version=v, expected_version=ev)
         gc = GarbageCollector(meta, blob, config)
         result = await gc.run("ns1")
         # v1 kept (first + window survivor), v4 kept (current), v2+v3 reclaimed.
@@ -636,23 +641,23 @@ class TestGarbageCollector:
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=1, audit_log_enabled=False)
         shared_hash = "shared_hash_xxxxxxxxxxxxxxxxxxxxxxxx"
-        await blob.put(shared_hash, b"shared content")
+        await blob.put(content_hash=shared_hash, data=b"shared content")
         # ns1: 3 versions of /a.py with the shared content; older ones become reclaimable.
-        file_a = await create_file(meta, "ns1", "/a.py")
+        file_a = await create_file(meta, ns="ns1", path="/a.py")
         for i in range(1, 4):
-            v = make_version("ns1", file_a.id, i, shared_hash)
+            v = make_version("ns1", file_id=file_a.id, num=i, content_hash=shared_hash)
             ev = None if i == 1 else i - 1
-            await meta.put_version(v, expected_version=ev)
+            await meta.put_version(version=v, expected_version=ev)
         # ns2: a single version pointing at the same hash — this reference must keep the blob alive.
-        file_b = await create_file(meta, "ns2", "/b.py")
-        v_other = make_version("ns2", file_b.id, 1, shared_hash)
-        await meta.put_version(v_other, expected_version=None)
+        file_b = await create_file(meta, ns="ns2", path="/b.py")
+        v_other = make_version("ns2", file_id=file_b.id, num=1, content_hash=shared_hash)
+        await meta.put_version(version=v_other, expected_version=None)
 
         gc = GarbageCollector(meta, blob, config)
         result = await gc.run("ns1")
         # Some ns1 versions reclaimed, but blob retained because ns2 still references it.
         assert result.versions_reclaimed >= 1
-        assert await blob.exists(shared_hash), "shared blob deleted despite cross-namespace ref"
+        assert await blob.exists(content_hash=shared_hash), "shared blob deleted despite cross-namespace ref"
 
 
 # ---------------------------------------------------------------------------
@@ -662,6 +667,7 @@ class TestGarbageCollector:
 
 def _tier_version(
     ns: str,
+    *,
     file_id: str,
     num: int,
     created_at: datetime,
@@ -713,7 +719,7 @@ class TestTierEvaluator:
                 # Age is strictly inside the window: window*3600 + k*300 + 60 seconds.
                 age_secs = window_idx * 3600 + k * 300 + 60
                 created = now - timedelta(seconds=age_secs)
-                versions.append(_tier_version("ns", "/f", version_num, created))
+                versions.append(_tier_version("ns", file_id="/f", num=version_num, created_at=created))
                 version_num += 1
 
         policy = RetentionPolicy(
@@ -772,7 +778,7 @@ class TestTierEvaluator:
             "recent-current": timedelta(hours=1),
         }
         versions = {
-            label: _tier_version("ns", "/f", number, now - age)
+            label: _tier_version("ns", file_id="/f", num=number, created_at=now - age)
             for number, (label, age) in enumerate(ages.items(), start=1)
         }
         current_version_id = versions["recent-current"].id
@@ -795,9 +801,9 @@ class TestTierEvaluator:
 
         now = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         # Three versions in the same hourly window (ages 2h10m, 2h20m, 2h30m).
-        v12 = _tier_version("ns", "/f", 12, now - timedelta(hours=2, minutes=30))
-        v13 = _tier_version("ns", "/f", 13, now - timedelta(hours=2, minutes=20))
-        v14 = _tier_version("ns", "/f", 14, now - timedelta(hours=2, minutes=10))
+        v12 = _tier_version("ns", file_id="/f", num=12, created_at=now - timedelta(hours=2, minutes=30))
+        v13 = _tier_version("ns", file_id="/f", num=13, created_at=now - timedelta(hours=2, minutes=20))
+        v14 = _tier_version("ns", file_id="/f", num=14, created_at=now - timedelta(hours=2, minutes=10))
 
         policy = RetentionPolicy(
             max_recent_versions=0,
@@ -821,26 +827,29 @@ class TestTierEvaluator:
 
     @pytest.mark.asyncio
     async def test_iter_versions_for_gc_sqlite(self, tmp_path):
-        """SQLite iter_versions_for_gc returns non-tombstone versions ordered by created_at, version_number."""
+        """TierBasedRetention: SQLite iter_versions_for_gc takes every argument by name and returns non-tombstone versions
+        ordered by created_at, version_number."""
         from datetime import timedelta, timezone
 
         from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
         store = SQLiteMetadataStore(":memory:")
         await store.initialize()
-        file_meta = await create_file(store, "ns", "/f.py")
+        file_meta = await create_file(store, ns="ns", path="/f.py")
 
         now = datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
         # Insert 3 versions with explicit created_at values (out of sequence to prove ordering).
-        v2 = _tier_version("ns", file_meta.id, 2, now - timedelta(hours=1))
-        v1 = _tier_version("ns", file_meta.id, 1, now - timedelta(hours=2))
-        v3 = _tier_version("ns", file_meta.id, 3, now - timedelta(minutes=30))
+        v2 = _tier_version("ns", file_id=file_meta.id, num=2, created_at=now - timedelta(hours=1))
+        v1 = _tier_version("ns", file_id=file_meta.id, num=1, created_at=now - timedelta(hours=2))
+        v3 = _tier_version("ns", file_id=file_meta.id, num=3, created_at=now - timedelta(minutes=30))
 
-        await store.put_version(v1, expected_version=None)
-        await store.put_version(v2, expected_version=1)
-        await store.put_version(v3, expected_version=2)
+        await store.put_version(version=v1, expected_version=None)
+        await store.put_version(version=v2, expected_version=1)
+        await store.put_version(version=v3, expected_version=2)
 
-        collected = [v async for v in store.iter_versions_for_gc("ns", file_meta.id)]
+        with pytest.raises(TypeError):
+            store.iter_versions_for_gc("ns", file_id=file_meta.id)
+        collected = [v async for v in store.iter_versions_for_gc(namespace_id="ns", file_id=file_meta.id)]
         assert [v.version_number for v in collected] == [1, 2, 3]
 
         await store.close()
@@ -858,9 +867,11 @@ class TestTierEvaluator:
         await vfs_instance.write(ns.id, "/f.py", b"v1", principal_id=agent.id)
         await vfs_instance.write(ns.id, "/f.py", b"v2", principal_id=agent.id)
         await vfs_instance.delete(ns.id, "/f.py", principal_id=agent.id)
-        file_meta = await vfs_instance._meta.get_file(ns.id, "/f.py")
+        file_meta = await vfs_instance._meta.get_file(namespace_id=ns.id, path="/f.py")
 
-        collected = [v async for v in vfs_instance._meta.iter_versions_for_gc(ns.id, file_meta.id)]
+        collected = [
+            v async for v in vfs_instance._meta.iter_versions_for_gc(namespace_id=ns.id, file_id=file_meta.id)
+        ]
 
         assert [(v.version_number, v.is_tombstone) for v in collected] == [(1, False), (2, False)]
 
@@ -877,12 +888,12 @@ class TestTierEvaluator:
         from vfs.stores import sql_metadata
 
         meta, _blob = await make_stores()
-        file_meta = await create_file(meta, "ns", "/f.py")
+        file_meta = await create_file(meta, ns="ns", path="/f.py")
         base = datetime(2024, 1, 1, tzinfo=timezone.utc)
         created = [base + timedelta(hours=hour) for hour in (0, 1, 1, 2, 3)]
         for number, created_at in enumerate(created, start=1):
             await meta.put_version(
-                _tier_version("ns", file_meta.id, number, created_at),
+                version=_tier_version("ns", file_id=file_meta.id, num=number, created_at=created_at),
                 expected_version=None if number == 1 else number - 1,
             )
         monkeypatch.setattr(sql_metadata, "DEFAULT_PAGE_SIZE", 2)
@@ -893,7 +904,10 @@ class TestTierEvaluator:
                 statements.append(statement)
 
         sa.event.listen(meta._engine.sync_engine, "before_cursor_execute", record)
-        collected = [version.version_number async for version in meta.iter_versions_for_gc("ns", file_meta.id)]
+        collected = [
+            version.version_number
+            async for version in meta.iter_versions_for_gc(namespace_id="ns", file_id=file_meta.id)
+        ]
         sa.event.remove(meta._engine.sync_engine, "before_cursor_execute", record)
 
         assert collected == [1, 2, 3, 4, 5]
@@ -911,7 +925,7 @@ class TestTierEvaluator:
         meta, blob = await make_stores()
         config = VFSConfig(retention_max_recent=50, audit_log_enabled=False)
         gc = GarbageCollector(meta, blob, config)
-        file_meta = await create_file(meta, "ns", "/f.py")
+        file_meta = await create_file(meta, ns="ns", path="/f.py")
 
         now = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         # 10 versions: 2 per hour over 5 hours.
@@ -920,11 +934,11 @@ class TestTierEvaluator:
             for minute in (0, 30):
                 version_num = (4 - hour) * 2 + (1 if minute == 0 else 2)
                 created = now - timedelta(hours=hour + 1) + timedelta(minutes=minute)
-                versions.append(_tier_version("ns", file_meta.id, version_num, created))
+                versions.append(_tier_version("ns", file_id=file_meta.id, num=version_num, created_at=created))
 
         for i, v in enumerate(sorted(versions, key=lambda v: v.version_number)):
             ev = None if i == 0 else i
-            await meta.put_version(v, expected_version=ev)
+            await meta.put_version(version=v, expected_version=ev)
 
         policy = RetentionPolicy(
             max_recent_versions=0,
@@ -940,26 +954,31 @@ class TestTierEvaluator:
         reclaimed_count = await gc._tier_version_gc("ns", policy, now=now)
 
         assert reclaimed_count == len(expected_reclaimable)
-        remaining = (await meta.list_versions(file_meta.id, limit=50))[0]
+        remaining = (await meta.list_versions(file_id=file_meta.id, limit=50))[0]
         remaining_ids = {v.id for v in remaining}
         expected_retained = {v.id for v in versions} - expected_reclaimable
         assert remaining_ids == expected_retained
 
     @staticmethod
-    async def _hourly_history(meta, now):
+    async def _hourly_history(meta, *, now):
         """One file with 10 versions, two per hour over five hours, and its tier policy."""
         from vfs.models import RetentionPolicy, RetentionTier
 
-        file_meta = await create_file(meta, "ns", "/f.py")
+        file_meta = await create_file(meta, ns="ns", path="/f.py")
         versions = []
         for hour in range(4, -1, -1):
             for minute in (0, 30):
                 number = (4 - hour) * 2 + (1 if minute == 0 else 2)
                 versions.append(
-                    _tier_version("ns", file_meta.id, number, now - timedelta(hours=hour + 1, minutes=-minute))
+                    _tier_version(
+                        "ns",
+                        file_id=file_meta.id,
+                        num=number,
+                        created_at=now - timedelta(hours=hour + 1, minutes=-minute),
+                    )
                 )
         for index, version in enumerate(sorted(versions, key=lambda v: v.version_number)):
-            await meta.put_version(version, expected_version=None if index == 0 else index)
+            await meta.put_version(version=version, expected_version=None if index == 0 else index)
         policy = RetentionPolicy(
             max_recent_versions=0,
             tiers=[RetentionTier(max_age=timedelta(hours=24), keep_every=timedelta(hours=1))],
@@ -974,7 +993,7 @@ class TestTierEvaluator:
 
         meta, blob = await make_stores()
         now = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-        file_meta, versions, policy = await self._hourly_history(meta, now)
+        file_meta, versions, policy = await self._hourly_history(meta, now=now)
         read_since_checkpoint = 0
         largest_unit = 0
         original_iter = meta.iter_versions_for_gc
@@ -986,11 +1005,11 @@ class TestTierEvaluator:
                 read_since_checkpoint += 1
                 yield version
 
-        async def recording_set_cursor(name, *, cursor):
+        async def recording_set_cursor(*, key, cursor):
             nonlocal read_since_checkpoint, largest_unit
             largest_unit = max(largest_unit, read_since_checkpoint)
             read_since_checkpoint = 0
-            await original_set_cursor(name, cursor=cursor)
+            await original_set_cursor(key=key, cursor=cursor)
 
         monkeypatch.setattr(meta, "iter_versions_for_gc", counting_iter)
         monkeypatch.setattr(meta, "set_gc_cursor", recording_set_cursor)
@@ -1001,7 +1020,7 @@ class TestTierEvaluator:
         assert largest_unit <= 3
         current_id = max(versions, key=lambda v: v.version_number).id
         expected = {v.id for v in versions} - evaluate_tier_retention(versions, policy, now, current_id)
-        assert {v.id for v in (await meta.list_versions(file_meta.id, limit=50))[0]} == expected
+        assert {v.id for v in (await meta.list_versions(file_id=file_meta.id, limit=50))[0]} == expected
 
     @pytest.mark.asyncio
     async def test_interrupted_tier_gc_resumes_inside_the_file_and_never_over_reclaims(self, make_stores, monkeypatch):
@@ -1009,16 +1028,16 @@ class TestTierEvaluator:
 
         meta, blob = await make_stores()
         now = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-        file_meta, versions, policy = await self._hourly_history(meta, now)
+        file_meta, versions, policy = await self._hourly_history(meta, now=now)
         original_delete = meta.delete_versions
         deletes = 0
 
-        async def fail_second_delete(version_ids):
+        async def fail_second_delete(*, version_ids):
             nonlocal deletes
             deletes += 1
             if deletes == 2:
                 raise RuntimeError("interrupted")
-            await original_delete(version_ids)
+            await original_delete(version_ids=version_ids)
 
         monkeypatch.setattr(meta, "delete_versions", fail_second_delete)
         config = VFSConfig(gc_batch_size=3, audit_log_enabled=False)
@@ -1040,7 +1059,7 @@ class TestTierEvaluator:
 
         current_id = max(versions, key=lambda v: v.version_number).id
         expected = {v.id for v in versions} - evaluate_tier_retention(versions, policy, now, current_id)
-        remaining = {v.id for v in (await meta.list_versions(file_meta.id, limit=50))[0]}
+        remaining = {v.id for v in (await meta.list_versions(file_id=file_meta.id, limit=50))[0]}
         assert expected <= remaining
         # The first unit (3 versions) completed before the failed delete; the resume reads only what follows it.
         assert read_on_resume == len(versions) - 3
@@ -1056,11 +1075,11 @@ async def test_hash_registered_and_held_before_bytes_stored(vfs_no_audit, monkey
     seen: list[tuple[bool, bool]] = []
     original_put = vfs._blob.put
 
-    async def put(content_hash, content):
+    async def put(*, content_hash, data):
         registered = content_hash in await vfs._meta.list_registered_blob_hashes()
-        reclaimable = await vfs._meta.list_reclaimable_blobs(grace, after=None, limit=1000)
+        reclaimable = await vfs._meta.list_reclaimable_blobs(grace=grace, after=None, limit=1000)
         seen.append((registered, content_hash not in reclaimable))
-        return await original_put(content_hash, content)
+        return await original_put(content_hash=content_hash, data=data)
 
     monkeypatch.setattr(vfs._blob, "put", put)
     await vfs.write(ns.id, "/new.txt", b"new content", principal_id=agent.id)

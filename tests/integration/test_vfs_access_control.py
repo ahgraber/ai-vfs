@@ -159,7 +159,9 @@ class TestAccessControl:
             path_prefix="/workspace/",
             operations={"execute"},
         )
-        has_exec = await vfs_instance._meta.check_permission(p.id, ns.id, "/workspace/script.sh", operation="execute")
+        has_exec = await vfs_instance._meta.check_permission(
+            principal_id=p.id, namespace_id=ns.id, path="/workspace/script.sh", operation="execute"
+        )
         assert has_exec is True
 
     @pytest.mark.asyncio
@@ -186,7 +188,7 @@ class TestAccessControl:
             operations={"read"},
         )
         has_read = await vfs_instance._meta.check_permission(
-            recipient.id, ns.id, "/workspace/file.txt", operation="read"
+            principal_id=recipient.id, namespace_id=ns.id, path="/workspace/file.txt", operation="read"
         )
         assert has_read is True
 
@@ -215,7 +217,7 @@ class TestAccessControl:
             )
         # recipient gained no permissions
         has_read = await vfs_instance._meta.check_permission(
-            recipient.id, ns.id, "/workspace/file.txt", operation="read"
+            principal_id=recipient.id, namespace_id=ns.id, path="/workspace/file.txt", operation="read"
         )
         assert has_read is False
 
@@ -226,7 +228,9 @@ class TestAccessControl:
         first = await vfs_instance.create_principal("first-admin")
         await vfs_instance.bootstrap_admin(principal_id=first.id, namespace_id=ns.id)
         # first now holds admin on /
-        has_admin = await vfs_instance._meta.check_permission(first.id, ns.id, "/", operation="admin")
+        has_admin = await vfs_instance._meta.check_permission(
+            principal_id=first.id, namespace_id=ns.id, path="/", operation="admin"
+        )
         assert has_admin is True
         # first can grant via the normal admin-gated path
         second = await vfs_instance.create_principal("second")
@@ -237,7 +241,9 @@ class TestAccessControl:
             path_prefix="/",
             operations={"read"},
         )
-        has_read = await vfs_instance._meta.check_permission(second.id, ns.id, "/file", operation="read")
+        has_read = await vfs_instance._meta.check_permission(
+            principal_id=second.id, namespace_id=ns.id, path="/file", operation="read"
+        )
         assert has_read is True
 
     @pytest.mark.asyncio
@@ -266,7 +272,7 @@ class TestAccessControl:
         )
         rows = await vfs_instance._meta._execute_fetchall(
             "SELECT operation, principal_id, detail FROM audit_events WHERE namespace_id=? AND operation=?",
-            (ns.id, "permission_change"),
+            params=(ns.id, "permission_change"),
         )
         assert len(rows) == 1
         assert rows[0][1] == admin.id  # granter is the principal_id on the audit event
@@ -285,7 +291,7 @@ class TestAccessControl:
         await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
         rows = await vfs_instance._meta._execute_fetchall(
             "SELECT operation, principal_id FROM audit_events WHERE namespace_id=? AND operation=?",
-            (ns.id, "bootstrap_admin"),
+            params=(ns.id, "bootstrap_admin"),
         )
         assert len(rows) == 1
         assert rows[0][1] == admin.id

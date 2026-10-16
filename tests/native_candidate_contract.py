@@ -33,7 +33,7 @@ from vfs.vfs import VFS
 async def _index(store: Any, path: str, content_hash: str, text: str, *, params_hash: str | None = None, ns: str = NS):
     """Create a file at ``path`` holding ``content_hash`` and index ``text`` for that content."""
     nts = store.native_text_search()
-    await put_file(store, path, content_hash=content_hash, ns=ns)
+    await put_file(store, path=path, content_hash=content_hash, ns=ns)
     await nts.index_text(str(ULID()), content_hash=content_hash, params_hash=params_hash or nts.params_hash, text=text)
 
 
@@ -218,12 +218,12 @@ async def _index_scope_corpus(store: Any) -> list[Permission]:
     await _index(store, "/v/shared.txt", "c-shared", "needle shared")
     await _index(store, "/v/hidden/shared.txt", "c-shared", "needle shared")
     await _index(store, "/v/elsewhere.txt", "c-other-ns", "needle other", ns="ns2")
-    replaced = await put_file(store, "/v/replaced.txt", content_hash="c-old")
+    replaced = await put_file(store, path="/v/replaced.txt", content_hash="c-old")
     await store.native_text_search().index_text(
         str(ULID()), content_hash="c-old", params_hash=store.native_text_search().params_hash, text="needle old"
     )
     await store.put_version(
-        VersionMeta(
+        version=VersionMeta(
             id=str(ULID()),
             file_id=replaced.id,
             namespace_id=NS,
@@ -266,7 +266,7 @@ async def check_candidates_limited_to_parent_path(store: Any) -> None:
 async def check_candidates_prefer_serving_profile_and_accept_previous(store: Any) -> None:
     """MigrationInProgressServesBothProfiles at store level: one row per content, serving text first."""
     nts = store.native_text_search()
-    await store.set_index_profile(nts.provider_key, serving="p2", accepted={"p1", "p2"})
+    await store.set_index_profile(provider_key=nts.provider_key, serving="p2", accepted={"p1", "p2"})
     await _index(store, "/m/both.txt", "c-both", "needle previous", params_hash="p1")
     await nts.index_text(str(ULID()), content_hash="c-both", params_hash="p2", text="needle serving")
     await _index(store, "/m/old.txt", "c-old", "needle previous", params_hash="p1")
@@ -293,7 +293,7 @@ async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
     for profile, expected in steps:
         if profile is not None:
             serving, accepted_before = profile
-            await store.set_index_profile(nts.provider_key, serving=serving, accepted=accepted_before)
+            await store.set_index_profile(provider_key=nts.provider_key, serving=serving, accepted=accepted_before)
         accepted = await nts.accepted_params_hashes()
         assert isinstance(accepted, set), f"after profile {profile}"
         assert accepted == expected, f"after profile {profile}"
@@ -335,7 +335,7 @@ async def check_page_work_bounded_by_candidates(
     monkeypatch.setattr(nts, candidate_query, count_candidates)
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: nts)
     monkeypatch.setattr(nts, "visible_occurrences", count_occurrences)
-    blob_reads = count_blob_reads(vfs, monkeypatch)
+    blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
 
     query = r"xyzzy \d" if search_type == SearchType.REGEX else "xyzzy"
     page = await vfs.search(ns.id, query, scope="/", search_type=search_type, principal_id=admin.id, limit=2)
@@ -357,8 +357,8 @@ async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: Search
     first = await vfs.search(ns.id, "needle", scope="/", search_type=search_type, principal_id=admin.id, limit=1)
     assert first.next_cursor is not None
 
-    straggler = await vfs._meta.get_file(ns.id, "/f2.txt")
-    await set_search_meta(vfs._meta, straggler.current_version_id, {})
+    straggler = await vfs._meta.get_file(namespace_id=ns.id, path="/f2.txt")
+    await set_search_meta(vfs._meta, version_id=straggler.current_version_id, search_meta={})
 
     with pytest.raises(ReindexRequiredError):
         await vfs.search(
@@ -377,16 +377,16 @@ async def check_visible_occurrences_paged(store: Any) -> None:
     nts = store.native_text_search()
     visible = [f"/o/{i:03}.txt" for i in range(250)]
     for path in reversed(visible):
-        await put_file(store, path, content_hash="hv")
+        await put_file(store, path=path, content_hash="hv")
     for i in range(50):
-        await put_file(store, f"/o/hidden/{i:02}.txt", content_hash="hv")
-    await put_file(store, "/o/other.txt", content_hash="hz")
+        await put_file(store, path=f"/o/hidden/{i:02}.txt", content_hash="hv")
+    await put_file(store, path="/o/other.txt", content_hash="hz")
     rules = read_rules(denied=("/o/hidden/",))
 
     pages = await walk_pages(
         lambda **kw: nts.visible_occurrences(NS, scope="/o/", content_hashes=["hv"], read_rules=rules, **kw),
-        lambda item: (item[1].content_hash, item[0].path),
-        100,
+        key=lambda item: (item[1].content_hash, item[0].path),
+        limit=100,
     )
 
     assert [len(page) for page in pages] == [100, 100, 50]
@@ -402,14 +402,14 @@ async def check_visible_occurrences_byte_order(store: Any) -> None:
     """
     nts = store.native_text_search()
     for path in ("/v/a.txt", "/v/B.txt", "/v/_x.txt", "/v/é.txt"):
-        await put_file(store, path, content_hash="hv")
-    await put_file(store, "/v/ü.txt", content_hash="hu")
-    await put_file(store, "/v/0.txt", content_hash="hw")
+        await put_file(store, path=path, content_hash="hv")
+    await put_file(store, path="/v/ü.txt", content_hash="hu")
+    await put_file(store, path="/v/0.txt", content_hash="hw")
 
     pages = await walk_pages(
         lambda **kw: nts.visible_occurrences(NS, scope="/v/", content_hashes=["hu", "hv", "hw"], **kw),
-        lambda item: (item[1].content_hash, item[0].path),
-        1,
+        key=lambda item: (item[1].content_hash, item[0].path),
+        limit=1,
     )
 
     assert [(version.content_hash, meta.path) for page in pages for meta, version in page] == [
@@ -425,7 +425,7 @@ async def check_visible_occurrences_byte_order(store: Any) -> None:
 async def check_count_stragglers_respects_parent_path(store: Any) -> None:
     """A stale descendant is counted only when ``parent_path`` is absent."""
     nts = store.native_text_search()
-    await put_file(store, "/src/deep/stale.py")
+    await put_file(store, path="/src/deep/stale.py")
     rules = read_rules()
 
     recursive = await nts.count_search_stragglers(NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"})
@@ -440,7 +440,7 @@ async def check_count_stragglers_respects_parent_path(store: Any) -> None:
 async def check_count_stragglers_ignores_hidden_files(store: Any) -> None:
     """InvisiblePruning: a stale file the read rules hide is not counted as a straggler."""
     nts = store.native_text_search()
-    await put_file(store, "/src/secret/stale.py")
+    await put_file(store, path="/src/secret/stale.py")
 
     visible = await nts.count_search_stragglers(
         NS, scope="/src/", read_rules=read_rules(), accepted_params_hashes={"p1"}
@@ -458,7 +458,7 @@ async def check_count_stragglers_matches_freshness(store: Any) -> None:
 
     async def file_with(path: str, artifact: dict | None) -> None:
         search_meta = None if artifact is None else {nts.provider_key: artifact}
-        await put_file(store, path, content_hash=f"c{path}", search_meta=search_meta)
+        await put_file(store, path=path, content_hash=f"c{path}", search_meta=search_meta)
 
     def artifact(path: str, *, status: str = "ready", content_hash: str | None = None, params_hash: str = "") -> dict:
         return {

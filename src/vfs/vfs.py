@@ -370,7 +370,7 @@ class VFS:
         if not cache_enabled:
             return store
         cache_dir = self._config.blob_cache_dir or tempfile.mkdtemp(prefix="vfs-cache-")
-        return CachedBlobStore(store, cache_dir, self._config.blob_cache_max_size_mb)
+        return CachedBlobStore(store, cache_dir=cache_dir, max_size_mb=self._config.blob_cache_max_size_mb)
 
     async def initialize(self, *, set_proc_title: bool = False) -> None:
         """Initialize storage backends and optionally set the process title."""
@@ -458,13 +458,18 @@ class VFS:
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
         if in_trash(path):
-            entry = await self._meta.get_file(namespace_id, path)
+            entry = await self._meta.get_file(namespace_id=namespace_id, path=path)
             if entry is None or not await self._meta.check_permission(
-                principal_id, namespace_id, _governing_path(path, entry), operation=operation
+                principal_id=principal_id,
+                namespace_id=namespace_id,
+                path=_governing_path(path, entry),
+                operation=operation,
             ):
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
             return
-        if not await self._meta.check_permission(principal_id, namespace_id, path, operation=operation):
+        if not await self._meta.check_permission(
+            principal_id=principal_id, namespace_id=namespace_id, path=path, operation=operation
+        ):
             raise PermissionDeniedError(f"Principal {principal_id!r} lacks {operation!r} on {namespace_id}:{path}")
 
     async def _has_visible_file_beneath(self, principal_id: str, namespace_id: str, prefix: str) -> bool:
@@ -472,8 +477,10 @@ class VFS:
 
         One row settles it, under the same pruning ``list`` applies (``InvisiblePruning``).
         """
-        rules = await self._meta.get_permissions(principal_id, namespace_id)
-        visible, _ = await self._meta.list_dir(namespace_id, prefix, recursive=True, limit=1, read_rules=rules)
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
+        visible, _ = await self._meta.list_dir(
+            namespace_id=namespace_id, directory=prefix, recursive=True, limit=1, read_rules=rules
+        )
         return bool(visible)
 
     async def _check_subtree_move_perm(self, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
@@ -486,7 +493,7 @@ class VFS:
         a refusal reveals nothing about files the principal cannot read, and the error
         names no path below the two prefixes.
         """
-        rules = await self._meta.get_permissions(principal_id, namespace_id)
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
         if not _grants_uniform_over_subtree(rules, src, {"read", "delete"}) or not _grants_uniform_over_subtree(
             rules, dst, {"write"}
         ):
@@ -505,7 +512,7 @@ class VFS:
         """
         waited = 0.0
         delay = _FENCE_WAIT_INITIAL_SECONDS
-        while not await self._meta.touch_blob(content_hash):
+        while not await self._meta.touch_blob(content_hash=content_hash):
             if waited >= _FENCE_WAIT_BUDGET_SECONDS:
                 raise ConflictError(f"content hash is fenced for reclamation: {content_hash}")
             await asyncio.sleep(delay)
@@ -515,7 +522,7 @@ class VFS:
     async def _register_and_put_blob(self, content_hash: str, content: bytes) -> None:
         """Register a hash before storing bytes, waiting out a GC fence within the budget."""
         await self._touch_within_fence_wait_budget(content_hash)
-        await self._blob.put(content_hash, content)
+        await self._blob.put(content_hash=content_hash, data=content)
         record_blob_size(len(content), otel_enabled=self._config.otel_enabled)
 
     async def _publish(self, version: VersionMeta, *, observed: FileMeta, expected_version: int | None = None) -> None:
@@ -531,11 +538,11 @@ class VFS:
         store reaches the caller unchanged: it reports a failed transaction, not a version race.
         """
         if expected_version is not None:
-            await self._meta.put_version(version, expected_version=expected_version)
+            await self._meta.put_version(version=version, expected_version=expected_version)
             return
         observed_number = observed.current_version_number
         try:
-            await self._meta.put_version(version, expected_version=observed_number)
+            await self._meta.put_version(version=version, expected_version=observed_number)
         except RetryableTransactionError:
             raise
         except ConflictError as exc:
@@ -552,7 +559,7 @@ class VFS:
         ``DestinationExistsError`` reaches the caller.
         """
         try:
-            await self._meta.put_file(file_meta)
+            await self._meta.put_file(file=file_meta)
         except DestinationExistsError as exc:
             if expected_version is not None:
                 raise
@@ -589,7 +596,7 @@ class VFS:
 
     async def _retouch_blob_or_raise(self, content_hash: str) -> None:
         """Retouch a hash in the active transaction or signal a fence conflict."""
-        if not await self._meta.retouch_blob_in_txn(content_hash):
+        if not await self._meta.retouch_blob_in_txn(content_hash=content_hash):
             raise _BlobFenceConflictError
 
     async def _touch_and_verify_existing_blob(self, content_hash: str) -> None:
@@ -601,7 +608,7 @@ class VFS:
         until the new version publishes.
         """
         await self._touch_within_fence_wait_budget(content_hash)
-        if not await self._blob.exists(content_hash):
+        if not await self._blob.exists(content_hash=content_hash):
             raise NotFoundError(f"content was reclaimed before it could be referenced again: {content_hash}")
 
     @property
@@ -627,10 +634,12 @@ class VFS:
         for _ in range(_MAX_PUBLISH_ATTEMPTS):
             records: dict[str, FileMeta] = {}
             for path in pending:
-                meta = await self._meta.get_file(namespace_id, path)
+                meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
                 if meta is not None and readable(path, meta):
                     records[path] = meta
-            versions = await self._meta.get_current_versions(namespace_id, [meta.id for meta in records.values()])
+            versions = await self._meta.get_current_versions(
+                namespace_id=namespace_id, file_ids=[meta.id for meta in records.values()]
+            )
             pending = []
             for path, meta in records.items():
                 version = versions.get(meta.id)
@@ -715,7 +724,7 @@ class VFS:
             require_canonical(path)
         common = dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
         with self._op("stat_many", _op_attrs(namespace_id, common, principal_id)):
-            rules = await self._meta.get_permissions(principal_id, namespace_id)
+            rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
 
             def readable(path: str, meta: FileMeta) -> bool:
                 return allowed(rules, _governing_path(path, meta), "read")
@@ -744,10 +753,10 @@ class VFS:
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix, "recursive": recursive}
         after = decode_cursor(cursor, "list", bind)[0] if cursor is not None else None
         with self._op("list", _op_attrs(namespace_id, path_prefix, principal_id)):
-            rules = await self._meta.get_permissions(principal_id, namespace_id)
+            rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
             result, has_more = await self._meta.list_dir(
-                namespace_id,
-                path_prefix,
+                namespace_id=namespace_id,
+                directory=path_prefix,
                 recursive=recursive,
                 after=after,
                 limit=page_limit,
@@ -776,9 +785,9 @@ class VFS:
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path_prefix}
         after = tuple(decode_cursor(cursor, "list_children", bind)) if cursor is not None else None
         with self._op("list_children", _op_attrs(namespace_id, path_prefix, principal_id)):
-            rules = await self._meta.get_permissions(principal_id, namespace_id)
+            rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
             children, has_more = await self._meta.list_children(
-                namespace_id, path_prefix, after=after, limit=page_limit, read_rules=rules
+                namespace_id=namespace_id, directory=path_prefix, after=after, limit=page_limit, read_rules=rules
             )
         next_cursor = encode_cursor("list_children", bind, list(_child_key(children[-1]))) if has_more else None
         return Page(items=children, next_cursor=next_cursor)
@@ -819,7 +828,7 @@ class VFS:
             content_hash = blake3.blake3(content).hexdigest()
             await self._register_and_put_blob(content_hash, content)
 
-            existing = await self._meta.get_file(namespace_id, path)
+            existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
             file_meta = existing or _new_file_meta(namespace_id, path)
 
             # Native text search: decode content once (content is immutable across retries).
@@ -846,7 +855,7 @@ class VFS:
             async def attempt(n: int) -> VersionMeta:
                 nonlocal existing, file_meta
                 if n > 0:
-                    existing = await self._meta.get_file(namespace_id, path)
+                    existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
                     file_meta = existing or _new_file_meta(namespace_id, path)
                 version_number = 1 if existing is None else existing.current_version_number + 1
                 now = datetime.now(timezone.utc)
@@ -923,13 +932,13 @@ class VFS:
         require_canonical(path)
         with self._op("read", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "read")
-            file_meta = await self._meta.get_file(namespace_id, path)
+            file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
             if file_meta is None:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            ver = await self._meta.get_version(file_meta.id, version_number=version_number)
+            ver = await self._meta.get_version(file_id=file_meta.id, version_number=version_number)
             if ver is None or ver.is_tombstone:
                 raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            data = await self._blob.get(ver.content_hash)
+            data = await self._blob.get(content_hash=ver.content_hash)
             return data
 
     # --- delete ---
@@ -947,7 +956,7 @@ class VFS:
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
             # retry after a version-number collision re-reads the path.
             for attempt in range(_MAX_PUBLISH_ATTEMPTS):
-                existing = await self._meta.get_file(namespace_id, path)
+                existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
                 if existing is None:
                     raise NotFoundError(f"File not found: {namespace_id}:{path}")
                 tombstone = VersionMeta(
@@ -1006,14 +1015,14 @@ class VFS:
             await self._require_perm(principal_id, namespace_id, src, "read")
             await self._require_perm(principal_id, namespace_id, dst, "write")
 
-            src_file = await self._meta.get_file(namespace_id, src)
-            src_version = None if src_file is None else await self._meta.get_version(src_file.id)
+            src_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
+            src_version = None if src_file is None else await self._meta.get_version(file_id=src_file.id)
             if src_version is None or src_version.is_tombstone:
                 raise NotFoundError(f"Source not found: {namespace_id}:{src}")
             await self._touch_and_verify_existing_blob(src_version.content_hash)
 
             async def attempt(n: int) -> VersionMeta:
-                dst_file = await self._meta.get_file(namespace_id, dst)
+                dst_file = await self._meta.get_file(namespace_id=namespace_id, path=dst)
                 dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
                 dst_file = dst_file or _new_file_meta(namespace_id, dst)
                 now = datetime.now(timezone.utc)
@@ -1079,7 +1088,12 @@ class VFS:
                 after = None
                 while True:
                     page, has_more = await self._meta.list_dir(
-                        namespace_id, src, recursive=True, include_trash=True, after=after, limit=self._config.page_max
+                        namespace_id=namespace_id,
+                        directory=src,
+                        recursive=True,
+                        include_trash=True,
+                        after=after,
+                        limit=self._config.page_max,
                     )
                     source_files.extend(page)
                     if not has_more:
@@ -1095,46 +1109,46 @@ class VFS:
                     _require_writable(destination_path)
                 occupants = []
                 for _source, destination_path in destinations:
-                    occupant = await self._meta.get_file(namespace_id, destination_path)
+                    occupant = await self._meta.get_file(namespace_id=namespace_id, path=destination_path)
                     if occupant is not None and occupant.id not in source_ids:
                         occupants.append(occupant)
                 await self._meta.lock_files_for_update(
-                    [file.id for file in source_files] + [occupant.id for occupant in occupants]
+                    file_ids=[file.id for file in source_files] + [occupant.id for occupant in occupants]
                 )
                 plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
                 plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
                 for occupant in occupants:
                     if not occupant.is_deleted and not replace:
                         raise DestinationExistsError(f"Destination already exists: {occupant.path}")
-                    trashed = await self._meta.displace_to_trash(occupant.id)
+                    trashed = await self._meta.displace_to_trash(file_id=occupant.id)
                     displaced.append((occupant.id, occupant.path, trashed.path))
-                moved = await self._meta.rename_prefix(namespace_id, src, dst)
+                moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
             else:
-                source_file = await self._meta.get_file(namespace_id, src)
+                source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
                 # A trash entry is movable out even when tombstoned; it keeps
                 # its deleted state, and a later write to its new path revives it.
                 if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
                     raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-                occupant = await self._meta.get_file(namespace_id, dst)
+                occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
                 lock_ids = [source_file.id]
                 if occupant is not None and occupant.id != source_file.id:
                     lock_ids.append(occupant.id)
-                await self._meta.lock_files_for_update(lock_ids)
-                source_file = await self._meta.get_file(namespace_id, src)
+                await self._meta.lock_files_for_update(file_ids=lock_ids)
+                source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
                 if source_file is None:
                     raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-                occupant = await self._meta.get_file(namespace_id, dst)
+                occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
                 plan.renames = [(source_file.id, src, dst)]
                 if occupant is not None and occupant.id != source_file.id:
                     if not occupant.is_deleted and not replace:
                         raise DestinationExistsError(f"Destination already exists: {dst}")
                     plan.occupants = [(occupant.id, dst)]
-                    trashed = await self._meta.displace_to_trash(occupant.id)
+                    trashed = await self._meta.displace_to_trash(file_id=occupant.id)
                     displaced.append((occupant.id, dst, trashed.path))
                 if src.startswith(TRASH_PREFIX):
-                    await self._meta.restore_from_trash(source_file.id, src, dst)
+                    await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
                 else:
-                    await self._meta.rename_file(source_file.id, src, dst)
+                    await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
                 moved = [(source_file.id, src, dst)]
         return moved, displaced
 
@@ -1153,12 +1167,12 @@ class VFS:
         """
         moved = []
         for file_id, src, dst in plan.renames:
-            file = await self._meta.get_file_by_id(file_id)
+            file = await self._meta.get_file_by_id(file_id=file_id)
             if file is not None and file.path == dst:
                 moved.append((file_id, src, dst))
         displaced = []
         for file_id, former_path in plan.occupants:
-            file = await self._meta.get_file_by_id(file_id)
+            file = await self._meta.get_file_by_id(file_id=file_id)
             if file is not None and file.path.startswith(TRASH_PREFIX) and file.former_path == former_path:
                 displaced.append((file_id, former_path, file.path))
         if moved or displaced:
@@ -1232,7 +1246,7 @@ class VFS:
                     await self._audit_partial_move(namespace_id, principal_id, plan, replace=replace)
                     raise
 
-            current_version = await self._meta.get_version(moved[0][0])
+            current_version = await self._meta.get_version(file_id=moved[0][0])
             if current_version is None:
                 raise NotFoundError(f"Source version not found after move: {namespace_id}:{dst}")
             await audit_move(
@@ -1271,10 +1285,10 @@ class VFS:
         after = decode_cursor(cursor, "versions", bind)[0] if cursor is not None else None
         with self._op("versions", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "read")
-            file_meta = await self._meta.get_file(namespace_id, path)
+            file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
             if file_meta is None:
                 raise NotFoundError(f"Not found: {namespace_id}:{path}")
-            result, has_more = await self._meta.list_versions(file_meta.id, after=after, limit=page_limit)
+            result, has_more = await self._meta.list_versions(file_id=file_meta.id, after=after, limit=page_limit)
         next_cursor = encode_cursor("versions", bind, [result[-1].version_number]) if has_more else None
         return Page(items=result, next_cursor=next_cursor)
 
@@ -1299,9 +1313,11 @@ class VFS:
         _require_writable(path)
         with self._op("rollback", _op_attrs(namespace_id, path, principal_id)):
             await self._require_perm(principal_id, namespace_id, path, "write")
-            existing = await self._meta.get_file(namespace_id, path)
+            existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
             target = (
-                None if existing is None else await self._meta.get_version(existing.id, version_number=target_version)
+                None
+                if existing is None
+                else await self._meta.get_version(file_id=existing.id, version_number=target_version)
             )
             if target is None:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
@@ -1313,7 +1329,7 @@ class VFS:
             async def attempt(n: int) -> VersionMeta:
                 nonlocal existing
                 if n > 0:
-                    current = await self._meta.get_file(namespace_id, path)
+                    current = await self._meta.get_file(namespace_id=namespace_id, path=path)
                     if current is None or current.id != existing.id:
                         raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
                     existing = current
@@ -1436,7 +1452,7 @@ class VFS:
                 find_predicates=find_predicates,
                 match_mode=match_mode,
                 parent_path=parent_path,
-                read_rules=await self._meta.get_permissions(principal_id, namespace_id),
+                read_rules=await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id),
                 limit=page_limit,
                 start=start,
             )
@@ -1451,7 +1467,7 @@ class VFS:
         A file the principal may not read is not refused, so the search answers as it would
         for a path that holds nothing (``InvisiblePruning``).
         """
-        file_meta = await self._meta.get_file(namespace_id, path)
+        file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
         if file_meta is None or file_meta.is_deleted:
             return
         try:
@@ -1787,7 +1803,9 @@ class VFS:
         """
         require_canonical(path_prefix)
         _require_grantable(path_prefix)
-        if not await self._meta.check_permission(granter_id, namespace_id, path_prefix, operation="admin"):
+        if not await self._meta.check_permission(
+            principal_id=granter_id, namespace_id=namespace_id, path=path_prefix, operation="admin"
+        ):
             raise PermissionDeniedError(
                 f"principal {granter_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"
             )
@@ -1799,7 +1817,7 @@ class VFS:
             operations=operations,
             created_at=datetime.now(timezone.utc),
         )
-        await self._meta.set_permission(perm)
+        await self._meta.set_permission(permission=perm)
         await audit_permission_change(
             self._meta,
             namespace_id=namespace_id,
@@ -1818,7 +1836,7 @@ class VFS:
         first admin exists. Subsequent grants must go through the gated
         `grant()` path.
         """
-        if await self._meta.has_any_admin(namespace_id):
+        if await self._meta.has_any_admin(namespace_id=namespace_id):
             raise PermissionDeniedError(
                 f"bootstrap_admin rejected: namespace {namespace_id!r} already has at least one admin"
             )
@@ -1830,7 +1848,7 @@ class VFS:
             operations={"admin"},
             created_at=datetime.now(timezone.utc),
         )
-        await self._meta.set_permission(perm)
+        await self._meta.set_permission(permission=perm)
         event = AuditEvent(
             event_id=str(ULID()),
             timestamp=datetime.now(timezone.utc),
@@ -1858,8 +1876,8 @@ class VFS:
         # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
         # transactional store the whole block still rolls back atomically.
         async with self._meta.transaction():
-            await self._meta.set_name("namespace", ns.id, display_name=display_name)
-            await self._meta.put_namespace(ns)
+            await self._meta.set_name(entity_type="namespace", entity_id=ns.id, display_name=display_name)
+            await self._meta.put_namespace(namespace=ns)
             await audit_namespace_creation(
                 self._meta,
                 namespace_id=ns.id,
@@ -1882,10 +1900,10 @@ class VFS:
         # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
         # transactional store the whole block still rolls back atomically.
         async with self._meta.transaction():
-            await self._meta.set_name("principal", p.id, display_name=display_name)
-            await self._meta.put_principal(p)
+            await self._meta.set_name(entity_type="principal", entity_id=p.id, display_name=display_name)
+            await self._meta.put_principal(principal=p)
         return p
 
     async def resolve_name(self, entity_type: str, *, display_name: str) -> str | None:
         """Return the entity ID for a display name, or None."""
-        return await self._meta.resolve_name(entity_type, display_name=display_name)
+        return await self._meta.resolve_name(entity_type=entity_type, display_name=display_name)

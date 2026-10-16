@@ -59,7 +59,7 @@ class _PathStartsWith(sa.sql.expression.ColumnElement):
         ("glob_pattern", InternalTraversal.dp_clauseelement),
     ]
 
-    def __init__(self, column: sa.sql.expression.ColumnElement, prefix: str) -> None:
+    def __init__(self, column: sa.sql.expression.ColumnElement, *, prefix: str) -> None:
         self.column = column
         self.like_pattern = sa.bindparam(None, like_escape(prefix) + "%", type_=sa.Text, unique=True)
         glob_escaped = "".join(f"[{char}]" if char in "*?[" else char for char in prefix)
@@ -117,7 +117,7 @@ def database_utc_iso(offset: timedelta = timedelta(0)) -> sa.sql.expression.Colu
     return _DatabaseUtcIso(offset)
 
 
-def path_startswith(column: sa.sql.expression.ColumnElement, prefix: str) -> sa.sql.expression.ColumnElement:
+def path_startswith(column: sa.sql.expression.ColumnElement, *, prefix: str) -> sa.sql.expression.ColumnElement:
     """Return a predicate true when ``column`` begins with ``prefix``, byte for byte.
 
     Paths are case-sensitive, but SQLite's ``LIKE`` folds ASCII case, so ``/notes/%`` also
@@ -126,7 +126,7 @@ def path_startswith(column: sa.sql.expression.ColumnElement, prefix: str) -> sa.
     to match literally; other dialects compile to an escaped ``LIKE``, which PostgreSQL
     evaluates case-sensitively and serves as a range on the ``COLLATE "C"`` path index.
     """
-    return _PathStartsWith(column, prefix)
+    return _PathStartsWith(column, prefix=prefix)
 
 
 class _PathOrder(sa.sql.expression.ColumnElement):

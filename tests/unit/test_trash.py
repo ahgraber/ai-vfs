@@ -40,7 +40,7 @@ async def test_direct_write_and_move_into_trash_rejected(vfs_instance, monkeypat
     """TrashPrefix: a write, move, or copy into the trash is refused before any store call."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
-    calls = record_store_calls(vfs_instance, monkeypatch)
+    calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match=re.escape(TRASH_WRITE_REFUSAL)):
         await vfs_instance.write(
@@ -65,8 +65,8 @@ async def test_direct_write_and_move_into_trash_rejected(vfs_instance, monkeypat
         )
 
     assert calls == []
-    assert await vfs_instance._meta.get_file(namespace.id, "/.trash/direct.md") is None
-    assert await vfs_instance._meta.get_file(namespace.id, "/.trash/x/a.md") is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/.trash/direct.md") is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/.trash/x/a.md") is None
 
 
 @pytest.mark.asyncio
@@ -78,9 +78,9 @@ async def test_subtree_move_that_would_land_a_member_in_trash_rejected(vfs_insta
     with pytest.raises(ValueError, match=re.escape(TRASH_WRITE_REFUSAL)):
         await vfs_instance.move(namespace.id, "/x/", "/", principal_id=principal.id)
 
-    assert await vfs_instance._meta.get_file(namespace.id, "/.trash/f.md") is None
-    assert (await vfs_instance._meta.get_file(namespace.id, "/x/.trash/f.md")) is not None
-    assert (await vfs_instance._meta.get_file(namespace.id, "/x/keep.md")) is not None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/.trash/f.md") is None
+    assert (await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/x/.trash/f.md")) is not None
+    assert (await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/x/keep.md")) is not None
 
 
 @pytest.mark.asyncio
@@ -163,13 +163,13 @@ async def test_directory_form_move_out_of_trash_rejected(vfs_instance, monkeypat
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
     src = trash_path.rsplit("/", 1)[0] + "/" if source == "entry-directory" else "/.trash/"
-    calls = record_store_calls(vfs_instance, monkeypatch)
+    calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="one file at a time"):
         await vfs_instance.move(namespace.id, src, "/restored/", principal_id=principal.id)
 
     assert calls == []
-    entry = await vfs_instance._meta.get_file_by_id(occupant.id)
+    entry = await vfs_instance._meta.get_file_by_id(file_id=occupant.id)
     assert (entry.path, entry.former_path) == (trash_path, "/b.md")
 
 
@@ -192,7 +192,7 @@ async def test_tombstoned_trash_entry_moves_out_and_revives_with_history(vfs_ins
     history = (await vfs_instance.versions(namespace.id, "/restored/b.md", principal_id=principal.id)).items
     assert restored.id == occupant.id
     assert restored.former_path is None
-    assert await vfs_instance._meta.get_file(namespace.id, trash_path) is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path=trash_path) is None
     assert [version.version_number for version in history] == [4, 3, 2, 1]
     assert await vfs_instance.read(namespace.id, "/restored/b.md", principal_id=principal.id) == b"revived"
 
@@ -422,7 +422,7 @@ async def test_grant_on_trash_refused_before_any_check(vfs_instance, monkeypatch
     """TrashGrantRefused: a grant in the trash prefix fails before the admin check, whoever asks."""
     namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
     stranger = await vfs_instance.create_principal("stranger")
-    calls = record_store_calls(vfs_instance, monkeypatch)
+    calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError) as raised:
         await vfs_instance.grant(
@@ -435,7 +435,7 @@ async def test_grant_on_trash_refused_before_any_check(vfs_instance, monkeypatch
 
     assert str(raised.value) == message
     assert calls == []
-    assert await vfs_instance._meta.get_permissions(stranger.id, namespace.id) == []
+    assert await vfs_instance._meta.get_permissions(principal_id=stranger.id, namespace_id=namespace.id) == []
 
 
 @pytest.mark.asyncio
@@ -453,9 +453,10 @@ async def test_grant_beside_trash_accepted(vfs_instance, path_prefix):
         operations={"read"},
     )
 
-    assert [rule.path_prefix for rule in await vfs_instance._meta.get_permissions(reader.id, namespace.id)] == [
-        path_prefix
-    ]
+    assert [
+        rule.path_prefix
+        for rule in await vfs_instance._meta.get_permissions(principal_id=reader.id, namespace_id=namespace.id)
+    ] == [path_prefix]
 
 
 @pytest.mark.asyncio
@@ -504,7 +505,7 @@ async def test_rollback_in_trash_refused(vfs_instance, monkeypatch):
     await vfs_instance.write(namespace.id, "/b.md", b"v1", principal_id=admin.id)
     _occupant, trash_path = await _displace(vfs_instance, namespace.id, admin.id)
     before = await vfs_instance.read(namespace.id, trash_path, principal_id=admin.id)
-    calls = record_store_calls(vfs_instance, monkeypatch)
+    calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError) as raised:
         await vfs_instance.rollback(namespace.id, trash_path, 1, principal_id=admin.id)
@@ -521,7 +522,7 @@ async def test_execute_in_trash_refused(vfs_instance, monkeypatch, cwd):
     namespace, admin = await self_admin(
         vfs_instance, {"read", "execute"}, admin_name="runner", namespace_name="execute-trash"
     )
-    calls = record_store_calls(vfs_instance, monkeypatch)
+    calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError) as raised:
         await vfs_instance.execute("1", namespace.id, principal_id=admin.id, provider_name="monty", cwd=cwd)

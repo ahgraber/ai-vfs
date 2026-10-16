@@ -45,7 +45,7 @@ def _sql_prefix(path_column: Any, prefix: str) -> Any:
     """
     return sa.or_(
         path_column == prefix,
-        path_startswith(path_column, dir_prefix(prefix)),
+        path_startswith(path_column, prefix=dir_prefix(prefix)),
     )
 
 

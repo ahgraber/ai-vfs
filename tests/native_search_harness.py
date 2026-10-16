@@ -26,11 +26,18 @@ _ALL = 100_000
 async def ensure_files(store: Any, entries: list[SearchMetaEntry]) -> None:
     """Create a file for each entry whose path no file owns yet, current version = the entry's content."""
     for entry in entries:
-        if await store.get_file(NAMESPACE, entry.path) is not None:
+        if await store.get_file(namespace_id=NAMESPACE, path=entry.path) is not None:
             continue
-        file_meta = await create_file(store, NAMESPACE, entry.path)
+        file_meta = await create_file(store, ns=NAMESPACE, path=entry.path)
         await store.put_version(
-            make_version(NAMESPACE, file_meta.id, 1, entry.content_hash, size=entry.size, created_by="test")
+            version=make_version(
+                NAMESPACE,
+                file_id=file_meta.id,
+                num=1,
+                content_hash=entry.content_hash,
+                size=entry.size,
+                created_by="test",
+            )
         )
 
 

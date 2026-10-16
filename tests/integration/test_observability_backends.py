@@ -47,7 +47,7 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
     """
     ns, _, agent = await admin_and_agent(backend_vfs, {"read", "write"}, namespace_name="otel-backend")
     native_search = backend_vfs._meta.native_text_search() is not None
-    calls = record_store_calls(backend_vfs, monkeypatch)
+    calls = record_store_calls(backend_vfs, monkeypatch=monkeypatch)
     with captured_spans() as exporter:
         await backend_vfs.write(ns.id, "/a.txt", b"hello", principal_id=agent.id)
     [write_span] = spans_named(exporter, "vfs.write")
@@ -58,7 +58,7 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
     assert any(name.startswith("metadata.") for name in children), children
     assert expected <= children, children
     assert [name for name, inside in calls if not inside] == []
-    assert_store_calls_traced(calls, exporter.get_finished_spans())
+    assert_store_calls_traced(calls, spans=exporter.get_finished_spans())
 
 
 @pytest.mark.asyncio

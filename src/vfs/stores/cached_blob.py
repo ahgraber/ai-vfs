@@ -16,6 +16,7 @@ class CachedBlobStore:
     def __init__(
         self,
         inner: BlobStore,
+        *,
         cache_dir: str,
         max_size_mb: int = 1024,
     ) -> None:
@@ -26,37 +27,37 @@ class CachedBlobStore:
             eviction_policy="least-recently-used",
         )
 
-    async def put(self, content_hash: str, data: bytes) -> None:
+    async def put(self, *, content_hash: str, data: bytes) -> None:
         """Write through to both the inner store and the LRU cache."""
-        await self._inner.put(content_hash, data)
+        await self._inner.put(content_hash=content_hash, data=data)
         await asyncio.to_thread(self._cache.set, content_hash, data)
 
-    async def get(self, content_hash: str) -> bytes:
+    async def get(self, *, content_hash: str) -> bytes:
         """Return blob content from cache if present, otherwise fetch from inner store and populate cache."""
         hit = await asyncio.to_thread(self._cache.get, content_hash)
         if hit is not None:
             return hit
-        data = await self._inner.get(content_hash)
+        data = await self._inner.get(content_hash=content_hash)
         await asyncio.to_thread(self._cache.set, content_hash, data)
         return data
 
-    async def delete(self, content_hash: str) -> None:
+    async def delete(self, *, content_hash: str) -> None:
         """Remove from both the inner store and the cache."""
-        await self._inner.delete(content_hash)
+        await self._inner.delete(content_hash=content_hash)
         await asyncio.to_thread(self._cache.delete, content_hash)
 
-    async def exists(self, content_hash: str) -> bool:
+    async def exists(self, *, content_hash: str) -> bool:
         """Return True if the blob is in cache or in the inner store."""
         hit = await asyncio.to_thread(self._cache.get, content_hash)
         if hit is not None:
             return True
-        return await self._inner.exists(content_hash)
+        return await self._inner.exists(content_hash=content_hash)
 
-    async def put_stream(self, content_hash: str, stream: AsyncIterator[bytes]) -> None:
+    async def put_stream(self, *, content_hash: str, stream: AsyncIterator[bytes]) -> None:
         """Not implemented."""
         raise NotImplementedError
 
-    async def get_stream(self, content_hash: str) -> AsyncIterator[bytes]:
+    async def get_stream(self, *, content_hash: str) -> AsyncIterator[bytes]:
         """Not implemented."""
         raise NotImplementedError
         yield b""  # pragma: no cover

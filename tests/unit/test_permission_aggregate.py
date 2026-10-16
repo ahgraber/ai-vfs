@@ -82,7 +82,7 @@ async def test_predicate_compiler_matches_evaluator_on_sqlite(sqlite_store):
     paths = ["/a.txt", "/private/hidden.txt", "/private/public/readable.txt", "/z/file.txt"]
     for path in paths:
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="namespace",
                 path=path,
                 current_version_id="version",
@@ -114,7 +114,7 @@ async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_sto
     """
     for path in COMPILER_CORPUS:
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="namespace",
                 path=path,
                 current_version_id="version",
@@ -190,7 +190,7 @@ async def test_sql_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule
     try:
         for path in paths:
             await store.put_file(
-                FileMeta(
+                file=FileMeta(
                     namespace_id="namespace",
                     path=path,
                     current_version_id="version",
@@ -246,7 +246,7 @@ async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
     ]
     for path in ("/a.txt", "/private/hidden.txt", "/private/public/readable.txt"):
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="namespace",
                 path=path,
                 current_version_id="version",
@@ -256,7 +256,9 @@ async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
             )
         )
 
-    children, _ = await sqlite_store.list_children("namespace", "/", limit=100, read_rules=rules)
+    children, _ = await sqlite_store.list_children(
+        namespace_id="namespace", directory="/", limit=100, read_rules=rules
+    )
 
     assert [child.path for child in children] == ["/a.txt", "/private/"]
     assert isinstance(children[1], DirectoryEntry)

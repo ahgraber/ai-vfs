@@ -36,8 +36,8 @@ def test_blob_protocol_declares_close():
 
 @pytest.mark.asyncio
 async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
-    """MinimalAdapterRunsEndToEnd: a store with only the protocol members serves write, read, list, GLOB, FIND, and REGEX search, move,
-    delete, GC, and reindex, and its ``close()`` runs once when the VFS closes."""
+    """MinimalAdapterRunsEndToEnd: a store with only the protocol members, each refusing any positional argument,
+    serves every operation below without a ``TypeError``, and its ``close()`` runs once when the VFS closes."""
     vfs = await protocol_only_vfs(tmp_path)
     store = vfs._meta
     try:
@@ -170,35 +170,42 @@ def test_store_signatures_match_protocol(class_name):
 
 
 def test_protocol_keyword_only_parameters():
-    """MetadataStoreProtocol, BlobStoreProtocol: optional arguments are keyword-only; the exact signatures are pinned."""
+    """MetadataStoreProtocol, BlobStoreProtocol: every parameter is keyword-only; the exact signatures are pinned."""
+    for protocol in (MetadataStore, BlobStore):
+        for name in get_protocol_members(protocol):
+            parameters = list(inspect.signature(getattr(protocol, name)).parameters.values())[1:]
+            positional = [p.name for p in parameters if p.kind is not inspect.Parameter.KEYWORD_ONLY]
+            assert positional == [], f"{protocol.__name__}.{name} takes {positional} by position"
     expected = {
-        "get_version": "file_id, *, version_number",
-        "check_permission": "principal_id, namespace_id, path, *, operation",
-        "set_name": "entity_type, entity_id, *, display_name",
-        "resolve_name": "entity_type, *, display_name",
-        "list_reclaimable_versions": "policy, *, namespace_id, after, limit",
-        "claim_blob_for_reclaim": "content_hash, *, owner, ttl, grace",
-        "verify_and_renew_reclaim": "content_hash, *, owner, ttl",
-        "clear_reclaim": "content_hash, *, owner",
-        "delete_blob_row_if_owner": "content_hash, *, owner",
-        "acquire_gc_lease": "name, *, owner, ttl",
-        "renew_gc_lease": "name, *, owner, ttl",
-        "release_gc_lease": "name, *, owner",
-        "set_gc_cursor": "name, *, cursor",
-        "set_reindex_cursor": "key, *, cursor",
-        "get_permissions": "principal_id, namespace_id",
-        "update_search_artifact": "version_id, provider_key, artifact",
-        "set_index_profile": "provider_key, *, serving, accepted",
-        "rename_file": "file_id, src_path, dst_path",
-        "rename_prefix": "namespace_id, src_prefix, dst_prefix",
-        "restore_from_trash": "file_id, src_path, dst_path",
+        "put_file": "*, file",
+        "get_file": "*, namespace_id, path",
+        "get_version": "*, file_id, version_number",
+        "check_permission": "*, principal_id, namespace_id, path, operation",
+        "set_name": "*, entity_type, entity_id, display_name",
+        "resolve_name": "*, entity_type, display_name",
+        "list_dir": "*, namespace_id, directory, recursive, after, limit, include_trash, read_rules",
+        "list_children": "*, namespace_id, directory, after, limit, include_trash, read_rules",
+        "list_search_files": "*, namespace_id, scope, parent_dir, read_rules, after, limit",
+        "list_reclaimable_versions": "*, policy, namespace_id, after, limit",
+        "claim_blob_for_reclaim": "*, content_hash, owner, ttl, grace",
+        "acquire_gc_lease": "*, key, owner, ttl",
+        "renew_gc_lease": "*, key, owner, ttl",
+        "release_gc_lease": "*, key, owner",
+        "get_gc_cursor": "*, key",
+        "set_gc_cursor": "*, key, cursor",
+        "set_reindex_cursor": "*, key, cursor",
+        "rename_file": "*, file_id, src, dst",
+        "rename_dir": "*, namespace_id, src, dst",
+        "restore_from_trash": "*, file_id, src, dst",
+        "iter_versions_for_gc": "*, namespace_id, file_id, after",
     }
     assert {name: _shape(getattr(MetadataStore, name)) for name in expected} == expected
-    assert {name: _shape(getattr(BlobStore, name)) for name in ("put", "get", "delete", "exists")} == {
-        "put": "content_hash, data",
-        "get": "content_hash",
-        "delete": "content_hash",
-        "exists": "content_hash",
+    assert {name: _shape(getattr(BlobStore, name)) for name in ("put", "put_stream", "get", "delete", "exists")} == {
+        "put": "*, content_hash, data",
+        "put_stream": "*, content_hash, stream",
+        "get": "*, content_hash",
+        "delete": "*, content_hash",
+        "exists": "*, content_hash",
     }
 
 

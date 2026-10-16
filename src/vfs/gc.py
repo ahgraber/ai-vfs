@@ -145,7 +145,7 @@ class GarbageCollector:
         # global blob phase, and only one sweep may run at a time across all replicas.
         owner = str(ULID())
         lease_ttl = timedelta(seconds=self._config.gc_claim_ttl_seconds)
-        if not await self._meta.acquire_gc_lease(_GC_LEASE_NAME, owner=owner, ttl=lease_ttl):
+        if not await self._meta.acquire_gc_lease(key=_GC_LEASE_NAME, owner=owner, ttl=lease_ttl):
             return GCResult(
                 versions_reclaimed=0,
                 blobs_reclaimed=0,
@@ -178,18 +178,18 @@ class GarbageCollector:
             )
         finally:
             self._lease = None
-            await self._meta.release_gc_lease(_GC_LEASE_NAME, owner=owner)
+            await self._meta.release_gc_lease(key=_GC_LEASE_NAME, owner=owner)
 
     async def _version_gc(self, namespace_id: str | None) -> int:
         policy = RetentionPolicy(
             max_recent_versions=self._config.retention_max_recent,
         )
         cursor_name = f"gc:{namespace_id or '*'}:versions"
-        after = await self._meta.get_gc_cursor(cursor_name)
+        after = await self._meta.get_gc_cursor(key=cursor_name)
         count = 0
         while True:
             reclaimable, next_cursor = await self._meta.list_reclaimable_versions(
-                policy,
+                policy=policy,
                 namespace_id=namespace_id,
                 after=after,
                 limit=self._config.gc_batch_size,
@@ -198,9 +198,9 @@ class GarbageCollector:
             for offset in range(0, len(ids), self._config.gc_batch_size):
                 await self._renew_lease_if_due("version")
                 batch = ids[offset : offset + self._config.gc_batch_size]
-                await self._meta.delete_versions(batch)
+                await self._meta.delete_versions(version_ids=batch)
                 count += len(batch)
-            await self._meta.set_gc_cursor(cursor_name, cursor=next_cursor)
+            await self._meta.set_gc_cursor(key=cursor_name, cursor=next_cursor)
             await self._renew_lease_or_stop("version")
             if next_cursor is None:
                 return count
@@ -225,21 +225,21 @@ class GarbageCollector:
         if now is None:
             now = datetime.now(timezone.utc)
         cursor_name = f"gc:{namespace_id or '*'}:tier-versions"
-        files_after, resume_position = parse_tier_gc_cursor(await self._meta.get_gc_cursor(cursor_name))
+        files_after, resume_position = parse_tier_gc_cursor(await self._meta.get_gc_cursor(key=cursor_name))
         count = 0
         if resume_position is not None:
-            resumed = await self._meta.get_file_by_id(parse_file_gc_cursor(files_after)[1])
+            resumed = await self._meta.get_file_by_id(file_id=parse_file_gc_cursor(files_after)[1])
             if resumed is not None:
                 count += await self._tier_gc_file(resumed, policy, now, cursor_name, resume_position)
         while True:
             page, next_files = await self._meta.list_files_for_gc(
-                namespace_id, after=files_after, limit=self._config.gc_batch_size
+                namespace_id=namespace_id, after=files_after, limit=self._config.gc_batch_size
             )
             for file_meta in page:
                 count += await self._tier_gc_file(file_meta, policy, now, cursor_name, None)
             await self._renew_lease_or_stop("version")
             if next_files is None:
-                await self._meta.set_gc_cursor(cursor_name, cursor=None)
+                await self._meta.set_gc_cursor(key=cursor_name, cursor=None)
                 return count
             files_after = next_files
 
@@ -252,7 +252,7 @@ class GarbageCollector:
         after: tuple[datetime, int] | None,
     ) -> int:
         """Reclaim one file's history in units of at most ``gc_batch_size`` versions read."""
-        file_cursor = format_file_gc_cursor(file_meta.namespace_id, file_meta.id)
+        file_cursor = format_file_gc_cursor(file_meta.namespace_id, file_id=file_meta.id)
         windows = _TierWindows(
             policy,
             now,
@@ -262,29 +262,34 @@ class GarbageCollector:
         pending: list[str] = []
         read = 0
         deleted = 0
-        async for version in self._meta.iter_versions_for_gc(file_meta.namespace_id, file_meta.id, after=after):
+        async for version in self._meta.iter_versions_for_gc(
+            namespace_id=file_meta.namespace_id, file_id=file_meta.id, after=after
+        ):
             read += 1
             if windows.reclaimable(version):
                 pending.append(version.id)
             if read == self._config.gc_batch_size:
                 await self._renew_lease_if_due("version")
-                await self._meta.delete_versions(pending)
+                await self._meta.delete_versions(version_ids=pending)
                 deleted += len(pending)
                 pending, read = [], 0
                 position = format_tier_gc_cursor(
-                    file_meta.namespace_id, file_meta.id, version.created_at, version.version_number
+                    file_meta.namespace_id,
+                    file_id=file_meta.id,
+                    created_at=version.created_at,
+                    version_number=version.version_number,
                 )
-                await self._meta.set_gc_cursor(cursor_name, cursor=position)
+                await self._meta.set_gc_cursor(key=cursor_name, cursor=position)
         await self._renew_lease_if_due("version")
-        await self._meta.delete_versions(pending)
-        await self._meta.set_gc_cursor(cursor_name, cursor=file_cursor)
+        await self._meta.delete_versions(version_ids=pending)
+        await self._meta.set_gc_cursor(key=cursor_name, cursor=file_cursor)
         return deleted + len(pending)
 
     async def _newest_content_version_id(self, file_id: str) -> str | None:
         """Return the newest non-tombstone version, which tier GC always keeps as current."""
         after = None
         while True:
-            page, has_more = await self._meta.list_versions(file_id, after=after, limit=DEFAULT_PAGE_SIZE)
+            page, has_more = await self._meta.list_versions(file_id=file_id, after=after, limit=DEFAULT_PAGE_SIZE)
             for version in page:
                 if not version.is_tombstone:
                     return version.id
@@ -301,7 +306,7 @@ class GarbageCollector:
         if self._lease is None:
             return
         name, owner, ttl = self._lease
-        if not await self._meta.renew_gc_lease(name, owner=owner, ttl=ttl):
+        if not await self._meta.renew_gc_lease(key=name, owner=owner, ttl=ttl):
             raise RuntimeError(f"GC lease expired during {phase} sweep")
         self._lease_renewed_at = time.monotonic()
 
@@ -321,36 +326,38 @@ class GarbageCollector:
         nts = self._meta.native_text_search()
         count = 0
         cursor_name = f"{_GC_LEASE_NAME}:blobs"
-        after = await self._meta.get_gc_cursor(cursor_name)
+        after = await self._meta.get_gc_cursor(key=cursor_name)
         grace = timedelta(seconds=self._config.gc_blob_grace_seconds)
         claim_ttl = timedelta(seconds=self._config.gc_claim_ttl_seconds)
         while True:
             candidates = await self._meta.list_reclaimable_blobs(
-                grace,
+                grace=grace,
                 after=after,
                 limit=self._config.gc_batch_size,
             )
             if not candidates:
-                await self._meta.set_gc_cursor(cursor_name, cursor=None)
+                await self._meta.set_gc_cursor(key=cursor_name, cursor=None)
                 return count
             for content_hash in candidates:
                 await self._renew_lease_if_due("blob")
                 claimed = await self._meta.claim_blob_for_reclaim(
-                    content_hash,
+                    content_hash=content_hash,
                     owner=owner,
                     ttl=claim_ttl,
                     grace=grace,
                 )
                 if not claimed:
                     continue
-                if await self._meta.has_version_references(content_hash):
-                    await self._meta.clear_reclaim(content_hash, owner=owner)
+                if await self._meta.has_version_references(content_hash=content_hash):
+                    await self._meta.clear_reclaim(content_hash=content_hash, owner=owner)
                     continue
-                if not await self._meta.verify_and_renew_reclaim(content_hash, owner=owner, ttl=claim_ttl):
+                if not await self._meta.verify_and_renew_reclaim(
+                    content_hash=content_hash, owner=owner, ttl=claim_ttl
+                ):
                     continue
                 try:
                     await asyncio.wait_for(
-                        self._blob.delete(content_hash),
+                        self._blob.delete(content_hash=content_hash),
                         timeout=self._config.gc_blob_delete_timeout_seconds,
                     )
                 except TimeoutError:
@@ -362,14 +369,16 @@ class GarbageCollector:
                 # take the hash in between, however long this worker stalls.
                 if nts is not None:
                     async with self._meta.transaction():
-                        if not await self._meta.verify_and_renew_reclaim(content_hash, owner=owner, ttl=claim_ttl):
+                        if not await self._meta.verify_and_renew_reclaim(
+                            content_hash=content_hash, owner=owner, ttl=claim_ttl
+                        ):
                             continue
                         await nts.delete_text_artifacts(content_hashes=[content_hash], retired_params_hashes=[])
-                if await self._meta.delete_blob_row_if_owner(content_hash, owner=owner):
+                if await self._meta.delete_blob_row_if_owner(content_hash=content_hash, owner=owner):
                     count += 1
             after = candidates[-1]
-            await self._meta.set_gc_cursor(cursor_name, cursor=after)
+            await self._meta.set_gc_cursor(key=cursor_name, cursor=after)
             await self._renew_lease_or_stop("blob")
             if len(candidates) < self._config.gc_batch_size:
-                await self._meta.set_gc_cursor(cursor_name, cursor=None)
+                await self._meta.set_gc_cursor(key=cursor_name, cursor=None)
                 return count

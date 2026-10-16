@@ -28,7 +28,15 @@ from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 def _version(
     ns: str, file_id: str, num: int, *, content_hash: str = "hash1", is_tombstone: bool = False
 ) -> VersionMeta:
-    return make_version(ns, file_id, num, content_hash, is_tombstone=is_tombstone, size=42, created_by="principal1")
+    return make_version(
+        ns,
+        file_id=file_id,
+        num=num,
+        content_hash=content_hash,
+        is_tombstone=is_tombstone,
+        size=42,
+        created_by="principal1",
+    )
 
 
 class TestSQLiteMetadataStoreSchema:
@@ -64,14 +72,14 @@ class TestFileAndVersionOps:
             created_at=now,
             updated_at=now,
         )
-        await sqlite_store.put_file(meta)
-        result = await sqlite_store.get_file("ns1", "/src/a.py")
+        await sqlite_store.put_file(file=meta)
+        result = await sqlite_store.get_file(namespace_id="ns1", path="/src/a.py")
         assert result is not None
         assert result.path == "/src/a.py"
 
     @pytest.mark.asyncio
     async def test_get_file_missing(self, sqlite_store):
-        result = await sqlite_store.get_file("ns1", "/nonexistent")
+        result = await sqlite_store.get_file(namespace_id="ns1", path="/nonexistent")
         assert result is None
 
     @pytest.mark.asyncio
@@ -85,7 +93,7 @@ class TestFileAndVersionOps:
             created_at=now,
             updated_at=now,
         )
-        await sqlite_store.put_file(file_meta)
+        await sqlite_store.put_file(file=file_meta)
         version = VersionMeta(
             id="version-1",
             file_id=file_meta.id,
@@ -96,11 +104,11 @@ class TestFileAndVersionOps:
             created_at=now,
             created_by="principal1",
         )
-        await sqlite_store.put_version(version)
+        await sqlite_store.put_version(version=version)
 
-        await sqlite_store.rename_file(file_meta.id, "/before.py", "/after.py")
+        await sqlite_store.rename_file(file_id=file_meta.id, src="/before.py", dst="/after.py")
 
-        fetched = await sqlite_store.get_version(file_meta.id, version_number=1)
+        fetched = await sqlite_store.get_version(file_id=file_meta.id, version_number=1)
         assert fetched is not None
         assert fetched.file_id == file_meta.id
 
@@ -117,12 +125,12 @@ class TestFileAndVersionOps:
             is_deleted=True,
         )
         second = first.model_copy(update={"id": "different-owner"})
-        await sqlite_store.put_file(first)
+        await sqlite_store.put_file(file=first)
 
         with pytest.raises(DestinationExistsError):
-            await sqlite_store.put_file(second)
+            await sqlite_store.put_file(file=second)
 
-        assert (await sqlite_store.get_file("ns1", "/owned.py")).id == first.id
+        assert (await sqlite_store.get_file(namespace_id="ns1", path="/owned.py")).id == first.id
 
     @pytest.mark.asyncio
     async def test_rename_cas_on_source_path(self, sqlite_store):
@@ -135,13 +143,13 @@ class TestFileAndVersionOps:
             created_at=now,
             updated_at=now,
         )
-        await sqlite_store.put_file(file_meta)
-        await sqlite_store.rename_file(file_meta.id, "/a.py", "/c.py")
+        await sqlite_store.put_file(file=file_meta)
+        await sqlite_store.rename_file(file_id=file_meta.id, src="/a.py", dst="/c.py")
 
         with pytest.raises(ConflictError):
-            await sqlite_store.rename_file(file_meta.id, "/a.py", "/b.py")
+            await sqlite_store.rename_file(file_id=file_meta.id, src="/a.py", dst="/b.py")
 
-        assert (await sqlite_store.get_file_by_id(file_meta.id)).path == "/c.py"
+        assert (await sqlite_store.get_file_by_id(file_id=file_meta.id)).path == "/c.py"
 
     @pytest.mark.asyncio
     async def test_rename_onto_owned_path_raises_destination_exists(self, sqlite_store):
@@ -159,20 +167,20 @@ class TestFileAndVersionOps:
 
         source = _file("/source.py")
         destination = _file("/destination.py")
-        await sqlite_store.put_file(source)
-        await sqlite_store.put_file(destination)
+        await sqlite_store.put_file(file=source)
+        await sqlite_store.put_file(file=destination)
 
         with pytest.raises(DestinationExistsError):
-            await sqlite_store.rename_file(source.id, source.path, destination.path)
+            await sqlite_store.rename_file(file_id=source.id, src=source.path, dst=destination.path)
 
-        assert (await sqlite_store.get_file_by_id(source.id)).path == source.path
+        assert (await sqlite_store.get_file_by_id(file_id=source.id)).path == source.path
 
     @pytest.mark.asyncio
     async def test_list_dir_non_recursive(self, sqlite_store):
         now = utc_now()
         for p in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
             await sqlite_store.put_file(
-                FileMeta(
+                file=FileMeta(
                     namespace_id="ns1",
                     path=p,
                     current_version_id="v1",
@@ -181,7 +189,7 @@ class TestFileAndVersionOps:
                     updated_at=now,
                 )
             )
-        results, _ = await sqlite_store.list_dir("ns1", "/src/", recursive=False, limit=10_000)
+        results, _ = await sqlite_store.list_dir(namespace_id="ns1", directory="/src/", recursive=False, limit=10_000)
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py"}
 
@@ -190,7 +198,7 @@ class TestFileAndVersionOps:
         now = utc_now()
         for p in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
             await sqlite_store.put_file(
-                FileMeta(
+                file=FileMeta(
                     namespace_id="ns1",
                     path=p,
                     current_version_id="v1",
@@ -199,7 +207,7 @@ class TestFileAndVersionOps:
                     updated_at=now,
                 )
             )
-        results, _ = await sqlite_store.list_dir("ns1", "/src/", recursive=True, limit=10_000)
+        results, _ = await sqlite_store.list_dir(namespace_id="ns1", directory="/src/", recursive=True, limit=10_000)
         paths = {r.path for r in results}
         assert paths == {"/src/a.py", "/src/b.py", "/src/sub/c.py"}
 
@@ -208,7 +216,7 @@ class TestFileAndVersionOps:
         now = utc_now()
         for index in range(250):
             await sqlite_store.put_file(
-                FileMeta(
+                file=FileMeta(
                     namespace_id="ns1",
                     path=f"/src/{index:03}.py",
                     current_version_id="v1",
@@ -221,7 +229,9 @@ class TestFileAndVersionOps:
         paths: list[str] = []
         after = None
         while True:
-            entries, has_more = await sqlite_store.list_dir("ns1", "/src/", recursive=False, after=after, limit=100)
+            entries, has_more = await sqlite_store.list_dir(
+                namespace_id="ns1", directory="/src/", recursive=False, after=after, limit=100
+            )
             paths.extend(entry.path for entry in entries)
             if not has_more:
                 break
@@ -235,7 +245,7 @@ class TestFileAndVersionOps:
         now = utc_now()
         for path in ["/src/a.py", "/src/sub/b.py"]:
             await sqlite_store.put_file(
-                FileMeta(
+                file=FileMeta(
                     namespace_id="ns1",
                     path=path,
                     current_version_id="v1",
@@ -245,10 +255,10 @@ class TestFileAndVersionOps:
                 )
             )
 
-        entries, has_more = await sqlite_store.list_dir("ns1", "/src/", limit=100)
+        entries, has_more = await sqlite_store.list_dir(namespace_id="ns1", directory="/src/", limit=100)
         plan = await sqlite_store._execute_fetchall(
             "EXPLAIN QUERY PLAN SELECT * FROM files WHERE namespace_id=? AND parent_path=?",
-            ("ns1", "/src"),
+            params=("ns1", "/src"),
         )
 
         assert [entry.path for entry in entries] == ["/src/a.py"]
@@ -257,45 +267,45 @@ class TestFileAndVersionOps:
 
     @pytest.mark.asyncio
     async def test_put_version_first(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         v = _version("ns1", file_meta.id, 1)
-        await sqlite_store.put_version(v, expected_version=None)
-        f = await sqlite_store.get_file("ns1", "/a.py")
+        await sqlite_store.put_version(version=v, expected_version=None)
+        f = await sqlite_store.get_file(namespace_id="ns1", path="/a.py")
         assert f is not None
         assert f.current_version_number == 1
 
     @pytest.mark.asyncio
     async def test_put_version_cas_ok(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         v1 = _version("ns1", file_meta.id, 1)
-        await sqlite_store.put_version(v1, expected_version=None)
+        await sqlite_store.put_version(version=v1, expected_version=None)
         v2 = _version("ns1", file_meta.id, 2)
-        await sqlite_store.put_version(v2, expected_version=1)
-        f = await sqlite_store.get_file("ns1", "/a.py")
+        await sqlite_store.put_version(version=v2, expected_version=1)
+        f = await sqlite_store.get_file(namespace_id="ns1", path="/a.py")
         assert f.current_version_number == 2
 
     @pytest.mark.asyncio
     async def test_put_version_cas_conflict(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         v1 = _version("ns1", file_meta.id, 1)
-        await sqlite_store.put_version(v1, expected_version=None)
+        await sqlite_store.put_version(version=v1, expected_version=None)
         v2 = _version("ns1", file_meta.id, 2)
         with pytest.raises(ConflictError):
-            await sqlite_store.put_version(v2, expected_version=99)
+            await sqlite_store.put_version(version=v2, expected_version=99)
 
     @pytest.mark.asyncio
     async def test_put_version_cas_conflict_no_orphan(self, sqlite_store):
         """Failed CAS must not leave an orphaned version row."""
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         v1 = _version("ns1", file_meta.id, 1)
-        await sqlite_store.put_version(v1, expected_version=None)
+        await sqlite_store.put_version(version=v1, expected_version=None)
         v2 = _version("ns1", file_meta.id, 2)
         with pytest.raises(ConflictError):
-            await sqlite_store.put_version(v2, expected_version=99)
+            await sqlite_store.put_version(version=v2, expected_version=99)
         # Trigger an auto-commit via an unrelated operation to confirm the
         # failed insert was never staged.
-        await sqlite_store.get_file("ns1", "/a.py")
-        versions = (await sqlite_store.list_versions(file_meta.id, limit=10_000))[0]
+        await sqlite_store.get_file(namespace_id="ns1", path="/a.py")
+        versions = (await sqlite_store.list_versions(file_id=file_meta.id, limit=10_000))[0]
         assert len(versions) == 1
         assert versions[0].version_number == 1
 
@@ -304,17 +314,17 @@ class TestFileAndVersionOps:
         """MetadataCASSemantics/CASConflictDetected: a file at version 5 rejects an
         expected_version=3 write at the `WHERE current_version_number = ?` write site,
         leaving the pointer at 5 and inserting no orphan version row."""
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 6):
             v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
-            await sqlite_store.put_version(v, expected_version=None if i == 1 else i - 1)
+            await sqlite_store.put_version(version=v, expected_version=None if i == 1 else i - 1)
         stale = _version("ns1", file_meta.id, 6, content_hash="h6")
         with pytest.raises(ConflictError):
-            await sqlite_store.put_version(stale, expected_version=3)
+            await sqlite_store.put_version(version=stale, expected_version=3)
         # Pointer unchanged and the rejected write left no version row behind.
-        f = await sqlite_store.get_file("ns1", "/a.py")
+        f = await sqlite_store.get_file(namespace_id="ns1", path="/a.py")
         assert f.current_version_number == 5
-        versions = (await sqlite_store.list_versions(file_meta.id, limit=100))[0]
+        versions = (await sqlite_store.list_versions(file_id=file_meta.id, limit=100))[0]
         assert len(versions) == 5
         assert stale.id not in {v.id for v in versions}
 
@@ -328,27 +338,27 @@ class TestFileAndVersionOps:
 
     @pytest.mark.asyncio
     async def test_get_version_by_number(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         v1 = _version("ns1", file_meta.id, 1, content_hash="h1")
         v2 = _version("ns1", file_meta.id, 2, content_hash="h2")
-        await sqlite_store.put_version(v1, expected_version=None)
-        await sqlite_store.put_version(v2, expected_version=1)
-        result = await sqlite_store.get_version(file_meta.id, version_number=1)
+        await sqlite_store.put_version(version=v1, expected_version=None)
+        await sqlite_store.put_version(version=v2, expected_version=1)
+        result = await sqlite_store.get_version(file_id=file_meta.id, version_number=1)
         assert result.content_hash == "h1"
 
     @pytest.mark.asyncio
     async def test_list_versions(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 4):
             v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await sqlite_store.put_version(v, expected_version=ev)
-        versions = (await sqlite_store.list_versions(file_meta.id, limit=10_000))[0]
+            await sqlite_store.put_version(version=v, expected_version=ev)
+        versions = (await sqlite_store.list_versions(file_id=file_meta.id, limit=10_000))[0]
         assert len(versions) == 3
         assert versions[0].version_number == 3  # newest first
 
         # Resume after version 3, as a cursor does
-        versions, _ = await sqlite_store.list_versions(file_meta.id, after=3, limit=10_000)
+        versions, _ = await sqlite_store.list_versions(file_id=file_meta.id, after=3, limit=10_000)
         assert len(versions) == 2
         assert versions[0].version_number == 2
 
@@ -358,7 +368,9 @@ class TestPermissions:
 
     @pytest.mark.asyncio
     async def test_check_permission_no_rules(self, sqlite_store):
-        result = await sqlite_store.check_permission("p1", "ns1", "/any/path", operation="read")
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns1", path="/any/path", operation="read"
+        )
         assert result is False
 
     @pytest.mark.asyncio
@@ -371,14 +383,19 @@ class TestPermissions:
             operations={"read"},
             created_at=utc_now(),
         )
-        await sqlite_store.set_permission(perm)
-        assert await sqlite_store.check_permission("p1", "ns1", "/any/path", operation="read") is True
+        await sqlite_store.set_permission(permission=perm)
+        assert (
+            await sqlite_store.check_permission(
+                principal_id="p1", namespace_id="ns1", path="/any/path", operation="read"
+            )
+            is True
+        )
 
     @pytest.mark.asyncio
     async def test_check_permission_most_specific(self, sqlite_store):
         # Broad read on /
         await sqlite_store.set_permission(
-            Permission(
+            permission=Permission(
                 id="perm1",
                 principal_id="p1",
                 namespace_id="ns1",
@@ -389,7 +406,7 @@ class TestPermissions:
         )
         # Narrow write on /workspace/
         await sqlite_store.set_permission(
-            Permission(
+            permission=Permission(
                 id="perm2",
                 principal_id="p1",
                 namespace_id="ns1",
@@ -399,9 +416,19 @@ class TestPermissions:
             )
         )
         # write on /workspace/file.txt → True (matches /workspace/ prefix)
-        assert await sqlite_store.check_permission("p1", "ns1", "/workspace/file.txt", operation="write") is True
+        assert (
+            await sqlite_store.check_permission(
+                principal_id="p1", namespace_id="ns1", path="/workspace/file.txt", operation="write"
+            )
+            is True
+        )
         # write on /other/ → False (matches / prefix, which only has read)
-        assert await sqlite_store.check_permission("p1", "ns1", "/other/file.txt", operation="write") is False
+        assert (
+            await sqlite_store.check_permission(
+                principal_id="p1", namespace_id="ns1", path="/other/file.txt", operation="write"
+            )
+            is False
+        )
 
     @pytest.mark.asyncio
     async def test_set_and_get_permission(self, sqlite_store):
@@ -413,15 +440,21 @@ class TestPermissions:
             operations={"read", "write"},
             created_at=utc_now(),
         )
-        await sqlite_store.set_permission(perm)
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="read") is True
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="write") is True
+        await sqlite_store.set_permission(permission=perm)
+        assert (
+            await sqlite_store.check_permission(principal_id="p1", namespace_id="ns1", path="/file", operation="read")
+            is True
+        )
+        assert (
+            await sqlite_store.check_permission(principal_id="p1", namespace_id="ns1", path="/file", operation="write")
+            is True
+        )
 
     @pytest.mark.asyncio
     async def test_set_permission_replaces_same_scope(self, sqlite_store):
         """set_permission on an existing (principal, namespace, prefix) must update, not append."""
         await sqlite_store.set_permission(
-            Permission(
+            permission=Permission(
                 id="perm1",
                 principal_id="p1",
                 namespace_id="ns1",
@@ -432,7 +465,7 @@ class TestPermissions:
         )
         # Same scope, different id — should replace, not add a second row
         await sqlite_store.set_permission(
-            Permission(
+            permission=Permission(
                 id="perm2",
                 principal_id="p1",
                 namespace_id="ns1",
@@ -446,8 +479,14 @@ class TestPermissions:
         )
         assert len(rows) == 1
         # The replacement operations take effect
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="write") is True
-        assert await sqlite_store.check_permission("p1", "ns1", "/file", operation="read") is False
+        assert (
+            await sqlite_store.check_permission(principal_id="p1", namespace_id="ns1", path="/file", operation="write")
+            is True
+        )
+        assert (
+            await sqlite_store.check_permission(principal_id="p1", namespace_id="ns1", path="/file", operation="read")
+            is False
+        )
 
     @pytest.mark.asyncio
     async def test_namespace_isolation(self, sqlite_store):
@@ -459,9 +498,15 @@ class TestPermissions:
             operations={"read"},
             created_at=utc_now(),
         )
-        await sqlite_store.set_permission(perm)
-        assert await sqlite_store.check_permission("p1", "nsA", "/file", operation="read") is True
-        assert await sqlite_store.check_permission("p1", "nsB", "/file", operation="read") is False
+        await sqlite_store.set_permission(permission=perm)
+        assert (
+            await sqlite_store.check_permission(principal_id="p1", namespace_id="nsA", path="/file", operation="read")
+            is True
+        )
+        assert (
+            await sqlite_store.check_permission(principal_id="p1", namespace_id="nsB", path="/file", operation="read")
+            is False
+        )
 
 
 class TestAuditSearchNamesGC:
@@ -477,7 +522,7 @@ class TestAuditSearchNamesGC:
             operation="write",
             path="/a.py",
         )
-        await sqlite_store.append_audit_event(event)
+        await sqlite_store.append_audit_event(event=event)
         # Append a second
         event2 = AuditEvent(
             event_id="evt2",
@@ -487,7 +532,7 @@ class TestAuditSearchNamesGC:
             operation="delete",
             path="/b.py",
         )
-        await sqlite_store.append_audit_event(event2)
+        await sqlite_store.append_audit_event(event=event2)
         rows = await sqlite_store._execute_fetchall("SELECT event_id FROM audit_events WHERE namespace_id='ns1'")
         assert len(rows) == 2
 
@@ -496,13 +541,13 @@ class TestAuditSearchNamesGC:
 
     @pytest.mark.asyncio
     async def test_set_and_resolve_name(self, sqlite_store):
-        await sqlite_store.set_name("namespace", "ulid123", display_name="my-workspace")
-        result = await sqlite_store.resolve_name("namespace", display_name="my-workspace")
+        await sqlite_store.set_name(entity_type="namespace", entity_id="ulid123", display_name="my-workspace")
+        result = await sqlite_store.resolve_name(entity_type="namespace", display_name="my-workspace")
         assert result == "ulid123"
 
     @pytest.mark.asyncio
     async def test_resolve_name_missing(self, sqlite_store):
-        result = await sqlite_store.resolve_name("namespace", display_name="unknown")
+        result = await sqlite_store.resolve_name(entity_type="namespace", display_name="unknown")
         assert result is None
 
     @pytest.mark.asyncio
@@ -511,13 +556,13 @@ class TestAuditSearchNamesGC:
 
     @pytest.mark.asyncio
     async def test_list_reclaimable_versions(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 4):
             v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
-            await sqlite_store.put_version(v, expected_version=ev)
+            await sqlite_store.put_version(version=v, expected_version=ev)
         policy = RetentionPolicy(max_recent_versions=1)
-        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, namespace_id="ns1", limit=10)
+        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy=policy, namespace_id="ns1", limit=10)
         assert cursor is None
         # version 1 kept (keep_first_version=True), version 3 kept (most recent)
         # version 2 is reclaimable
@@ -536,19 +581,20 @@ class TestAuditSearchNamesGC:
         """RetentionPolicyModel: the first and current versions are preserved whatever
         ``max_recent_versions`` is; for a deleted file the last content version stands in
         for the tombstone, as on the tier path."""
-        file_meta = await create_file(sqlite_store, "ns1", "/a.md")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.md")
         for number in (1, 2, 3):
             await sqlite_store.put_version(
-                _version("ns1", file_meta.id, number, content_hash=f"a-{number}"),
+                version=_version("ns1", file_meta.id, number, content_hash=f"a-{number}"),
                 expected_version=None if number == 1 else number - 1,
             )
         if deleted:
             await sqlite_store.put_version(
-                _version("ns1", file_meta.id, 4, content_hash="tombstone", is_tombstone=True), expected_version=3
+                version=_version("ns1", file_meta.id, 4, content_hash="tombstone", is_tombstone=True),
+                expected_version=3,
             )
         policy = RetentionPolicy(max_recent_versions=0, keep_current_version=keep_current)
 
-        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy, namespace_id="ns1", limit=10)
+        reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy=policy, namespace_id="ns1", limit=10)
         assert cursor is None
 
         assert sorted(version.version_number for version in reclaimable) == expected
@@ -562,21 +608,21 @@ class TestAuditSearchNamesGC:
     @pytest.mark.asyncio
     async def test_list_reclaimable_versions_pages_by_file_identity(self, sqlite_store):
         for path in ("/a.py", "/b.py", "/c.py"):
-            file_meta = await create_file(sqlite_store, "ns1", path)
+            file_meta = await create_file(sqlite_store, ns="ns1", path=path)
             for version_number in range(1, 4):
                 await sqlite_store.put_version(
-                    _version("ns1", file_meta.id, version_number, content_hash=f"{path}-{version_number}"),
+                    version=_version("ns1", file_meta.id, version_number, content_hash=f"{path}-{version_number}"),
                     expected_version=None if version_number == 1 else version_number - 1,
                 )
 
         first, cursor = await sqlite_store.list_reclaimable_versions(
-            RetentionPolicy(max_recent_versions=1),
+            policy=RetentionPolicy(max_recent_versions=1),
             namespace_id="ns1",
             after=None,
             limit=2,
         )
         second, final_cursor = await sqlite_store.list_reclaimable_versions(
-            RetentionPolicy(max_recent_versions=1),
+            policy=RetentionPolicy(max_recent_versions=1),
             namespace_id="ns1",
             after=cursor,
             limit=2,
@@ -590,13 +636,13 @@ class TestAuditSearchNamesGC:
 
     @pytest.mark.asyncio
     async def test_delete_versions(self, sqlite_store):
-        file_meta = await create_file(sqlite_store, "ns1", "/a.py")
+        file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         v1 = _version("ns1", file_meta.id, 1)
         v2 = _version("ns1", file_meta.id, 2)
-        await sqlite_store.put_version(v1, expected_version=None)
-        await sqlite_store.put_version(v2, expected_version=1)
-        await sqlite_store.delete_versions([v1.id])
-        versions = (await sqlite_store.list_versions(file_meta.id, limit=10_000))[0]
+        await sqlite_store.put_version(version=v1, expected_version=None)
+        await sqlite_store.put_version(version=v2, expected_version=1)
+        await sqlite_store.delete_versions(version_ids=[v1.id])
+        versions = (await sqlite_store.list_versions(file_id=file_meta.id, limit=10_000))[0]
         assert len(versions) == 1
         assert versions[0].id == v2.id
 
@@ -614,16 +660,19 @@ class TestConcurrencyAndIsolation:
     async def test_concurrent_put_version_no_corruption(self, sqlite_store):
         """Concurrent operations on the one shared connection must not corrupt or raise:
         the lock serializes them. All 20 writes land and are readable afterward."""
-        files = [await create_file(sqlite_store, "ns", f"/f{i}.py") for i in range(20)]
+        files = [await create_file(sqlite_store, ns="ns", path=f"/f{i}.py") for i in range(20)]
         async with no_task_leaks(action="raise"):
             await asyncio.gather(
-                *[sqlite_store.put_version(_version("ns", files[i].id, 1), expected_version=None) for i in range(20)]
+                *[
+                    sqlite_store.put_version(version=_version("ns", files[i].id, 1), expected_version=None)
+                    for i in range(20)
+                ]
             )
         for i in range(20):
-            f = await sqlite_store.get_file("ns", f"/f{i}.py")
+            f = await sqlite_store.get_file(namespace_id="ns", path=f"/f{i}.py")
             assert f is not None
             assert f.current_version_number == 1
-            v = await sqlite_store.get_version(files[i].id)
+            v = await sqlite_store.get_version(file_id=files[i].id)
             assert v is not None
 
     @pytest.mark.asyncio
@@ -645,7 +694,7 @@ class TestConcurrencyAndIsolation:
 
         async def task_a() -> None:
             async with sqlite_store.transaction():
-                await sqlite_store.put_file(_file("/X.py"))
+                await sqlite_store.put_file(file=_file("/X.py"))
                 # Release control so task B contends for the lock while A holds the txn.
                 b_started.set()
                 await asyncio.sleep(0.05)
@@ -654,7 +703,7 @@ class TestConcurrencyAndIsolation:
         async def task_b() -> None:
             # Ensure A has the lock/txn before B attempts its write (B blocks on the lock).
             await b_started.wait()
-            await sqlite_store.put_file(_file("/Y.py"))
+            await sqlite_store.put_file(file=_file("/Y.py"))
 
         async with no_task_leaks(action="raise"):
             results = await asyncio.gather(task_a(), task_b(), return_exceptions=True)
@@ -664,8 +713,8 @@ class TestConcurrencyAndIsolation:
         assert results[1] is None
 
         # B's write is committed independently; A's write was rolled back, not committed by B.
-        assert await sqlite_store.get_file("ns1", "/Y.py") is not None
-        assert await sqlite_store.get_file("ns1", "/X.py") is None
+        assert await sqlite_store.get_file(namespace_id="ns1", path="/Y.py") is not None
+        assert await sqlite_store.get_file(namespace_id="ns1", path="/X.py") is None
 
     @pytest.mark.asyncio
     async def test_read_leaves_no_open_transaction(self, sqlite_store):
@@ -690,14 +739,14 @@ class TestConcurrencyAndIsolation:
 
         async def first() -> None:
             async with sqlite_store.transaction():
-                await sqlite_store.put_file(_file("/first.py"))
+                await sqlite_store.put_file(file=_file("/first.py"))
                 first_written.set()
                 await release_first.wait()
 
         async def second() -> None:
             await first_written.wait()
             async with sqlite_store.transaction():
-                await sqlite_store.put_file(_file("/second.py"))
+                await sqlite_store.put_file(file=_file("/second.py"))
 
         first_task = asyncio.create_task(first())
         second_task = asyncio.create_task(second())
@@ -707,8 +756,8 @@ class TestConcurrencyAndIsolation:
         async with no_task_leaks(action="raise"):
             await asyncio.wait_for(asyncio.gather(first_task, second_task), timeout=1)
 
-        assert await sqlite_store.get_file("ns1", "/first.py") is not None
-        assert await sqlite_store.get_file("ns1", "/second.py") is not None
+        assert await sqlite_store.get_file(namespace_id="ns1", path="/first.py") is not None
+        assert await sqlite_store.get_file(namespace_id="ns1", path="/second.py") is not None
 
     @pytest.mark.asyncio
     async def test_child_task_does_not_inherit_parent_transaction(self, sqlite_store):
@@ -758,10 +807,10 @@ async def test_a_transaction_on_one_store_does_not_capture_another_stores_operat
     await other.initialize()
     try:
         async with sqlite_store.transaction():
-            created = await create_file(other, "ns1", "/b.md")
+            created = await create_file(other, ns="ns1", path="/b.md")
 
-        assert (await other.get_file("ns1", "/b.md")).id == created.id
-        assert await sqlite_store.get_file("ns1", "/b.md") is None
+        assert (await other.get_file(namespace_id="ns1", path="/b.md")).id == created.id
+        assert await sqlite_store.get_file(namespace_id="ns1", path="/b.md") is None
     finally:
         await other.close()
 
@@ -772,17 +821,27 @@ async def test_restore_from_trash_refuses_a_source_moved_concurrently(sqlite_sto
 
 
 @pytest.mark.asyncio
-async def test_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(sqlite_store):
-    await store_collection_contract.check_rename_prefix_refuses_an_occupied_destination_and_moves_nothing(sqlite_store)
+async def test_every_argument_by_name(sqlite_store):
+    await store_collection_contract.check_every_argument_by_name(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_optional_argument_is_keyword_only(sqlite_store):
+    await store_collection_contract.check_optional_argument_is_keyword_only(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_rename_dir_refuses_an_occupied_destination_and_moves_nothing(sqlite_store):
+    await store_collection_contract.check_rename_dir_refuses_an_occupied_destination_and_moves_nothing(sqlite_store)
 
 
 @pytest.mark.asyncio
 async def test_root_child_listing_hides_the_trash_prefix(sqlite_store):
-    await create_file(sqlite_store, "ns1", "/c.md")
-    displaced = await create_file(sqlite_store, "ns1", "/d.md")
-    await sqlite_store.displace_to_trash(displaced.id)
+    await create_file(sqlite_store, ns="ns1", path="/c.md")
+    displaced = await create_file(sqlite_store, ns="ns1", path="/d.md")
+    await sqlite_store.displace_to_trash(file_id=displaced.id)
 
-    children, has_more = await sqlite_store.list_children("ns1", "/", limit=100)
+    children, has_more = await sqlite_store.list_children(namespace_id="ns1", directory="/", limit=100)
 
     assert [child.path for child in children] == ["/c.md"]
     assert has_more is False
@@ -804,9 +863,9 @@ class TestBlobRegistryAndCoordination:
         """OrphanEnumerationDoesNotListBlobStore: of a referenced hash, a hash held by an
         in-progress write (touched inside the grace window), and a hash that is neither, only the
         last is reclaimable, from the metadata store alone (no blob store exists here to enumerate)."""
-        await sqlite_store.touch_blob("orphan")
-        await sqlite_store.touch_blob("referenced")
-        await sqlite_store.touch_blob("in-progress")
+        await sqlite_store.touch_blob(content_hash="orphan")
+        await sqlite_store.touch_blob(content_hash="referenced")
+        await sqlite_store.touch_blob(content_hash="in-progress")
         await _backdate_blob_touches(sqlite_store, ["orphan", "referenced"], timedelta(days=2))
         file_meta = FileMeta(
             namespace_id="ns1",
@@ -816,9 +875,9 @@ class TestBlobRegistryAndCoordination:
             created_at=utc_now(),
             updated_at=utc_now(),
         )
-        await sqlite_store.put_file(file_meta)
+        await sqlite_store.put_file(file=file_meta)
         await sqlite_store.put_version(
-            VersionMeta(
+            version=VersionMeta(
                 id="referenced-version",
                 file_id=file_meta.id,
                 namespace_id=file_meta.namespace_id,
@@ -831,7 +890,7 @@ class TestBlobRegistryAndCoordination:
         )
 
         candidates = await sqlite_store.list_reclaimable_blobs(
-            timedelta(hours=24),
+            grace=timedelta(hours=24),
             after=None,
             limit=100,
         )
@@ -843,45 +902,46 @@ class TestBlobRegistryAndCoordination:
         """ReferencedHashIsNotReclaimable: a version in any namespace keeps its hash, not only the first namespace's."""
         hashes = ["first", "second", "orphan"]
         for content_hash in hashes:
-            await sqlite_store.touch_blob(content_hash)
+            await sqlite_store.touch_blob(content_hash=content_hash)
         await _backdate_blob_touches(sqlite_store, hashes, timedelta(days=2))
         for namespace_id, content_hash in (("ns1", "first"), ("ns2", "second")):
-            owner = await create_file(sqlite_store, namespace_id, f"/{content_hash}.txt")
+            owner = await create_file(sqlite_store, ns=namespace_id, path=f"/{content_hash}.txt")
             await sqlite_store.put_version(
-                make_version(namespace_id, owner.id, 1, content_hash), expected_version=None
+                version=make_version(namespace_id, file_id=owner.id, num=1, content_hash=content_hash),
+                expected_version=None,
             )
 
-        candidates = await sqlite_store.list_reclaimable_blobs(timedelta(hours=24), after=None, limit=100)
+        candidates = await sqlite_store.list_reclaimable_blobs(grace=timedelta(hours=24), after=None, limit=100)
 
         assert candidates == ["orphan"]
 
     @pytest.mark.asyncio
     async def test_gc_lease_refused_while_held_and_acquirable_after_expiry(self, sqlite_store):
-        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
-        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
+        assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
+        assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
 
-        await sqlite_store.release_gc_lease("sweep", owner="worker-a")
-        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(seconds=-1)) is True
-        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is True
+        await sqlite_store.release_gc_lease(key="sweep", owner="worker-a")
+        assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-a", ttl=timedelta(seconds=-1)) is True
+        assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-b", ttl=timedelta(minutes=5)) is True
 
     @pytest.mark.asyncio
     async def test_skewed_replica_clock_cannot_take_a_live_lease(self, sqlite_store, monkeypatch):
         """Lease expiry is judged on the database clock, not the caller's."""
-        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
+        assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
         _skew_store_clock(monkeypatch, timedelta(hours=1))
 
-        assert await sqlite_store.acquire_gc_lease("sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
+        assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
 
     @pytest.mark.asyncio
     async def test_skewed_replica_clock_cannot_claim_a_freshly_touched_blob(self, sqlite_store, monkeypatch):
         """The grace window is measured on the database clock."""
-        assert await sqlite_store.touch_blob("hash") is True
+        assert await sqlite_store.touch_blob(content_hash="hash") is True
         _skew_store_clock(monkeypatch, timedelta(days=2))
 
         claimed = await sqlite_store.claim_blob_for_reclaim(
-            "hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(hours=24)
+            content_hash="hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(hours=24)
         )
-        reclaimable = await sqlite_store.list_reclaimable_blobs(timedelta(hours=24), after=None, limit=10)
+        reclaimable = await sqlite_store.list_reclaimable_blobs(grace=timedelta(hours=24), after=None, limit=10)
 
         assert claimed is False
         assert reclaimable == []
@@ -889,48 +949,48 @@ class TestBlobRegistryAndCoordination:
     @pytest.mark.asyncio
     async def test_skewed_writer_clock_cannot_take_over_a_live_fence(self, sqlite_store, monkeypatch):
         """Fence expiry is judged on the database clock."""
-        assert await sqlite_store.touch_blob("hash") is True
+        assert await sqlite_store.touch_blob(content_hash="hash") is True
         assert await sqlite_store.claim_blob_for_reclaim(
-            "hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
+            content_hash="hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
         )
         _skew_store_clock(monkeypatch, timedelta(hours=1))
 
-        assert await sqlite_store.touch_blob("hash") is False
+        assert await sqlite_store.touch_blob(content_hash="hash") is False
         async with sqlite_store.transaction():
-            assert await sqlite_store.retouch_blob_in_txn("hash") is False
+            assert await sqlite_store.retouch_blob_in_txn(content_hash="hash") is False
 
     @pytest.mark.asyncio
     async def test_index_profile_serving_and_accepted_round_trip(self, sqlite_store):
-        await sqlite_store.set_index_profile("provider", serving="new", accepted={"new", "old"})
-        assert await sqlite_store.get_index_profile("provider") == ("new", {"new", "old"})
+        await sqlite_store.set_index_profile(provider_key="provider", serving="new", accepted={"new", "old"})
+        assert await sqlite_store.get_index_profile(provider_key="provider") == ("new", {"new", "old"})
 
-        await sqlite_store.set_index_profile("provider", serving="new", accepted={"new"})
-        assert await sqlite_store.get_index_profile("provider") == ("new", {"new"})
+        await sqlite_store.set_index_profile(provider_key="provider", serving="new", accepted={"new"})
+        assert await sqlite_store.get_index_profile(provider_key="provider") == ("new", {"new"})
 
     @pytest.mark.asyncio
     async def test_blob_claim_fence_blocks_touch_until_expiry(self, sqlite_store):
-        assert await sqlite_store.touch_blob("hash") is True
+        assert await sqlite_store.touch_blob(content_hash="hash") is True
         assert (
             await sqlite_store.claim_blob_for_reclaim(
-                "hash",
+                content_hash="hash",
                 owner="worker",
                 ttl=timedelta(seconds=-1),
                 grace=timedelta(seconds=-1),
             )
             is True
         )
-        assert await sqlite_store.touch_blob("hash") is True
+        assert await sqlite_store.touch_blob(content_hash="hash") is True
 
         assert (
             await sqlite_store.claim_blob_for_reclaim(
-                "hash",
+                content_hash="hash",
                 owner="worker",
                 ttl=timedelta(minutes=5),
                 grace=timedelta(seconds=-1),
             )
             is True
         )
-        assert await sqlite_store.touch_blob("hash") is False
+        assert await sqlite_store.touch_blob(content_hash="hash") is False
 
 
 @pytest.mark.asyncio

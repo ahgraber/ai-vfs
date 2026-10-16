@@ -24,7 +24,7 @@ async def audit(meta_store, event: AuditEvent, *, audit_log_enabled: bool) -> No
     if not audit_log_enabled:
         return
     event = event.model_copy(update={"trace_id": _current_trace_id()})
-    await meta_store.append_audit_event(event)
+    await meta_store.append_audit_event(event=event)
 
 
 def _now() -> datetime:

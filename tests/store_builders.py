@@ -15,7 +15,7 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def create_file(store: Any, ns: str, path: str) -> FileMeta:
+async def create_file(store: Any, *, ns: str, path: str) -> FileMeta:
     """Create the file row that versions attach to, before its first version."""
     now = utc_now()
     file_meta = FileMeta(
@@ -26,16 +26,16 @@ async def create_file(store: Any, ns: str, path: str) -> FileMeta:
         created_at=now,
         updated_at=now,
     )
-    await store.put_file(file_meta)
+    await store.put_file(file=file_meta)
     return file_meta
 
 
 def make_version(
     ns: str,
+    *,
     file_id: str,
     num: int,
     content_hash: str = "h1",
-    *,
     is_tombstone: bool = False,
     size: int = 4,
     created_by: str = "p1",

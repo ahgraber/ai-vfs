@@ -23,7 +23,7 @@ def _parts(cursor: str) -> list:
     return cursor.split("\0")
 
 
-def format_file_gc_cursor(namespace_id: str, file_id: str) -> str:
+def format_file_gc_cursor(namespace_id: str, *, file_id: str) -> str:
     """Encode the position after one whole file."""
     return json.dumps([namespace_id, file_id])
 
@@ -36,10 +36,10 @@ def parse_file_gc_cursor(cursor: str) -> tuple[str, str]:
     return str(parts[0]), str(parts[1])
 
 
-def format_version_gc_cursor(namespace_id: str, file_id: str, version_number: int | None) -> str:
+def format_version_gc_cursor(namespace_id: str, *, file_id: str, version_number: int | None) -> str:
     """Encode a position inside ``file_id`` below ``version_number``, or after the whole file when None."""
     if version_number is None:
-        return format_file_gc_cursor(namespace_id, file_id)
+        return format_file_gc_cursor(namespace_id, file_id=file_id)
     return json.dumps([namespace_id, file_id, version_number])
 
 
@@ -58,7 +58,7 @@ def parse_version_gc_cursor(cursor: str | None) -> tuple[str | None, str | None,
         raise ValueError("invalid GC cursor") from exc
 
 
-def format_tier_gc_cursor(namespace_id: str, file_id: str, created_at: datetime, version_number: int) -> str:
+def format_tier_gc_cursor(namespace_id: str, *, file_id: str, created_at: datetime, version_number: int) -> str:
     """Encode a tier-GC position inside ``file_id`` after the version ``(created_at, version_number)``."""
     return json.dumps([namespace_id, file_id, created_at.isoformat(), version_number])
 
@@ -73,8 +73,11 @@ def parse_tier_gc_cursor(cursor: str | None) -> tuple[str | None, tuple[datetime
         return None, None
     parts = _parts(cursor)
     if len(parts) == 2:
-        return format_file_gc_cursor(parts[0], parts[1]), None
+        return format_file_gc_cursor(parts[0], file_id=parts[1]), None
     if len(parts) != 4:
         raise ValueError("invalid tier GC cursor")
     namespace_id, file_id, created_at, version_number = parts
-    return format_file_gc_cursor(namespace_id, file_id), (datetime.fromisoformat(created_at), int(version_number))
+    return format_file_gc_cursor(namespace_id, file_id=file_id), (
+        datetime.fromisoformat(created_at),
+        int(version_number),
+    )

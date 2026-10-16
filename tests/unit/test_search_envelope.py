@@ -224,7 +224,7 @@ async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit
     """EmptySearchMetaByDefault (write): without NativeTextSearch the written version's manifest is empty."""
     ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
     version = await vfs_no_audit.write(ns.id, "/a.txt", b"text", principal_id=p.id)
-    stored = await vfs_no_audit._meta.get_version(version.file_id)
+    stored = await vfs_no_audit._meta.get_version(file_id=version.file_id)
     assert (version.search_meta, stored.search_meta) == ({}, {})
 
 
@@ -236,7 +236,9 @@ async def test_copy_and_rollback_publish_empty_search_meta_without_capability(vf
     source = await vfs_no_audit.write(ns.id, "/a.txt", b"one", principal_id=p.id)
     if operation == "rollback":
         await vfs_no_audit.write(ns.id, "/a.txt", b"two", principal_id=p.id)
-    await set_search_meta(vfs_no_audit._meta, source.id, {"vfs.sqlite_fts5": {"status": "ready"}})
+    await set_search_meta(
+        vfs_no_audit._meta, version_id=source.id, search_meta={"vfs.sqlite_fts5": {"status": "ready"}}
+    )
 
     if operation == "copy":
         published = await vfs_no_audit.copy(ns.id, "/a.txt", "/b.txt", principal_id=p.id)
@@ -244,4 +246,4 @@ async def test_copy_and_rollback_publish_empty_search_meta_without_capability(vf
         published = await vfs_no_audit.rollback(ns.id, "/a.txt", 1, principal_id=p.id)
 
     assert published.search_meta == {}
-    assert (await vfs_no_audit._meta.get_version(published.file_id)).search_meta == {}
+    assert (await vfs_no_audit._meta.get_version(file_id=published.file_id)).search_meta == {}

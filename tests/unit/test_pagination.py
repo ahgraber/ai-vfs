@@ -665,7 +665,9 @@ async def test_cursor_does_not_disclose_hidden_path(vfs_instance, monkeypatch, o
 @pytest.mark.asyncio
 async def test_list_children_paged(vfs_instance, monkeypatch):
     """ChildrenPaged, ChildListingDoesNotScanSubtree on SQLite."""
-    await store_collection_contract.check_child_listing_issues_one_statement_per_page(vfs_instance, monkeypatch)
+    await store_collection_contract.check_child_listing_issues_one_statement_per_page(
+        vfs_instance, monkeypatch=monkeypatch
+    )
 
 
 @pytest.mark.asyncio

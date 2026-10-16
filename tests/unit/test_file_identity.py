@@ -60,7 +60,7 @@ async def test_delete_keeps_identity_and_path(vfs_instance):
 
     await vfs_instance.delete(namespace.id, "/x.md", principal_id=principal.id)
 
-    deleted = await vfs_instance._meta.get_file(namespace.id, "/x.md")
+    deleted = await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/x.md")
     assert deleted is not None
     assert deleted.id == original.id
     assert deleted.path == "/x.md"

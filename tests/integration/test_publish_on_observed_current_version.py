@@ -46,26 +46,30 @@ async def backend_vfs(request, tmp_path) -> AsyncIterator[VFS]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
 async def test_stale_publish_does_not_hide_newer_version(backend_vfs, operation):
-    await check_stale_publish_does_not_hide_newer_version(backend_vfs, operation, namespace_name=f"stale-{operation}")
+    await check_stale_publish_does_not_hide_newer_version(
+        backend_vfs, operation=operation, namespace_name=f"stale-{operation}"
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
 async def test_current_version_moved_before_every_attempt_exhausts(backend_vfs, operation):
     await check_current_version_moved_before_every_attempt_exhausts(
-        backend_vfs, operation, namespace_name=f"moved-{operation}"
+        backend_vfs, operation=operation, namespace_name=f"moved-{operation}"
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
 async def test_concurrent_create_lands_as_next_version(backend_vfs, operation):
-    await check_concurrent_create_lands_as_next_version(backend_vfs, operation, namespace_name=f"create-{operation}")
+    await check_concurrent_create_lands_as_next_version(
+        backend_vfs, operation=operation, namespace_name=f"create-{operation}"
+    )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
 async def test_create_race_with_expected_version_raises_destination_exists(backend_vfs, operation):
     await check_create_race_with_expected_version_raises_destination_exists(
-        backend_vfs, operation, namespace_name=f"create-cas-{operation}"
+        backend_vfs, operation=operation, namespace_name=f"create-cas-{operation}"
     )

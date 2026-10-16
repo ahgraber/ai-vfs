@@ -9,27 +9,27 @@ from typing import AsyncIterator, Protocol, runtime_checkable
 class BlobStore(Protocol):
     """Content-addressed blob storage."""
 
-    async def put(self, content_hash: str, data: bytes) -> None:
+    async def put(self, *, content_hash: str, data: bytes) -> None:
         """Store bytes under the given content hash."""
         ...
 
-    async def get(self, content_hash: str) -> bytes:
+    async def get(self, *, content_hash: str) -> bytes:
         """Retrieve bytes by content hash; raise if not found."""
         ...
 
-    async def delete(self, content_hash: str) -> None:
+    async def delete(self, *, content_hash: str) -> None:
         """Remove the blob for the given content hash."""
         ...
 
-    async def exists(self, content_hash: str) -> bool:
+    async def exists(self, *, content_hash: str) -> bool:
         """Return True if a blob exists for the given content hash."""
         ...
 
-    async def put_stream(self, content_hash: str, stream: AsyncIterator[bytes]) -> None:
+    async def put_stream(self, *, content_hash: str, stream: AsyncIterator[bytes]) -> None:
         """Store a streaming blob under the given content hash."""
         ...
 
-    async def get_stream(self, content_hash: str) -> AsyncIterator[bytes]:
+    async def get_stream(self, *, content_hash: str) -> AsyncIterator[bytes]:
         """Yield chunks of the blob for the given content hash."""
         ...
 

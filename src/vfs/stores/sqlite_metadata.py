@@ -48,7 +48,7 @@ _SEARCH_FTS = _fts_table("search_fts")
 _SEARCH_FTS_WORDS = _fts_table("search_fts_words")
 
 
-def _serving_first(source: Any, serving: str) -> sa.ColumnElement:
+def _serving_first(source: Any, *, serving: str) -> sa.ColumnElement:
     """Rank a content's rows so the serving profile's row, when present, is ``profile_rank`` 1."""
     return (
         sa.func.row_number()
@@ -118,7 +118,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
                     (self.provider_key, params_hash, content_hash, text),
                 )
 
-        return self._ready_artifact(params_hash, content_hash)
+        return self._ready_artifact(params_hash, content_hash=content_hash)
 
     async def regex_candidates(
         self,
@@ -147,13 +147,15 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             source.c.provider_key == self.provider_key,
             source.c.params_hash.in_(accepted),
             source.c.content_hash.in_(
-                self._store._visible_content_hashes(namespace_id, scope, parent_path, read_rules)
+                self._store._visible_content_hashes(
+                    namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+                )
             ),
         ]
         if start_at is not None:
             predicates.append(source.c.content_hash >= start_at)
         ranked = (
-            sa.select(source.c.content_hash, source.c.raw_text, _serving_first(source, serving))
+            sa.select(source.c.content_hash, source.c.raw_text, _serving_first(source, serving=serving))
             .where(*predicates)
             .cte("regex_candidates")
         )
@@ -195,13 +197,15 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         serving, accepted = await self._profiles()
         source = _SEARCH_FTS_WORDS
         ranked = (
-            sa.select(source.c.content_hash, (-source.c.rank).label("score"), _serving_first(source, serving))
+            sa.select(source.c.content_hash, (-source.c.rank).label("score"), _serving_first(source, serving=serving))
             .where(
                 source.c.raw_text.op("MATCH")(fts_query),
                 source.c.provider_key == self.provider_key,
                 source.c.params_hash.in_(accepted),
                 source.c.content_hash.in_(
-                    self._store._visible_content_hashes(namespace_id, scope, parent_path, read_rules)
+                    self._store._visible_content_hashes(
+                        namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+                    )
                 ),
             )
             .cte("fulltext_candidates")

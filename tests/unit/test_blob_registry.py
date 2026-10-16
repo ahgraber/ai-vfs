@@ -20,13 +20,13 @@ async def test_blob_registered_before_bytes_stored(vfs_instance, monkeypatch):
     namespace, principal = await _bootstrap(vfs_instance)
     original_put = vfs_instance._blob.put
 
-    async def assert_registered(content_hash, content):
+    async def assert_registered(*, content_hash, data):
         row = await vfs_instance._meta._execute_fetchone(
             "SELECT content_hash FROM blobs WHERE content_hash = ?",
-            (content_hash,),
+            params=(content_hash,),
         )
         assert row is not None
-        await original_put(content_hash, content)
+        await original_put(content_hash=content_hash, data=data)
 
     monkeypatch.setattr(vfs_instance._blob, "put", assert_registered)
 
@@ -43,12 +43,12 @@ async def test_write_restarts_from_touch_when_retouch_fails(vfs_instance, monkey
     put = AsyncMock(wraps=original_put)
     retouch_calls = 0
 
-    async def fail_first_retouch(content_hash):
+    async def fail_first_retouch(*, content_hash):
         nonlocal retouch_calls
         retouch_calls += 1
         if retouch_calls == 1:
             return False
-        return await original_retouch(content_hash)
+        return await original_retouch(content_hash=content_hash)
 
     monkeypatch.setattr(vfs_instance._meta, "touch_blob", touch)
     monkeypatch.setattr(vfs_instance._meta, "retouch_blob_in_txn", fail_first_retouch)
@@ -73,12 +73,12 @@ async def test_write_waits_on_live_fence_then_takes_over_after_expiry(vfs_instan
     original_touch = vfs_instance._meta.touch_blob
     calls = 0
 
-    async def fence_then_expire(content_hash):
+    async def fence_then_expire(*, content_hash):
         nonlocal calls
         calls += 1
         if calls == 1:
             return False
-        return await original_touch(content_hash)
+        return await original_touch(content_hash=content_hash)
 
     monkeypatch.setattr(vfs_instance._meta, "touch_blob", fence_then_expire)
 
@@ -105,12 +105,12 @@ async def test_write_keeps_waiting_on_a_live_fence_for_the_wait_budget(vfs_insta
     original_touch = vfs_instance._meta.touch_blob
     calls = 0
 
-    async def fenced_for_ten_attempts(content_hash):
+    async def fenced_for_ten_attempts(*, content_hash):
         nonlocal calls
         calls += 1
         if calls <= 10:
             return False
-        return await original_touch(content_hash)
+        return await original_touch(content_hash=content_hash)
 
     monkeypatch.setattr(vfs_instance._meta, "touch_blob", fenced_for_ten_attempts)
     _record_sleeps(monkeypatch)
@@ -141,12 +141,12 @@ async def test_copy_and_rollback_restart_from_touch_when_retouch_fails(vfs_insta
     original_retouch = vfs_instance._meta.retouch_blob_in_txn
     retouch_calls = 0
 
-    async def fail_first_retouch(content_hash):
+    async def fail_first_retouch(*, content_hash):
         nonlocal retouch_calls
         retouch_calls += 1
         if retouch_calls == 1:
             return False
-        return await original_retouch(content_hash)
+        return await original_retouch(content_hash=content_hash)
 
     monkeypatch.setattr(vfs_instance._meta, "retouch_blob_in_txn", fail_first_retouch)
 
@@ -173,9 +173,9 @@ async def test_copy_and_rollback_refuse_to_publish_content_gc_deleted_before_the
     await vfs_instance.write(namespace.id, "/a.txt", b"two", principal_id=principal.id)
     original_touch = vfs_instance._meta.touch_blob
 
-    async def touch_after_gc_deleted_bytes(content_hash):
-        await vfs_instance._blob.delete(content_hash)
-        return await original_touch(content_hash)
+    async def touch_after_gc_deleted_bytes(*, content_hash):
+        await vfs_instance._blob.delete(content_hash=content_hash)
+        return await original_touch(content_hash=content_hash)
 
     monkeypatch.setattr(vfs_instance._meta, "touch_blob", touch_after_gc_deleted_bytes)
 
@@ -186,7 +186,7 @@ async def test_copy_and_rollback_refuse_to_publish_content_gc_deleted_before_the
             await vfs_instance.rollback(namespace.id, "/a.txt", 1, principal_id=principal.id)
 
     assert (await vfs_instance.stat(namespace.id, "/a.txt", principal_id=principal.id)).current_version_number == 2
-    assert await vfs_instance._meta.get_file(namespace.id, "/b.txt") is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/b.txt") is None
 
 
 @pytest.mark.asyncio
@@ -228,12 +228,12 @@ async def test_failed_re_upload_after_a_fence_fails_the_write(vfs_instance, monk
     original_put = vfs_instance._blob.put
     puts = 0
 
-    async def fail_second_put(content_hash, data):
+    async def fail_second_put(*, content_hash, data):
         nonlocal puts
         puts += 1
         if puts == 2:
             raise OSError("blob store unavailable")
-        await original_put(content_hash, data)
+        await original_put(content_hash=content_hash, data=data)
 
     monkeypatch.setattr(vfs_instance._blob, "put", fail_second_put)
     monkeypatch.setattr(vfs_instance._meta, "retouch_blob_in_txn", AsyncMock(return_value=False))

@@ -77,7 +77,7 @@ class IndexMaintenance:
 
     async def serving_params_hash(self, nts: NativeTextSearch) -> str:
         """Return the params hash new artifacts use: the stored profile's, else the store default."""
-        profile = await self._meta.get_index_profile(nts.provider_key)
+        profile = await self._meta.get_index_profile(provider_key=nts.provider_key)
         return nts.params_hash if profile is None else profile[0]
 
     async def propagate_search_meta(self, source: VersionMeta, new_version_id: str, path: str) -> dict:
@@ -96,7 +96,7 @@ class IndexMaintenance:
         if artifact is not None and artifact.content_hash == source.content_hash and artifact.params_hash in accepted:
             return source.search_meta
         serving = await self.serving_params_hash(nts)
-        content = await self._blob.get(source.content_hash)
+        content = await self._blob.get(content_hash=source.content_hash)
         text, derived = decode_for_index(
             content,
             nts,
@@ -124,30 +124,30 @@ class IndexMaintenance:
         # A saved position is only valid for the profile it was indexing toward: after the
         # serving profile changes, files before it may be stale again.
         cursor_key = f"{namespace_id}:{scope}:{serving}"
-        cursor = await self._meta.get_reindex_cursor(cursor_key)
+        cursor = await self._meta.get_reindex_cursor(key=cursor_key)
         count = 0
         while True:
             files = await self._meta.list_files_for_reindex(
-                namespace_id,
-                scope,
+                namespace_id=namespace_id,
+                scope=scope,
                 after=cursor,
                 limit=DEFAULT_PAGE_SIZE,
             )
             if not files:
-                await self._meta.clear_reindex_cursor(cursor_key)
+                await self._meta.clear_reindex_cursor(key=cursor_key)
                 return count
             for file in files:
                 if await self._reindex_file(file, nts, serving):
                     count += 1
             cursor = files[-1].id
-            await self._meta.set_reindex_cursor(cursor_key, cursor=cursor)
+            await self._meta.set_reindex_cursor(key=cursor_key, cursor=cursor)
             if len(files) < DEFAULT_PAGE_SIZE:
-                await self._meta.clear_reindex_cursor(cursor_key)
+                await self._meta.clear_reindex_cursor(key=cursor_key)
                 return count
 
     async def _reindex_file(self, file: FileMeta, nts: NativeTextSearch, serving: str) -> bool:
         """Reindex the file's current version; return whether its search metadata was updated."""
-        version = await self._meta.get_version(file.id)
+        version = await self._meta.get_version(file_id=file.id)
         if version is None or version.is_tombstone:
             return False
         # Reindex converges on the serving profile: an artifact under an accepted previous
@@ -158,7 +158,7 @@ class IndexMaintenance:
             accepted_params_hashes={serving},
         ):
             return False
-        content = await self._blob.get(version.content_hash)
+        content = await self._blob.get(content_hash=version.content_hash)
         text, unsupported = decode_for_index(
             content,
             nts,
@@ -168,13 +168,17 @@ class IndexMaintenance:
             content_hash=version.content_hash,
         )
         if text is None:
-            await self._meta.update_search_artifact(version.id, nts.provider_key, unsupported)
+            await self._meta.update_search_artifact(
+                version_id=version.id, provider_key=nts.provider_key, artifact=unsupported
+            )
         else:
             async with self._meta.transaction():
                 artifact = await nts.index_text(
                     version.id, content_hash=version.content_hash, params_hash=serving, text=text
                 )
-                await self._meta.update_search_artifact(version.id, nts.provider_key, artifact)
+                await self._meta.update_search_artifact(
+                    version_id=version.id, provider_key=nts.provider_key, artifact=artifact
+                )
         return True
 
     async def migrate_profile(self, provider_key: str, new_params_hash: str) -> None:
@@ -183,7 +187,7 @@ class IndexMaintenance:
         # The accepted set holds only previously serving profiles still honored; readers add
         # the serving profile themselves, so an empty set means no migration is in progress.
         await self._meta.set_index_profile(
-            provider_key, serving=new_params_hash, accepted=(accepted | {serving}) - {new_params_hash}
+            provider_key=provider_key, serving=new_params_hash, accepted=(accepted | {serving}) - {new_params_hash}
         )
 
     async def retire_profile(self, provider_key: str, params_hash: str) -> None:
@@ -191,7 +195,9 @@ class IndexMaintenance:
         nts, serving, accepted = await self._require_profile(provider_key)
         if params_hash == serving:
             raise ValueError("cannot retire the serving index profile")
-        await self._meta.set_index_profile(provider_key, serving=serving, accepted=accepted - {params_hash})
+        await self._meta.set_index_profile(
+            provider_key=provider_key, serving=serving, accepted=accepted - {params_hash}
+        )
         await nts.delete_text_artifacts(content_hashes=[], retired_params_hashes=[params_hash])
 
     async def _require_profile(self, provider_key: str) -> tuple[NativeTextSearch, str, set[str]]:
@@ -202,6 +208,6 @@ class IndexMaintenance:
         nts = self._meta.native_text_search()
         if nts is None or nts.provider_key != provider_key:
             raise ValueError(f"the NativeTextSearch capability for {provider_key} is not available")
-        profile = await self._meta.get_index_profile(provider_key)
+        profile = await self._meta.get_index_profile(provider_key=provider_key)
         serving, accepted = (nts.params_hash, set()) if profile is None else profile
         return nts, serving, accepted

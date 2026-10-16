@@ -23,7 +23,7 @@ async def inner_store():
 
 @pytest_asyncio.fixture
 async def cached_store(inner_store, tmp_path):
-    store = CachedBlobStore(inner_store, str(tmp_path / "cache"), max_size_mb=10)
+    store = CachedBlobStore(inner_store, cache_dir=str(tmp_path / "cache"), max_size_mb=10)
     yield store
     await store.close()
 
@@ -31,27 +31,27 @@ async def cached_store(inner_store, tmp_path):
 class TestCachedBlobStore:
     @pytest.mark.asyncio
     async def test_cache_miss_fetches_from_inner(self, cached_store, inner_store):
-        result = await cached_store.get("hash1")
+        result = await cached_store.get(content_hash="hash1")
         assert result == b"data from inner"
-        inner_store.get.assert_awaited_once_with("hash1")
+        inner_store.get.assert_awaited_once_with(content_hash="hash1")
 
     @pytest.mark.asyncio
     async def test_cache_hit_skips_inner(self, cached_store, inner_store):
         # Prime the cache
-        await cached_store.put("hash1", b"cached data")
+        await cached_store.put(content_hash="hash1", data=b"cached data")
         inner_store.get.reset_mock()
         # Read should come from cache
-        result = await cached_store.get("hash1")
+        result = await cached_store.get(content_hash="hash1")
         assert result == b"cached data"
         inner_store.get.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_write_through(self, cached_store, inner_store):
-        await cached_store.put("hash1", b"data")
-        inner_store.put.assert_awaited_once_with("hash1", b"data")
+        await cached_store.put(content_hash="hash1", data=b"data")
+        inner_store.put.assert_awaited_once_with(content_hash="hash1", data=b"data")
         # Cache should also have it
         inner_store.get.reset_mock()
-        result = await cached_store.get("hash1")
+        result = await cached_store.get(content_hash="hash1")
         assert result == b"data"
         inner_store.get.assert_not_awaited()
 
@@ -61,10 +61,10 @@ class TestCachedBlobStore:
     @pytest.mark.asyncio
     async def test_diskcache_wraps_in_thread(self, inner_store, tmp_path):
         """Ensure diskcache operations go through asyncio.to_thread."""
-        store = CachedBlobStore(inner_store, str(tmp_path / "cache2"), max_size_mb=10)
+        store = CachedBlobStore(inner_store, cache_dir=str(tmp_path / "cache2"), max_size_mb=10)
         with patch("vfs.stores.cached_blob.asyncio.to_thread", new_callable=AsyncMock) as mock_to_thread:
             mock_to_thread.return_value = b"thread data"
-            await store.get("hash1")
+            await store.get(content_hash="hash1")
             # to_thread should have been called for cache.get
             assert mock_to_thread.await_count >= 1
         await store.close()
@@ -81,16 +81,16 @@ class TestCachedBlobStore:
         from vfs.stores.local_blob import LocalFSBlobStore
 
         inner = LocalFSBlobStore(str(tmp_path / "blobs-real"))
-        store = CachedBlobStore(inner, str(tmp_path / "cache-idemp"), max_size_mb=10)
+        store = CachedBlobStore(inner, cache_dir=str(tmp_path / "cache-idemp"), max_size_mb=10)
         try:
             content_hash = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
             data = b"original content"
-            await store.put(content_hash, data)
+            await store.put(content_hash=content_hash, data=data)
             # Second put with same hash but different data MUST NOT corrupt the stored blob.
-            await store.put(content_hash, b"different content")
+            await store.put(content_hash=content_hash, data=b"different content")
             # The cache may hold the second put's bytes; the inner store is the source of truth
             # and kept the first content.
-            assert await inner.get(content_hash) == data
+            assert await inner.get(content_hash=content_hash) == data
             # Single blob present.
             hashes = [h async for h in inner.list_hashes()]
             assert hashes == [content_hash]
@@ -103,10 +103,10 @@ class TestCachedBlobStore:
         from vfs.stores.local_blob import LocalFSBlobStore
 
         inner = LocalFSBlobStore(str(tmp_path / "blobs-list"))
-        store = CachedBlobStore(inner, str(tmp_path / "cache-list"), max_size_mb=10)
+        store = CachedBlobStore(inner, cache_dir=str(tmp_path / "cache-list"), max_size_mb=10)
         try:
             for h in ("aa" * 32, "bb" * 32, "cc" * 32):
-                await store.put(h, h.encode())
+                await store.put(content_hash=h, data=h.encode())
             seen = sorted([h async for h in store.list_hashes()])
             assert seen == sorted(["aa" * 32, "bb" * 32, "cc" * 32])
         finally:
@@ -127,12 +127,12 @@ class TestCachedBlobStore:
         inner = LocalFSBlobStore(str(tmp_path / "blobs-evict"))
         # Tiny 1 MiB cache; 6x 300 KiB writes vastly exceeds the limit so eviction must run.
         size_limit_mb = 1
-        store = CachedBlobStore(inner, str(tmp_path / "cache-evict"), max_size_mb=size_limit_mb)
+        store = CachedBlobStore(inner, cache_dir=str(tmp_path / "cache-evict"), max_size_mb=size_limit_mb)
         try:
             payload_bytes = 300 * 1024  # 300 KiB
             hashes = [f"{i:02d}" * 32 for i in range(6)]
             for h in hashes:
-                await store.put(h, b"x" * payload_bytes)
+                await store.put(content_hash=h, data=b"x" * payload_bytes)
 
             # Invariant 1: cache stays at or below its declared size_limit.
             volume = store._cache.volume()
@@ -151,7 +151,7 @@ class TestCachedBlobStore:
 async def test_close_closes_wrapped_store_and_cache(tmp_path):
     """CacheLayerClosesWrappedStore: closing the cache layer closes both the wrapped store and the disk cache."""
     inner = AsyncMock()
-    store = CachedBlobStore(inner, str(tmp_path / "cache-close"), max_size_mb=10)
+    store = CachedBlobStore(inner, cache_dir=str(tmp_path / "cache-close"), max_size_mb=10)
     # The disk cache reopens lazily, so its state cannot show a close; count the call instead.
     store._cache.close = MagicMock(wraps=store._cache.close)
 

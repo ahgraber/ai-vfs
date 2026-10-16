@@ -275,7 +275,7 @@ async def brute_force_vfs(tmp_path, monkeypatch):
     )
     await vfs.initialize()
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
-    vfs.blob_reads = count_blob_reads(vfs, monkeypatch)
+    vfs.blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
     ns, admin = await self_admin(
         vfs, {"admin", "read", "write"}, admin_name="brute-admin", namespace_name="brute-namespace"
     )

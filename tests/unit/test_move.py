@@ -131,7 +131,7 @@ async def test_move_onto_tombstoned_path_displaces_without_replace(vfs_instance)
     await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
 
     trash_path = f"/.trash/{occupant.id}/b.md"
-    displaced = await vfs_instance._meta.get_file(namespace.id, trash_path)
+    displaced = await vfs_instance._meta.get_file(namespace_id=namespace.id, path=trash_path)
     assert displaced is not None
     assert displaced.id == occupant.id
     assert displaced.is_deleted is True
@@ -208,19 +208,19 @@ async def test_move_atomic_on_failure(vfs_instance, monkeypatch):
     await vfs_instance.write(namespace.id, "/notes/a.md", b"a", principal_id=principal.id)
     await vfs_instance.write(namespace.id, "/notes/b.md", b"b", principal_id=principal.id)
 
-    async def fail_after_first_rename(namespace_id, src_prefix, dst_prefix):
-        source = await vfs_instance._meta.get_file(namespace_id, "/notes/a.md")
-        await vfs_instance._meta.rename_file(source.id, source.path, "/archive/a.md")
+    async def fail_after_first_rename(*, namespace_id, src, dst):
+        source = await vfs_instance._meta.get_file(namespace_id=namespace_id, path="/notes/a.md")
+        await vfs_instance._meta.rename_file(file_id=source.id, src=source.path, dst="/archive/a.md")
         raise RuntimeError("injected rename failure")
 
-    monkeypatch.setattr(vfs_instance._meta, "rename_prefix", fail_after_first_rename)
+    monkeypatch.setattr(vfs_instance._meta, "rename_dir", fail_after_first_rename)
 
     with pytest.raises(RuntimeError, match="injected rename failure"):
         await vfs_instance.move(namespace.id, "/notes/", "/archive/", principal_id=principal.id)
 
     assert await vfs_instance.read(namespace.id, "/notes/a.md", principal_id=principal.id) == b"a"
     assert await vfs_instance.read(namespace.id, "/notes/b.md", principal_id=principal.id) == b"b"
-    assert await vfs_instance._meta.get_file(namespace.id, "/archive/a.md") is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/archive/a.md") is None
 
 
 @pytest.mark.asyncio
@@ -228,13 +228,13 @@ async def test_move_source_concurrently_renamed(vfs_instance):
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
     await vfs_instance.write(namespace.id, "/a.md", b"source", principal_id=principal.id)
     source = await vfs_instance.stat(namespace.id, "/a.md", principal_id=principal.id)
-    await vfs_instance._meta.rename_file(source.id, "/a.md", "/c.md")
+    await vfs_instance._meta.rename_file(file_id=source.id, src="/a.md", dst="/c.md")
 
     with pytest.raises(NotFoundError):
         await vfs_instance.move(namespace.id, "/a.md", "/b.md", principal_id=principal.id)
 
     assert await vfs_instance.read(namespace.id, "/c.md", principal_id=principal.id) == b"source"
-    assert await vfs_instance._meta.get_file(namespace.id, "/b.md") is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/b.md") is None
 
 
 @pytest.mark.asyncio
@@ -244,7 +244,7 @@ async def test_move_nonexistent_source(vfs_instance):
     with pytest.raises(NotFoundError):
         await vfs_instance.move(namespace.id, "/missing.md", "/destination.md", principal_id=principal.id)
 
-    assert await vfs_instance._meta.get_file(namespace.id, "/destination.md") is None
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/destination.md") is None
 
 
 @pytest.mark.asyncio
@@ -279,8 +279,8 @@ async def test_move_retry_attempts_run_out(vfs_instance, monkeypatch):
 
     assert rename.await_count > 1
     assert await vfs_instance.read(namespace.id, "/a.md", principal_id=principal.id) == b"source"
-    assert await vfs_instance._meta.get_file(namespace.id, "/b.md") is None
-    assert "move" not in await audit_operations(vfs_instance, namespace.id)
+    assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/b.md") is None
+    assert "move" not in await audit_operations(vfs_instance, namespace_id=namespace.id)
 
 
 @pytest.mark.asyncio
@@ -313,7 +313,7 @@ async def test_third_party_store_gets_move_retry(tmp_path):
         history = (await vfs.versions(namespace.id, "/b.md", principal_id=principal.id)).items
         assert (attempts, moved.id) == (2, file_id)
         assert [version.version_number for version in history] == [2, 1]
-        operations = await audit_operations(vfs, namespace.id, store=store._inner)
+        operations = await audit_operations(vfs, namespace_id=namespace.id, store=store._inner)
         assert operations.count("move") == 1
     finally:
         await vfs.close()
@@ -338,7 +338,9 @@ async def test_move_rejects_mismatched_source_and_destination_forms(vfs_instance
     with pytest.raises(ValueError, match="directory"):
         await vfs_instance.move(namespace.id, src, dst, principal_id=principal.id)
 
-    listed, _ = await vfs_instance._meta.list_dir(namespace.id, "/", recursive=True, limit=10_000)
+    listed, _ = await vfs_instance._meta.list_dir(
+        namespace_id=namespace.id, directory="/", recursive=True, limit=10_000
+    )
     assert {file.path for file in listed} == {"/a.md", "/notes/a.md"}
 
 
@@ -437,7 +439,9 @@ async def test_subtree_move_allowed_when_narrower_grants_keep_the_needed_operati
 
 
 async def _all_files(vfs, namespace_id):
-    listed, _ = await vfs._meta.list_dir(namespace_id, "/", recursive=True, include_trash=True, limit=10_000)
+    listed, _ = await vfs._meta.list_dir(
+        namespace_id=namespace_id, directory="/", recursive=True, include_trash=True, limit=10_000
+    )
     return listed
 
 
@@ -512,7 +516,9 @@ async def test_subtree_move_relocates_exactly_the_files_under_the_source_prefix(
                 with pytest.raises(NotFoundError):
                     await vfs.move(namespace.id, source_prefix, _MOVE_DESTINATION, principal_id=principal.id)
 
-            listed, _ = await vfs._meta.list_dir(namespace.id, "/", recursive=True, limit=10_000)
+            listed, _ = await vfs._meta.list_dir(
+                namespace_id=namespace.id, directory="/", recursive=True, limit=10_000
+            )
         finally:
             await vfs.close()
 

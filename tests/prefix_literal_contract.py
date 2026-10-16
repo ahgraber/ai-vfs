@@ -58,7 +58,9 @@ async def check_prefix_queries_match_literally(vfs: VFS, directories: list[str],
     )
     assert {item.path for item in found.items} == expected
 
-    reindex_listing = await vfs._meta.list_files_for_reindex(namespace.id, prefix, after=None, limit=100)
+    reindex_listing = await vfs._meta.list_files_for_reindex(
+        namespace_id=namespace.id, scope=prefix, after=None, limit=100
+    )
     assert {item.path for item in reindex_listing} == expected
 
     destination = f"/moved-{uuid.uuid4().hex}/"

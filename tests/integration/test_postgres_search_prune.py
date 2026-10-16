@@ -174,7 +174,9 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
     """
     nts = pg_store.native_text_search()
     old_profile, new_profile = nts.params_hash, "profile-v2"
-    await pg_store.set_index_profile(nts.provider_key, serving=new_profile, accepted={old_profile, new_profile})
+    await pg_store.set_index_profile(
+        provider_key=nts.provider_key, serving=new_profile, accepted={old_profile, new_profile}
+    )
     content_hash = _hash("migrating content")
     await nts.index_text(
         str(ULID()), content_hash=content_hash, params_hash=old_profile, text="needle from the old extractor"

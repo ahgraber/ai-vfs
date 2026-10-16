@@ -82,9 +82,13 @@ async def _assert_version_collision_translation(store) -> None:
         created_at=utc_now(),
         updated_at=utc_now(),
     )
-    await store.put_file(file_meta)
-    await store.put_version(make_version("ns", file_meta.id, 1, "h1"), expected_version=None)
-    await store.put_version(make_version("ns", file_meta.id, 2, "h2"), expected_version=None)
+    await store.put_file(file=file_meta)
+    await store.put_version(
+        version=make_version("ns", file_id=file_meta.id, num=1, content_hash="h1"), expected_version=None
+    )
+    await store.put_version(
+        version=make_version("ns", file_id=file_meta.id, num=2, content_hash="h2"), expected_version=None
+    )
 
     duplicate = VersionMeta(
         id=str(ULID()),
@@ -97,7 +101,7 @@ async def _assert_version_collision_translation(store) -> None:
         created_by="racer",
     )
     with pytest.raises(VersionCollisionError):
-        await store.put_version(duplicate, expected_version=None)
+        await store.put_version(version=duplicate, expected_version=None)
 
 
 @pytest.mark.asyncio

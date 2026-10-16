@@ -259,7 +259,9 @@ class TestVFSCloseDispatches:
             )
         )
         await vfs.initialize()
-        await store_collection_contract.check_vfs_close_closes_metadata_store(vfs, lambda store: store._engine is None)
+        await store_collection_contract.check_vfs_close_closes_metadata_store(
+            vfs, released=lambda store: store._engine is None
+        )
 
 
 @pytest.mark.skipif(
@@ -310,5 +312,5 @@ class TestS3PutPropagatesNon404HeadError:
 
         content_hash = "abcdef1234" + "0" * 54
         with pytest.raises(ClientError):
-            await store.put(content_hash, b"data")
+            await store.put(content_hash=content_hash, data=b"data")
         fake_client.put_object.assert_not_called()

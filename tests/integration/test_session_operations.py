@@ -204,10 +204,10 @@ async def test_subtree_move_partial_on_mongo_is_never_lossy(tmp_path, monkeypatc
             second = await session.stat("/src/2.md")
             original_rename = vfs._meta.rename_file
 
-            async def fail_on_second(file_id, src_path, dst_path):
+            async def fail_on_second(*, file_id, src, dst):
                 if file_id == second.id:
                     raise RuntimeError("store failed mid-move")
-                await original_rename(file_id, src_path, dst_path)
+                await original_rename(file_id=file_id, src=src, dst=dst)
 
             monkeypatch.setattr(vfs._meta, "rename_file", fail_on_second)
             with pytest.raises(RuntimeError, match="mid-move"):

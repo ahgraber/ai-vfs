@@ -346,7 +346,7 @@ class TestExecuteAudited:
         )
         vfs._config.audit_log_enabled = True
 
-        events = record_audit_events(vfs, monkeypatch)
+        events = record_audit_events(vfs, monkeypatch=monkeypatch)
         provider = FakeProvider(result=ExecutionResult(success=True, output="done"))
         from vfs.execution import registry
 
@@ -373,7 +373,7 @@ class TestExecuteAudited:
         )
         vfs._config.audit_log_enabled = True
 
-        events = record_audit_events(vfs, monkeypatch)
+        events = record_audit_events(vfs, monkeypatch=monkeypatch)
         # Provider raises a NotFoundError post-dispatch → translated to not_found.
         provider = FakeProvider(raise_exc=NotFoundError("missing"))
         from vfs.execution import registry
@@ -680,14 +680,18 @@ class TestExecutePermissionStorable:
             operations={"execute"},
         )
 
-        has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/workspace/", operation="execute")
+        has_perm = await vfs._meta.check_permission(
+            principal_id=agent.id, namespace_id=ns.id, path="/workspace/", operation="execute"
+        )
         assert has_perm is True
 
     @pytest.mark.asyncio
     async def test_execute_permission_not_granted_by_default(self, env):
         """Agent without explicit execute grant is denied."""
         vfs, ns, admin, agent = env
-        has_perm = await vfs._meta.check_permission(agent.id, ns.id, "/", operation="execute")
+        has_perm = await vfs._meta.check_permission(
+            principal_id=agent.id, namespace_id=ns.id, path="/", operation="execute"
+        )
         assert has_perm is False
 
 
@@ -702,7 +706,7 @@ class TestSessionExecuteProxiesToVfs:
     async def _run(session, vfs, monkeypatch) -> list:
         """Run a no-op through ``session`` on a fake provider; return the execute audit events."""
         vfs._config.audit_log_enabled = True
-        events = record_audit_events(vfs, monkeypatch)
+        events = record_audit_events(vfs, monkeypatch=monkeypatch)
         from vfs.execution import registry
 
         provider = FakeProvider()
@@ -805,7 +809,7 @@ _HAS_BOTH_PROVIDERS = all(importlib.util.find_spec(m) is not None for m in ("pyd
 async def test_provider_named_per_call(vfs_instance, monkeypatch):
     """ProviderNamedPerCall: with default settings, each call runs on the provider it names."""
     ns, admin = await self_admin(vfs_instance, {"read", "execute"}, admin_name="admin", namespace_name="per-call")
-    events = record_audit_events(vfs_instance, monkeypatch)
+    events = record_audit_events(vfs_instance, monkeypatch=monkeypatch)
 
     python = await vfs_instance.execute("1 + 1", ns.id, principal_id=admin.id, provider_name="monty")
     bash = await vfs_instance.execute("echo bash", ns.id, principal_id=admin.id, provider_name="just-bash")
@@ -831,7 +835,7 @@ async def test_execute_arguments_keyword_only(env):
 async def test_non_canonical_cwd_refused_before_storage(env, monkeypatch):
     """VfsExecutePermission: a non-canonical ``cwd`` raises ``ValueError`` before any store call or provider lookup."""
     vfs, ns, _admin, agent = env
-    calls = record_store_calls(vfs, monkeypatch)
+    calls = record_store_calls(vfs, monkeypatch=monkeypatch)
     from vfs.execution import registry
 
     with (
@@ -856,7 +860,7 @@ async def test_cwd_read_denial_raises_before_the_provider_runs(env, monkeypatch)
         operations={"execute"},
     )
     monkeypatch.setattr(vfs._config, "audit_log_enabled", True)
-    events = record_audit_events(vfs, monkeypatch)
+    events = record_audit_events(vfs, monkeypatch=monkeypatch)
     provider = FakeProvider()
     from vfs.execution import registry
 

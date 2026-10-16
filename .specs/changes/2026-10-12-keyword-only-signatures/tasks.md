@@ -23,21 +23,21 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 2. Storage and retention queries
 
-- [ ] 2.1 Make every `MetadataStore` protocol method take every parameter by keyword in `src/vfs/protocols/metadata.py`, including `get_file(*, namespace_id, path)`, `rename_file(*, file_id, src_path, dst_path)`, `check_permission(*, principal_id, namespace_id, path, operation)`, and `iter_versions_for_gc(*, namespace_id, file_id, after=None)` (design `ProtocolsTakeKeywordsOnly`).
+- [x] 2.1 Make every `MetadataStore` protocol method take every parameter by keyword in `src/vfs/protocols/metadata.py`, including `get_file(*, namespace_id, path)`, `rename_file(*, file_id, src, dst)`, `check_permission(*, principal_id, namespace_id, path, operation)`, and `iter_versions_for_gc(*, namespace_id, file_id, after=None)` (design `ProtocolsTakeKeywordsOnly`).
   Apply the renames (design `ParameterNamesStandardized`): `rename_prefix` becomes `rename_dir`, and it, `rename_file`, and `restore_from_trash` take `src` and `dst`; `list_dir` and `list_children` take `directory`; `list_search_files` takes `parent_dir`; the GC lease and cursor methods take `key`; `put_file` takes `file`.
-- [ ] 2.2 Make every `BlobStore` protocol method take every parameter by keyword in `src/vfs/protocols/blob.py`, including `put(*, content_hash, data)` and `get(*, content_hash)`.
-- [ ] 2.3 Change the SQLite, Postgres, Mongo, and shared SQL metadata stores (`sqlite_metadata.py`, `postgres_metadata.py`, `mongo_metadata.py`, `sql_metadata.py`, `schema.py`, `_gc_cursor.py`) to the protocol's signatures, and make their internal helpers follow the rule.
-- [ ] 2.4 Change the local, S3, and cached blob stores (`local_blob.py`, `s3_blob.py`, `cached_blob.py`) to the protocol's signatures.
+- [x] 2.2 Make every `BlobStore` protocol method take every parameter by keyword in `src/vfs/protocols/blob.py`, including `put(*, content_hash, data)` and `get(*, content_hash)`.
+- [x] 2.3 Change the SQLite, Postgres, Mongo, and shared SQL metadata stores (`sqlite_metadata.py`, `postgres_metadata.py`, `mongo_metadata.py`, `sql_metadata.py`, `schema.py`, `_gc_cursor.py`) to the protocol's signatures, and make their internal helpers follow the rule.
+- [x] 2.4 Change the local, S3, and cached blob stores (`local_blob.py`, `s3_blob.py`, `cached_blob.py`) to the protocol's signatures.
   Leave the `asyncio.to_thread` calls into the disk cache unchanged, because the cache library owns those signatures.
-- [ ] 2.5 Update every call to a store method in `src/vfs` (VFS, GC, search, access) to pass every argument by name.
-- [ ] 2.6 Update the protocol-only test stores in `tests/protocol_only_stores.py`, the store fakes in the tests, and the shared contract helpers (`store_collection_contract.py`, `store_builders.py`, `store_probes.py`, `publish_contract.py`) to the new signatures and calls.
-- [ ] 2.7 Test: rewrite `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` to check that no `MetadataStore` or `BlobStore` method takes a parameter by position, and to pin their shapes.
+- [x] 2.5 Update every call to a store method in `src/vfs` (VFS, GC, search, access) to pass every argument by name.
+- [x] 2.6 Update the protocol-only test stores in `tests/protocol_only_stores.py`, the store fakes in the tests, and the shared contract helpers (`store_collection_contract.py`, `store_builders.py`, `store_probes.py`, `publish_contract.py`) to the new signatures and calls.
+- [x] 2.7 Test: rewrite `tests/unit/test_protocol_surface.py::test_protocol_keyword_only_parameters` to check that no `MetadataStore` or `BlobStore` method takes a parameter by position, and to pin their shapes.
   Evidences storage `MetadataStoreProtocol`, `BlobStoreProtocol`, and versioning `TierBasedRetention`.
-- [ ] 2.8 Test: add `EveryArgumentByName` (`get_file(N, path="/a.md")` raises `TypeError`; `get_file(namespace_id=N, path="/a.md")` returns the file) and `OptionalArgumentIsKeywordOnly`, on SQLite in `tests/unit/test_sqlite_metadata.py` and on Postgres and MongoDB in `tests/integration/test_postgres_metadata.py` and `tests/integration/test_mongo_metadata.py`.
-- [ ] 2.9 Test: add `BlobPutArgumentsByName` for the local store in `tests/unit/test_local_blob.py` and the S3 store in `tests/integration/test_s3_blob.py`, and change `S3AdapterRoundTrip` to `put(content_hash=content_hash, data=data)`.
-- [ ] 2.10 Test: in `tests/unit/test_protocol_surface.py`, the minimal third-party store in `MinimalAdapterRunsEndToEnd` accepts exactly the protocol's keyword-only parameters, and the run raises no `TypeError`.
+- [x] 2.8 Test: add `EveryArgumentByName` (`get_file(N, path="/a.md")` raises `TypeError`; `get_file(namespace_id=N, path="/a.md")` returns the file) and `OptionalArgumentIsKeywordOnly`, on SQLite in `tests/unit/test_sqlite_metadata.py` and on Postgres and MongoDB in `tests/integration/test_postgres_metadata.py` and `tests/integration/test_mongo_metadata.py`.
+- [x] 2.9 Test: add `BlobPutArgumentsByName` for the local store in `tests/unit/test_local_blob.py` and the S3 store in `tests/integration/test_s3_blob.py`, and change `S3AdapterRoundTrip` to `put(content_hash=content_hash, data=data)`.
+- [x] 2.10 Test: in `tests/unit/test_protocol_surface.py`, the minimal third-party store in `MinimalAdapterRunsEndToEnd` accepts exactly the protocol's keyword-only parameters, and the run raises no `TypeError`.
   Evidences that the VFS passes every argument by name, and story `store-contract-by-name`.
-- [ ] 2.11 Test: `tests/unit/test_gc.py` — `iter_versions_for_gc` refuses a positional argument, and tier-based retention runs over `iter_versions_for_gc(namespace_id=..., file_id=...)` on SQLite.
+- [x] 2.11 Test: `tests/unit/test_gc.py` — `iter_versions_for_gc` refuses a positional argument, and tier-based retention runs over `iter_versions_for_gc(namespace_id=..., file_id=...)` on SQLite.
   Evidences versioning `TierBasedRetention`.
 
 ## 3. Search pipeline
@@ -108,6 +108,7 @@ A test that pins a signature shape changes with the signature, because this chan
 ## 9. Test helpers
 
 - [ ] 9.1 Run ruff `PLR0917` (`max-positional-args = 1`) over `tests/` and `demo/tests/`, and make every test helper it reports follow the rule; leave test functions, fixtures, and callbacks registered with a third-party library unchanged (design `ExemptionByCaller`).
+  The storage group already converted the helpers it touched (`store_builders.py`, `store_probes.py`, `publish_contract.py`, `store_collection_contract.py`, and the store fakes).
 - [ ] 9.2 Update the callers of each changed helper, and run the full suite.
 
 ## 10. Enforcement

@@ -76,17 +76,26 @@ async def s3_store(s3_bucket):
 
 @pytest.mark.asyncio
 async def test_round_trip_and_idempotent_put(s3_store):
-    """S3AdapterRoundTrip: put(hash, data) then get(hash) returns data; a second put of
+    """S3AdapterRoundTrip: put(hash, data=data) then get(hash) returns data; a second put of
     the same hash with different data is a no-op (head_object short-circuits) and the
     original bytes are preserved."""
     content_hash = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
     data = b"original content"
-    await s3_store.put(content_hash, data)
-    assert await s3_store.get(content_hash) == data
+    await s3_store.put(content_hash=content_hash, data=data)
+    assert await s3_store.get(content_hash=content_hash) == data
 
     # Idempotent: a second put with the SAME hash must not overwrite the stored bytes.
-    await s3_store.put(content_hash, b"different content")
-    assert await s3_store.get(content_hash) == data
+    await s3_store.put(content_hash=content_hash, data=b"different content")
+    assert await s3_store.get(content_hash=content_hash) == data
+
+
+@pytest.mark.asyncio
+async def test_put_refuses_arguments_by_position(s3_store):
+    """BlobPutArgumentsByName: a content hash passed by position raises TypeError and stores nothing."""
+    content_hash = "bcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890a"
+    with pytest.raises(TypeError):
+        await s3_store.put(content_hash, data=b"data")
+    assert await s3_store.exists(content_hash=content_hash) is False
 
 
 @pytest.mark.asyncio
@@ -94,7 +103,7 @@ async def test_key_structure(s3_store):
     """S3KeyStructure: a put produces exactly one object at
     ``{prefix}/{hash[0:2]}/{hash[2:4]}/{hash}`` — observed via a raw aiobotocore list."""
     content_hash = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
-    await s3_store.put(content_hash, b"payload")
+    await s3_store.put(content_hash=content_hash, data=b"payload")
 
     expected_key = f"{s3_store._prefix}/ab/cd/{content_hash}"
     client = await s3_store._ensure_client()
@@ -108,14 +117,14 @@ async def test_exists_and_delete(s3_store):
     """exists is False before put and True after; delete returns the store to False; a
     second delete is a no-op (S3 delete_object is idempotent)."""
     content_hash = "aa" * 32
-    assert await s3_store.exists(content_hash) is False
-    await s3_store.put(content_hash, b"data")
-    assert await s3_store.exists(content_hash) is True
+    assert await s3_store.exists(content_hash=content_hash) is False
+    await s3_store.put(content_hash=content_hash, data=b"data")
+    assert await s3_store.exists(content_hash=content_hash) is True
 
-    await s3_store.delete(content_hash)
-    assert await s3_store.exists(content_hash) is False
+    await s3_store.delete(content_hash=content_hash)
+    assert await s3_store.exists(content_hash=content_hash) is False
     # Second delete must not raise.
-    await s3_store.delete(content_hash)
+    await s3_store.delete(content_hash=content_hash)
 
 
 @pytest.mark.asyncio
@@ -128,7 +137,7 @@ async def test_list_hashes(s3_store):
         "cc" * 32,
     }
     for h in hashes:
-        await s3_store.put(h, h.encode())
+        await s3_store.put(content_hash=h, data=h.encode())
 
     found = set()
     async for h in s3_store.list_hashes():
@@ -142,7 +151,7 @@ async def test_list_hashes_skips_decoy_non_hash_keys(s3_store):
     sharded ``{ab}/{cd}/{hash}`` layout — both stray top-level objects and path-shaped-
     but-invalid keys where the trailing hash does not begin with ``{ab}{cd}``."""
     good_hash = "aabbccdd" + "0" * 56
-    await s3_store.put(good_hash, b"data")
+    await s3_store.put(content_hash=good_hash, data=b"data")
 
     # Inject decoys under the same prefix via the raw aiobotocore client.
     client = await s3_store._ensure_client()
@@ -163,7 +172,7 @@ async def test_get_missing_raises_not_found(s3_store):
     from vfs.errors import NotFoundError
 
     with pytest.raises(NotFoundError):
-        await s3_store.get("deadbeef" * 8)
+        await s3_store.get(content_hash="deadbeef" * 8)
 
 
 @pytest.mark.asyncio
@@ -189,7 +198,7 @@ async def test_vfs_close_closes_cached_s3_store(s3_store, tmp_path):
     cache_layer = vfs._blob
     assert isinstance(cache_layer, CachedBlobStore) and isinstance(cache_layer._inner, S3BlobStore)
     s3 = cache_layer._inner
-    await cache_layer.put("ab" * 32, b"payload")
+    await cache_layer.put(content_hash="ab" * 32, data=b"payload")
     assert s3._client is not None
     # The disk cache reopens lazily, so its state cannot show a close; count the call instead.
     cache_layer._cache.close = MagicMock(wraps=cache_layer._cache.close)

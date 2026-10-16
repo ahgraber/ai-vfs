@@ -86,7 +86,7 @@ _EXPECTED_RECLAIMABLE = evaluate_tier_retention(_FIXED_VERSIONS, _POLICY, _NOW, 
 async def _put_file(store) -> None:
     """Create the file row the fixed versions belong to."""
     await store.put_file(
-        FileMeta(
+        file=FileMeta(
             id=_FILE_ID,
             namespace_id="ns",
             path="/cross/file.txt",
@@ -118,13 +118,13 @@ async def _populate_and_collect(store) -> set[str]:
         sorted_versions = sorted(_FIXED_VERSIONS, key=lambda v: v.version_number)
         for i, v in enumerate(sorted_versions):
             ev = None if i == 0 else i
-            await store.put_version(v, expected_version=ev)
+            await store.put_version(version=v, expected_version=ev)
 
         # Run the tier GC with the fixed reference time.
         await gc._tier_version_gc("ns", _POLICY, now=_NOW)
 
         # Compute reclaimed = original IDs minus remaining IDs.
-        remaining = (await store.list_versions(_FILE_ID, limit=100))[0]
+        remaining = (await store.list_versions(file_id=_FILE_ID, limit=100))[0]
         remaining_ids = {v.id for v in remaining}
         original_ids = {v.id for v in _FIXED_VERSIONS}
         return original_ids - remaining_ids
@@ -171,9 +171,9 @@ async def test_iter_versions_for_gc_order_sqlite(sqlite_store):
     """iter_versions_for_gc on SQLite returns versions ordered by (created_at, version_number)."""
     await _put_file(sqlite_store)
     for i, v in enumerate(sorted(_FIXED_VERSIONS, key=lambda v: v.version_number)):
-        await sqlite_store.put_version(v, expected_version=None if i == 0 else i)
+        await sqlite_store.put_version(version=v, expected_version=None if i == 0 else i)
 
-    collected = [v async for v in sqlite_store.iter_versions_for_gc("ns", _FILE_ID)]
+    collected = [v async for v in sqlite_store.iter_versions_for_gc(namespace_id="ns", file_id=_FILE_ID)]
     # Must be in ascending created_at order (oldest first).
     for a, b in zip(collected, collected[1:]):
         assert (a.created_at, a.version_number) <= (b.created_at, b.version_number)

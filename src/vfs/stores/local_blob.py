@@ -22,7 +22,7 @@ class LocalFSBlobStore:
     def _path(self, content_hash: str) -> Path:
         return self._base / content_hash[0:2] / content_hash[2:4] / content_hash
 
-    async def put(self, content_hash: str, data: bytes) -> None:
+    async def put(self, *, content_hash: str, data: bytes) -> None:
         """Write data to disk; no-op if the blob already exists."""
         p = self._path(content_hash)
         if p.exists():
@@ -31,7 +31,7 @@ class LocalFSBlobStore:
         async with aiofiles.open(p, "wb") as f:
             await f.write(data)
 
-    async def get(self, content_hash: str) -> bytes:
+    async def get(self, *, content_hash: str) -> bytes:
         """Return the full blob content. Raises NotFoundError if absent."""
         p = self._path(content_hash)
         if not p.exists():
@@ -39,19 +39,19 @@ class LocalFSBlobStore:
         async with aiofiles.open(p, "rb") as f:
             return await f.read()
 
-    async def delete(self, content_hash: str) -> None:
+    async def delete(self, *, content_hash: str) -> None:
         """Remove the blob file; no-op if it does not exist."""
         self._path(content_hash).unlink(missing_ok=True)
 
-    async def exists(self, content_hash: str) -> bool:
+    async def exists(self, *, content_hash: str) -> bool:
         """Return True if the blob file is present on disk."""
         return self._path(content_hash).exists()
 
-    async def put_stream(self, content_hash: str, stream: AsyncIterator[bytes]) -> None:
+    async def put_stream(self, *, content_hash: str, stream: AsyncIterator[bytes]) -> None:
         """Not implemented for the local filesystem store."""
         raise NotImplementedError
 
-    async def get_stream(self, content_hash: str) -> AsyncIterator[bytes]:
+    async def get_stream(self, *, content_hash: str) -> AsyncIterator[bytes]:
         """Not implemented for the local filesystem store."""
         raise NotImplementedError
         yield b""  # make this an async generator  # pragma: no cover

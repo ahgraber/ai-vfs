@@ -40,7 +40,7 @@ from vfs.vfs import VFS
 # ---------------------------------------------------------------------------
 
 
-def _perm(ns: str, principal: str, prefix: str, ops: set[str], pid: str = "pid1") -> Permission:
+def _perm(ns: str, *, principal: str, prefix: str, ops: set[str], pid: str = "pid1") -> Permission:
     return Permission(
         id=pid,
         principal_id=principal,
@@ -51,8 +51,8 @@ def _perm(ns: str, principal: str, prefix: str, ops: set[str], pid: str = "pid1"
     )
 
 
-def _version(ns: str, file_id: str, num: int, *, content_hash: str = "h1") -> VersionMeta:
-    return make_version(ns, file_id, num, content_hash, size=10, created_by="writer")
+def _version(ns: str, *, file_id: str, num: int, content_hash: str = "h1") -> VersionMeta:
+    return make_version(ns, file_id=file_id, num=num, content_hash=content_hash, size=10, created_by="writer")
 
 
 # ---------------------------------------------------------------------------
@@ -267,43 +267,58 @@ class TestSegmentAwarePermissions:
     @pytest.mark.asyncio
     async def test_prefix_without_slash_does_not_match_longer_sibling(self, sqlite_store):
         """Grant on /work must NOT cover /workspace/file."""
-        await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", operation="read")
+        await sqlite_store.set_permission(permission=_perm("ns", principal="p1", prefix="/work", ops={"read"}))
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns", path="/workspace/file.txt", operation="read"
+        )
         assert result is False
 
     @pytest.mark.asyncio
     async def test_prefix_without_slash_matches_exact(self, sqlite_store):
         """Grant on /work covers /work exactly (single-file grant)."""
-        await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/work", operation="read")
+        await sqlite_store.set_permission(permission=_perm("ns", principal="p1", prefix="/work", ops={"read"}))
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns", path="/work", operation="read"
+        )
         assert result is True
 
     @pytest.mark.asyncio
     async def test_prefix_without_slash_matches_child(self, sqlite_store):
         """Grant on /work covers /work/file.txt."""
-        await sqlite_store.set_permission(_perm("ns", "p1", "/work", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/work/file.txt", operation="read")
+        await sqlite_store.set_permission(permission=_perm("ns", principal="p1", prefix="/work", ops={"read"}))
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns", path="/work/file.txt", operation="read"
+        )
         assert result is True
 
     @pytest.mark.asyncio
     async def test_prefix_with_slash_matches_child(self, sqlite_store):
         """Grant on /workspace/ covers /workspace/file.txt."""
-        await sqlite_store.set_permission(_perm("ns", "p1", "/workspace/", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/workspace/file.txt", operation="read")
+        await sqlite_store.set_permission(permission=_perm("ns", principal="p1", prefix="/workspace/", ops={"read"}))
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns", path="/workspace/file.txt", operation="read"
+        )
         assert result is True
 
     @pytest.mark.asyncio
     async def test_prefix_with_slash_does_not_match_sibling(self, sqlite_store):
         """Grant on /workspace/ does NOT cover /workspacex/file.txt."""
-        await sqlite_store.set_permission(_perm("ns", "p1", "/workspace/", {"read"}))
-        result = await sqlite_store.check_permission("p1", "ns", "/workspacex/file.txt", operation="read")
+        await sqlite_store.set_permission(permission=_perm("ns", principal="p1", prefix="/workspace/", ops={"read"}))
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns", path="/workspacex/file.txt", operation="read"
+        )
         assert result is False
 
     @pytest.mark.asyncio
     async def test_root_grant_covers_everything(self, sqlite_store):
         """Grant on / covers any absolute path."""
-        await sqlite_store.set_permission(_perm("ns", "p1", "/", {"read"}))
-        assert await sqlite_store.check_permission("p1", "ns", "/any/path/here", operation="read") is True
+        await sqlite_store.set_permission(permission=_perm("ns", principal="p1", prefix="/", ops={"read"}))
+        assert (
+            await sqlite_store.check_permission(
+                principal_id="p1", namespace_id="ns", path="/any/path/here", operation="read"
+            )
+            is True
+        )
 
     @pytest.mark.asyncio
     async def test_store_check_permission_safe_for_canonical_paths(self, sqlite_store):
@@ -314,9 +329,13 @@ class TestSegmentAwarePermissions:
         slashes and break exact-match grants like '/team/'.  A canonical file path
         '/public/secret' must not match a grant on '/other/' — segment boundary is enforced.
         """
-        await sqlite_store.set_permission(_perm("ns", "p1", "/other/", {"read"}, pid="p1a"))
+        await sqlite_store.set_permission(
+            permission=_perm("ns", principal="p1", prefix="/other/", ops={"read"}, pid="p1a")
+        )
         # Canonical path outside the grant prefix must be rejected.
-        result = await sqlite_store.check_permission("p1", "ns", "/public/secret", operation="read")
+        result = await sqlite_store.check_permission(
+            principal_id="p1", namespace_id="ns", path="/public/secret", operation="read"
+        )
         assert result is False
 
     @pytest.mark.asyncio
@@ -375,7 +394,7 @@ class TestLikeEscaping:
         """Files under /my_dir/ must NOT appear when listing /myXdir/."""
         now = utc_now()
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="ns",
                 path="/my_dir/report.txt",
                 current_version_id="v1",
@@ -385,7 +404,7 @@ class TestLikeEscaping:
             )
         )
         # List a prefix where _ would match any character as a wildcard.
-        results, _ = await sqlite_store.list_dir("ns", "/myXdir/", recursive=True, limit=10_000)
+        results, _ = await sqlite_store.list_dir(namespace_id="ns", directory="/myXdir/", recursive=True, limit=10_000)
         assert results == [], f"Expected empty list, got {[r.path for r in results]}"
 
         # Regression guard: list with the underscore-containing prefix and verify a sibling
@@ -393,7 +412,7 @@ class TestLikeEscaping:
         # '/my_dir/%' treats '_' as a single-char SQL wildcard and would also match
         # '/myZdir/file.txt', producing a false positive.
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="ns",
                 path="/myZdir/file.txt",
                 current_version_id="v2",
@@ -402,7 +421,9 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results2, _ = await sqlite_store.list_dir("ns", "/my_dir/", recursive=True, limit=10_000)
+        results2, _ = await sqlite_store.list_dir(
+            namespace_id="ns", directory="/my_dir/", recursive=True, limit=10_000
+        )
         paths2 = [r.path for r in results2]
         assert "/myZdir/file.txt" not in paths2, "underscore in prefix acted as SQL wildcard — LIKE escaping is broken"
 
@@ -411,7 +432,7 @@ class TestLikeEscaping:
         """Listing /my_dir/ must return files actually under /my_dir/."""
         now = utc_now()
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="ns",
                 path="/my_dir/report.txt",
                 current_version_id="v1",
@@ -420,7 +441,7 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results, _ = await sqlite_store.list_dir("ns", "/my_dir/", recursive=True, limit=10_000)
+        results, _ = await sqlite_store.list_dir(namespace_id="ns", directory="/my_dir/", recursive=True, limit=10_000)
         paths = [r.path for r in results]
         assert "/my_dir/report.txt" in paths
 
@@ -429,7 +450,7 @@ class TestLikeEscaping:
         """A path containing '%' is found when listed by its exact prefix."""
         now = utc_now()
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="ns",
                 path="/data%2F/file.txt",
                 current_version_id="v1",
@@ -438,7 +459,9 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results, _ = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True, limit=10_000)
+        results, _ = await sqlite_store.list_dir(
+            namespace_id="ns", directory="/data%2F/", recursive=True, limit=10_000
+        )
         paths = [r.path for r in results]
         assert "/data%2F/file.txt" in paths
 
@@ -447,7 +470,7 @@ class TestLikeEscaping:
         """Listing /data%2F/ must not return paths that merely satisfy /data??/."""
         now = utc_now()
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="ns",
                 path="/dataXYZ/file.txt",
                 current_version_id="v1",
@@ -456,14 +479,16 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results, _ = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True, limit=10_000)
+        results, _ = await sqlite_store.list_dir(
+            namespace_id="ns", directory="/data%2F/", recursive=True, limit=10_000
+        )
         assert results == [], f"Expected empty, got {[r.path for r in results]}"
 
         # Regression guard: a path whose prefix matches only when '%' is treated as a
         # SQL wildcard must NOT be returned. Without LIKE escaping, the pattern
         # '/data%2F/%' would match '/data/2F/extra.txt' because '%' matches any sequence.
         await sqlite_store.put_file(
-            FileMeta(
+            file=FileMeta(
                 namespace_id="ns",
                 path="/data/2F/extra.txt",
                 current_version_id="v2",
@@ -472,7 +497,9 @@ class TestLikeEscaping:
                 updated_at=now,
             )
         )
-        results2, _ = await sqlite_store.list_dir("ns", "/data%2F/", recursive=True, limit=10_000)
+        results2, _ = await sqlite_store.list_dir(
+            namespace_id="ns", directory="/data%2F/", recursive=True, limit=10_000
+        )
         paths2 = [r.path for r in results2]
         assert "/data/2F/extra.txt" not in paths2, "percent in prefix acted as SQL wildcard — LIKE escaping is broken"
 
@@ -491,18 +518,20 @@ class _InjectRaceStore(SQLiteMetadataStore):
         self._inject_path = inject_path
         self._injected = False
 
-    async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
-        result = await super().get_file(namespace_id, path)
+    async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
+        result = await super().get_file(namespace_id=namespace_id, path=path)
         if path == self._inject_path and not self._injected and result is not None:
             self._injected = True
             # Insert the next version so the caller will collide on version_number.
-            competing = _version(namespace_id, result.id, result.current_version_number + 1, content_hash="race")
-            await super().put_version(competing)
+            competing = _version(
+                namespace_id, file_id=result.id, num=result.current_version_number + 1, content_hash="race"
+            )
+            await super().put_version(version=competing)
         return result
 
 
 @contextlib.asynccontextmanager
-async def _racing_vfs(tmp_path, store_class: type[_InjectRaceStore], *, inject_path: str):
+async def _racing_vfs(tmp_path, *, store_class: type[_InjectRaceStore], inject_path: str):
     """Yield a VFS whose metadata store is ``store_class`` racing on ``inject_path``."""
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path / 'race.db'}",
@@ -523,7 +552,7 @@ async def _racing_vfs(tmp_path, store_class: type[_InjectRaceStore], *, inject_p
 @pytest_asyncio.fixture
 async def racing_vfs(tmp_path):
     """VFS instance backed by the racing store."""
-    async with _racing_vfs(tmp_path, _InjectRaceStore, inject_path="/a.txt") as vfs:
+    async with _racing_vfs(tmp_path, store_class=_InjectRaceStore, inject_path="/a.txt") as vfs:
         yield vfs
 
 
@@ -535,7 +564,7 @@ class TestVersionCollisionError:
     async def test_stale_publish_does_not_hide_newer_version(self, vfs_no_audit, operation):
         """StalePublishDoesNotHideNewerVersion / StaleCopyRollbackDeleteRetry on SQLite."""
         await check_stale_publish_does_not_hide_newer_version(
-            vfs_no_audit, operation, namespace_name=f"stale-{operation}"
+            vfs_no_audit, operation=operation, namespace_name=f"stale-{operation}"
         )
 
     @pytest.mark.asyncio
@@ -543,7 +572,7 @@ class TestVersionCollisionError:
     async def test_current_version_moved_before_every_attempt_exhausts(self, vfs_no_audit, operation):
         """PublishCollisionRetriesExhausted when another version is current before every attempt."""
         await check_current_version_moved_before_every_attempt_exhausts(
-            vfs_no_audit, operation, namespace_name=f"moved-{operation}"
+            vfs_no_audit, operation=operation, namespace_name=f"moved-{operation}"
         )
 
     @pytest.mark.asyncio
@@ -551,37 +580,37 @@ class TestVersionCollisionError:
     async def test_concurrent_create_lands_as_next_version(self, vfs_no_audit, operation):
         """ConcurrentCreateBothSucceed on SQLite."""
         await check_concurrent_create_lands_as_next_version(
-            vfs_no_audit, operation, namespace_name=f"create-{operation}"
+            vfs_no_audit, operation=operation, namespace_name=f"create-{operation}"
         )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
     async def test_create_race_with_expected_version_raises_destination_exists(self, vfs_no_audit, operation):
         await check_create_race_with_expected_version_raises_destination_exists(
-            vfs_no_audit, operation, namespace_name=f"create-cas-{operation}"
+            vfs_no_audit, operation=operation, namespace_name=f"create-cas-{operation}"
         )
 
     @pytest.mark.asyncio
     async def test_compare_and_swap_publish_of_an_existing_number_raises_version_collision(self, sqlite_store):
         """A put_version conditioned on the current version whose version number already exists raises
         VersionCollisionError, not IntegrityError, and leaves the file unchanged."""
-        file_meta = await create_file(sqlite_store, "ns", "/a.txt")
-        await sqlite_store.put_version(_version("ns", file_meta.id, 1))
-        await sqlite_store.put_version(_version("ns", file_meta.id, 2), expected_version=1)
+        file_meta = await create_file(sqlite_store, ns="ns", path="/a.txt")
+        await sqlite_store.put_version(version=_version("ns", file_id=file_meta.id, num=1))
+        await sqlite_store.put_version(version=_version("ns", file_id=file_meta.id, num=2), expected_version=1)
 
         with pytest.raises(VersionCollisionError):
-            await sqlite_store.put_version(_version("ns", file_meta.id, 2), expected_version=2)
+            await sqlite_store.put_version(version=_version("ns", file_id=file_meta.id, num=2), expected_version=2)
 
-        current = await sqlite_store.get_file_by_id(file_meta.id)
+        current = await sqlite_store.get_file_by_id(file_id=file_meta.id)
         assert current.current_version_number == 2
 
     @pytest.mark.asyncio
     async def test_store_raises_version_collision_on_duplicate_version_number(self, sqlite_store):
         """BaseSqlMetadataStore.put_version must raise VersionCollisionError (not
         IntegrityError) when two no-CAS writes collide on the same version_number."""
-        file_meta = await create_file(sqlite_store, "ns", "/a.txt")
-        v1 = _version("ns", file_meta.id, 1)
-        await sqlite_store.put_version(v1)
+        file_meta = await create_file(sqlite_store, ns="ns", path="/a.txt")
+        v1 = _version("ns", file_id=file_meta.id, num=1)
+        await sqlite_store.put_version(version=v1)
 
         # Simulate a racing writer: insert a version with the same number using
         # a separate VersionMeta (different id, same version_number).
@@ -597,7 +626,7 @@ class TestVersionCollisionError:
             created_at=utc_now(),
             created_by="racer",
         )
-        await sqlite_store.put_version(v2)
+        await sqlite_store.put_version(version=v2)
 
         # Now try to insert another v2 — must get VersionCollisionError.
         from ulid import ULID as _ULID
@@ -613,17 +642,17 @@ class TestVersionCollisionError:
             created_by="racer2",
         )
         with pytest.raises(VersionCollisionError):
-            await sqlite_store.put_version(duplicate)
+            await sqlite_store.put_version(version=duplicate)
 
     @pytest.mark.asyncio
     async def test_cas_conflict_raises_conflict_error(self, sqlite_store):
         """expected_version mismatch must raise ConflictError, not VersionCollisionError."""
-        file_meta = await create_file(sqlite_store, "ns", "/b.txt")
-        v1 = _version("ns", file_meta.id, 1)
-        await sqlite_store.put_version(v1)
-        v2 = _version("ns", file_meta.id, 2)
+        file_meta = await create_file(sqlite_store, ns="ns", path="/b.txt")
+        v1 = _version("ns", file_id=file_meta.id, num=1)
+        await sqlite_store.put_version(version=v1)
+        v2 = _version("ns", file_id=file_meta.id, num=2)
         with pytest.raises(ConflictError):
-            await sqlite_store.put_version(v2, expected_version=99)
+            await sqlite_store.put_version(version=v2, expected_version=99)
 
     @pytest.mark.asyncio
     async def test_vfs_write_retries_on_injected_race(self, racing_vfs):
@@ -702,7 +731,7 @@ class TestVersionCollisionError:
     async def test_vfs_copy_retries_on_injected_race(self, tmp_path):
         """CopyCollisionRetries: a copy onto an existing file that loses the version number to a
         racing writer retries and lands on top of it."""
-        async with _racing_vfs(tmp_path, _InjectRaceStore, inject_path="/b.txt") as vfs:
+        async with _racing_vfs(tmp_path, store_class=_InjectRaceStore, inject_path="/b.txt") as vfs:
             admin = await vfs.create_principal("admin")
             ns = await vfs.create_namespace("ns-race", created_by=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
@@ -729,14 +758,14 @@ class TestVersionCollisionError:
         path, the rollback raises ConflictError and publishes no version."""
 
         class _ReplacedAfterRaceStore(_InjectRaceStore):
-            async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
+            async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
                 injected_before = self._injected
-                result = await super().get_file(namespace_id, path)
+                result = await super().get_file(namespace_id=namespace_id, path=path)
                 if injected_before and result is not None and path == self._inject_path:
                     return None if replacement == "no file" else result.model_copy(update={"id": "another-file"})
                 return result
 
-        async with _racing_vfs(tmp_path, _ReplacedAfterRaceStore, inject_path="/a.txt") as vfs:
+        async with _racing_vfs(tmp_path, store_class=_ReplacedAfterRaceStore, inject_path="/a.txt") as vfs:
             admin = await vfs.create_principal("admin")
             ns = await vfs.create_namespace("ns-race", created_by=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
@@ -752,8 +781,8 @@ class TestVersionCollisionError:
             with pytest.raises(ConflictError):
                 await vfs.rollback(ns.id, "/a.txt", 1, principal_id=admin.id)
 
-            file_meta = await SQLiteMetadataStore.get_file(vfs._meta, ns.id, "/a.txt")
-            history, _ = await vfs._meta.list_versions(file_meta.id, limit=10)
+            file_meta = await SQLiteMetadataStore.get_file(vfs._meta, namespace_id=ns.id, path="/a.txt")
+            history, _ = await vfs._meta.list_versions(file_id=file_meta.id, limit=10)
             assert [version.version_number for version in history] == [2, 1]
 
     @pytest.mark.asyncio
@@ -763,11 +792,11 @@ class TestVersionCollisionError:
         attempt exhausts the retry budget, and the collision reaches the caller."""
 
         class _AlwaysRacingStore(_InjectRaceStore):
-            async def get_file(self, namespace_id: str, path: str) -> FileMeta | None:
+            async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
                 self._injected = False
-                return await super().get_file(namespace_id, path)
+                return await super().get_file(namespace_id=namespace_id, path=path)
 
-        async with _racing_vfs(tmp_path, _AlwaysRacingStore, inject_path="/a.txt") as vfs:
+        async with _racing_vfs(tmp_path, store_class=_AlwaysRacingStore, inject_path="/a.txt") as vfs:
             admin = await vfs.create_principal("admin")
             ns = await vfs.create_namespace("ns-race", created_by=admin.id)
             await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)

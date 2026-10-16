@@ -40,7 +40,7 @@ async def test_lookup_reports_file(vfs_no_audit, monkeypatch):
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
     await vfs.write(ns.id, "/docs/a.md", b"twelve bytes", principal_id=owner.id)
-    blob_reads = count_blob_reads(vfs, monkeypatch)
+    blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
 
     entry = await vfs.lookup(ns.id, "/docs/a.md", principal_id=owner.id)
 
@@ -260,7 +260,7 @@ async def test_lookup_non_canonical_path_refused_before_storage(vfs_no_audit, mo
     """LookupNonCanonicalPathRefused: ValueError before any permission check or storage access."""
     vfs = vfs_no_audit
     ns, owner = await _owner(vfs)
-    calls = record_store_calls(vfs, monkeypatch)
+    calls = record_store_calls(vfs, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError):
         await vfs.lookup(ns.id, "/docs/../a.md", principal_id=owner.id)

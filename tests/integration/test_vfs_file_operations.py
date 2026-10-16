@@ -172,7 +172,7 @@ class TestVFSWrite:
     async def test_write_creates_audit_event(self, vfs_instance):
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"x", principal_id=p.id)
-        ops = await audit_operations(vfs_instance, ns.id)
+        ops = await audit_operations(vfs_instance, namespace_id=ns.id)
         assert "write" in ops
 
 
@@ -224,7 +224,9 @@ class TestVFSRead:
             await vfs_instance._meta._db.exec_driver_sql("DELETE FROM audit_events WHERE namespace_id=?", (ns.id,))
         # Read should not create audit
         await vfs_instance.read(ns.id, "/a.py", principal_id=p.id)
-        rows = await vfs_instance._meta._execute_fetchall("SELECT * FROM audit_events WHERE namespace_id=?", (ns.id,))
+        rows = await vfs_instance._meta._execute_fetchall(
+            "SELECT * FROM audit_events WHERE namespace_id=?", params=(ns.id,)
+        )
         assert len(rows) == 0
 
 
@@ -271,7 +273,7 @@ class TestVFSDelete:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         await vfs_instance.delete(ns.id, "/a.py", principal_id=p.id)
-        ops = await audit_operations(vfs_instance, ns.id)
+        ops = await audit_operations(vfs_instance, namespace_id=ns.id)
         assert "delete" in ops
 
 
@@ -330,7 +332,7 @@ class TestVFSCopy:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         await vfs_instance.copy(ns.id, "/a.py", "/b.py", principal_id=p.id)
-        ops = await audit_operations(vfs_instance, ns.id)
+        ops = await audit_operations(vfs_instance, namespace_id=ns.id)
         assert "copy" in ops
 
 
@@ -403,8 +405,8 @@ class TestVFSMove:
 
         original_rename = vfs_instance._meta.rename_file
 
-        async def failing_rename(file_id, src_path, dst_path):
-            await original_rename(file_id, src_path, dst_path)
+        async def failing_rename(*, file_id, src, dst):
+            await original_rename(file_id=file_id, src=src, dst=dst)
             raise RuntimeError("Simulated rename failure")
 
         monkeypatch.setattr(vfs_instance._meta, "rename_file", failing_rename)
@@ -425,7 +427,7 @@ class TestVFSMove:
         ns, p, admin = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write(ns.id, "/a.py", b"data", principal_id=p.id)
         await vfs_instance.move(ns.id, "/a.py", "/b.py", principal_id=p.id)
-        ops = await audit_operations(vfs_instance, ns.id)
+        ops = await audit_operations(vfs_instance, namespace_id=ns.id)
         assert "move" in ops
 
 
@@ -485,9 +487,9 @@ class TestVFSDedupAndLazyIO:
         calls: list[str] = []
         original_get = vfs_instance._blob.get
 
-        async def _spy_get(h):
-            calls.append(h)
-            return await original_get(h)
+        async def _spy_get(*, content_hash):
+            calls.append(content_hash)
+            return await original_get(content_hash=content_hash)
 
         vfs_instance._blob.get = _spy_get
         await vfs_instance.stat(ns.id, "/a.py", principal_id=p.id)
@@ -501,9 +503,9 @@ class TestVFSDedupAndLazyIO:
         calls: list[str] = []
         original_get = vfs_instance._blob.get
 
-        async def _spy_get(h):
-            calls.append(h)
-            return await original_get(h)
+        async def _spy_get(*, content_hash):
+            calls.append(content_hash)
+            return await original_get(content_hash=content_hash)
 
         vfs_instance._blob.get = _spy_get
         await vfs_instance.list(ns.id, "/", principal_id=p.id, recursive=True)
@@ -551,7 +553,7 @@ class TestImmutableVersionHistory:
         # Subsequent writes must not touch v1's record.
         await vfs_instance.write(ns.id, "/a.py", b"v2-content", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v3-content", principal_id=p.id)
-        v1_after = await vfs_instance._meta.get_version(v1.file_id, version_number=1)
+        v1_after = await vfs_instance._meta.get_version(file_id=v1.file_id, version_number=1)
         for field, value in snapshot.items():
             assert getattr(v1_after, field) == value, f"v1 {field} mutated"
 

@@ -175,7 +175,7 @@ class TestBudgetExceededOnOverflow:
         await vfs_obj.write(ns.id, "/budget.txt", b"x\n", principal_id=agent.id)
         fs_ops = fs_operations_for(session, ResourceLimits(max_operations=1))
         await _VERB_CALLS[verb](fs_ops)
-        calls = record_store_calls(vfs_obj, monkeypatch)
+        calls = record_store_calls(vfs_obj, monkeypatch=monkeypatch)
 
         with captured_spans() as exporter, pytest.raises(OperationBudgetExceededError):
             await _VERB_CALLS[verb](fs_ops)
@@ -479,7 +479,7 @@ async def test_ls_long_includes_size(otel_env, monkeypatch):
     await vfs_obj.write(ns.id, "/workspace/hello.txt", b"hello world", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/b.txt", b"bb", principal_id=agent.id)
     await vfs_obj.write(ns.id, "/workspace/sub/c.txt", b"c", principal_id=agent.id)
-    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch=monkeypatch)
 
     with captured_spans() as exporter:
         result = await fs_operations_for(session, ResourceLimits()).ls("/workspace/", long=True)
@@ -555,8 +555,8 @@ class TestOversizedReadReturnsError:
             "head": lambda: fs_ops.head("/big.txt", 5),
             "tail": lambda: fs_ops.tail("/big.txt", 5),
         }
-        reads = count_blob_reads(vfs_obj, monkeypatch)
-        outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
+        reads = count_blob_reads(vfs_obj, monkeypatch=monkeypatch)
+        outside = record_store_calls_outside_operations(vfs_obj, monkeypatch=monkeypatch)
 
         result = await calls[verb]()
 
@@ -833,9 +833,9 @@ class TestLsSynthesizesDirectories:
         def spy(name):
             original = getattr(vfs_obj._meta, name)
 
-            async def record(namespace_id, path_prefix, **kwargs):
+            async def record(**kwargs):
                 calls.append((name, kwargs))
-                return await original(namespace_id, path_prefix, **kwargs)
+                return await original(**kwargs)
 
             return record
 
@@ -1234,8 +1234,8 @@ async def test_grep_file_operand_over_max_read_bytes_is_refused(otel_env, monkey
     vfs_obj, session, ns, agent = otel_env
     await vfs_obj.write(ns.id, "/p/big.txt", b"needle\n" * 10, principal_id=agent.id)
     fs_ops = fs_operations_for(session, ResourceLimits(max_read_bytes=20))
-    reads = count_blob_reads(vfs_obj, monkeypatch)
-    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
+    reads = count_blob_reads(vfs_obj, monkeypatch=monkeypatch)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch=monkeypatch)
 
     with pytest.raises(ResourceLimitExceededError, match="max_read_bytes"):
         await fs_ops.grep("needle", "/p/big.txt")
@@ -1285,7 +1285,7 @@ async def test_no_verb_calls_stores_outside_an_operation(otel_env, monkeypatch, 
         "glob": lambda: fs_ops.glob("*.txt", path="/d/"),
         "write": lambda: fs_ops.write("/d/c.txt", b"new"),
     }
-    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch)
+    outside = record_store_calls_outside_operations(vfs_obj, monkeypatch=monkeypatch)
 
     await calls[verb]()
 

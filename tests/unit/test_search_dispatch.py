@@ -118,7 +118,7 @@ class TestNativeCapabilityServesRegex:
         ns, _, p = await _agent_with_read_write(vfs_nts)
         await vfs_nts.write(ns.id, "/src/a.py", b"hello world", principal_id=p.id)
         await vfs_nts.write(ns.id, "/src/b.py", b"goodbye", principal_id=p.id)
-        blob_reads = count_blob_reads(vfs_nts, monkeypatch)
+        blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
         results = (
             await vfs_nts.search(ns.id, "hello", scope="/", search_type=SearchType.REGEX, principal_id=p.id)
@@ -228,7 +228,7 @@ class TestGlobFindAlwaysAvailable:
         ns, _, p = await _agent_with_read_write(vfs_no_audit)
         for path in ("/src/a.py", "/src/b.txt", "/src/sub/c.py"):
             await vfs_no_audit.write(ns.id, path, b"x", principal_id=p.id)
-        blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+        blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
         page = await vfs_no_audit.search(ns.id, "*.py", scope="/src/", search_type=search_type, principal_id=p.id)
 
@@ -538,7 +538,7 @@ async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
         return rows, has_more
 
     monkeypatch.setattr(vfs_no_audit._meta, "list_search_files", record_batch)
-    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     page = await vfs_no_audit.search(
         ns.id, "*.py", scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
@@ -557,7 +557,7 @@ async def test_sparse_glob_last_page_scans_rest(vfs_no_audit, monkeypatch):
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
     await seed_files(vfs_no_audit._meta, ns.id, {f"/data/a{i}.py": "h" for i in range(10)}, indexed=False)
     await seed_files(vfs_no_audit._meta, ns.id, {f"/data/b{i:05}.txt": "h" for i in range(9_990)}, indexed=False)
-    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     page = await vfs_no_audit.search(
         ns.id, "a*.py", scope="/data/", search_type=SearchType.GLOB, principal_id=p.id, limit=10
@@ -834,7 +834,7 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
         contents = {f"/src/f{i}.py": f"needle {i}\n".encode() for i in range(5)}
         for path, content in contents.items():
             await vfs.write(ns.id, path, content, principal_id=p.id)
-        blob_reads = count_blob_reads(vfs, monkeypatch)
+        blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
 
         pages, _ = await paging_properties.page_all(
             functools.partial(vfs.search, ns.id, query, scope="/src/", search_type=search_type, principal_id=p.id),
@@ -859,7 +859,7 @@ async def test_brute_force_regex_never_reads_an_unreadable_file(vfs_no_audit, mo
     await vfs_no_audit.write(ns.id, "/hidden/x.txt", b"needle hidden", principal_id=admin.id)
     await vfs_no_audit.write(ns.id, "/open/y.txt", b"needle open", principal_id=admin.id)
     hidden = (await vfs_no_audit.versions(ns.id, "/hidden/x.txt", principal_id=admin.id)).items[0].content_hash
-    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     page = await vfs_no_audit.search(ns.id, "needle", scope="/", search_type=SearchType.REGEX, principal_id=reader.id)
 

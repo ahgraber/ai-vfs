@@ -21,8 +21,8 @@ async def test_stat_reports_live_file_size(vfs_no_audit, monkeypatch):
     """StatReportsLiveFileSize: ``size`` is the current version's byte count; the rest is the file record."""
     namespace, principal = await _owner(vfs_no_audit)
     await vfs_no_audit.write(namespace.id, "/a.md", b"x" * 1234, principal_id=principal.id)
-    record = await vfs_no_audit._meta.get_file(namespace.id, "/a.md")
-    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+    record = await vfs_no_audit._meta.get_file(namespace_id=namespace.id, path="/a.md")
+    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     result = await vfs_no_audit.stat(namespace.id, "/a.md", principal_id=principal.id)
 
@@ -89,7 +89,7 @@ async def test_batched_stat_matches_stat(vfs_no_audit, monkeypatch):
     for index, path in enumerate(paths):
         await vfs_no_audit.write(namespace.id, path, b"x" * (index + 1), principal_id=principal.id)
     expected = {path: await vfs_no_audit.stat(namespace.id, path, principal_id=principal.id) for path in paths}
-    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch)
+    blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     result = await vfs_no_audit.stat_many(namespace.id, paths, principal_id=principal.id)
 
@@ -178,7 +178,7 @@ async def page_max_100_vfs(tmp_path):
 async def test_batched_stat_too_many_paths_refused(page_max_100_vfs, monkeypatch):
     """BatchedStatTooManyPathsRefused: more than ``page_max`` paths fail before any store call."""
     namespace, principal = await _owner(page_max_100_vfs)
-    calls = record_store_calls(page_max_100_vfs, monkeypatch)
+    calls = record_store_calls(page_max_100_vfs, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="100"):
         await page_max_100_vfs.stat_many(namespace.id, [f"/f{i}.md" for i in range(101)], principal_id=principal.id)
@@ -232,7 +232,7 @@ async def test_batched_stat_adds_at_most_one_store_call_per_path(vfs_no_audit, m
     paths = [f"/f{i:02}.md" for i in range(30)]
     for path in paths:
         await vfs_no_audit.write(namespace.id, path, b"x", principal_id=principal.id)
-    calls = record_store_calls(vfs_no_audit, monkeypatch)
+    calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     await vfs_no_audit.stat_many(namespace.id, paths[:3], principal_id=principal.id)
     few = [name for name, _inside in calls]
@@ -248,7 +248,7 @@ async def test_batched_stat_adds_at_most_one_store_call_per_path(vfs_no_audit, m
 async def test_batched_stat_refuses_a_non_canonical_path(vfs_no_audit, monkeypatch):
     """BatchedStat: a non-canonical path raises ``ValueError`` before any store call."""
     namespace, principal = await _owner(vfs_no_audit)
-    calls = record_store_calls(vfs_no_audit, monkeypatch)
+    calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="canonical"):
         await vfs_no_audit.stat_many(namespace.id, ["/a.md", "/a/../b.md"], principal_id=principal.id)

@@ -129,7 +129,7 @@ async def test_trash_directory_check_follows_readable_entry(vfs_no_audit):
 async def test_unknown_operation_refused_before_storage(vfs_no_audit, monkeypatch):
     """UnknownOperationRefused: an operation outside the operation types fails before any store call."""
     namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/": {"read"}}, namespace_name="unknown-op")
-    calls = record_store_calls(vfs_no_audit, monkeypatch)
+    calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="rename"):
         await vfs_no_audit.require_permission(namespace.id, "/a.md", principal_id=reader.id, operation="rename")
@@ -141,7 +141,7 @@ async def test_unknown_operation_refused_before_storage(vfs_no_audit, monkeypatc
 async def test_non_canonical_path_refused(vfs_no_audit, monkeypatch):
     """PermissionCheck: a non-canonical path raises ``ValueError`` before any store call."""
     namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/": {"read"}}, namespace_name="non-canonical")
-    calls = record_store_calls(vfs_no_audit, monkeypatch)
+    calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="canonical"):
         await vfs_no_audit.require_permission(namespace.id, "/a/../b.md", principal_id=reader.id, operation="read")
@@ -173,7 +173,7 @@ async def test_trash_check_refuses_as_the_operation_does(vfs_no_audit, monkeypat
     }
     with pytest.raises(ValueError) as by_operation:
         await actions[action]()
-    calls = record_store_calls(vfs_no_audit, monkeypatch)
+    calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError) as by_check:
         await vfs_no_audit.require_permission(namespace.id, trash_path, principal_id=admin.id, operation=operation)

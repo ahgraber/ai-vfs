@@ -65,7 +65,7 @@ class TestVFSRollback:
         await vfs_instance.write(ns.id, "/a.py", b"v1", principal_id=p.id)
         await vfs_instance.write(ns.id, "/a.py", b"v2", principal_id=p.id)
         await vfs_instance.rollback(ns.id, "/a.py", 1, principal_id=p.id)
-        ops = await audit_operations(vfs_instance, ns.id)
+        ops = await audit_operations(vfs_instance, namespace_id=ns.id)
         assert "rollback" in ops
 
     @pytest.mark.asyncio
@@ -118,12 +118,12 @@ class TestVFSReindex:
         await vfs_instance.write(ns.id, "/a.py", b"alpha", principal_id=p.id)
         await vfs_instance.write(ns.id, "/b.py", b"beta", principal_id=p.id)
 
-        file_a = await vfs_instance._meta.get_file(ns.id, "/a.py")
-        file_b = await vfs_instance._meta.get_file(ns.id, "/b.py")
-        ver_a = await vfs_instance._meta.get_version(file_a.id)
-        ver_b = await vfs_instance._meta.get_version(file_b.id)
-        await set_search_meta(vfs_instance._meta, ver_a.id, {})
-        await set_search_meta(vfs_instance._meta, ver_b.id, {})
+        file_a = await vfs_instance._meta.get_file(namespace_id=ns.id, path="/a.py")
+        file_b = await vfs_instance._meta.get_file(namespace_id=ns.id, path="/b.py")
+        ver_a = await vfs_instance._meta.get_version(file_id=file_a.id)
+        ver_b = await vfs_instance._meta.get_version(file_id=file_b.id)
+        await set_search_meta(vfs_instance._meta, version_id=ver_a.id, search_meta={})
+        await set_search_meta(vfs_instance._meta, version_id=ver_b.id, search_meta={})
 
         updated = await vfs_instance.reindex(ns.id)
         assert updated == 2
@@ -131,8 +131,8 @@ class TestVFSReindex:
         nts = vfs_instance._meta.native_text_search()
         nts_key = nts.provider_key  # "vfs.sqlite_fts5"
 
-        ver_a = await vfs_instance._meta.get_version(file_a.id)
-        ver_b = await vfs_instance._meta.get_version(file_b.id)
+        ver_a = await vfs_instance._meta.get_version(file_id=file_a.id)
+        ver_b = await vfs_instance._meta.get_version(file_id=file_b.id)
         assert nts_key in ver_a.search_meta
         assert SearchArtifact.from_dict(ver_a.search_meta[nts_key]).status == "ready"
         assert nts_key in ver_b.search_meta

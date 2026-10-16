@@ -108,7 +108,7 @@ async def displace_secret(vfs: VFS, *, namespace: Namespace, admin: Principal, c
 async def store_rule(vfs: VFS, *, principal_id: str, namespace_id: str, prefix: str, operations: Set[str]) -> None:
     """Write a permission rule straight to the metadata store, bypassing the VFS's refusal of trash grants."""
     await vfs._meta.set_permission(
-        Permission(
+        permission=Permission(
             id=f"stored:{principal_id}:{prefix}",
             principal_id=principal_id,
             namespace_id=namespace_id,
