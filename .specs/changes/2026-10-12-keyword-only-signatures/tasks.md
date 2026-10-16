@@ -154,9 +154,12 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 11. Changelog
 
-- [ ] 11.1 Add a breaking-change entry under `[Unreleased]` in `CHANGELOG.md`: the rule, the new `VFS` order (path first, `namespace_id` and `principal_id` by keyword), `copy` and `move` with both paths by keyword, the `Session` and constructor call forms, `resolve_path(path, *, cwd)` with the path first, the parameter renames, and the migration for store and provider authors (every protocol parameter keyword-only, with the protocol's names).
+- [x] 11.1 Add a breaking-change entry under `[Unreleased]` in `CHANGELOG.md`: the rule, the new `VFS` order (path first, `namespace_id` and `principal_id` by keyword), `copy` and `move` with both paths by keyword, the `Session` and constructor call forms, `resolve_path(path, *, cwd)` with the path first, the parameter renames, and the migration for store and provider authors (every protocol parameter keyword-only, with the protocol's names).
   Rewrite the existing "Keyword-only store protocol arguments" entry, which states signatures this change replaces (`check_permission(principal_id, namespace_id, path, *, operation)`, and `rename_file` pairs that stay positional).
   State that the `permission_change` audit event records the grantee under the detail key `grantee_id`, and that earlier events keep `target_principal_id`.
+  Result (2026-10-16): the entries "One positional argument, the first", "Keyword-only protocol methods", "Parameter renames", and the `permission_change` detail key replace the two earlier keyword-only entries.
+  The earlier `VFS` and `Session` entry showed a `grant` call with `granter_id` and `target_principal_id`, which this change renames.
+  The new entries also name the `resolve_name` reorder, the keyword-only `run_gc`, and the store's `directory` rename, and an older entry's `reindex` call now passes the namespace.
 
 ## 12. Verification
 
