@@ -352,3 +352,51 @@ def test_postgres_native_text_search_keyword_only_parameters():
         pytest.skip(f"vfs.stores.postgres_metadata needs an extra that is not installed: {exc}")
     capability = PostgresMetadataStore("postgresql://localhost/vfs").native_text_search()
     assert _native_search_shapes(type(capability)) == _NATIVE_SEARCH_SHAPES
+
+
+_EXECUTION_SHAPES = {
+    "execute": "*, code, fs_ops, fs_port, resource_limits",
+    "capabilities": "",
+}
+
+_FS_PORT_SHAPES = {
+    "read": "*, path",
+    "write": "*, path, data",
+    "list": "*, path",
+    "stat": "*, path",
+    "exists": "*, path",
+    "delete": "*, path",
+    "move": "*, src, dst, replace",
+    "mkdir": "*, path",
+    "symlink": "*, path",
+    "readlink": "*, path",
+    "chmod": "*, path",
+    "utime": "*, path",
+}
+
+
+def test_execution_and_fs_port_keyword_only_parameters():
+    """ExecutionProtocol, FsPortContract: every parameter of every protocol method is keyword-only; the signatures are pinned."""
+    from vfs.protocols.execution import ExecutionProvider
+    from vfs.protocols.fs_port import FsPort
+
+    for protocol, shapes in ((ExecutionProvider, _EXECUTION_SHAPES), (FsPort, _FS_PORT_SHAPES)):
+        assert set(get_protocol_members(protocol)) == set(shapes)
+        assert {name: _shape(getattr(protocol, name)) for name in shapes} == shapes
+
+
+@pytest.mark.parametrize(
+    ("module", "class_name", "shapes"),
+    [
+        ("vfs.execution.fs_port", "SessionFsPort", _FS_PORT_SHAPES),
+        ("vfs.execution.monty_provider", "MontyExecutionProvider", _EXECUTION_SHAPES),
+        ("vfs.execution.just_bash_provider", "JustBashExecutionProvider", _EXECUTION_SHAPES),
+    ],
+)
+def test_shipped_execution_implementations_match_the_protocols(module, class_name, shapes):
+    """ExecutionProtocol, FsPortContract: the shipped FS-port and providers declare the protocol signatures."""
+    try:
+        implementation = getattr(importlib.import_module(module), class_name)
+    except ImportError as exc:
+        pytest.skip(f"{module} needs an extra that is not installed: {exc}")
+    assert {name: _shape(getattr(implementation, name)) for name in shapes} == shapes

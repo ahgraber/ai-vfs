@@ -48,6 +48,7 @@ class SessionFsPort:
     def __init__(
         self,
         session: Session,
+        *,
         resource_limits: ResourceLimits | None = None,
         counter: OperationCounter | None = None,
         diagnostics: RunDiagnostics | None = None,
@@ -77,7 +78,7 @@ class SessionFsPort:
         """
         if self._limits is None or self._limits.max_read_bytes is None:
             return
-        if _oversized(await self._session.stat(resolved), self._limits.max_read_bytes):
+        if _oversized(await self._session.stat(resolved), max_read_bytes=self._limits.max_read_bytes):
             raise ResourceLimitExceededError(_oversized_message(self._limits.max_read_bytes))
 
     def _enforce_write_size(self, data: bytes) -> None:
@@ -89,14 +90,14 @@ class SessionFsPort:
                 f"Write exceeds max_write_bytes limit ({self._limits.max_write_bytes} bytes)"
             )
 
-    async def read(self, path: str) -> bytes:
+    async def read(self, *, path: str) -> bytes:
         """Return the current content of ``path`` (refused when over ``max_read_bytes``)."""
         self._account()
         resolved = self._resolve(path)
         await self._enforce_read_size(resolved)
         return await self._session.read(resolved)
 
-    async def write(self, path: str, data: bytes) -> int:
+    async def write(self, *, path: str, data: bytes) -> int:
         """Write ``data`` (last-writer-wins) and return the new version number.
 
         Refused when ``data`` exceeds ``max_write_bytes``.
@@ -106,7 +107,7 @@ class SessionFsPort:
         version_meta = await self._session.write(self._resolve(path), data=data)
         return version_meta.version_number
 
-    async def list(self, path: str) -> list[str]:
+    async def list(self, *, path: str) -> list[str]:
         """Return the paths of the files and child directories directly under ``path``, in name order.
 
         A child directory's path ends in ``/``.  With ``max_result_items`` set, a directory
@@ -128,7 +129,7 @@ class SessionFsPort:
             )
         return [child.path for child in page.items]
 
-    async def stat(self, path: str) -> FsStat:
+    async def stat(self, *, path: str) -> FsStat:
         """Return an :class:`FsStat` for a file, or a synthesized directory prefix."""
         self._account()
         return await self._stat(self._resolve(path))
@@ -141,17 +142,17 @@ class SessionFsPort:
             return FsStat(size=0, is_dir=True, version_number=None)
         return FsStat(size=entry.size, is_dir=False, version_number=entry.current_version_number)
 
-    async def exists(self, path: str) -> bool:
+    async def exists(self, *, path: str) -> bool:
         """Return True if ``path`` is an existing file or a non-empty directory prefix."""
         self._account()
         return await self._session.lookup(self._resolve(path)) is not None
 
-    async def delete(self, path: str) -> None:
+    async def delete(self, *, path: str) -> None:
         """Tombstone the file at ``path``."""
         self._account()
         await self._session.delete(self._resolve(path))
 
-    async def move(self, src: str, dst: str, replace: bool = False) -> int:
+    async def move(self, *, src: str, dst: str, replace: bool = False) -> int:
         """Rename a file, charging one operation against the shared budget."""
         self._account()
         version = await self._session.move(
@@ -161,7 +162,7 @@ class SessionFsPort:
         )
         return version.version_number
 
-    async def mkdir(self, path: str) -> None:
+    async def mkdir(self, *, path: str) -> None:
         """Check the write grant on ``path`` and create nothing (directories are implicit prefixes).
 
         Raises ``PermissionDeniedError`` where the principal may not write; the call is
@@ -172,19 +173,19 @@ class SessionFsPort:
 
     # --- Operations above the floor (no VFS equivalent) -----------------------
 
-    def symlink(self, *args: object, **kwargs: object) -> NoReturn:
+    def symlink(self, *, path: str) -> NoReturn:
         """Symbolic links have no VFS equivalent; charged, then refused."""
         self._unsupported("symlink")
 
-    def readlink(self, *args: object, **kwargs: object) -> NoReturn:
+    def readlink(self, *, path: str) -> NoReturn:
         """Symbolic links have no VFS equivalent; charged, then refused."""
         self._unsupported("readlink")
 
-    def chmod(self, *args: object, **kwargs: object) -> NoReturn:
+    def chmod(self, *, path: str) -> NoReturn:
         """Permission modes have no VFS equivalent; charged, then refused."""
         self._unsupported("chmod")
 
-    def utime(self, *args: object, **kwargs: object) -> NoReturn:
+    def utime(self, *, path: str) -> NoReturn:
         """Modification-time changes have no VFS equivalent; charged, then refused."""
         self._unsupported("utime")
 

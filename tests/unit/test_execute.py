@@ -76,7 +76,9 @@ class FakeProvider:
         self._sleep_seconds = sleep_seconds
         self.execute_calls: list[tuple[str, Any, Any, ResourceLimits]] = []
 
-    async def execute(self, code: str, fs_ops: Any, fs_port: Any, resource_limits: ResourceLimits) -> ExecutionResult:
+    async def execute(
+        self, *, code: str, fs_ops: Any, fs_port: Any, resource_limits: ResourceLimits
+    ) -> ExecutionResult:
         self.execute_calls.append((code, fs_ops, fs_port, resource_limits))
         if self._sleep_seconds > 0:
             await asyncio.sleep(self._sleep_seconds)
@@ -91,8 +93,10 @@ class FakeProvider:
 class WritingProvider(FakeProvider):
     """A FakeProvider whose run records the call and then writes ``/ran.txt``, so a run that happens is visible."""
 
-    async def execute(self, code: str, fs_ops: Any, fs_port: Any, resource_limits: ResourceLimits) -> ExecutionResult:
-        result = await super().execute(code, fs_ops, fs_port, resource_limits)
+    async def execute(
+        self, *, code: str, fs_ops: Any, fs_port: Any, resource_limits: ResourceLimits
+    ) -> ExecutionResult:
+        result = await super().execute(code=code, fs_ops=fs_ops, fs_port=fs_port, resource_limits=resource_limits)
         await fs_ops.write("/ran.txt", b"ran")
         return result
 
@@ -834,12 +838,12 @@ async def test_provider_named_per_call(vfs_instance, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_execute_arguments_keyword_only(env):
-    """ExecuteArgumentsKeywordOnly: principal and provider cannot be passed by position."""
+    """ExecuteArgumentsKeywordOnly: the namespace passed by position raises TypeError before a provider is resolved."""
     vfs, ns, _admin, agent = env
     from vfs.execution import registry
 
-    with patch.object(registry, "resolve_execution_provider") as resolve, pytest.raises(TypeError):
-        await vfs.execute("pass", ns.id, agent.id, "monty")
+    with patch.object(registry, "resolve_execution_provider") as resolve, pytest.raises(TypeError, match="positional"):
+        await vfs.execute("pass", ns.id, principal_id=agent.id, provider_name="monty")
 
     resolve.assert_not_called()
 

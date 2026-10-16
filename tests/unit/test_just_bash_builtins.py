@@ -412,9 +412,11 @@ async def test_adapter_refuses_unreachable_operation_as_unsupported(world, metho
     vfs, ns, _admin, reader = world
     counter = OperationCounter(10)
     port = SessionFsPort(
-        Session(vfs, namespace_id=ns.id, principal_id=reader.id), ResourceLimits(max_operations=10), counter
+        Session(vfs, namespace_id=ns.id, principal_id=reader.id),
+        resource_limits=ResourceLimits(max_operations=10),
+        counter=counter,
     )
-    adapter = _JustBashFs(port, RunDiagnostics())
+    adapter = _JustBashFs(port, diagnostics=RunDiagnostics())
 
     with pytest.raises(OSError) as refused:
         await getattr(adapter, method)(*args)

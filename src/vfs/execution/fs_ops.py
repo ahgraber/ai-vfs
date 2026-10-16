@@ -126,12 +126,12 @@ class FsOperations:
 # ---------------------------------------------------------------------------
 
 
-def _error_response(code: str, message: str) -> dict:
+def _error_response(code: str, *, message: str) -> dict:
     """Return a structured read-error dict with empty lines."""
     return {"lines": [], "error": {"code": code, "message": message}}
 
 
-def _decode_raw(raw: bytes, max_read_bytes: int | None, path: str) -> str | dict:
+def _decode_raw(raw: bytes, *, max_read_bytes: int | None, path: str) -> str | dict:
     """Decode ``raw`` bytes as strict UTF-8, enforcing the read-bytes cap.
 
     Returns the decoded ``str`` on success, or an error-response dict on failure.
@@ -141,13 +141,13 @@ def _decode_raw(raw: bytes, max_read_bytes: int | None, path: str) -> str | dict
         _log.debug("read: oversized (%d bytes > %d limit) for %s", len(raw), max_read_bytes, path)
         return _error_response(
             "oversized_read",
-            _oversized_message(max_read_bytes),
+            message=_oversized_message(max_read_bytes),
         )
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         _log.debug("read: binary content for %s", path)
-        return _error_response("binary_content", "File content is not valid UTF-8")
+        return _error_response("binary_content", message="File content is not valid UTF-8")
 
 
 def _oversized_message(max_read_bytes: int) -> str:
@@ -155,7 +155,7 @@ def _oversized_message(max_read_bytes: int) -> str:
     return f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)"
 
 
-def _oversized(file_stat: FileStat, max_read_bytes: int) -> bool:
+def _oversized(file_stat: FileStat, *, max_read_bytes: int) -> bool:
     """Return whether the current version ``file_stat`` reports exceeds ``max_read_bytes``."""
     if file_stat.size <= max_read_bytes:
         return False
@@ -164,9 +164,10 @@ def _oversized(file_stat: FileStat, max_read_bytes: int) -> bool:
 
 
 async def _check_size_before_read(
+    resolved: str,
+    *,
     session: Session,
     resource_limits: ResourceLimits,
-    resolved: str,
 ) -> dict | None:
     """Pre-read size guard: return an oversized error dict before reading if stat shows too large.
 
@@ -177,19 +178,20 @@ async def _check_size_before_read(
     """
     if resource_limits.max_read_bytes is None:
         return None
-    if _oversized(await session.stat(resolved), resource_limits.max_read_bytes):
+    if _oversized(await session.stat(resolved), max_read_bytes=resource_limits.max_read_bytes):
         return _error_response(
             "oversized_read",
-            _oversized_message(resource_limits.max_read_bytes),
+            message=_oversized_message(resource_limits.max_read_bytes),
         )
     return None
 
 
 async def _read_text(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     resource_limits: ResourceLimits,
-    path: str,
 ) -> str | dict:
     """Count one operation and read ``path`` as strict UTF-8 under ``max_read_bytes``.
 
@@ -197,14 +199,14 @@ async def _read_text(
     """
     counter.check_and_increment()
     resolved = resolve_path(path, cwd=session.pwd())
-    early_error = await _check_size_before_read(session, resource_limits, resolved)
+    early_error = await _check_size_before_read(resolved, session=session, resource_limits=resource_limits)
     if early_error is not None:
         return early_error
     raw = await session.read(resolved)
-    return _decode_raw(raw, resource_limits.max_read_bytes, resolved)
+    return _decode_raw(raw, max_read_bytes=resource_limits.max_read_bytes, path=resolved)
 
 
-def _clamp(limit: int | None, max_result_items: int | None) -> tuple[int | None, bool]:
+def _clamp(limit: int | None, *, max_result_items: int | None) -> tuple[int | None, bool]:
     """Return the page limit a verb requests, and whether ``max_result_items`` lowered the caller's ``limit``.
 
     An absent ``limit`` counts as ``max_result_items``; with no ceiling the caller's
@@ -217,7 +219,7 @@ def _clamp(limit: int | None, max_result_items: int | None) -> tuple[int | None,
     return min(limit, max_result_items), limit > max_result_items
 
 
-def _page_dict(items: list[dict], next_cursor: str | None, clamped: bool) -> dict:
+def _page_dict(items: list[dict], *, next_cursor: str | None, clamped: bool) -> dict:
     """Return the marshalable page dict a verb returns for one page of ``items``.
 
     ``truncated_by`` names ``max_result_items`` only when the ceiling cut the page below
@@ -244,23 +246,24 @@ def _match_item(result: Any) -> dict:
 # ---------------------------------------------------------------------------
 
 
-async def _op_cd(session: Session, counter: OperationCounter, path: str) -> None:
+async def _op_cd(path: str, *, session: Session, counter: OperationCounter) -> None:
     """cd: change cwd with budget enforcement."""
     counter.check_and_increment()
     await session.cd(path)
 
 
-async def _op_pwd(session: Session, counter: OperationCounter) -> str:
+async def _op_pwd(*, session: Session, counter: OperationCounter) -> str:
     """pwd: return cwd with budget enforcement."""
     counter.check_and_increment()
     return session.pwd()
 
 
 async def _op_cat(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     resource_limits: ResourceLimits,
-    path: str,
 ) -> dict:
     r"""cat: read a file as strict UTF-8.
 
@@ -272,7 +275,7 @@ async def _op_cat(
     A file over ``max_read_bytes`` is refused with an error dict before its content
     is fetched.
     """
-    decoded = await _read_text(session, counter, resource_limits, path)
+    decoded = await _read_text(path, session=session, counter=counter, resource_limits=resource_limits)
     if isinstance(decoded, dict):
         return decoded
     lines = decoded.split("\n")
@@ -280,14 +283,15 @@ async def _op_cat(
 
 
 async def _op_head(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     resource_limits: ResourceLimits,
-    path: str,
     n: int,
 ) -> dict:
     """head: return the first ``n`` lines, under the same read checks as ``cat``."""
-    decoded = await _read_text(session, counter, resource_limits, path)
+    decoded = await _read_text(path, session=session, counter=counter, resource_limits=resource_limits)
     if isinstance(decoded, dict):
         return decoded
     sliced = decoded.split("\n")[:n] if n > 0 else []
@@ -295,14 +299,15 @@ async def _op_head(
 
 
 async def _op_tail(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     resource_limits: ResourceLimits,
-    path: str,
     n: int,
 ) -> dict:
     """tail: return the last ``n`` lines, under the same read checks as ``cat``."""
-    decoded = await _read_text(session, counter, resource_limits, path)
+    decoded = await _read_text(path, session=session, counter=counter, resource_limits=resource_limits)
     if isinstance(decoded, dict):
         return decoded
     all_lines = decoded.split("\n")
@@ -311,11 +316,11 @@ async def _op_tail(
 
 
 async def _op_ls(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     max_result_items: int | None,
-    path: str,
-    *,
     long: bool = False,
     limit: int | None = None,
     cursor: str | None = None,
@@ -331,7 +336,7 @@ async def _op_ls(
     resolved = resolve_path(path, cwd=session.pwd())
     # The slashed prefix keeps a bare "/proj" from listing a sibling "/projector/".
     prefix = dir_prefix(resolved)
-    page_limit, clamped = _clamp(limit, max_result_items)
+    page_limit, clamped = _clamp(limit, max_result_items=max_result_items)
     page = await session.list_children(prefix, limit=page_limit, cursor=cursor)
     stats: dict[str, FileStat] = {}
     if long:
@@ -355,16 +360,16 @@ async def _op_ls(
         if long:
             item["size"] = record.size if isinstance(record, FileStat) else None
         items.append(item)
-    return _page_dict(items, page.next_cursor, clamped)
+    return _page_dict(items, next_cursor=page.next_cursor, clamped=clamped)
 
 
 async def _op_grep(
+    pattern: str,
+    *,
     session: Session,
     counter: OperationCounter,
     resource_limits: ResourceLimits,
-    pattern: str,
     path: str,
-    *,
     recursive: bool = True,
     limit: int | None = None,
     cursor: str | None = None,
@@ -377,25 +382,34 @@ async def _op_grep(
     """
     counter.check_and_increment()
     resolved = resolve_path(path, cwd=session.pwd())
-    page_limit, clamped = _clamp(limit, resource_limits.max_result_items)
+    page_limit, clamped = _clamp(limit, max_result_items=resource_limits.max_result_items)
     # Not a file the principal may read: search it as a directory, whose results
     # are pruned to readable files, so nothing is disclosed.
-    file_stat = None if resolved.endswith("/") else await _readable_file(session, resolved)
+    file_stat = None if resolved.endswith("/") else await _readable_file(resolved, session=session)
     if file_stat is not None:
-        return await _grep_file(session, resource_limits, pattern, file_stat, page_limit, clamped, cursor)
+        return await _grep_file(
+            file_stat,
+            session=session,
+            resource_limits=resource_limits,
+            pattern=pattern,
+            page_limit=page_limit,
+            clamped=clamped,
+            cursor=cursor,
+        )
     # The slashed prefix keeps a bare "/proj" from matching a sibling "/projector/".
     prefix = dir_prefix(resolved)
     page = await session.search(
         pattern, scope=prefix, search_type=SearchType.REGEX, recursive=recursive, limit=page_limit, cursor=cursor
     )
-    return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
+    return _page_dict([_match_item(result) for result in page.items], next_cursor=page.next_cursor, clamped=clamped)
 
 
 async def _grep_file(
+    file_stat: FileStat,
+    *,
     session: Session,
     resource_limits: ResourceLimits,
     pattern: str,
-    file_stat: FileStat,
     page_limit: int | None,
     clamped: bool,
     cursor: str | None,
@@ -421,12 +435,12 @@ async def _grep_file(
             raise ValueError("invalid cursor")
         after = key[0]
     max_read_bytes = resource_limits.max_read_bytes
-    if max_read_bytes is not None and _oversized(file_stat, max_read_bytes):
+    if max_read_bytes is not None and _oversized(file_stat, max_read_bytes=max_read_bytes):
         raise ResourceLimitExceededError(_oversized_message(max_read_bytes))
     try:
         compiled = compile_line_regex(pattern)
     except RegexCompileError:
-        return _page_dict([], None, clamped)
+        return _page_dict([], next_cursor=None, clamped=clamped)
     text = (await session.read(path)).decode("utf-8", errors="replace")
     matches = [(number, context) for number, context in matching_lines(text, compiled=compiled) if number > after]
     shown = matches[:size]
@@ -440,15 +454,15 @@ async def _grep_file(
         )
         for number, context in shown
     ]
-    return _page_dict([_match_item(result) for result in results], next_cursor, clamped)
+    return _page_dict([_match_item(result) for result in results], next_cursor=next_cursor, clamped=clamped)
 
 
 async def _op_find(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     max_result_items: int | None,
-    path: str,
-    *,
     limit: int | None = None,
     cursor: str | None = None,
     **predicates: Any,
@@ -465,8 +479,8 @@ async def _op_find(
     # The FIND provider uses the query as the name glob, so pass the ``name``
     # predicate as the query, or ``"*"`` (match all) without one.
     query = find_preds.name if find_preds.name is not None else "*"
-    page_limit, clamped = _clamp(limit, max_result_items)
-    file_stat = None if resolved.endswith("/") else await _readable_file(session, resolved)
+    page_limit, clamped = _clamp(limit, max_result_items=max_result_items)
+    file_stat = None if resolved.endswith("/") else await _readable_file(resolved, session=session)
     if file_stat is not None:
         # A search scope is a directory, so test the one file's own metadata against the
         # predicates.  The page is always the last, so no cursor belongs to it.
@@ -477,7 +491,7 @@ async def _op_find(
         matched = find_entry_matches(file_stat, query=query, find_predicates=find_preds)
         version_number = file_stat.current_version_number
         items = [_match_item(SearchResult(path=resolved, version_number=version_number))] if matched else []
-        return _page_dict(items, None, clamped)
+        return _page_dict(items, next_cursor=None, clamped=clamped)
     page = await session.search(
         query,
         scope=resolved,
@@ -486,10 +500,10 @@ async def _op_find(
         limit=page_limit,
         cursor=cursor,
     )
-    return _page_dict([_match_item(result) for result in page.items], page.next_cursor, clamped)
+    return _page_dict([_match_item(result) for result in page.items], next_cursor=page.next_cursor, clamped=clamped)
 
 
-async def _readable_file(session: Session, path: str) -> FileStat | None:
+async def _readable_file(path: str, *, session: Session) -> FileStat | None:
     """Return the file at ``path`` when the principal may read it, else ``None``."""
     try:
         entry = await session.lookup(path)
@@ -499,11 +513,11 @@ async def _readable_file(session: Session, path: str) -> FileStat | None:
 
 
 async def _op_glob(
+    pattern: str,
+    *,
     session: Session,
     counter: OperationCounter,
     max_result_items: int | None,
-    pattern: str,
-    *,
     path: str | None = None,
     limit: int | None = None,
     cursor: str | None = None,
@@ -512,21 +526,24 @@ async def _op_glob(
     counter.check_and_increment()
     scope = resolve_path(path, cwd=session.pwd()) if path is not None else session.pwd()
     scope = dir_prefix(scope)
-    page_limit, clamped = _clamp(limit, max_result_items)
+    page_limit, clamped = _clamp(limit, max_result_items=max_result_items)
     page = await session.search(pattern, scope=scope, search_type=SearchType.GLOB, limit=page_limit, cursor=cursor)
     return _page_dict(
-        [{"path": result.path, "score": result.score} for result in page.items], page.next_cursor, clamped
+        [{"path": result.path, "score": result.score} for result in page.items],
+        next_cursor=page.next_cursor,
+        clamped=clamped,
     )
 
 
 async def _op_write(
+    path: str,
+    *,
     session: Session,
     counter: OperationCounter,
     resource_limits: ResourceLimits,
-    path: str,
-    content: bytes,
+    data: bytes,
 ) -> Any:
-    """write: write ``content`` to ``path``.
+    """write: write ``data`` to ``path``.
 
     Returns a plain marshalable dict ``{"version_number": int, "size": int,
     "error": None}`` rather than the raw ``VersionMeta`` pydantic model.  Returning
@@ -535,15 +552,13 @@ async def _op_write(
     side-effect has already committed at that point.
 
     Refuses with a structured ``oversized_write`` error (``version_number`` ``None``,
-    nothing written) when ``content`` exceeds ``resource_limits.max_write_bytes`` —
+    nothing written) when ``data`` exceeds ``resource_limits.max_write_bytes`` —
     the injected-verb counterpart of the native-mount write cap, so sandboxed code
     cannot bypass ``max_write_bytes`` by calling the injected ``write``.
     """
     counter.check_and_increment()
-    if resource_limits.max_write_bytes is not None and len(content) > resource_limits.max_write_bytes:
-        _log.debug(
-            "write: oversized (%d bytes > %d limit) for %s", len(content), resource_limits.max_write_bytes, path
-        )
+    if resource_limits.max_write_bytes is not None and len(data) > resource_limits.max_write_bytes:
+        _log.debug("write: oversized (%d bytes > %d limit) for %s", len(data), resource_limits.max_write_bytes, path)
         return {
             "version_number": None,
             "size": 0,
@@ -553,7 +568,7 @@ async def _op_write(
             },
         }
     resolved = resolve_path(path, cwd=session.pwd())
-    version_meta = await session.write(resolved, data=content)
+    version_meta = await session.write(resolved, data=data)
     return {"version_number": version_meta.version_number, "size": version_meta.size, "error": None}
 
 
@@ -564,6 +579,7 @@ async def _op_write(
 
 def fs_operations_for(
     session: Session,
+    *,
     resource_limits: ResourceLimits,
     counter: OperationCounter | None = None,
     diagnostics: RunDiagnostics | None = None,
@@ -591,15 +607,19 @@ def fs_operations_for(
     mi = resource_limits.max_result_items
 
     return FsOperations(
-        cd=lambda path: _op_cd(session, counter, path),
-        pwd=lambda: _op_pwd(session, counter),
-        cat=lambda path: _op_cat(session, counter, resource_limits, path),
-        head=lambda path, n: _op_head(session, counter, resource_limits, path, n),
-        tail=lambda path, n: _op_tail(session, counter, resource_limits, path, n),
-        ls=lambda path, **kw: _op_ls(session, counter, mi, path, **kw),
-        grep=lambda pattern, path, **kw: _op_grep(session, counter, resource_limits, pattern, path, **kw),
-        find=lambda path, **kw: _op_find(session, counter, mi, path, **kw),
-        glob=lambda pattern, **kw: _op_glob(session, counter, mi, pattern, **kw),
-        write=lambda path, content: _op_write(session, counter, resource_limits, path, content),
+        cd=lambda path: _op_cd(path, session=session, counter=counter),
+        pwd=lambda: _op_pwd(session=session, counter=counter),
+        cat=lambda path: _op_cat(path, session=session, counter=counter, resource_limits=resource_limits),
+        head=lambda path, n: _op_head(path, session=session, counter=counter, resource_limits=resource_limits, n=n),
+        tail=lambda path, n: _op_tail(path, session=session, counter=counter, resource_limits=resource_limits, n=n),
+        ls=lambda path, **kw: _op_ls(path, session=session, counter=counter, max_result_items=mi, **kw),
+        grep=lambda pattern, path, **kw: _op_grep(
+            pattern, path=path, session=session, counter=counter, resource_limits=resource_limits, **kw
+        ),
+        find=lambda path, **kw: _op_find(path, session=session, counter=counter, max_result_items=mi, **kw),
+        glob=lambda pattern, **kw: _op_glob(pattern, session=session, counter=counter, max_result_items=mi, **kw),
+        write=lambda path, data: _op_write(
+            path, session=session, counter=counter, resource_limits=resource_limits, data=data
+        ),
         diagnostics=diagnostics if diagnostics is not None else RunDiagnostics(),
     )

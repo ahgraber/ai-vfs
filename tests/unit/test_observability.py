@@ -308,7 +308,7 @@ class _CallbackProvider:
         self._act = act
         self.value = None
 
-    async def execute(self, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
+    async def execute(self, *, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
         from vfs.protocols.execution import ExecutionResult
 
         self.value = await self._act(fs_ops, fs_port)
@@ -842,7 +842,7 @@ class TestOperationCoverage:
         await vfs.write("/f.bin", namespace_id=ns.id, data=b"x" * 1234, principal_id=agent.id)
 
         exporter, stat, window = await _execute_with_window(
-            vfs, ns.id, agent.id, lambda _ops, port: port.stat("/f.bin")
+            vfs, ns.id, agent.id, lambda _ops, port: port.stat(path="/f.bin")
         )
 
         operations = [s for s in window if s.name.startswith("vfs.")]

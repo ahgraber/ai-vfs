@@ -161,10 +161,10 @@ class TestMontyInternalTimeoutProducesProviderError:
         session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/")
         limits = ResourceLimits(timeout_seconds=0.1, max_memory_bytes=None)
-        fs_ops = fs_operations_for(session, limits)
+        fs_ops = fs_operations_for(session, resource_limits=limits)
         fs_port = SessionFsPort(session)
 
-        result = await provider.execute(code, fs_ops, fs_port, limits)
+        result = await provider.execute(code=code, fs_ops=fs_ops, fs_port=fs_port, resource_limits=limits)
 
         assert result.success is False
         assert result.error_type == "provider_error"
@@ -188,14 +188,14 @@ class TestMontyInternalTimeoutProducesProviderError:
         session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/")
         limits = ResourceLimits(timeout_seconds=0.05, max_memory_bytes=None)
-        fs_ops = fs_operations_for(session, limits)
+        fs_ops = fs_operations_for(session, resource_limits=limits)
         fs_port = SessionFsPort(session)
 
         result = await provider.execute(
-            "x = 0\nwhile True:\n    x += 1",
-            fs_ops,
-            fs_port,
-            limits,
+            code="x = 0\nwhile True:\n    x += 1",
+            fs_ops=fs_ops,
+            fs_port=fs_port,
+            resource_limits=limits,
         )
 
         assert result.success is False
@@ -435,6 +435,23 @@ result
 
     @skip_no_monty
     @pytest.mark.asyncio
+    async def test_write_names_its_bytes_data(self, env):
+        """ShellOperationsLayer: sandboxed code may name the bytes of ``write`` as ``data``."""
+        vfs, ns, _admin, agent = env
+
+        result = await vfs.execute(
+            "await write('/ws/named.txt', data=b'named')",
+            namespace_id=ns.id,
+            principal_id=agent.id,
+            provider_name="monty",
+            resource_limits=ResourceLimits(timeout_seconds=10.0),
+        )
+
+        assert result.success is True, f"write with data= failed: {result}"
+        assert await vfs.read("/ws/named.txt", namespace_id=ns.id, principal_id=agent.id) == b"named"
+
+    @skip_no_monty
+    @pytest.mark.asyncio
     async def test_write_then_cat_roundtrips(self, env):
         """Sandbox write() followed by cat() returns the written content."""
         vfs, ns, admin, agent = env
@@ -563,7 +580,7 @@ class TestSafeErrorMessageStripsModulePaths:
         exc = MagicMock()
         exc.__str__ = lambda self: "TypeError: Cannot convert vfs.models.VersionMeta to Monty value"
 
-        msg = _safe_error_message(exc, None)
+        msg = _safe_error_message(exc, inner=None)
         assert "vfs.models." not in msg, f"Module path leaked: {msg!r}"
         # The bare class name should remain (informative without leaking structure)
         assert "VersionMeta" in msg
@@ -577,7 +594,7 @@ class TestSafeErrorMessageStripsModulePaths:
         exc = MagicMock()
         exc.__str__ = lambda self: "vfs.errors.PermissionDeniedError: Access denied"
 
-        msg = _safe_error_message(exc, None)
+        msg = _safe_error_message(exc, inner=None)
         assert "vfs.errors." not in msg
         assert "PermissionDeniedError" in msg
 
@@ -590,5 +607,5 @@ class TestSafeErrorMessageStripsModulePaths:
         exc = MagicMock()
         exc.__str__ = lambda self: "Error in /Users/runner/vfs/src/vfs/execution/monty_provider.py"
 
-        msg = _safe_error_message(exc, None)
+        msg = _safe_error_message(exc, inner=None)
         assert "/Users" not in msg

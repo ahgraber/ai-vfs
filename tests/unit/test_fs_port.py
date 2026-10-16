@@ -71,13 +71,13 @@ class TestFsPortContract:
         vfs_no_audit, ns, _, agent, _ = env
         session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
         unmetered = SessionFsPort(session)
-        await unmetered.write("/src.txt", b"v1")
-        await unmetered.write("/src.txt", b"v2")
+        await unmetered.write(path="/src.txt", data=b"v1")
+        await unmetered.write(path="/src.txt", data=b"v2")
         source = await session.stat("/src.txt")
         counter = OperationCounter(1)
-        port = SessionFsPort(session, ResourceLimits(max_operations=1), counter)
+        port = SessionFsPort(session, resource_limits=ResourceLimits(max_operations=1), counter=counter)
 
-        assert await port.move("/src.txt", "/dst.txt") == 2
+        assert await port.move(src="/src.txt", dst="/dst.txt") == 2
         history = (await session.versions("/dst.txt")).items
         assert [version.version_number for version in history] == [2, 1]
         assert await session.lookup("/src.txt") is None
@@ -86,23 +86,23 @@ class TestFsPortContract:
         assert event.detail["moved"] == [{"file_id": source.id, "src": "/src.txt", "dst": "/dst.txt"}]
         assert event.detail["displaced"] == []
         with pytest.raises(OperationBudgetExceededError):
-            await port.stat("/dst.txt")
+            await port.stat(path="/dst.txt")
 
     @pytest.mark.asyncio
     async def test_fs_port_delete_tombstones_audits_and_charges_budget(self, env, audit_events):
         vfs_no_audit, ns, _, agent, _ = env
         session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
-        await SessionFsPort(session).write("/doomed.txt", b"bytes")
-        port = SessionFsPort(session, ResourceLimits(max_operations=1), OperationCounter(1))
+        await SessionFsPort(session).write(path="/doomed.txt", data=b"bytes")
+        port = SessionFsPort(session, resource_limits=ResourceLimits(max_operations=1), counter=OperationCounter(1))
 
-        await port.delete("/doomed.txt")
+        await port.delete(path="/doomed.txt")
 
         history = (await session.versions("/doomed.txt")).items
         assert [(version.version_number, version.is_tombstone) for version in history] == [(2, True), (1, False)]
         [event] = [event for event in audit_events if event.operation == "delete"]
         assert (event.path, event.principal_id, event.version_id) == ("/doomed.txt", agent.id, history[0].id)
         with pytest.raises(OperationBudgetExceededError):
-            await port.exists("/doomed.txt")
+            await port.exists(path="/doomed.txt")
 
     @pytest.mark.asyncio
     async def test_fs_port_delete_requires_delete_permission(self, env):
@@ -116,36 +116,48 @@ class TestFsPortContract:
             operations={"read", "write"},
         )
         port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=writer.id))
-        await port.write("/kept.txt", b"bytes")
+        await port.write(path="/kept.txt", data=b"bytes")
 
         with pytest.raises(PermissionDeniedError):
-            await port.delete("/kept.txt")
+            await port.delete(path="/kept.txt")
 
-        assert await port.read("/kept.txt") == b"bytes"
+        assert await port.read(path="/kept.txt") == b"bytes"
 
     @pytest.mark.asyncio
     async def test_fs_port_move_refuses_occupied(self, env):
         _, _, _, _, port = env
-        await port.write("/src.txt", b"source")
-        await port.write("/dst.txt", b"occupant")
+        await port.write(path="/src.txt", data=b"source")
+        await port.write(path="/dst.txt", data=b"occupant")
 
         with pytest.raises(DestinationExistsError):
-            await port.move("/src.txt", "/dst.txt")
+            await port.move(src="/src.txt", dst="/dst.txt")
 
-        assert await port.read("/src.txt") == b"source"
-        assert await port.read("/dst.txt") == b"occupant"
+        assert await port.read(path="/src.txt") == b"source"
+        assert await port.read(path="/dst.txt") == b"occupant"
+
+    @pytest.mark.asyncio
+    async def test_fs_port_move_destination_by_name(self, env):
+        """FsPortMoveDestinationByName: a move with the paths passed by position raises TypeError and moves nothing."""
+        _, _, _, _, port = env
+        await port.write(path="/a.md", data=b"text")
+
+        with pytest.raises(TypeError, match="positional"):
+            await port.move("/a.md", "/b.md")
+
+        assert await port.read(path="/a.md") == b"text"
+        assert await port.exists(path="/b.md") is False
 
     @pytest.mark.asyncio
     async def test_read_write_route_through_session(self, env):
         _, _, _, _, port = env
-        version = await port.write("/a.txt", b"hello")
+        version = await port.write(path="/a.txt", data=b"hello")
         assert version == 1
-        assert await port.read("/a.txt") == b"hello"
-        st = await port.stat("/a.txt")
+        assert await port.read(path="/a.txt") == b"hello"
+        st = await port.stat(path="/a.txt")
         assert isinstance(st, FsStat)
         assert st.size == 5 and st.is_dir is False and st.version_number == 1
-        assert await port.exists("/a.txt") is True
-        assert await port.exists("/missing.txt") is False
+        assert await port.exists(path="/a.txt") is True
+        assert await port.exists(path="/missing.txt") is False
 
     @pytest.mark.asyncio
     async def test_rejects_unauthorized_path(self, vfs_no_audit):
@@ -161,7 +173,7 @@ class TestFsPortContract:
             operations={"read", "write"},
         )
         await SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=author.id)).write(
-            "/secret.txt", b"x"
+            path="/secret.txt", data=b"x"
         )
         # A principal granted only under /pub cannot read /secret.txt.
         outsider = await vfs_no_audit.create_principal("outsider")
@@ -174,32 +186,32 @@ class TestFsPortContract:
         )
         port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=outsider.id))
         with pytest.raises(PermissionDeniedError):
-            await port.read("/secret.txt")
+            await port.read(path="/secret.txt")
 
     @pytest.mark.asyncio
     async def test_mkdir_is_noop_then_write_under_prefix(self, env):
         _, _, _, _, port = env
-        await port.mkdir("/sub")  # no directory entity created
+        await port.mkdir(path="/sub")  # no directory entity created
         # Listing the (empty) prefix yields nothing; writing under it still works.
-        assert await port.list("/sub") == []
-        await port.write("/sub/file.txt", b"data")
-        children = await port.list("/sub")
+        assert await port.list(path="/sub") == []
+        await port.write(path="/sub/file.txt", data=b"data")
+        children = await port.list(path="/sub")
         assert children == ["/sub/file.txt"]
         # The prefix now stats as a synthesized directory.
-        st = await port.stat("/sub")
+        st = await port.stat(path="/sub")
         assert st.is_dir is True and st.version_number is None
 
     @pytest.mark.asyncio
     async def test_unsupported_operations_raise(self, env):
         _, _, _, _, port = env
         with pytest.raises(UnsupportedOperationError):
-            port.symlink("/a", "/b")
+            port.symlink(path="/b")
         with pytest.raises(UnsupportedOperationError):
-            port.readlink("/a")
+            port.readlink(path="/a")
         with pytest.raises(UnsupportedOperationError):
-            port.chmod("/a", 0o644)
+            port.chmod(path="/a")
         with pytest.raises(UnsupportedOperationError):
-            port.utime("/a", (0, 0))
+            port.utime(path="/a")
 
     @pytest.mark.asyncio
     async def test_host_filesystem_not_reachable(self, env):
@@ -207,19 +219,19 @@ class TestFsPortContract:
         _, _, _, _, port = env
         # /etc/hosts exists on the host but is not a VFS path → NotFoundError, not host bytes.
         with pytest.raises(NotFoundError):
-            await port.read("/etc/hosts")
+            await port.read(path="/etc/hosts")
 
 
 # One call per ``FsPort`` method against ``/a.txt``; ``test_every_port_method_has_a_budget_case`` keeps it complete.
 _PORT_CALLS = {
-    "read": lambda port: port.read("/a.txt"),
-    "write": lambda port: port.write("/b.txt", b"x"),
-    "list": lambda port: port.list("/"),
-    "stat": lambda port: port.stat("/a.txt"),
-    "exists": lambda port: port.exists("/a.txt"),
-    "delete": lambda port: port.delete("/a.txt"),
-    "move": lambda port: port.move("/a.txt", "/moved.txt"),
-    "mkdir": lambda port: port.mkdir("/d"),
+    "read": lambda port: port.read(path="/a.txt"),
+    "write": lambda port: port.write(path="/b.txt", data=b"x"),
+    "list": lambda port: port.list(path="/"),
+    "stat": lambda port: port.stat(path="/a.txt"),
+    "exists": lambda port: port.exists(path="/a.txt"),
+    "delete": lambda port: port.delete(path="/a.txt"),
+    "move": lambda port: port.move(src="/a.txt", dst="/moved.txt"),
+    "mkdir": lambda port: port.mkdir(path="/d"),
     "symlink": lambda port: _refused(port.symlink),
     "readlink": lambda port: _refused(port.readlink),
     "chmod": lambda port: _refused(port.chmod),
@@ -230,7 +242,7 @@ _PORT_CALLS = {
 async def _refused(port_method):
     """Call a port method with no VFS equivalent on ``/a.txt``; it must raise ``UnsupportedOperationError``."""
     with pytest.raises(UnsupportedOperationError):
-        port_method("/a.txt")
+        port_method(path="/a.txt")
 
 
 class TestFsPortResourceGovernance:
@@ -243,12 +255,12 @@ class TestFsPortResourceGovernance:
     @pytest.mark.asyncio
     async def test_read_over_max_read_bytes_is_refused_without_fetching(self, otel_session_env, monkeypatch):
         vfs, _ns, _agent, session = otel_session_env
-        await SessionFsPort(session).write("/big.txt", b"x" * 100)
-        limited = SessionFsPort(session, ResourceLimits(max_read_bytes=10))
+        await SessionFsPort(session).write(path="/big.txt", data=b"x" * 100)
+        limited = SessionFsPort(session, resource_limits=ResourceLimits(max_read_bytes=10))
         reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
         outside = record_store_calls_outside_operations(vfs, monkeypatch=monkeypatch)
         with pytest.raises(ResourceLimitExceededError):
-            await limited.read("/big.txt")
+            await limited.read(path="/big.txt")
         assert reads == []
         assert outside == []
 
@@ -256,10 +268,11 @@ class TestFsPortResourceGovernance:
     async def test_write_over_max_write_bytes_is_refused(self, env):
         vfs_no_audit, ns, _, agent, _ = env
         port = SessionFsPort(
-            Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id), ResourceLimits(max_write_bytes=8)
+            Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id),
+            resource_limits=ResourceLimits(max_write_bytes=8),
         )
         with pytest.raises(ResourceLimitExceededError):
-            await port.write("/big.txt", b"x" * 9)
+            await port.write(path="/big.txt", data=b"x" * 9)
 
     @pytest.mark.asyncio
     async def test_native_mount_and_verbs_share_one_operation_budget(self, env):
@@ -269,12 +282,12 @@ class TestFsPortResourceGovernance:
         # spends one on write, fs_ops spends the second on cat, the third is refused.
         limits = ResourceLimits(max_operations=2)
         counter = OperationCounter(limits.max_operations)
-        fs_ops = fs_operations_for(session, limits, counter)
-        port = SessionFsPort(session, limits, counter)
-        await port.write("/a.txt", b"hi")  # op 1 (via the mount)
+        fs_ops = fs_operations_for(session, resource_limits=limits, counter=counter)
+        port = SessionFsPort(session, resource_limits=limits, counter=counter)
+        await port.write(path="/a.txt", data=b"hi")  # op 1 (via the mount)
         await fs_ops.cat("/a.txt")  # op 2 (via a verb)
         with pytest.raises(OperationBudgetExceededError):
-            await port.read("/a.txt")  # op 3 — over the shared budget
+            await port.read(path="/a.txt")  # op 3 — over the shared budget
 
     def test_every_port_method_has_a_budget_case(self):
         from vfs.protocols.fs_port import FsPort
@@ -288,9 +301,9 @@ class TestFsPortResourceGovernance:
         """FsPortEnforcesResourceLimits: every port method spends one operation of the shared budget."""
         vfs_no_audit, ns, _, agent, _ = env
         session = Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id)
-        await SessionFsPort(session).write("/a.txt", b"hi")
+        await SessionFsPort(session).write(path="/a.txt", data=b"hi")
         counter = OperationCounter(1)
-        port = SessionFsPort(session, ResourceLimits(max_operations=1), counter)
+        port = SessionFsPort(session, resource_limits=ResourceLimits(max_operations=1), counter=counter)
 
         await _PORT_CALLS[method](port)
         with pytest.raises(OperationBudgetExceededError):
@@ -300,8 +313,8 @@ class TestFsPortResourceGovernance:
     async def test_no_limits_means_no_enforcement(self, env):
         """Direct construction without limits/counter keeps the port unrestricted."""
         _, _, _, _, port = env  # constructed with no limits
-        await port.write("/big.txt", b"x" * 10_000)
-        assert await port.read("/big.txt") == b"x" * 10_000
+        await port.write(path="/big.txt", data=b"x" * 10_000)
+        assert await port.read(path="/big.txt") == b"x" * 10_000
 
 
 @pytest.mark.asyncio
@@ -309,10 +322,10 @@ async def test_list_includes_child_directories(env):
     """FsPortListIncludesChildDirectories: files and child directories, in name order, directories ending in '/'."""
     _, _, _, _, port = env
     for path in ["/p/b.txt", "/p/a/x.txt", "/p/c/d/y.txt", "/pq/elsewhere.txt"]:
-        await port.write(path, b"x")
+        await port.write(path=path, data=b"x")
 
-    assert await port.list("/p") == ["/p/a/", "/p/b.txt", "/p/c/"]
-    assert await port.list("/p/c/") == ["/p/c/d/"]
+    assert await port.list(path="/p") == ["/p/a/", "/p/b.txt", "/p/c/"]
+    assert await port.list(path="/p/c/") == ["/p/c/d/"]
 
 
 async def _port_with_three_item_ceiling(env):
@@ -330,14 +343,14 @@ async def _port_with_three_item_ceiling(env):
         "/fits/2.txt",
         "/fits/d/3",
     ]:
-        await unlimited.write(path, b"x")
+        await unlimited.write(path=path, data=b"x")
     diagnostics = RunDiagnostics()
     counter = OperationCounter(100)
     port = SessionFsPort(
         Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id),
-        ResourceLimits(max_result_items=3),
-        counter,
-        diagnostics,
+        resource_limits=ResourceLimits(max_result_items=3),
+        counter=counter,
+        diagnostics=diagnostics,
     )
     return port, diagnostics, counter
 
@@ -347,7 +360,7 @@ async def test_list_within_ceiling_listed(env):
     """FsPortListOverCeilingRefused: a listing with no more children than max_result_items is listed whole."""
     port, diagnostics, _ = await _port_with_three_item_ceiling(env)
 
-    assert await port.list("/fits") == ["/fits/1.txt", "/fits/2.txt", "/fits/d/"]
+    assert await port.list(path="/fits") == ["/fits/1.txt", "/fits/2.txt", "/fits/d/"]
     assert diagnostics.listing_refused is False
 
 
@@ -357,7 +370,7 @@ async def test_list_over_ceiling_refused(env):
     port, diagnostics, _ = await _port_with_three_item_ceiling(env)
 
     with pytest.raises(ResourceLimitExceededError, match="max_result_items"):
-        await port.list("/big")
+        await port.list(path="/big")
     assert diagnostics.listing_refused is True
 
 
@@ -365,9 +378,9 @@ async def test_list_over_ceiling_refused(env):
 async def test_listed_and_refused_lists_each_count_one_operation(env):
     port, _, counter = await _port_with_three_item_ceiling(env)
 
-    await port.list("/fits")
+    await port.list(path="/fits")
     with pytest.raises(ResourceLimitExceededError):
-        await port.list("/big")
+        await port.list(path="/big")
 
     assert counter.count == 2
 
@@ -379,18 +392,18 @@ async def test_listed_and_refused_lists_each_count_one_operation(env):
 async def test_no_port_operation_calls_stores_outside_an_operation(otel_session_env, monkeypatch, operation):
     """FsPortContract: a port operation reaches the stores only through VFS operations."""
     vfs, _ns, _agent, session = otel_session_env
-    port = SessionFsPort(session, ResourceLimits(max_read_bytes=1000))
-    await port.write("/d/a.txt", b"alpha")
+    port = SessionFsPort(session, resource_limits=ResourceLimits(max_read_bytes=1000))
+    await port.write(path="/d/a.txt", data=b"alpha")
     calls = {
-        "read": lambda: port.read("/d/a.txt"),
-        "write": lambda: port.write("/d/b.txt", b"beta"),
-        "list": lambda: port.list("/d/"),
-        "stat-file": lambda: port.stat("/d/a.txt"),
-        "stat-directory": lambda: port.stat("/d"),
-        "exists": lambda: port.exists("/d/a.txt"),
-        "delete": lambda: port.delete("/d/a.txt"),
-        "move": lambda: port.move("/d/a.txt", "/d/moved.txt"),
-        "mkdir": lambda: port.mkdir("/d/sub"),
+        "read": lambda: port.read(path="/d/a.txt"),
+        "write": lambda: port.write(path="/d/b.txt", data=b"beta"),
+        "list": lambda: port.list(path="/d/"),
+        "stat-file": lambda: port.stat(path="/d/a.txt"),
+        "stat-directory": lambda: port.stat(path="/d"),
+        "exists": lambda: port.exists(path="/d/a.txt"),
+        "delete": lambda: port.delete(path="/d/a.txt"),
+        "move": lambda: port.move(src="/d/a.txt", dst="/d/moved.txt"),
+        "mkdir": lambda: port.mkdir(path="/d/sub"),
     }
     outside = record_store_calls_outside_operations(vfs, monkeypatch=monkeypatch)
 
@@ -408,15 +421,15 @@ async def test_mkdir_without_write_refused_and_charged(vfs_no_audit):
     limits = ResourceLimits(max_operations=2)
     port = SessionFsPort(
         Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id),
-        limits,
-        OperationCounter(limits.max_operations),
+        resource_limits=limits,
+        counter=OperationCounter(limits.max_operations),
     )
 
     with pytest.raises(PermissionDeniedError):
-        await port.mkdir("/ro/d")
-    await port.mkdir("/rw/d")
+        await port.mkdir(path="/ro/d")
+    await port.mkdir(path="/rw/d")
     with pytest.raises(OperationBudgetExceededError):
-        await port.mkdir("/rw/e")
+        await port.mkdir(path="/rw/e")
 
 
 @pytest.mark.asyncio
@@ -427,9 +440,9 @@ async def test_mkdir_checks_the_directory_form_of_the_path(vfs_no_audit):
     )
     port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id))
 
-    await port.mkdir("/ro/w")
+    await port.mkdir(path="/ro/w")
     with pytest.raises(PermissionDeniedError):
-        await port.mkdir("/ro")
+        await port.mkdir(path="/ro")
 
 
 @pytest.mark.asyncio
@@ -440,8 +453,8 @@ async def test_probe_miss_is_not_an_error(otel_session_env):
     _vfs, _ns, _agent, session = otel_session_env
     port = SessionFsPort(session)
     with captured_spans() as exporter:
-        assert await port.exists("/missing.txt") is False
-        assert await port.exists("/d/") is False
+        assert await port.exists(path="/missing.txt") is False
+        assert await port.exists(path="/d/") is False
 
     operations = [span for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
     assert operations
@@ -452,10 +465,10 @@ async def test_probe_miss_is_not_an_error(otel_session_env):
 async def test_deleted_file_does_not_exist(env):
     """FsPortDeletedFileDoesNotExist: a deleted file, and a directory holding only it, do not exist."""
     _vfs, _ns, _admin, _agent, port = env
-    await port.write("/d/x.txt", b"x")
-    await port.delete("/d/x.txt")
+    await port.write(path="/d/x.txt", data=b"x")
+    await port.delete(path="/d/x.txt")
 
-    assert await port.exists("/d/x.txt") is False
-    assert await port.exists("/d/") is False
+    assert await port.exists(path="/d/x.txt") is False
+    assert await port.exists(path="/d/") is False
     with pytest.raises(NotFoundError):
-        await port.stat("/d/x.txt")
+        await port.stat(path="/d/x.txt")

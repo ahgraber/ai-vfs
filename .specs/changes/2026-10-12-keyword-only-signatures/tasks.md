@@ -76,21 +76,23 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 6. Execution
 
-- [ ] 6.1 Make `ExecutionProvider.execute(*, code, fs_ops, fs_port, resource_limits)` in `src/vfs/protocols/execution.py`, and change the Monty and just-bash providers and the call in `vfs.execute` to match.
-- [ ] 6.2 Make every `FsPort` method take every parameter by keyword in `src/vfs/protocols/fs_port.py` and `src/vfs/execution/fs_port.py` (`read(*, path)`, `write(*, path, data)`, `move(*, src, dst, replace=False)`); declare the refusing methods (`symlink`, `readlink`, `chmod`, `utime`) as `(self, *, path)`; and change the calls in `monty_os.py` and `just_bash_provider.py`, including the just-bash refusal helper, to name every argument.
-- [ ] 6.3 Make `fs_operations_for(session, *, resource_limits)` and the internal functions in `src/vfs/execution/` follow the rule.
-  Leave the injected verbs, `MontyVfsOS`, `_JustBashFs`, and the just-bash command classes unchanged, each with `# noqa: PLR0917` (design `ExemptionByCaller`).
+- [x] 6.1 Make `ExecutionProvider.execute(*, code, fs_ops, fs_port, resource_limits)` in `src/vfs/protocols/execution.py`, and change the Monty and just-bash providers and the call in `vfs.execute` to match.
+- [x] 6.2 Make every `FsPort` method take every parameter by keyword in `src/vfs/protocols/fs_port.py` and `src/vfs/execution/fs_port.py` (`read(*, path)`, `write(*, path, data)`, `move(*, src, dst, replace=False)`); declare the refusing methods (`symlink`, `readlink`, `chmod`, `utime`) as `(self, *, path)`; and change the calls in `monty_os.py` and `just_bash_provider.py`, including the just-bash refusal helper, to name every argument.
+- [x] 6.3 Make `fs_operations_for(session, *, resource_limits)` and the internal functions in `src/vfs/execution/` follow the rule.
+  Leave the methods that sandboxed code, Monty, and just-bash call (the injected verbs, the `MontyVfsOS` `path_*` methods, the `_JustBashFs` filesystem methods, and the command classes' `execute(args, ctx)`) unchanged, each with `# noqa: PLR0917` (design `ExemptionByCaller`).
+  Their constructors, which this project calls, follow the rule.
   Rename the injected `write` verb's second parameter from `content` to `data`, as execution `ShellOperationsLayer` states.
-- [ ] 6.4 Test: `tests/unit/test_execute.py::test_execute_arguments_keyword_only` — `vfs.execute(code, namespace_id, principal_id=..., provider_name="monty")` raises `TypeError` and resolves no provider; update the other execute tests to the new calls.
+- [x] 6.4 Test: `tests/unit/test_execute.py::test_execute_arguments_keyword_only` — `vfs.execute(code, namespace_id, principal_id=..., provider_name="monty")` raises `TypeError` and resolves no provider; update the other execute tests to the new calls.
   Evidences execution `VfsExecutePermission`.
-- [ ] 6.5 Test: `ProviderReceivesArgumentsByName` — a registered test provider whose `execute` declares every parameter keyword-only runs through `vfs.execute` and returns its result.
+- [x] 6.5 Test: `ProviderReceivesArgumentsByName` — a registered test provider whose `execute` declares every parameter keyword-only runs through `vfs.execute` and returns its result.
   Evidences execution `ExecutionProtocol` and story `store-contract-by-name`.
-- [ ] 6.6 Test: `FsPortMoveDestinationByName` in `tests/unit/test_fs_port.py` — `move("/a.md", "/b.md")` raises `TypeError` and moves nothing; update the FS-port tests to name every argument, such as `move(src="/a.md", dst="/b.md")`.
+- [x] 6.6 Test: `FsPortMoveDestinationByName` in `tests/unit/test_fs_port.py` — `move("/a.md", "/b.md")` raises `TypeError` and moves nothing; update the FS-port tests to name every argument, such as `move(src="/a.md", dst="/b.md")`.
   Check that no `FsPort` or `ExecutionProvider` method takes a parameter by position.
   Evidences execution `FsPortContract`.
-- [ ] 6.7 Test: update the factory tests to `fs_operations_for(session, resource_limits=...)`.
+- [x] 6.7 Test: update the factory tests to `fs_operations_for(session, resource_limits=...)`.
   Evidences execution `FsOperationsFactory`.
-- [ ] 6.8 Run the `isolate` suite (`uv run pytest -m isolate`) and the just-bash tests; record the result.
+- [x] 6.8 Run the `isolate` suite (`uv run pytest -m isolate`) and the just-bash tests; record the result.
+  Result (2026-10-16): the `isolate` run selects no tests, because none carry the marker; the just-bash tests run in the full suite, which passes.
 
 ## 7. Demo backend
 

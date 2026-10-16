@@ -83,6 +83,7 @@ class MontyExecutionProvider:
 
     async def execute(
         self,
+        *,
         code: str,
         fs_ops: FsOperations,
         fs_port: Any,
@@ -124,7 +125,7 @@ class MontyExecutionProvider:
             return _wrapped
 
         external_functions = {name: _wrap(getattr(fs_ops, name)) for name in _SHELL_FUNCTION_NAMES}
-        mount = MontyVfsOS(fs_port, asyncio.get_running_loop(), _vfs_error)
+        mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_error)
 
         limits: MontyResourceLimits = {}
         if resource_limits.timeout_seconds is not None:
@@ -167,12 +168,12 @@ class MontyExecutionProvider:
                 # Sentinel VFS error was caught by the sandbox code; Monty failed
                 # for an unrelated reason.  Fall through to provider_error handling.
             # Monty-internal runtime error (sandbox timeout, memory, etc.)
-            safe_msg = _safe_error_message(exc, inner)
+            safe_msg = _safe_error_message(exc, inner=inner)
             _log.debug("Monty runtime error: %s", safe_msg)
             return ExecutionResult(success=False, error_type="provider_error", error_message=safe_msg)
         except MontyError as exc:
             # Syntax / type errors in the code string itself
-            safe_msg = _safe_error_message(exc, None)
+            safe_msg = _safe_error_message(exc, inner=None)
             _log.debug("Monty error: %s", safe_msg)
             return ExecutionResult(success=False, error_type="provider_error", error_message=safe_msg)
 
@@ -197,7 +198,7 @@ _MODULE_PATH_RE = re.compile(r"\bvfs\.[\w.]+")
 _HOST_PATH_RE = re.compile(r"(?<!\w)(?:[A-Za-z]:\\|~/|/)[\w.\-][\w./\\-]*")
 
 
-def _safe_error_message(exc: MontyError, inner: Exception | None) -> str:
+def _safe_error_message(exc: MontyError, *, inner: Exception | None) -> str:
     """Build a safe, host-path-free error message from a MontyError.
 
     Uses ``str(exc)`` (which Monty formats as ``"ExcType: message"``) but:

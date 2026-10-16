@@ -149,7 +149,7 @@ class TestGrepRoutesToSearchIndex:
         session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/")
         limits = ResourceLimits(timeout_seconds=10.0)
-        fs_ops = fs_operations_for(session, limits)
+        fs_ops = fs_operations_for(session, resource_limits=limits)
         fs_port = SessionFsPort(session)
 
         # Spy on the index-routed grep wrapper to prove the override invoked it.
@@ -164,7 +164,9 @@ class TestGrepRoutesToSearchIndex:
 
         async with no_task_leaks(action="raise"):
             try:
-                result = await provider.execute("grep hello /work", fs_ops, fs_port, limits)
+                result = await provider.execute(
+                    code="grep hello /work", fs_ops=fs_ops, fs_port=fs_port, resource_limits=limits
+                )
             except VFSError:
                 # A search backend without native text index (no SQLite FTS5) raises;
                 # routing to the index is still proven by the spy below.

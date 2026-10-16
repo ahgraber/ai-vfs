@@ -1680,11 +1680,15 @@ class VFS:
             # just like the injected verbs — not left ungoverned.
             counter = OperationCounter(effective_limits.max_operations)
             diagnostics = RunDiagnostics()
-            fs_ops = fs_operations_for(session, effective_limits, counter, diagnostics)
-            fs_port = SessionFsPort(session, effective_limits, counter, diagnostics)
+            fs_ops = fs_operations_for(
+                session, resource_limits=effective_limits, counter=counter, diagnostics=diagnostics
+            )
+            fs_port = SessionFsPort(
+                session, resource_limits=effective_limits, counter=counter, diagnostics=diagnostics
+            )
             try:
                 result = await _run_until_timeout(
-                    provider.execute(code, fs_ops, fs_port, effective_limits),
+                    provider.execute(code=code, fs_ops=fs_ops, fs_port=fs_port, resource_limits=effective_limits),
                     timeout=effective_timeout,
                     diagnostics=diagnostics,
                 )

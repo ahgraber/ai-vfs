@@ -42,6 +42,7 @@ class MontyVfsOS(AbstractOS):
     def __init__(
         self,
         fs_port: FsPort,
+        *,
         loop: asyncio.AbstractEventLoop,
         error_sink: list[VFSError],
     ) -> None:
@@ -73,19 +74,19 @@ class MontyVfsOS(AbstractOS):
 
     def path_exists(self, path: PurePosixPath) -> bool:
         """Return True if ``path`` is an existing VFS file or directory prefix."""
-        return self._await(self._fs.exists(str(path)))
+        return self._await(self._fs.exists(path=str(path)))
 
     def path_is_file(self, path: PurePosixPath) -> bool:
         """Return True if ``path`` is an existing VFS file."""
-        if not self._await(self._fs.exists(str(path))):
+        if not self._await(self._fs.exists(path=str(path))):
             return False
-        return not self._await(self._fs.stat(str(path))).is_dir
+        return not self._await(self._fs.stat(path=str(path))).is_dir
 
     def path_is_dir(self, path: PurePosixPath) -> bool:
         """Return True if ``path`` is an implicit VFS directory prefix."""
-        if not self._await(self._fs.exists(str(path))):
+        if not self._await(self._fs.exists(path=str(path))):
             return False
-        return self._await(self._fs.stat(str(path))).is_dir
+        return self._await(self._fs.stat(path=str(path))).is_dir
 
     def path_is_symlink(self, path: PurePosixPath) -> bool:  # noqa: ARG002 — VFS has no symlinks
         """Return False: the VFS has no symbolic links."""
@@ -93,59 +94,59 @@ class MontyVfsOS(AbstractOS):
 
     def path_stat(self, path: PurePosixPath) -> StatResult:
         """Return a Monty ``StatResult`` for a VFS file or directory prefix."""
-        st = self._await(self._fs.stat(str(path)))
+        st = self._await(self._fs.stat(path=str(path)))
         return StatResult.dir_stat() if st.is_dir else StatResult.file_stat(size=st.size)
 
     def path_iterdir(self, path: PurePosixPath) -> list[PurePosixPath]:
         """Return the immediate children under ``path``."""
-        return [PurePosixPath(child) for child in self._await(self._fs.list(str(path)))]
+        return [PurePosixPath(child) for child in self._await(self._fs.list(path=str(path)))]
 
     # --- reads -----------------------------------------------------------------
 
     def path_read_bytes(self, path: PurePosixPath | MontyFileHandle) -> bytes:
         """Return the current bytes of ``path``."""
-        return self._await(self._fs.read(self._path(path)))
+        return self._await(self._fs.read(path=self._path(path)))
 
     def path_read_text(self, path: PurePosixPath | MontyFileHandle) -> str:
         """Return the current content of ``path`` decoded as UTF-8."""
-        return self._await(self._fs.read(self._path(path))).decode("utf-8")
+        return self._await(self._fs.read(path=self._path(path))).decode("utf-8")
 
     # --- writes ----------------------------------------------------------------
 
-    def path_write_bytes(self, path: PurePosixPath | MontyFileHandle, data: bytes) -> int:
+    def path_write_bytes(self, path: PurePosixPath | MontyFileHandle, data: bytes) -> int:  # noqa: PLR0917
         """Write ``data`` to ``path`` (last-writer-wins); return the byte count."""
-        self._await(self._fs.write(self._path(path), data))
+        self._await(self._fs.write(path=self._path(path), data=data))
         return len(data)
 
-    def path_write_text(self, path: PurePosixPath | MontyFileHandle, data: str) -> int:
+    def path_write_text(self, path: PurePosixPath | MontyFileHandle, data: str) -> int:  # noqa: PLR0917
         """Write ``data`` as UTF-8 to ``path``; return the character count."""
         encoded = data.encode("utf-8")
-        self._await(self._fs.write(self._path(path), encoded))
+        self._await(self._fs.write(path=self._path(path), data=encoded))
         return len(data)
 
-    def path_append_text(self, path: PurePosixPath | MontyFileHandle, data: str) -> int:
+    def path_append_text(self, path: PurePosixPath | MontyFileHandle, data: str) -> int:  # noqa: PLR0917
         """Append UTF-8 ``data`` to ``path``; return the character count.
 
         Monty routes writes to an ``open(path, 'w'|'a')`` handle through append
         (the open-time effect truncated/created the file). The whole-file FS-port
         has no append primitive, so this reads the current bytes and rewrites.
         """
-        self._append(self._path(path), data.encode("utf-8"))
+        self._append(self._path(path), data=data.encode("utf-8"))
         return len(data)
 
-    def path_append_bytes(self, path: PurePosixPath | MontyFileHandle, data: bytes) -> int:
+    def path_append_bytes(self, path: PurePosixPath | MontyFileHandle, data: bytes) -> int:  # noqa: PLR0917
         """Append ``data`` bytes to ``path``; return the byte count."""
-        self._append(self._path(path), data)
+        self._append(self._path(path), data=data)
         return len(data)
 
-    def _append(self, path: str, data: bytes) -> None:
+    def _append(self, path: str, *, data: bytes) -> None:
         try:
-            existing = self._await(self._fs.read(path))
+            existing = self._await(self._fs.read(path=path))
         except NotFoundError:
             existing = b""
-        self._await(self._fs.write(path, existing + data))
+        self._await(self._fs.write(path=path, data=existing + data))
 
-    def path_open(self, path: PurePosixPath, mode: str) -> MontyFileHandle:
+    def path_open(self, path: PurePosixPath, mode: str) -> MontyFileHandle:  # noqa: PLR0917
         """Perform the ``open(path, mode)`` open-time effect against the VFS.
 
         ``r`` verifies the file exists; ``w`` truncates/creates; ``a`` creates if
@@ -154,37 +155,37 @@ class MontyVfsOS(AbstractOS):
         handle = MontyFileHandle(str(path), mode)
         action = handle.mode[0]
         if action == "r":
-            if not self._await(self._fs.exists(str(path))):
+            if not self._await(self._fs.exists(path=str(path))):
                 raise FileNotFoundError(f"[Errno 2] No such file or directory: {str(path)!r}")
         elif action == "w":
             # 'w' truncates/creates at open time (POSIX open semantics).
-            self._await(self._fs.write(str(path), b""))
+            self._await(self._fs.write(path=str(path), data=b""))
         else:  # 'a' — create if missing, leave existing content untouched
-            if not self._await(self._fs.exists(str(path))):
-                self._await(self._fs.write(str(path), b""))
+            if not self._await(self._fs.exists(path=str(path))):
+                self._await(self._fs.write(path=str(path), data=b""))
         return handle
 
     # --- mutating directory / namespace ops -----------------------------------
 
-    def path_mkdir(self, path: PurePosixPath, parents: bool, exist_ok: bool) -> None:  # noqa: ARG002
+    def path_mkdir(self, path: PurePosixPath, parents: bool, exist_ok: bool) -> None:  # noqa: ARG002, PLR0917
         """Create nothing at ``path`` (directories are implicit prefixes); refused where the principal may not write."""
-        self._await(self._fs.mkdir(str(path)))
+        self._await(self._fs.mkdir(path=str(path)))
 
     def path_rmdir(self, path: PurePosixPath) -> None:  # noqa: ARG002 — directories are implicit
         """No-op: directories are implicit prefixes; removing one removes nothing."""
 
     def path_unlink(self, path: PurePosixPath) -> None:
         """Tombstone the file at ``path``."""
-        self._await(self._fs.delete(str(path)))
+        self._await(self._fs.delete(path=str(path)))
 
-    def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:
+    def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:  # noqa: PLR0917
         """Rename without replacing an occupied destination.
 
         ``Path.rename`` is the sandbox's only rename verb: the interpreter provides no
         ``Path.replace``, ``os.rename`` or ``os.replace``.  The replacing form is reached
         through ``FsPort.move(replace=True)`` or ``mv -f`` instead.
         """
-        self._await(self._fs.move(str(path), str(target), replace=False))
+        self._await(self._fs.move(src=str(path), dst=str(target), replace=False))
 
     # --- path normalization ----------------------------------------------------
 
@@ -199,7 +200,7 @@ class MontyVfsOS(AbstractOS):
 
     # --- environment isolation -------------------------------------------------
 
-    def getenv(self, key: str, default: str | None = None) -> str | None:  # noqa: ARG002
+    def getenv(self, key: str, default: str | None = None) -> str | None:  # noqa: ARG002, PLR0917
         """Return ``default``: the sandbox sees no host environment."""
         return default
 

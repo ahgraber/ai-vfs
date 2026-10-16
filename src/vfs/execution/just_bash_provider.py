@@ -120,7 +120,7 @@ class _SandboxDeniedError(PermissionError):
 class _SandboxRefusedError(OSError):
     """A path the VFS refuses (``PathRefusedError``), raised into just-bash with the VFS's message."""
 
-    def __init__(self, path: str, message: str, code: int = errno.EROFS) -> None:
+    def __init__(self, path: str, *, message: str, code: int = errno.EROFS) -> None:
         super().__init__(code, message, path)
         self._message = message
 
@@ -132,7 +132,7 @@ class _SandboxUnsupportedError(_SandboxRefusedError):
     """A filesystem operation with no VFS equivalent, raised into just-bash as ``Operation not supported``."""
 
     def __init__(self, path: str) -> None:
-        super().__init__(path, "Operation not supported", errno.EOPNOTSUPP)
+        super().__init__(path, message="Operation not supported", code=errno.EOPNOTSUPP)
 
 
 def _posix_file_errors(
@@ -160,54 +160,60 @@ def _posix_file_errors(
         except PermissionDeniedError:
             raise _SandboxDeniedError(str(args[0])) from None
         except PathRefusedError as exc:
-            raise _SandboxRefusedError(str(args[0]), str(exc)) from None
+            raise _SandboxRefusedError(str(args[0]), message=str(exc)) from None
 
     return call
+
+
+class _RefusingMethod(Protocol):
+    """An FS-port method that charges the budget and raises ``UnsupportedOperationError``."""
+
+    def __call__(self, *, path: str) -> NoReturn: ...
 
 
 class _JustBashFs:
     """just-bash ``IFileSystem`` implemented over the session-backed FS-port."""
 
-    def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
+    def __init__(self, fs_port: FsPort, *, diagnostics: RunDiagnostics) -> None:
         self._fs = fs_port
         self._diagnostics = diagnostics
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
-    async def read_file(self, path: str, encoding: str = "utf-8") -> str:
-        return (await self._fs.read(path)).decode(encoding)
+    async def read_file(self, path: str, encoding: str = "utf-8") -> str:  # noqa: PLR0917
+        return (await self._fs.read(path=path)).decode(encoding)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
     async def read_file_bytes(self, path: str) -> bytes:
-        return await self._fs.read(path)
+        return await self._fs.read(path=path)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
-    async def write_file(self, path: str, content: str | bytes, encoding: str = "utf-8") -> None:
+    async def write_file(self, path: str, content: str | bytes, encoding: str = "utf-8") -> None:  # noqa: PLR0917
         data = content.encode(encoding) if isinstance(content, str) else content
-        await self._fs.write(path, data)
+        await self._fs.write(path=path, data=data)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
-    async def append_file(self, path: str, content: str | bytes) -> None:
+    async def append_file(self, path: str, content: str | bytes) -> None:  # noqa: PLR0917
         data = content.encode("utf-8") if isinstance(content, str) else content
         try:
-            existing = await self._fs.read(path)
+            existing = await self._fs.read(path=path)
         except NotFoundError:
             existing = b""
-        await self._fs.write(path, existing + data)
+        await self._fs.write(path=path, data=existing + data)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
     async def exists(self, path: str) -> bool:
-        return await self._fs.exists(path)
+        return await self._fs.exists(path=path)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
     async def is_file(self, path: str) -> bool:
         try:
-            return not (await self._fs.stat(path)).is_dir
+            return not (await self._fs.stat(path=path)).is_dir
         except NotFoundError:
             return False
 
@@ -215,37 +221,37 @@ class _JustBashFs:
     @_posix_file_errors
     async def is_directory(self, path: str) -> bool:
         try:
-            return (await self._fs.stat(path)).is_dir
+            return (await self._fs.stat(path=path)).is_dir
         except NotFoundError:
             return False
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
     async def readdir(self, path: str) -> list[str]:
-        children = await self._fs.list(path)
+        children = await self._fs.list(path=path)
         return [child.rstrip("/").rsplit("/", 1)[-1] for child in children]
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
-    async def mkdir(self, path: str, recursive: bool = False) -> None:  # noqa: ARG002
-        await self._fs.mkdir(path)
+    async def mkdir(self, path: str, recursive: bool = False) -> None:  # noqa: ARG002, PLR0917
+        await self._fs.mkdir(path=path)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
-    async def rm(self, path: str, recursive: bool = False, force: bool = False) -> None:  # noqa: ARG002
-        await self._fs.delete(path)
+    async def rm(self, path: str, recursive: bool = False, force: bool = False) -> None:  # noqa: ARG002, PLR0917
+        await self._fs.delete(path=path)
 
     @_ends_run_on_vfs_error
     @_posix_file_errors
     async def stat(self, path: str) -> FsStat:
-        st = await self._fs.stat(path)
+        st = await self._fs.stat(path=path)
         return FsStat(is_file=not st.is_dir, is_directory=st.is_dir, size=st.size, mode=0o644)
 
     async def lstat(self, path: str) -> FsStat:
         # The VFS has no symbolic links, so every path is its own target.
         return await self.stat(path)
 
-    async def cp(self, src: str, dest: str, recursive: bool = False) -> None:
+    async def cp(self, src: str, dest: str, recursive: bool = False) -> None:  # noqa: PLR0917
         """Copy content as POSIX ``cp`` does: write each source file's bytes to its destination.
 
         With ``recursive``, copy a directory's files under ``dest``.  Each step goes through
@@ -257,7 +263,7 @@ class _JustBashFs:
         for name in await self.readdir(src):
             await self.cp(f"{src.rstrip('/')}/{name}", f"{dest.rstrip('/')}/{name}", recursive=True)
 
-    def resolve_path(self, base: str, path: str) -> str:
+    def resolve_path(self, base: str, path: str) -> str:  # noqa: PLR0917
         return resolve_path(path, cwd=base)
 
     async def realpath(self, path: str) -> str:
@@ -267,31 +273,31 @@ class _JustBashFs:
     # Each is refused through the FS-port, which charges it against the budget.
 
     @_ends_run_on_vfs_error
-    async def chmod(self, path: str, mode: int) -> None:  # noqa: ARG002
-        self._unsupported(self._fs.chmod, path)
+    async def chmod(self, path: str, mode: int) -> None:  # noqa: ARG002, PLR0917
+        self._unsupported(self._fs.chmod, path=path)
 
     @_ends_run_on_vfs_error
-    async def symlink(self, target: str, link_path: str) -> None:  # noqa: ARG002
-        self._unsupported(self._fs.symlink, link_path)
+    async def symlink(self, target: str, link_path: str) -> None:  # noqa: ARG002, PLR0917
+        self._unsupported(self._fs.symlink, path=link_path)
 
     @_ends_run_on_vfs_error
-    async def link(self, existing_path: str, new_path: str) -> None:  # noqa: ARG002
+    async def link(self, existing_path: str, new_path: str) -> None:  # noqa: ARG002, PLR0917
         # A hard link, like a symbolic link, gives one file a second path, which the VFS has no way to hold.
-        self._unsupported(self._fs.symlink, new_path)
+        self._unsupported(self._fs.symlink, path=new_path)
 
     @_ends_run_on_vfs_error
     async def readlink(self, path: str) -> str:
-        self._unsupported(self._fs.readlink, path)
+        self._unsupported(self._fs.readlink, path=path)
 
     @_ends_run_on_vfs_error
-    async def utimes(self, path: str, atime: float, mtime: float) -> None:  # noqa: ARG002
-        self._unsupported(self._fs.utime, path)
+    async def utimes(self, path: str, atime: float, mtime: float) -> None:  # noqa: ARG002, PLR0917
+        self._unsupported(self._fs.utime, path=path)
 
     @staticmethod
-    def _unsupported(port_method: Callable[[str], NoReturn], path: str) -> NoReturn:
+    def _unsupported(port_method: _RefusingMethod, *, path: str) -> NoReturn:
         """Call ``port_method``, which charges the budget and raises, and report it to just-bash as unsupported."""
         try:
-            port_method(path)
+            port_method(path=path)
         except UnsupportedOperationError:
             raise _SandboxUnsupportedError(path) from None
 
@@ -300,9 +306,9 @@ _TRUNCATION_NOTICE = "{verb}: output truncated after {count} results; narrow the
 
 
 def _parse_options(
-    verb: str,
     args: list[str],
     *,
+    verb: str,
     supported: tuple[str, ...] = (),
     no_ops: tuple[str, ...] = (),
     valued: tuple[str, ...] = (),
@@ -345,7 +351,7 @@ def _parse_options(
     return flags, values, operands
 
 
-def _with_lost_notices(stderr: str, notices: list[str]) -> str:
+def _with_lost_notices(stderr: str, *, notices: list[str]) -> str:
     """Return ``stderr`` with any truncation notice the run wrote but lost appended.
 
     just-bash 0.2.1 keeps only the last pipeline stage's stderr, while bash passes every
@@ -359,19 +365,19 @@ def _with_lost_notices(stderr: str, notices: list[str]) -> str:
 
 
 def _listing_output(
-    verb: str, lines: list[str], truncated: bool, diagnostics: RunDiagnostics, *, empty_exit: int
+    lines: list[str], *, verb: str, truncated: bool, diagnostics: RunDiagnostics, empty_exit: int
 ) -> ExecResult:
     """Return one page of a listing builtin's output, noting on stderr when more results exist.
 
     A truncated listing keeps the exit status it would have without truncation and sets
     the run's ``output_truncated``, since a pipeline hides stderr and exit statuses.
     """
-    stderr = _note_truncation(verb, len(lines), diagnostics) if truncated else ""
+    stderr = _note_truncation(verb, count=len(lines), diagnostics=diagnostics) if truncated else ""
     stdout = "".join(f"{line}\n" for line in lines)
     return ExecResult(stdout=stdout, stderr=stderr, exit_code=0 if lines else empty_exit)
 
 
-def _note_truncation(verb: str, count: int, diagnostics: RunDiagnostics) -> str:
+def _note_truncation(verb: str, *, count: int, diagnostics: RunDiagnostics) -> str:
     """Record a truncation on the run's diagnostics and return its stderr notice."""
     diagnostics.output_truncated = True
     notice = _TRUNCATION_NOTICE.format(verb=verb, count=count)
@@ -383,13 +389,21 @@ _OperandPage = tuple[list[str], str | None]
 """One page of an operand's result lines, and the cursor to its next page (``None`` at the end)."""
 
 
+class _FetchPage(Protocol):
+    """Return one page of ``operand``'s lines and the cursor to its next page, or an ``ExecResult`` when it fails."""
+
+    def __call__(
+        self, operand: str, *, limit: int | None, cursor: str | None
+    ) -> Awaitable[_OperandPage | ExecResult]: ...
+
+
 async def _paged_operands(
-    verb: str,
     operands: list[str],
-    fetch: Callable[[str, int | None, str | None], Awaitable[_OperandPage | ExecResult]],
+    *,
+    verb: str,
+    fetch: _FetchPage,
     ceiling: int | None,
     diagnostics: RunDiagnostics,
-    *,
     empty_exit: int,
 ) -> ExecResult:
     """Return one builtin run over ``operands``, in operand order, under one ``max_result_items`` ceiling.
@@ -398,7 +412,7 @@ async def _paged_operands(
     ceiling is filled.  The command writes at most ``ceiling`` results and at most one
     truncation notice.  Once the ceiling is filled, each later operand is still fetched
     with a limit of one: its error is reported, and a result it has counts as truncation
-    without being written.  ``fetch(operand, limit, cursor)`` returns one page of the
+    without being written.  ``fetch(operand, limit=..., cursor=...)`` returns one page of the
     operand's lines and the cursor to its next page, or an ``ExecResult`` when the
     operand fails, whose stderr is kept.  The exit status is the highest failed
     operand's status; with no failure it is 0 when any operand had a result and
@@ -415,7 +429,7 @@ async def _paged_operands(
             cursor = None
             while True:
                 remaining = None if ceiling is None else ceiling - len(shown)
-                page = await fetch(operand, 1 if remaining == 0 else remaining, cursor)
+                page = await fetch(operand, limit=1 if remaining == 0 else remaining, cursor=cursor)
                 if isinstance(page, ExecResult):
                     errors.append(page.stderr)
                     error_exits.append(page.exit_code)
@@ -433,9 +447,9 @@ async def _paged_operands(
                     break
     except BaseException:
         if truncated:
-            _note_truncation(verb, len(shown), diagnostics)
+            _note_truncation(verb, count=len(shown), diagnostics=diagnostics)
         raise
-    listing = _listing_output(verb, shown, truncated, diagnostics, empty_exit=empty_exit)
+    listing = _listing_output(shown, verb=verb, truncated=truncated, diagnostics=diagnostics, empty_exit=empty_exit)
     exit_code = max(error_exits, default=0 if found else empty_exit)
     return ExecResult(stdout=listing.stdout, stderr="".join(errors) + listing.stderr, exit_code=exit_code)
 
@@ -450,11 +464,11 @@ class _ContainedCommand:
     error itself (``cat``) goes on to them, as bash does.
     """
 
-    def __init__(self, name: str, command: Any) -> None:
+    def __init__(self, name: str, *, command: Any) -> None:
         self.name = name
         self._command = command
 
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
         try:
             return await self._command.execute(args, ctx)
         except (_SandboxDeniedError, _SandboxRefusedError) as exc:
@@ -468,13 +482,13 @@ class _TouchCommand:
     set: ``-d``, ``-t``, and ``-r`` are refused, and ``-a``/``-m`` are accepted as no-ops.
     """
 
-    def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
+    def __init__(self, fs_port: FsPort, *, diagnostics: RunDiagnostics) -> None:
         self._fs = fs_port
         self._diagnostics = diagnostics
 
     @_ends_run_on_vfs_error
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        parsed = _parse_options("touch", args, supported=("-c",), no_ops=("-a", "-m"))
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
+        parsed = _parse_options(args, verb="touch", supported=("-c",), no_ops=("-a", "-m"))
         if isinstance(parsed, ExecResult):
             return parsed
         flags, _values, operands = parsed
@@ -485,10 +499,10 @@ class _TouchCommand:
             path = resolve_path(operand, cwd=ctx.cwd)
             try:
                 try:
-                    await self._fs.stat(path)
+                    await self._fs.stat(path=path)
                 except NotFoundError:
                     if "-c" not in flags:
-                        await self._fs.write(path, b"")
+                        await self._fs.write(path=path, data=b"")
             except PermissionDeniedError:
                 errors.append(f"touch: cannot touch '{operand}': Permission denied\n")
             except PathRefusedError as exc:
@@ -499,37 +513,37 @@ class _TouchCommand:
 class _LsCommand:
     """Replaces bash ``ls`` with the injected ``ls`` verb: files, dot-named files, and child directories by name."""
 
-    def __init__(self, fs_ops: FsOperations, fs_port: FsPort, max_result_items: int | None) -> None:
+    def __init__(self, fs_ops: FsOperations, *, fs_port: FsPort, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
         self._diagnostics = fs_ops.diagnostics
         self._fs_port = fs_port
         self._ceiling = max_result_items
 
     @_ends_run_on_vfs_error
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        parsed = _parse_options("ls", args, supported=("-l",), no_ops=("-1", "-a", "-A"))
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
+        parsed = _parse_options(args, verb="ls", supported=("-l",), no_ops=("-1", "-a", "-A"))
         if isinstance(parsed, ExecResult):
             return parsed
         flags, _values, operands = parsed
         cwd = ctx.cwd
         return await _paged_operands(
-            "ls",
             operands or [cwd],
-            lambda operand, limit, cursor: self._list(
-                operand, resolve_path(operand, cwd=cwd), "-l" in flags, limit, cursor
+            verb="ls",
+            fetch=lambda operand, *, limit, cursor: self._list(
+                operand, path=resolve_path(operand, cwd=cwd), long="-l" in flags, limit=limit, cursor=cursor
             ),
-            self._ceiling,
-            self._fs_ops.diagnostics,
+            ceiling=self._ceiling,
+            diagnostics=self._fs_ops.diagnostics,
             empty_exit=0,
         )
 
     async def _list(
-        self, operand: str, path: str, long: bool, limit: int | None, cursor: str | None
+        self, operand: str, *, path: str, long: bool, limit: int | None, cursor: str | None
     ) -> _OperandPage | ExecResult:
         # A path the principal may not read is reported like a missing one (InvisiblePruning).
         try:
             page = await self._fs_ops.ls(path, long=long, limit=limit, cursor=cursor)
-            stat = None if page["items"] or cursor is not None else await self._fs_port.stat(path)
+            stat = None if page["items"] or cursor is not None else await self._fs_port.stat(path=path)
         except (NotFoundError, PermissionDeniedError):
             return ExecResult(stderr=f"ls: cannot access '{operand}': No such file or directory\n", exit_code=2)
         if stat is not None:
@@ -548,14 +562,14 @@ class _GrepCommand:
     (none when nothing was piped), and ``-r``/``-R`` make it search the current directory.
     """
 
-    def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
+    def __init__(self, fs_ops: FsOperations, *, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
         self._diagnostics = fs_ops.diagnostics
         self._ceiling = max_result_items
 
     @_ends_run_on_vfs_error
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        parsed = _parse_options("grep", args, supported=("-r", "-R"), no_ops=("-n", "-H", "-E"))
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
+        parsed = _parse_options(args, verb="grep", supported=("-r", "-R"), no_ops=("-n", "-H", "-E"))
         if isinstance(parsed, ExecResult):
             return parsed
         flags, _values, operands = parsed
@@ -563,27 +577,31 @@ class _GrepCommand:
             return ExecResult(stderr="grep: missing pattern\n", exit_code=2)
         pattern, paths = operands[0], operands[1:]
         if not paths and not flags:
-            return self._filter(pattern, ctx.stdin)
+            return self._filter(pattern, stdin=ctx.stdin)
         cwd = ctx.cwd
         return await _paged_operands(
-            "grep",
             paths or [cwd],
-            lambda path, limit, cursor: self._search(pattern, resolve_path(path, cwd=cwd), limit, cursor),
-            self._ceiling,
-            self._fs_ops.diagnostics,
+            verb="grep",
+            fetch=lambda operand, *, limit, cursor: self._search(
+                pattern, path=resolve_path(operand, cwd=cwd), limit=limit, cursor=cursor
+            ),
+            ceiling=self._ceiling,
+            diagnostics=self._fs_ops.diagnostics,
             empty_exit=1,
         )
 
-    def _filter(self, pattern: str, stdin: str) -> ExecResult:
+    def _filter(self, pattern: str, *, stdin: str) -> ExecResult:
         try:
             compiled = compile_line_regex(pattern)
         except RegexCompileError:
             return ExecResult(exit_code=1)
         matches = [line for line in stdin.splitlines() if compiled.search(line)]
         shown = matches if self._ceiling is None else matches[: self._ceiling]
-        return _listing_output("grep", shown, len(shown) < len(matches), self._fs_ops.diagnostics, empty_exit=1)
+        return _listing_output(
+            shown, verb="grep", truncated=len(shown) < len(matches), diagnostics=self._fs_ops.diagnostics, empty_exit=1
+        )
 
-    async def _search(self, pattern: str, path: str, limit: int | None, cursor: str | None) -> _OperandPage:
+    async def _search(self, pattern: str, *, path: str, limit: int | None, cursor: str | None) -> _OperandPage:
         page = await self._fs_ops.grep(pattern, path, limit=limit, cursor=cursor)
         lines = [
             f"{item['path']}:{item['line_number']}:{item['match_context']}"
@@ -597,51 +615,63 @@ class _GrepCommand:
 class _FindCommand:
     """Overrides bash ``find`` to route to the VFS search index via ``FsOperations``."""
 
-    def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
+    def __init__(self, fs_ops: FsOperations, *, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
         self._diagnostics = fs_ops.diagnostics
         self._ceiling = max_result_items
 
     @_ends_run_on_vfs_error
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        parsed = _parse_options("find", args, valued=("-name",), combined=False)
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
+        parsed = _parse_options(args, verb="find", valued=("-name",), combined=False)
         if isinstance(parsed, ExecResult):
             return parsed
         _flags, values, operands = parsed
         cwd = ctx.cwd
         predicates = {"name": values["-name"]} if "-name" in values else {}
 
-        async def find(operand: str, limit: int | None, cursor: str | None) -> _OperandPage:
+        async def find(operand: str, *, limit: int | None, cursor: str | None) -> _OperandPage:
             page = await self._fs_ops.find(resolve_path(operand, cwd=cwd), limit=limit, cursor=cursor, **predicates)
             return [item["path"] for item in page["items"]], page["next_cursor"]
 
         return await _paged_operands(
-            "find", operands or [cwd], find, self._ceiling, self._fs_ops.diagnostics, empty_exit=0
+            operands or [cwd],
+            verb="find",
+            fetch=find,
+            ceiling=self._ceiling,
+            diagnostics=self._fs_ops.diagnostics,
+            empty_exit=0,
         )
 
 
 class _GlobCommand:
     """Adds a ``glob`` command routing to the VFS search index (parity with Monty)."""
 
-    def __init__(self, fs_ops: FsOperations, max_result_items: int | None) -> None:
+    def __init__(self, fs_ops: FsOperations, *, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
         self._diagnostics = fs_ops.diagnostics
         self._ceiling = max_result_items
 
     @_ends_run_on_vfs_error
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
-        parsed = _parse_options("glob", args)
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
+        parsed = _parse_options(args, verb="glob")
         if isinstance(parsed, ExecResult):
             return parsed
         _flags, _values, operands = parsed
         if not operands:
             return ExecResult(stderr="glob: missing pattern\n", exit_code=2)
 
-        async def glob(pattern: str, limit: int | None, cursor: str | None) -> _OperandPage:
-            page = await self._fs_ops.glob(pattern, path=ctx.cwd, limit=limit, cursor=cursor)
+        async def glob(operand: str, *, limit: int | None, cursor: str | None) -> _OperandPage:
+            page = await self._fs_ops.glob(operand, path=ctx.cwd, limit=limit, cursor=cursor)
             return [item["path"] for item in page["items"]], page["next_cursor"]
 
-        return await _paged_operands("glob", operands[:1], glob, self._ceiling, self._fs_ops.diagnostics, empty_exit=1)
+        return await _paged_operands(
+            operands[:1],
+            verb="glob",
+            fetch=glob,
+            ceiling=self._ceiling,
+            diagnostics=self._fs_ops.diagnostics,
+            empty_exit=1,
+        )
 
 
 class _MvCommand:
@@ -652,12 +682,12 @@ class _MvCommand:
     denial) is a non-zero exit with a message, as in POSIX ``mv``.
     """
 
-    def __init__(self, fs_port: FsPort, diagnostics: RunDiagnostics) -> None:
+    def __init__(self, fs_port: FsPort, *, diagnostics: RunDiagnostics) -> None:
         self._fs = fs_port
         self._diagnostics = diagnostics
 
     @_ends_run_on_vfs_error
-    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:
+    async def execute(self, args: list[str], ctx: CommandContext) -> ExecResult:  # noqa: PLR0917
         replace = "-f" in args
         unsupported = [arg for arg in args if arg.startswith("-") and arg != "-f"]
         if unsupported:
@@ -668,7 +698,7 @@ class _MvCommand:
         cwd = ctx.cwd
         try:
             await self._fs.move(
-                resolve_path(positional[0], cwd=cwd), resolve_path(positional[1], cwd=cwd), replace=replace
+                src=resolve_path(positional[0], cwd=cwd), dst=resolve_path(positional[1], cwd=cwd), replace=replace
             )
         except PathRefusedError as exc:
             return ExecResult(stderr=f"mv: {exc}\n", exit_code=1)
@@ -690,6 +720,7 @@ class JustBashExecutionProvider:
 
     async def execute(
         self,
+        *,
         code: str,
         fs_ops: FsOperations,
         fs_port: Any,
@@ -711,17 +742,17 @@ class JustBashExecutionProvider:
         truncation notices.
         """
         cwd = getattr(fs_port, "cwd", "/")
-        adapter = _JustBashFs(fs_port, fs_ops.diagnostics)
+        adapter = _JustBashFs(fs_port, diagnostics=fs_ops.diagnostics)
 
         # commands= replaces the builtin registry, so rebuild it and override on top.
         registry = create_command_registry()
-        registry["ls"] = _LsCommand(fs_ops, fs_port, resource_limits.max_result_items)
-        registry["grep"] = _GrepCommand(fs_ops, resource_limits.max_result_items)
-        registry["find"] = _FindCommand(fs_ops, resource_limits.max_result_items)
-        registry["glob"] = _GlobCommand(fs_ops, resource_limits.max_result_items)
-        registry["mv"] = _MvCommand(fs_port, fs_ops.diagnostics)
-        registry["touch"] = _TouchCommand(fs_port, fs_ops.diagnostics)
-        contained = {name: _ContainedCommand(name, command) for name, command in registry.items()}
+        registry["ls"] = _LsCommand(fs_ops, fs_port=fs_port, max_result_items=resource_limits.max_result_items)
+        registry["grep"] = _GrepCommand(fs_ops, max_result_items=resource_limits.max_result_items)
+        registry["find"] = _FindCommand(fs_ops, max_result_items=resource_limits.max_result_items)
+        registry["glob"] = _GlobCommand(fs_ops, max_result_items=resource_limits.max_result_items)
+        registry["mv"] = _MvCommand(fs_port, diagnostics=fs_ops.diagnostics)
+        registry["touch"] = _TouchCommand(fs_port, diagnostics=fs_ops.diagnostics)
+        contained = {name: _ContainedCommand(name, command=command) for name, command in registry.items()}
 
         shell = Bash(fs=adapter, cwd=cwd, commands=contained)
         # A VFS error ends the run as an ``ExitError`` (see ``_ends_run_on_vfs_error``), so
@@ -733,9 +764,9 @@ class JustBashExecutionProvider:
             # just-bash reads an input redirect (``< file``) outside any command, so a denial
             # there escapes the shell with its output lost.
             message = f"bash: {exc.filename}: Permission denied\n"
-            fs_ops.diagnostics.stderr = _with_lost_notices(message, fs_ops.diagnostics.notices)
+            fs_ops.diagnostics.stderr = _with_lost_notices(message, notices=fs_ops.diagnostics.notices)
             raise PermissionDeniedError(f"Access denied to {exc.filename}") from None
-        stderr = _with_lost_notices(result.stderr, fs_ops.diagnostics.notices)
+        stderr = _with_lost_notices(result.stderr, notices=fs_ops.diagnostics.notices)
         if fs_ops.diagnostics.failure is not None:
             fs_ops.diagnostics.stderr = stderr
             raise fs_ops.diagnostics.failure

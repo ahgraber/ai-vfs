@@ -86,6 +86,7 @@ class ExecutionProvider(Protocol):
 
     async def execute(
         self,
+        *,
         code: str,
         fs_ops: Any,
         fs_port: Any,

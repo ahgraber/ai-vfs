@@ -8,6 +8,7 @@ Covers:
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -111,7 +112,7 @@ class TestExecutionErrors:
 class _ProviderWithoutReset:
     """A provider with only the two protocol methods."""
 
-    async def execute(self, code, fs_ops, fs_port, resource_limits):
+    async def execute(self, *, code, fs_ops, fs_port, resource_limits):
         return ExecutionResult(success=True, output=code)
 
     def capabilities(self):
@@ -131,3 +132,39 @@ async def test_provider_without_reset_satisfies_protocol(vfs_no_audit):
     assert isinstance(provider, ExecutionProvider)
     assert result == ExecutionResult(success=True, output="ran")
     assert declared == {"execute", "capabilities"}
+
+
+class _RecordingProvider:
+    """A provider whose ``execute`` takes every parameter by keyword and records what it receives."""
+
+    def __init__(self) -> None:
+        self.received: dict[str, Any] = {}
+
+    async def execute(self, *, code, fs_ops, fs_port, resource_limits):
+        self.received = {"code": code, "fs_ops": fs_ops, "fs_port": fs_port, "resource_limits": resource_limits}
+        return ExecutionResult(success=True, output=f"ran {code}")
+
+    def capabilities(self):
+        return ExecutionCapabilities(supports_async=True, language="python", tier="recording")
+
+
+@pytest.mark.asyncio
+async def test_provider_receives_arguments_by_name(vfs_no_audit):
+    """ProviderReceivesArgumentsByName: a keyword-only provider receives each value under its name."""
+    from vfs.execution.fs_ops import FsOperations
+    from vfs.protocols.fs_port import FsPort
+
+    provider = _RecordingProvider()
+    ns, _admin, agent = await admin_and_agent(vfs_no_audit, {"read", "execute"}, namespace_name="by-name")
+    limits = ResourceLimits(max_operations=7)
+
+    with patch.object(registry, "resolve_execution_provider", return_value=provider):
+        result = await vfs_no_audit.execute(
+            "1 + 1", namespace_id=ns.id, principal_id=agent.id, provider_name="recording", resource_limits=limits
+        )
+
+    assert result == ExecutionResult(success=True, output="ran 1 + 1")
+    assert provider.received["code"] == "1 + 1"
+    assert isinstance(provider.received["fs_ops"], FsOperations)
+    assert isinstance(provider.received["fs_port"], FsPort)
+    assert provider.received["resource_limits"].max_operations == 7
