@@ -22,7 +22,7 @@ _MULTI_CHARACTER_ESCAPES = frozenset("xuUNpPQ")
 _COUNTED_QUANTIFIER = re.compile(r"\{(\d*)(?:,\d*)?\}")
 
 
-def _end_of_character_class(pattern: str, start: int) -> int:
+def _end_of_character_class(pattern: str, *, start: int) -> int:
     """Return the index just past the character class that opens at ``pattern[start]``."""
     i = start + 1
     # A ']' immediately after '[' or '[^' is a literal (part of the class), not the closing
@@ -88,7 +88,7 @@ def mandatory_literal(pattern: str) -> str | None:
             if len(current) > len(best):
                 best = current[:]
             current = []
-            i = _end_of_character_class(pattern, i)
+            i = _end_of_character_class(pattern, start=i)
         elif ch in "|?*":
             # Alternation or optional quantifier: cannot guarantee any extracted literal
             # is mandatory for every possible match — fall back to full scan.

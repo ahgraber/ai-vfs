@@ -34,7 +34,9 @@ async def _index(store: Any, path: str, content_hash: str, text: str, *, params_
     """Create a file at ``path`` holding ``content_hash`` and index ``text`` for that content."""
     nts = store.native_text_search()
     await put_file(store, path=path, content_hash=content_hash, ns=ns)
-    await nts.index_text(str(ULID()), content_hash=content_hash, params_hash=params_hash or nts.params_hash, text=text)
+    await nts.index_text(
+        version_id=str(ULID()), content_hash=content_hash, params_hash=params_hash or nts.params_hash, text=text
+    )
 
 
 async def _walk(fetch: Any, key: Any, bound: int) -> list[list[Any]]:
@@ -82,7 +84,7 @@ async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
 
     batches = await _walk(
         lambda start_at, bound: nts.regex_candidates(
-            NS, scope="/r/", literal="needle", read_rules=rules, start_at=start_at, batch=bound
+            namespace_id=NS, scope="/r/", literal="needle", read_rules=rules, start_at=start_at, limit=bound
         ),
         lambda candidate: candidate[0],
         100,
@@ -100,10 +102,10 @@ async def check_regex_candidates_without_literal_admit_every_content(store: Any)
 
     rules = read_rules()
 
-    everything = await nts.regex_candidates(NS, scope="/r/", literal=None, read_rules=rules, batch=2000)
+    everything = await nts.regex_candidates(namespace_id=NS, scope="/r/", literal=None, read_rules=rules, limit=2000)
     batches = await _walk(
         lambda start_at, bound: nts.regex_candidates(
-            NS, scope="/r/", literal=None, read_rules=rules, start_at=start_at, batch=bound
+            namespace_id=NS, scope="/r/", literal=None, read_rules=rules, start_at=start_at, limit=bound
         ),
         lambda candidate: candidate[0],
         100,
@@ -127,7 +129,9 @@ async def check_literal_free_regex_pages_across_candidate_batches(vfs: VFS) -> N
     nts = vfs._meta.native_text_search()
     contents = {f"/n/{i:03}.txt": f"literal-free-{i:03}" for i in range(150)}
     for i, content_hash in enumerate(contents.values()):
-        await nts.index_text(str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=f"line {i}")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=f"line {i}"
+        )
     await seed_files(vfs._meta, ns.id, contents, indexed=True)
 
     pages, _ = await page_all(
@@ -153,10 +157,10 @@ async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
 
     batches = await _walk(
         lambda start_at, bound: nts.fulltext_candidates(
-            NS,
+            namespace_id=NS,
             scope="/f/",
             query="alpha beta",
-            mode=FullTextMatchMode.ANY,
+            match_mode=FullTextMatchMode.ANY,
             read_rules=rules,
             start_at=start_at,
             limit=bound,
@@ -191,11 +195,17 @@ async def check_fulltext_walk_matches_one_shot(
     nts = store.native_text_search()
 
     one_shot = await nts.fulltext_candidates(
-        ns, scope="/t/", query="alpha beta", mode=mode, read_rules=rules, limit=1000
+        namespace_id=ns, scope="/t/", query="alpha beta", match_mode=mode, read_rules=rules, limit=1000
     )
     batches = await _walk(
         lambda start_at, bound: nts.fulltext_candidates(
-            ns, scope="/t/", query="alpha beta", mode=mode, read_rules=rules, start_at=start_at, limit=bound
+            namespace_id=ns,
+            scope="/t/",
+            query="alpha beta",
+            match_mode=mode,
+            read_rules=rules,
+            start_at=start_at,
+            limit=bound,
         ),
         lambda candidate: (candidate[1], candidate[0]),
         bound,
@@ -220,7 +230,10 @@ async def _index_scope_corpus(store: Any) -> list[Permission]:
     await _index(store, "/v/elsewhere.txt", "c-other-ns", "needle other", ns="ns2")
     replaced = await put_file(store, path="/v/replaced.txt", content_hash="c-old")
     await store.native_text_search().index_text(
-        str(ULID()), content_hash="c-old", params_hash=store.native_text_search().params_hash, text="needle old"
+        version_id=str(ULID()),
+        content_hash="c-old",
+        params_hash=store.native_text_search().params_hash,
+        text="needle old",
     )
     await store.put_version(
         version=VersionMeta(
@@ -242,22 +255,22 @@ async def check_candidates_limited_to_visible_scope(store: Any) -> None:
     rules = await _index_scope_corpus(store)
     nts = store.native_text_search()
 
-    regex = await nts.regex_candidates(NS, scope="/v/", literal="needle", read_rules=rules, batch=100)
+    regex = await nts.regex_candidates(namespace_id=NS, scope="/v/", literal="needle", read_rules=rules, limit=100)
     fulltext = await nts.fulltext_candidates(
-        NS, scope="/v/", query="needle", mode=FullTextMatchMode.ALL, read_rules=rules, limit=100
+        namespace_id=NS, scope="/v/", query="needle", match_mode=FullTextMatchMode.ALL, read_rules=rules, limit=100
     )
 
     assert sorted(content_hash for content_hash, _ in regex) == ["c-nested", "c-seen", "c-shared"]
     assert sorted(content_hash for content_hash, _ in fulltext) == ["c-nested", "c-seen", "c-shared"]
 
 
-async def check_candidates_limited_to_parent_path(store: Any) -> None:
-    """A candidate query with ``parent_path`` admits only the visible contents of that directory's own files."""
+async def check_candidates_limited_to_parent_dir(store: Any) -> None:
+    """A candidate query with ``parent_dir`` admits only the visible contents of that directory's own files."""
     rules = await _index_scope_corpus(store)
     nts = store.native_text_search()
 
     direct = await nts.regex_candidates(
-        NS, scope="/v/", literal="needle", read_rules=rules, parent_path="/v/", batch=100
+        namespace_id=NS, scope="/v/", literal="needle", read_rules=rules, parent_dir="/v/", limit=100
     )
 
     assert sorted(content_hash for content_hash, _ in direct) == ["c-seen", "c-shared"]
@@ -268,13 +281,13 @@ async def check_candidates_prefer_serving_profile_and_accept_previous(store: Any
     nts = store.native_text_search()
     await store.set_index_profile(provider_key=nts.provider_key, serving="p2", accepted={"p1", "p2"})
     await _index(store, "/m/both.txt", "c-both", "needle previous", params_hash="p1")
-    await nts.index_text(str(ULID()), content_hash="c-both", params_hash="p2", text="needle serving")
+    await nts.index_text(version_id=str(ULID()), content_hash="c-both", params_hash="p2", text="needle serving")
     await _index(store, "/m/old.txt", "c-old", "needle previous", params_hash="p1")
     rules = read_rules()
 
-    regex = await nts.regex_candidates(NS, scope="/m/", literal="needle", read_rules=rules, batch=100)
+    regex = await nts.regex_candidates(namespace_id=NS, scope="/m/", literal="needle", read_rules=rules, limit=100)
     fulltext = await nts.fulltext_candidates(
-        NS, scope="/m/", query="needle", mode=FullTextMatchMode.ALL, read_rules=rules, limit=100
+        namespace_id=NS, scope="/m/", query="needle", match_mode=FullTextMatchMode.ALL, read_rules=rules, limit=100
     )
 
     assert regex == [("c-both", "needle serving"), ("c-old", "needle previous")]
@@ -312,23 +325,27 @@ async def check_page_work_bounded_by_candidates(
         vfs, {"admin", "read", "write"}, admin_name="bounded-admin", namespace_name="bounded-namespace"
     )
     nts = vfs._meta.native_text_search()
-    await nts.index_text(str(ULID()), content_hash="filler-hash", params_hash=nts.params_hash, text="filler line")
+    await nts.index_text(
+        version_id=str(ULID()), content_hash="filler-hash", params_hash=nts.params_hash, text="filler line"
+    )
     matching = {f"/match-{i}.txt": f"match-hash-{i}" for i in range(5)}
     for i, content_hash in enumerate(matching.values()):
-        await nts.index_text(str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=f"xyzzy {i}")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=f"xyzzy {i}"
+        )
     await seed_files(vfs._meta, ns.id, {f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)}, indexed=True)
     await seed_files(vfs._meta, ns.id, matching, indexed=True)
     candidates_read, occurrences_read = [], []
     candidate_query = "regex_candidates" if search_type == SearchType.REGEX else "fulltext_candidates"
     original_candidates, original_occurrences = getattr(nts, candidate_query), nts.visible_occurrences
 
-    async def count_candidates(*args, **kwargs):
-        rows = await original_candidates(*args, **kwargs)
+    async def count_candidates(**kwargs):
+        rows = await original_candidates(**kwargs)
         candidates_read.append(len(rows))
         return rows
 
-    async def count_occurrences(*args, **kwargs):
-        rows, has_more = await original_occurrences(*args, **kwargs)
+    async def count_occurrences(**kwargs):
+        rows, has_more = await original_occurrences(**kwargs)
         occurrences_read.append(len(rows))
         return rows, has_more
 
@@ -384,7 +401,9 @@ async def check_visible_occurrences_paged(store: Any) -> None:
     rules = read_rules(denied=("/o/hidden/",))
 
     pages = await walk_pages(
-        lambda **kw: nts.visible_occurrences(NS, scope="/o/", content_hashes=["hv"], read_rules=rules, **kw),
+        lambda **kw: nts.visible_occurrences(
+            namespace_id=NS, scope="/o/", content_hashes=["hv"], read_rules=rules, **kw
+        ),
         key=lambda item: (item[1].content_hash, item[0].path),
         limit=100,
     )
@@ -407,7 +426,7 @@ async def check_visible_occurrences_byte_order(store: Any) -> None:
     await put_file(store, path="/v/0.txt", content_hash="hw")
 
     pages = await walk_pages(
-        lambda **kw: nts.visible_occurrences(NS, scope="/v/", content_hashes=["hu", "hv", "hw"], **kw),
+        lambda **kw: nts.visible_occurrences(namespace_id=NS, scope="/v/", content_hashes=["hu", "hv", "hw"], **kw),
         key=lambda item: (item[1].content_hash, item[0].path),
         limit=1,
     )
@@ -422,15 +441,17 @@ async def check_visible_occurrences_byte_order(store: Any) -> None:
     ]
 
 
-async def check_count_stragglers_respects_parent_path(store: Any) -> None:
-    """A stale descendant is counted only when ``parent_path`` is absent."""
+async def check_count_stragglers_respects_parent_dir(store: Any) -> None:
+    """A stale descendant is counted only when ``parent_dir`` is absent."""
     nts = store.native_text_search()
     await put_file(store, path="/src/deep/stale.py")
     rules = read_rules()
 
-    recursive = await nts.count_search_stragglers(NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"})
+    recursive = await nts.count_search_stragglers(
+        namespace_id=NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"}
+    )
     direct = await nts.count_search_stragglers(
-        NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"}, parent_path="/src/"
+        namespace_id=NS, scope="/src/", read_rules=rules, accepted_params_hashes={"p1"}, parent_dir="/src/"
     )
 
     assert recursive == 1
@@ -443,10 +464,10 @@ async def check_count_stragglers_ignores_hidden_files(store: Any) -> None:
     await put_file(store, path="/src/secret/stale.py")
 
     visible = await nts.count_search_stragglers(
-        NS, scope="/src/", read_rules=read_rules(), accepted_params_hashes={"p1"}
+        namespace_id=NS, scope="/src/", read_rules=read_rules(), accepted_params_hashes={"p1"}
     )
     hidden = await nts.count_search_stragglers(
-        NS, scope="/src/", read_rules=read_rules(denied=("/src/secret/",)), accepted_params_hashes={"p1"}
+        namespace_id=NS, scope="/src/", read_rules=read_rules(denied=("/src/secret/",)), accepted_params_hashes={"p1"}
     )
 
     assert (visible, hidden) == (1, 0)
@@ -475,7 +496,7 @@ async def check_count_stragglers_matches_freshness(store: Any) -> None:
     await file_with("/f/binary.bin", artifact("/f/binary.bin", status="unsupported"))
 
     count = await nts.count_search_stragglers(
-        NS, scope="/f/", read_rules=read_rules(), accepted_params_hashes={nts.params_hash}
+        namespace_id=NS, scope="/f/", read_rules=read_rules(), accepted_params_hashes={nts.params_hash}
     )
 
     assert count == 3

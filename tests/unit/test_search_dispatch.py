@@ -164,7 +164,7 @@ class TestNativeCapabilityServesRegex:
         )
 
         assert (
-            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["mode"]
+            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["match_mode"]
             == FullTextMatchMode.ANY
         )
 
@@ -181,7 +181,7 @@ class TestNativeCapabilityServesRegex:
         await vfs_no_audit.search(ns.id, "hello s3", scope="/", search_type=SearchType.FULLTEXT, principal_id=p.id)
 
         assert (
-            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["mode"]
+            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["match_mode"]
             == FullTextMatchMode.ALL
         )
 
@@ -203,7 +203,7 @@ class TestNativeCapabilityServesRegex:
         arguments = _call_arguments(NativeTextSearch.regex_candidates, stub_nts.regex_candidates)
         assert (arguments["namespace_id"], arguments["scope"]) == (ns.id, "/src/")
         assert [rule.path_prefix for rule in arguments["read_rules"]] == ["/"]
-        assert arguments["parent_path"] == "/src/"
+        assert arguments["parent_dir"] == "/src/"
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +353,7 @@ class TestFindByNamePattern:
             _entry("/b.txt"),
             _entry("/sub/c.py"),
         ]
-        results = find_search(entries, "*.py", None)
+        results = find_search(entries, query="*.py", find_predicates=None)
         assert {r.path for r in results} == {"/a.py", "/sub/c.py"}
 
     def test_find_predicates_name_matches_same_as_query(self):
@@ -364,7 +364,7 @@ class TestFindByNamePattern:
             _entry("/sub/c.py"),
         ]
         # Use query="*" (match all) and filter by find_predicates.name
-        results = find_search(entries, "*", FindPredicates(name="*.py"))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(name="*.py"))
         assert {r.path for r in results} == {"/a.py", "/sub/c.py"}
 
 
@@ -376,25 +376,25 @@ class TestFindBySizeRange:
             _entry("/medium.txt", size=5_000),
             _entry("/large.txt", size=50_000),
         ]
-        results = find_search(entries, "*", FindPredicates(size_min=1_000, size_max=10_000))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(size_min=1_000, size_max=10_000))
         assert {r.path for r in results} == {"/medium.txt"}
 
     def test_size_min_alone_excludes_smaller_files(self):
         """FindBySizeRange: size_min alone excludes the files smaller than it."""
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
-        results = find_search(entries, "*", FindPredicates(size_min=500))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(size_min=500))
         assert {r.path for r in results} == {"/b.txt"}
 
     def test_size_max_alone_excludes_larger_files(self):
         """FindBySizeRange: size_max alone excludes the files larger than it."""
         entries = [_entry("/a.txt", size=100), _entry("/b.txt", size=10_000)]
-        results = find_search(entries, "*", FindPredicates(size_max=500))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(size_max=500))
         assert {r.path for r in results} == {"/a.txt"}
 
     def test_file_of_exactly_size_min_is_included(self):
         """FindBySizeRange: a file whose size equals size_min is included (min ≤ size ≤ max)."""
         entries = [_entry("/a.txt", size=1_000), _entry("/b.txt", size=999)]
-        results = find_search(entries, "*", FindPredicates(size_min=1_000))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(size_min=1_000))
         # a.txt has size == size_min: should be included (not < size_min)
         assert {r.path for r in results} == {"/a.txt"}
 
@@ -409,7 +409,7 @@ class TestFindByModifiedTime:
             _entry("/old.txt", updated_at=now - timedelta(days=30)),
         ]
         threshold = now - timedelta(hours=24)
-        results = find_search(entries, "*", FindPredicates(mtime_after=threshold))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(mtime_after=threshold))
         # Only /recent.txt is strictly after now-24h (yesterday is at exactly the threshold)
         assert {r.path for r in results} == {"/recent.txt"}
 
@@ -421,7 +421,7 @@ class TestFindByModifiedTime:
             _entry("/old.txt", updated_at=now - timedelta(days=7)),
         ]
         threshold = now - timedelta(hours=12)
-        results = find_search(entries, "*", FindPredicates(mtime_before=threshold))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(mtime_before=threshold))
         assert {r.path for r in results} == {"/old.txt"}
 
 
@@ -432,7 +432,7 @@ class TestFindByType:
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
         ]
-        results = find_search(entries, "*", FindPredicates(type="file"))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(type="file"))
         assert {r.path for r in results} == {"/live.py"}
 
     def test_type_tombstone_excludes_live_entries(self):
@@ -441,7 +441,7 @@ class TestFindByType:
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
         ]
-        results = find_search(entries, "*", FindPredicates(type="tombstone"))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(type="tombstone"))
         assert {r.path for r in results} == {"/dead.py"}
 
     def test_type_none_returns_all(self):
@@ -450,7 +450,7 @@ class TestFindByType:
             _entry("/live.py", is_deleted=False),
             _entry("/dead.py", is_deleted=True),
         ]
-        results = find_search(entries, "*", FindPredicates(type=None))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(type=None))
         assert {r.path for r in results} == {"/live.py", "/dead.py"}
 
 
@@ -463,7 +463,7 @@ class TestFindConjunctivePredicates:
             _entry("/src/b.py", size=50_000, updated_at=now - timedelta(days=30)),
             _entry("/data/c.txt", size=500, updated_at=now - timedelta(minutes=10)),
         ]
-        results = find_search(entries, "*", FindPredicates(name="*.py", size_max=10_000))
+        results = find_search(entries, query="*", find_predicates=FindPredicates(name="*.py", size_max=10_000))
         # /src/a.py: *.py ✓, size 500 ≤ 10_000 ✓ → included
         # /src/b.py: *.py ✓, size 50_000 > 10_000 ✗ → excluded
         # /data/c.txt: *.py ✗ → excluded
@@ -481,7 +481,9 @@ class TestFindConjunctivePredicates:
             _entry("/c.py", size=100, updated_at=now - timedelta(hours=1)),
         ]
         results = find_search(
-            entries, "*", FindPredicates(name="*.py", size_max=500, mtime_after=now - timedelta(hours=12))
+            entries,
+            query="*",
+            find_predicates=FindPredicates(name="*.py", size_max=500, mtime_after=now - timedelta(hours=12)),
         )
         assert {r.path for r in results} == {"/c.py"}
 
@@ -491,7 +493,7 @@ class TestFindConjunctivePredicates:
             _entry("/a.py"),
             _entry("/b.txt"),
         ]
-        results = find_search(entries, "*", None)
+        results = find_search(entries, query="*", find_predicates=None)
         assert {r.path for r in results} == {"/a.py", "/b.txt"}
 
 

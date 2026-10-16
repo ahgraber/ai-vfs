@@ -42,10 +42,10 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 3. Search pipeline
 
-- [ ] 3.1 Make every `NativeTextSearch` method take every parameter by keyword in `src/vfs/protocols/search.py` and in the SQLite and Postgres capabilities, and update the calls in `src/vfs/search/` and the native-search tests (design `ProtocolsTakeKeywordsOnly`).
+- [x] 3.1 Make every `NativeTextSearch` method take every parameter by keyword in `src/vfs/protocols/search.py` and in the SQLite and Postgres capabilities, and update the calls in `src/vfs/search/` and the native-search tests (design `ProtocolsTakeKeywordsOnly`).
   Apply the renames: `regex_candidates` takes `limit`, `fulltext_candidates` takes `match_mode`, and the candidate, occurrence, and straggler queries take `parent_dir`.
-- [ ] 3.2 Make the internal functions in `src/vfs/search/` (`_pipeline.py`, `_indexing.py`, `_builtin.py`, `_regex.py`, `_literal.py`) follow the rule, and update their callers.
-- [ ] 3.3 Test: change the `_NATIVE_SEARCH_SHAPES` pins in `tests/unit/test_protocol_surface.py` to the keyword-only shapes, and check that no `NativeTextSearch` method takes a parameter by position.
+- [x] 3.2 Make the internal functions in `src/vfs/search/` (`_pipeline.py`, `_indexing.py`, `_builtin.py`, `_regex.py`, `_literal.py`) follow the rule, and update their callers.
+- [x] 3.3 Test: change the `_NATIVE_SEARCH_SHAPES` pins in `tests/unit/test_protocol_surface.py` to the keyword-only shapes, and check that no `NativeTextSearch` method takes a parameter by position.
   Evidences search `NativeTextSearchCapability`.
 
 ## 4. VFS

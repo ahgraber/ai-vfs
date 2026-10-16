@@ -56,7 +56,7 @@ def compile_line_regex(pattern: str) -> CompiledLineRegex:
         raise RegexCompileError(str(exc)) from exc
 
 
-def matching_lines(text: str, compiled: CompiledLineRegex) -> list[tuple[int, str]]:
+def matching_lines(text: str, *, compiled: CompiledLineRegex) -> list[tuple[int, str]]:
     """Return ``(line number, line stripped of surrounding whitespace)`` for each line ``compiled`` matches.
 
     Lines are numbered from 1; the stripped line is a match's ``match_context``.

@@ -614,7 +614,7 @@ class VFS:
     @property
     def _indexing(self) -> IndexMaintenance:
         """Native text index maintenance over this instance's stores."""
-        return IndexMaintenance(self._meta, self._blob)
+        return IndexMaintenance(self._meta, blob=self._blob)
 
     # --- stat / list ---
 
@@ -841,8 +841,8 @@ class VFS:
                 # Content that is not valid UTF-8 records an unsupported artifact; the write succeeds.
                 nts_text, nts_unsupported = decode_for_index(
                     content,
-                    nts,
-                    nts_params_hash,
+                    nts=nts,
+                    params_hash=nts_params_hash,
                     namespace_id=namespace_id,
                     path=path,
                     content_hash=content_hash,
@@ -868,7 +868,10 @@ class VFS:
                     if nts is not None:
                         if nts_text is not None:
                             nts_artifact = await nts.index_text(
-                                version_id, content_hash=content_hash, params_hash=nts_params_hash, text=nts_text
+                                version_id=version_id,
+                                content_hash=content_hash,
+                                params_hash=nts_params_hash,
+                                text=nts_text,
                             )
                             version_search_meta = {nts.provider_key: nts_artifact.to_dict()}
                         else:
@@ -1029,7 +1032,9 @@ class VFS:
                 version_id = str(ULID())
                 async with self._meta.transaction():
                     await self._retouch_blob_or_raise(src_version.content_hash)
-                    search_meta = await self._indexing.propagate_search_meta(src_version, version_id, dst)
+                    search_meta = await self._indexing.propagate_search_meta(
+                        src_version, new_version_id=version_id, path=dst
+                    )
                     new_version = VersionMeta(
                         id=version_id,
                         file_id=dst_file.id,
@@ -1336,7 +1341,9 @@ class VFS:
                 version_id = str(ULID())
                 async with self._meta.transaction():
                     await self._retouch_blob_or_raise(target.content_hash)
-                    search_meta = await self._indexing.propagate_search_meta(target, version_id, path)
+                    search_meta = await self._indexing.propagate_search_meta(
+                        target, new_version_id=version_id, path=path
+                    )
                     new_version = VersionMeta(
                         id=version_id,
                         file_id=existing.id,
@@ -1430,14 +1437,14 @@ class VFS:
             )
             if search_type == SearchType.FULLTEXT:
                 bind["params_hash"] = await self._indexing.serving_params_hash(nts)
-            parent_path = None if recursive else scope
+            parent_dir = None if recursive else scope
             start = (
                 validated_search_start(
                     decode_cursor(cursor, "search", bind),
-                    search_type,
+                    search_type=search_type,
                     native=nts is not None,
                     scope=scope,
-                    parent_path=parent_path,
+                    parent_dir=parent_dir,
                 )
                 if cursor is not None
                 else None
@@ -1451,12 +1458,12 @@ class VFS:
                 search_type=search_type,
                 find_predicates=find_predicates,
                 match_mode=match_mode,
-                parent_path=parent_path,
+                parent_dir=parent_dir,
                 read_rules=await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id),
                 limit=page_limit,
                 start=start,
             )
-            await SearchPipeline(self._meta, self._blob).dispatch(nts, run)
+            await SearchPipeline(self._meta, blob=self._blob).dispatch(nts, run=run)
         items, next_key = run.page()
         next_cursor = encode_cursor("search", bind, list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)
@@ -1768,16 +1775,16 @@ class VFS:
         """
         require_canonical(scope)
         with self._op("reindex", {"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
-            count = await self._indexing.reindex(namespace_id, scope)
+            count = await self._indexing.reindex(namespace_id, scope=scope)
         return count
 
     async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:
         """Begin a dual-profile migration with ``new_params_hash`` serving new writes."""
-        await self._indexing.migrate_profile(provider_key, new_params_hash)
+        await self._indexing.migrate_profile(provider_key, new_params_hash=new_params_hash)
 
     async def index_profile_retire(self, provider_key: str, *, params_hash: str) -> None:
         """Retire a non-serving profile and sweep its derived text artifacts."""
-        await self._indexing.retire_profile(provider_key, params_hash)
+        await self._indexing.retire_profile(provider_key, params_hash=params_hash)
 
     # --- Namespace / permission helpers ---
 

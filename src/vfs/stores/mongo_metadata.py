@@ -105,15 +105,15 @@ def _search_file_clauses(
     namespace_id: str,
     *,
     scope: str,
-    parent_path: str | None,
+    parent_dir: str | None,
     read_rules: list[Permission] | None,
 ) -> list[dict[str, Any]]:
     """Return the ``$and`` clauses selecting live search files in ``scope``, trash only in a trash scope."""
     clauses: list[dict[str, Any]] = [
         {"namespace_id": namespace_id, "is_deleted": False, "path": {"$regex": f"^{re.escape(scope)}"}}
     ]
-    if parent_path is not None:
-        clauses.append({"parent_path": parent_key(parent_path)})
+    if parent_dir is not None:
+        clauses.append({"parent_path": parent_key(parent_dir)})
     if not in_trash(scope):
         clauses.append({"path": {"$not": {"$regex": _TRASH_REGEX}}})
     if read_rules is not None:
@@ -431,7 +431,7 @@ class MongoMetadataStore:
         limit: int,
     ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
         """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
-        clauses = _search_file_clauses(namespace_id, scope=scope, parent_path=parent_dir, read_rules=read_rules)
+        clauses = _search_file_clauses(namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules)
         if after is not None:
             clauses.append({"path": {"$gt": after}})
         pipeline: list[dict[str, Any]] = [

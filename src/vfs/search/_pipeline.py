@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 import math
 import posixpath
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Protocol
 
 from vfs._paths import in_trash, parent_key
 from vfs.errors import IndexUnavailableError, ReadBudgetExceededError, ReindexRequiredError
@@ -42,15 +42,21 @@ _SEARCH_KEY_FIELDS: dict[str, Callable[[Any], bool]] = {
 }
 
 
+class _OccurrenceResults(Protocol):
+    """Return the ``(key, result)`` pairs of one occurrence: the content's ``version`` at ``path``."""
+
+    def __call__(self, *, path: str, version: VersionMeta) -> list[tuple[tuple[Any, ...], SearchResult]]: ...
+
+
 def validated_search_start(
-    key: list[Any], search_type: SearchType, *, native: bool, scope: str, parent_path: str | None
+    key: list[Any], *, search_type: SearchType, native: bool, scope: str, parent_dir: str | None
 ) -> tuple[Any, ...]:
     """Return a decoded search cursor key as the page's start position.
 
     The key shape follows the search type: ``(path,)`` for GLOB and FIND, ``(content_hash,
     path, line)`` for native REGEX, ``(path, line or None)`` for brute-force REGEX, and
     ``(score, content_hash, path)`` for FULLTEXT.  Its path must be one the minting query
-    selects: in ``scope``, directly under ``parent_path`` when set, and outside the trash
+    selects: in ``scope``, directly under ``parent_dir`` when set, and outside the trash
     unless ``scope`` is in it.  A page fetches the cursor's path on its own to resume
     inside it, so this check keeps a forged key inside the caller's query.
 
@@ -67,7 +73,7 @@ def validated_search_start(
     path = key[shape.index("path")]
     if (
         not path.startswith(scope)
-        or (parent_path is not None and posixpath.dirname(path) != parent_key(parent_path))
+        or (parent_dir is not None and posixpath.dirname(path) != parent_key(parent_dir))
         or (in_trash(path) and not in_trash(scope))
     ):
         raise ValueError("invalid cursor")
@@ -91,7 +97,7 @@ class SearchRun:
     search_type: SearchType
     find_predicates: FindPredicates | None
     match_mode: FullTextMatchMode
-    parent_path: str | None
+    parent_dir: str | None
     read_rules: list[Permission]
     limit: int
     start: tuple[Any, ...] | None
@@ -129,7 +135,7 @@ class SearchRun:
             and artifact.get("params_hash") in self.accepted_params_hashes
         )
 
-    def add(self, key: tuple[Any, ...], result: SearchResult) -> None:
+    def add(self, key: tuple[Any, ...], *, result: SearchResult) -> None:
         """Collect ``result`` unless its key is at or before the cursor position."""
         if self.start is None or self._position(key) > self._position(self.start):
             self.collected.append((key, result))
@@ -141,7 +147,7 @@ class SearchRun:
         return items, next_key
 
 
-def search_entry(file: FileMeta, version: VersionMeta) -> SearchMetaEntry:
+def search_entry(file: FileMeta, *, version: VersionMeta) -> SearchMetaEntry:
     """Return the built-in search's entry for one visible file and its current version."""
     return SearchMetaEntry(
         path=file.path,
@@ -191,20 +197,20 @@ class SearchPipeline:
     Cheap to build; a caller builds one per search.
     """
 
-    def __init__(self, meta: MetadataStore, blob: BlobStore) -> None:
+    def __init__(self, meta: MetadataStore, *, blob: BlobStore) -> None:
         self._meta = meta
         self._blob = blob
 
-    async def dispatch(self, nts: NativeTextSearch | None, run: SearchRun) -> None:
+    async def dispatch(self, nts: NativeTextSearch | None, *, run: SearchRun) -> None:
         """Fill ``run`` through the path its search type and the store's capability select."""
         if nts is not None:
             run.provider_key = nts.provider_key
             run.accepted_params_hashes = await nts.accepted_params_hashes()
-            await self._require_fresh_index(nts, run)
+            await self._require_fresh_index(nts, run=run)
             if run.search_type == SearchType.REGEX:
-                await self._search_native_regex(nts, run)
+                await self._search_native_regex(nts, run=run)
             else:
-                await self._search_fulltext(nts, run)
+                await self._search_fulltext(nts, run=run)
         elif run.search_type == SearchType.REGEX:
             await self._search_brute_force_regex(run)
         else:
@@ -215,13 +221,13 @@ class SearchPipeline:
         return await self._meta.list_search_files(
             namespace_id=run.namespace_id,
             scope=run.scope,
-            parent_dir=run.parent_path,
+            parent_dir=run.parent_dir,
             read_rules=run.read_rules,
             after=after,
             limit=limit,
         )
 
-    async def _search_file_at(self, run: SearchRun, path: str) -> tuple[FileMeta, VersionMeta] | None:
+    async def _search_file_at(self, run: SearchRun, *, path: str) -> tuple[FileMeta, VersionMeta] | None:
         """Return the visible, live search file at exactly ``path``, or ``None``.
 
         ``path`` is a cursor path, which ``validated_search_start`` has already confined to the
@@ -242,13 +248,13 @@ class SearchPipeline:
         after = run.start[0] if run.start else None
         while not run.full:
             rows, has_more = await self._search_files(run, after=after, limit=max(run.limit + 1, DEFAULT_PAGE_SIZE))
-            entries = [search_entry(file, version) for file, version in rows]
+            entries = [search_entry(file, version=version) for file, version in rows]
             if run.search_type == SearchType.GLOB:
-                results = glob_search(entries, run.query, run.scope)
+                results = glob_search(entries, pattern=run.query, scope=run.scope)
             else:
-                results = find_search(entries, run.query, run.find_predicates)
+                results = find_search(entries, query=run.query, find_predicates=run.find_predicates)
             for result in results:
-                run.add((result.path,), result)
+                run.add((result.path,), result=result)
             if not has_more:
                 return
             after = rows[-1][0].path
@@ -274,7 +280,7 @@ class SearchPipeline:
             start_path, start_line = run.start
             after = start_path
             if start_line is not None:
-                resumed = await self._search_file_at(run, start_path)
+                resumed = await self._search_file_at(run, path=start_path)
                 pending = [resumed] if resumed is not None else []
         last_read: str | None = None
         while not run.full:
@@ -299,8 +305,8 @@ class SearchPipeline:
                 budget -= 1
                 previous_read, last_read = last_read, file.path
                 text = content.decode("utf-8", errors="replace")
-                for result in regex_line_results(search_entry(file, version), text, compiled):
-                    run.add((result.path, result.line_number), result)
+                for result in regex_line_results(search_entry(file, version=version), text=text, compiled=compiled):
+                    run.add((result.path, result.line_number), result=result)
                 if run.full:
                     if run.collected[run.limit - 1][0][0] != file.path:
                         # Every file before this one is fully read, so the next page starts here.
@@ -310,7 +316,7 @@ class SearchPipeline:
                 return
             after = rows[-1][0].path
 
-    async def _search_native_regex(self, nts: NativeTextSearch, run: SearchRun) -> None:
+    async def _search_native_regex(self, nts: NativeTextSearch, *, run: SearchRun) -> None:
         """Serve REGEX from native candidates verified with RE2; key ``(content_hash, path, line)``.
 
         Candidates start inclusively at the cursor's content hash, so a cursor inside a
@@ -326,25 +332,25 @@ class SearchPipeline:
         while not run.full:
             candidates = await self._index_query(
                 run,
-                nts.regex_candidates(
-                    run.namespace_id,
+                query=nts.regex_candidates(
+                    namespace_id=run.namespace_id,
                     scope=run.scope,
                     literal=literal,
                     read_rules=run.read_rules,
-                    parent_path=run.parent_path,
+                    parent_dir=run.parent_dir,
                     start_at=start_at,
-                    batch=_REGEX_CANDIDATE_BATCH,
+                    limit=_REGEX_CANDIDATE_BATCH,
                 ),
             )
             for content_hash, text in candidates:
                 if content_hash == finished:
                     continue
                 finished = content_hash
-                matches = matching_lines(text, compiled)
+                matches = matching_lines(text, compiled=compiled)
                 if not matches:
                     continue
 
-                def line_results(path: str, version: VersionMeta, content_hash=content_hash, matches=matches):
+                def line_results(*, path: str, version: VersionMeta, content_hash=content_hash, matches=matches):
                     return [
                         (
                             (content_hash, path, number),
@@ -360,15 +366,19 @@ class SearchPipeline:
 
                 resume_path = run.start[1] if run.start and run.start[0] == content_hash else None
                 if resume_path is not None:
-                    await self._reopen_occurrence(run, content_hash, line_results, resume_path)
-                await self._emit_occurrences(nts, run, content_hash, line_results, resume_path=resume_path)
+                    await self._reopen_occurrence(
+                        run, content_hash=content_hash, results_for=line_results, path=resume_path
+                    )
+                await self._emit_occurrences(
+                    nts, run=run, content_hash=content_hash, results_for=line_results, resume_path=resume_path
+                )
                 if run.full:
                     return
             if len(candidates) < _REGEX_CANDIDATE_BATCH:
                 return
             start_at = candidates[-1][0]
 
-    async def _search_fulltext(self, nts: NativeTextSearch, run: SearchRun) -> None:
+    async def _search_fulltext(self, nts: NativeTextSearch, *, run: SearchRun) -> None:
         """Serve FULLTEXT from store-ranked candidates; key ``(score, content_hash, path)``.
 
         Candidates start inclusively at the cursor's ``(score, content_hash)``, so a cursor
@@ -379,13 +389,13 @@ class SearchPipeline:
         while not run.full:
             candidates = await self._index_query(
                 run,
-                nts.fulltext_candidates(
-                    run.namespace_id,
+                query=nts.fulltext_candidates(
+                    namespace_id=run.namespace_id,
                     scope=run.scope,
                     query=run.query,
-                    mode=run.match_mode,
+                    match_mode=run.match_mode,
                     read_rules=run.read_rules,
-                    parent_path=run.parent_path,
+                    parent_dir=run.parent_dir,
                     start_at=start_at,
                     limit=run.limit + 1,
                 ),
@@ -395,7 +405,7 @@ class SearchPipeline:
                     continue
                 finished = (score, content_hash)
 
-                def ranked_result(path: str, version: VersionMeta, content_hash=content_hash, score=score):
+                def ranked_result(*, path: str, version: VersionMeta, content_hash=content_hash, score=score):
                     return [
                         (
                             (score, content_hash, path),
@@ -405,7 +415,11 @@ class SearchPipeline:
 
                 on_cursor = run.start is not None and (run.start[0], run.start[1]) == (score, content_hash)
                 await self._emit_occurrences(
-                    nts, run, content_hash, ranked_result, resume_path=run.start[2] if on_cursor else None
+                    nts,
+                    run=run,
+                    content_hash=content_hash,
+                    results_for=ranked_result,
+                    resume_path=run.start[2] if on_cursor else None,
                 )
                 if run.full:
                     return
@@ -413,7 +427,7 @@ class SearchPipeline:
                 return
             start_at = (candidates[-1][1], candidates[-1][0])
 
-    async def _index_query(self, run: SearchRun, query: Awaitable[Any]) -> Any:
+    async def _index_query(self, run: SearchRun, *, query: Awaitable[Any]) -> Any:
         """Await a native candidate query, reporting an infrastructure failure as an index outage."""
         try:
             return await query
@@ -429,25 +443,25 @@ class SearchPipeline:
     async def _emit_occurrences(
         self,
         nts: NativeTextSearch,
+        *,
         run: SearchRun,
         content_hash: str,
-        results_for: Callable[[str, VersionMeta], list[tuple[tuple[Any, ...], SearchResult]]],
-        *,
+        results_for: _OccurrenceResults,
         resume_path: str | None = None,
     ) -> None:
         """Add the results of the visible occurrences of ``content_hash`` in path order.
 
-        ``results_for(path, version)`` returns the ``(key, result)`` pairs of one occurrence.
+        ``results_for`` returns the ``(key, result)`` pairs of one occurrence.
         When the cursor points into this content at ``resume_path``, the walk continues
         after that path, so earlier occurrences are not read again.
         """
         after = (content_hash, resume_path) if resume_path is not None else None
         while not run.full:
             rows, has_more = await nts.visible_occurrences(
-                run.namespace_id,
+                namespace_id=run.namespace_id,
                 scope=run.scope,
                 content_hashes=[content_hash],
-                parent_path=run.parent_path,
+                parent_dir=run.parent_dir,
                 read_rules=run.read_rules,
                 after=after,
                 limit=run.limit + 1,
@@ -455,8 +469,8 @@ class SearchPipeline:
             for file, version in rows:
                 if run.decided_non_match(version):
                     continue
-                for key, result in results_for(file.path, version):
-                    run.add(key, result)
+                for key, result in results_for(path=file.path, version=version):
+                    run.add(key, result=result)
                 if run.full:
                     return
             if not has_more:
@@ -466,17 +480,18 @@ class SearchPipeline:
     async def _reopen_occurrence(
         self,
         run: SearchRun,
+        *,
         content_hash: str,
-        results_for: Callable[[str, VersionMeta], list[tuple[tuple[Any, ...], SearchResult]]],
+        results_for: _OccurrenceResults,
         path: str,
     ) -> None:
         """Add the results after the cursor in the occurrence at ``path``, which yields several results."""
-        resumed = await self._search_file_at(run, path)
+        resumed = await self._search_file_at(run, path=path)
         if resumed is not None and resumed[1].content_hash == content_hash and not run.decided_non_match(resumed[1]):
-            for key, result in results_for(path, resumed[1]):
-                run.add(key, result)
+            for key, result in results_for(path=path, version=resumed[1]):
+                run.add(key, result=result)
 
-    async def _require_fresh_index(self, nts: NativeTextSearch, run: SearchRun) -> None:
+    async def _require_fresh_index(self, nts: NativeTextSearch, *, run: SearchRun) -> None:
         """Fail loud when a file this page covers lacks an identity-current index artifact.
 
         A fresh native index is authoritative; a stale one is repaired by ``vfs.reindex()``
@@ -486,11 +501,11 @@ class SearchPipeline:
         pages fails the next one.
         """
         straggler_count = await nts.count_search_stragglers(
-            run.namespace_id,
+            namespace_id=run.namespace_id,
             scope=run.scope,
             read_rules=run.read_rules,
             accepted_params_hashes=run.accepted_params_hashes,
-            parent_path=run.parent_path,
+            parent_dir=run.parent_dir,
         )
         if straggler_count:
             raise ReindexRequiredError(

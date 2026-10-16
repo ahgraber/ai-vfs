@@ -773,8 +773,8 @@ async def test_list_search_files_excludes_tombstoned_current_version(mongo_store
 
 
 @pytest.mark.asyncio
-async def test_search_files_respect_parent_path(mongo_store):
-    await store_collection_contract.check_search_files_respect_parent_path(mongo_store)
+async def test_search_files_respect_parent_dir(mongo_store):
+    await store_collection_contract.check_search_files_respect_parent_dir(mongo_store)
 
 
 @pytest.mark.asyncio

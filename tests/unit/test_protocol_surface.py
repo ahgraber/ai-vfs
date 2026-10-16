@@ -294,11 +294,11 @@ def test_exported_dataclasses_refuse_positional_fields(cls):
 
 
 _NATIVE_SEARCH_SHAPES = {
-    "index_text": "version_id, *, content_hash, params_hash, text",
-    "regex_candidates": "namespace_id, *, scope, literal, read_rules, parent_path, start_at, batch",
-    "fulltext_candidates": "namespace_id, *, scope, query, mode, read_rules, parent_path, start_at, limit",
-    "visible_occurrences": "namespace_id, *, scope, content_hashes, parent_path, read_rules, after, limit",
-    "count_search_stragglers": "namespace_id, *, scope, read_rules, accepted_params_hashes, parent_path",
+    "index_text": "*, version_id, content_hash, params_hash, text",
+    "regex_candidates": "*, namespace_id, scope, literal, read_rules, parent_dir, start_at, limit",
+    "fulltext_candidates": "*, namespace_id, scope, query, match_mode, read_rules, parent_dir, start_at, limit",
+    "visible_occurrences": "*, namespace_id, scope, content_hashes, parent_dir, read_rules, after, limit",
+    "count_search_stragglers": "*, namespace_id, scope, read_rules, accepted_params_hashes, parent_dir",
     "delete_text_artifacts": "*, content_hashes, retired_params_hashes",
 }
 
@@ -308,13 +308,20 @@ def _native_search_shapes(capability) -> dict[str, str]:
 
 
 def test_native_text_search_protocol_keyword_only_parameters():
-    """NativeTextSearchCapability: only the leading identity argument of each protocol operation is positional."""
+    """NativeTextSearchCapability: every parameter of every protocol operation is keyword-only; the signatures are pinned."""
+    for name in get_protocol_members(NativeTextSearch):
+        member = getattr(NativeTextSearch, name, None)
+        if not callable(member):
+            continue
+        parameters = list(inspect.signature(member).parameters.values())[1:]
+        positional = [p.name for p in parameters if p.kind is not inspect.Parameter.KEYWORD_ONLY]
+        assert positional == [], f"NativeTextSearch.{name} takes {positional} by position"
     assert _native_search_shapes(NativeTextSearch) == _NATIVE_SEARCH_SHAPES
 
 
 @pytest.mark.asyncio
 async def test_sqlite_native_text_search_keyword_only_parameters(vfs_no_audit):
-    """NativeTextSearchCapability: the SQLite store's capability keeps only the leading identity argument positional."""
+    """NativeTextSearchCapability: the SQLite store's capability takes every parameter by keyword."""
     capability = vfs_no_audit._meta.native_text_search()
     if capability is None:
         pytest.skip("this SQLite build has no FTS5, so the store offers no native text search")
@@ -322,7 +329,7 @@ async def test_sqlite_native_text_search_keyword_only_parameters(vfs_no_audit):
 
 
 def test_postgres_native_text_search_keyword_only_parameters():
-    """NativeTextSearchCapability: the PostgreSQL store's capability keeps only the leading identity argument positional.
+    """NativeTextSearchCapability: the PostgreSQL store's capability takes every parameter by keyword.
 
     The store opens no connection until ``initialize``, so its capability is read without a database.
     """

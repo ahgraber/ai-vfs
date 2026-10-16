@@ -24,7 +24,7 @@ from vfs.stores.postgres_metadata import _fulltext_tsquery
 
 def _compile(query: str, mode: FullTextMatchMode):
     """Build and compile the tsquery for ``query`` against the Postgres dialect."""
-    expression = _fulltext_tsquery(query, mode=mode)
+    expression = _fulltext_tsquery(query, match_mode=mode)
     assert expression is not None
     return expression.compile(dialect=postgresql.dialect())
 
@@ -57,10 +57,10 @@ def test_any_mode_single_term_reduces_to_one_call() -> None:
 
 def test_empty_query_returns_none() -> None:
     """Empty or whitespace-only queries have no terms and yield None (caller short-circuits)."""
-    assert _fulltext_tsquery("", mode=FullTextMatchMode.ANY) is None
-    assert _fulltext_tsquery("   ", mode=FullTextMatchMode.ANY) is None
-    assert _fulltext_tsquery("", mode=FullTextMatchMode.ALL) is None
-    assert _fulltext_tsquery("\t\n ", mode=FullTextMatchMode.ALL) is None
+    assert _fulltext_tsquery("", match_mode=FullTextMatchMode.ANY) is None
+    assert _fulltext_tsquery("   ", match_mode=FullTextMatchMode.ANY) is None
+    assert _fulltext_tsquery("", match_mode=FullTextMatchMode.ALL) is None
+    assert _fulltext_tsquery("\t\n ", match_mode=FullTextMatchMode.ALL) is None
 
 
 def test_terms_are_bound_params_not_interpolated() -> None:

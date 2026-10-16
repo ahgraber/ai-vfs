@@ -1032,7 +1032,9 @@ async def test_non_recursive_grep_pages(env):
     nts = vfs_obj._meta.native_text_search()
     if nts is None:
         pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
-    await nts.index_text(str(ULID()), content_hash="needle-hash", params_hash=nts.params_hash, text="a needle\n")
+    await nts.index_text(
+        version_id=str(ULID()), content_hash="needle-hash", params_hash=nts.params_hash, text="a needle\n"
+    )
     direct = {f"/src/f{index:02}.txt": "needle-hash" for index in range(30)}
     deeper = {f"/src/d{index // 30}/f{index:03}.txt": "needle-hash" for index in range(300)}
     await seed_files(vfs_obj._meta, ns.id, {**direct, **deeper}, indexed=True)

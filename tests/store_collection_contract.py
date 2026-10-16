@@ -224,7 +224,7 @@ async def check_list_search_files_excludes_tombstoned_current_version(store: Any
     assert has_more is False
 
 
-async def check_search_files_respect_parent_path(store: Any) -> None:
+async def check_search_files_respect_parent_dir(store: Any) -> None:
     """A non-recursive selection returns only direct files; ``/src/`` and ``/src`` agree."""
     await put_file(store, path="/src/a.py")
     await put_file(store, path="/src/deep/b.py")

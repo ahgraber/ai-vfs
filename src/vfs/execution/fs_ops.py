@@ -428,7 +428,7 @@ async def _grep_file(
     except RegexCompileError:
         return _page_dict([], None, clamped)
     text = (await session.read(path)).decode("utf-8", errors="replace")
-    matches = [(number, context) for number, context in matching_lines(text, compiled) if number > after]
+    matches = [(number, context) for number, context in matching_lines(text, compiled=compiled) if number > after]
     shown = matches[:size]
     next_cursor = encode_cursor("grep", bind, [shown[-1][0]]) if len(matches) > size else None
     results = [
@@ -474,7 +474,7 @@ async def _op_find(
         if cursor is not None:
             decode_cursor(cursor, "find", {"namespace": session._namespace_id, "path": resolved})
             raise ValueError("invalid cursor")
-        matched = find_entry_matches(file_stat, query, find_preds)
+        matched = find_entry_matches(file_stat, query=query, find_predicates=find_preds)
         version_number = file_stat.current_version_number
         items = [_match_item(SearchResult(path=resolved, version_number=version_number))] if matched else []
         return _page_dict(items, None, clamped)

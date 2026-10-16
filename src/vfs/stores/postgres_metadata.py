@@ -43,7 +43,7 @@ _RETRYABLE_SQLSTATES: frozenset[str] = frozenset({"40001", "40P01"})
 _PG_PARAMS_HASH: str = hashlib.sha256(b"postgres:tsvector+trgm:english:v1").hexdigest()[:16]
 
 
-def _fulltext_tsquery(query: str, *, mode: FullTextMatchMode) -> sa.ColumnElement | None:
+def _fulltext_tsquery(query: str, *, match_mode: FullTextMatchMode) -> sa.ColumnElement | None:
     """Return the tsquery for a FULLTEXT query under the ``'simple'`` config, or ``None`` when it has no terms.
 
     No term can inject SQL or raise a syntax error: terms are bound parameters only, and
@@ -56,7 +56,7 @@ def _fulltext_tsquery(query: str, *, mode: FullTextMatchMode) -> sa.ColumnElemen
     # so per-term presence is exact and a sub-trigram term such as ``s3`` is representable.
     # ALL is one plainto_tsquery over the whole query; ANY OR-combines one per term with ||.
     simple = sa.literal_column("'simple'")
-    if mode == FullTextMatchMode.ANY:
+    if match_mode == FullTextMatchMode.ANY:
         return functools.reduce(
             lambda left, right: left.op("||")(right), [sa.func.plainto_tsquery(simple, term) for term in terms]
         )
@@ -87,8 +87,8 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
 
     async def index_text(
         self,
-        version_id: str,
         *,
+        version_id: str,
         content_hash: str,
         params_hash: str,
         text: str,
@@ -117,7 +117,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         namespace_id: str,
         *,
         scope: str,
-        parent_path: str | None,
+        parent_dir: str | None,
         read_rules: list[Permission] | None,
         accepted: list[str],
     ) -> list[Any]:
@@ -127,21 +127,21 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
             search_text_artifacts.c.params_hash.in_(accepted),
             search_text_artifacts.c.content_hash.in_(
                 self._store._visible_content_hashes(
-                    namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
                 )
             ),
         ]
 
     async def regex_candidates(
         self,
-        namespace_id: str,
         *,
+        namespace_id: str,
         scope: str,
         literal: str | None,
         read_rules: list[Permission] | None = None,
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
         start_at: str | None = None,
-        batch: int,
+        limit: int,
     ) -> list[tuple[str, str]]:
         """Return REGEX candidates in ``content_hash`` order, pruned by ``raw_text LIKE '%literal%'``.
 
@@ -150,7 +150,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         serving, accepted = await self._profiles()
         sta = search_text_artifacts
         predicates = self._candidate_predicates(
-            namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules, accepted=accepted
+            namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules, accepted=accepted
         )
         if literal is not None:
             # LIKE (served by the gin_trgm_ops index) has no line semantics. The prune must not
@@ -165,7 +165,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
             .where(*predicates)
             .distinct(sta.c.content_hash)
             .order_by(sta.c.content_hash, (sta.c.params_hash == serving).desc())
-            .limit(batch)
+            .limit(limit)
         )
         async with self._store._operation():
             rows = (await self._store._db.execute(statement)).fetchall()
@@ -173,13 +173,13 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
 
     async def fulltext_candidates(
         self,
-        namespace_id: str,
         *,
+        namespace_id: str,
         scope: str,
         query: str,
-        mode: FullTextMatchMode,
+        match_mode: FullTextMatchMode,
         read_rules: list[Permission] | None = None,
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
         start_at: tuple[float, str] | None = None,
         limit: int,
     ) -> list[tuple[str, float]]:
@@ -189,7 +189,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         precision, so a ``start_at`` score read from one page compares equal to the same
         score on the next.
         """
-        tsquery = _fulltext_tsquery(query, mode=mode)
+        tsquery = _fulltext_tsquery(query, match_mode=match_mode)
         if tsquery is None:
             return []
         serving, accepted = await self._profiles()
@@ -199,7 +199,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
             sa.select(sta.c.content_hash, sa.cast(sa.func.ts_rank(tsvector, tsquery), sa.Double).label("score"))
             .where(
                 *self._candidate_predicates(
-                    namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules, accepted=accepted
+                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules, accepted=accepted
                 ),
                 tsvector.op("@@")(tsquery),
             )

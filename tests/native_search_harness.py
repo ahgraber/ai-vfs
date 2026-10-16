@@ -47,12 +47,12 @@ async def native_search(
     search_type: SearchType,
     entries: list[SearchMetaEntry],
     *,
-    mode: FullTextMatchMode = FullTextMatchMode.ALL,
+    match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
     create_files: bool = True,
 ) -> list[SearchResult]:
     """Return the results of a REGEX or FULLTEXT search of ``query`` over ``entries`` in scope ``/``.
 
-    ``target`` is a metadata store or its ``NativeTextSearch`` capability; ``mode`` applies
+    ``target`` is a metadata store or its ``NativeTextSearch`` capability; ``match_mode`` applies
     to FULLTEXT only.
     """
     store = target._store if hasattr(target, "index_text") else target
@@ -64,7 +64,9 @@ async def native_search(
         paths_by_hash.setdefault(entry.content_hash, []).append(entry)
     results: list[SearchResult] = []
     if search_type == SearchType.FULLTEXT:
-        candidates = await nts.fulltext_candidates(NAMESPACE, scope="/", query=query, mode=mode, limit=_ALL)
+        candidates = await nts.fulltext_candidates(
+            namespace_id=NAMESPACE, scope="/", query=query, match_mode=match_mode, limit=_ALL
+        )
         for content_hash, score in candidates:
             for entry in paths_by_hash.get(content_hash, []):
                 results.append(SearchResult(path=entry.path, version_number=entry.version_number, score=score))
@@ -73,7 +75,9 @@ async def native_search(
         compiled = compile_line_regex(query)
     except RegexCompileError:
         return []
-    candidates = await nts.regex_candidates(NAMESPACE, scope="/", literal=mandatory_literal(query), batch=_ALL)
+    candidates = await nts.regex_candidates(
+        namespace_id=NAMESPACE, scope="/", literal=mandatory_literal(query), limit=_ALL
+    )
     for content_hash, text in candidates:
         for entry in paths_by_hash.get(content_hash, []):
             for number, line in enumerate(text.splitlines(), start=1):

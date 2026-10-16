@@ -158,11 +158,11 @@ class BaseSqlNativeTextSearch(abc.ABC):
 
     async def visible_occurrences(
         self,
-        namespace_id: str,
         *,
+        namespace_id: str,
         scope: str,
         content_hashes: list[str],
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
         read_rules: list[Permission] | None = None,
         after: tuple[str, str] | None = None,
         limit: int,
@@ -174,7 +174,7 @@ class BaseSqlNativeTextSearch(abc.ABC):
         if not content_hashes:
             return [], False
         predicates = self._store._search_scope_predicates(
-            namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+            namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
         )
         predicates.append(versions.c.content_hash.in_(content_hashes))
         if after is not None:
@@ -200,12 +200,12 @@ class BaseSqlNativeTextSearch(abc.ABC):
 
     async def count_search_stragglers(
         self,
-        namespace_id: str,
         *,
+        namespace_id: str,
         scope: str,
         read_rules: list[Permission],
         accepted_params_hashes: set[str],
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
     ) -> int:
         """Count stale current artifacts in the visible scope with one set-based query."""
         decided = sa.and_(
@@ -218,7 +218,7 @@ class BaseSqlNativeTextSearch(abc.ABC):
             .select_from(files.join(versions, versions.c.id == files.c.current_version_id))
             .where(
                 *self._store._search_scope_predicates(
-                    namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
                 ),
                 sa.not_(sa.func.coalesce(decided, False)),
             )
@@ -613,7 +613,7 @@ class BaseSqlMetadataStore(abc.ABC):
     ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
         """Return live files in ``scope`` with their non-tombstone current versions, in path order."""
         predicates = self._search_scope_predicates(
-            namespace_id, scope=scope, parent_path=parent_dir, read_rules=read_rules
+            namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
         )
         if after is not None:
             predicates.append(path_order(files.c.path) > after)
@@ -635,7 +635,7 @@ class BaseSqlMetadataStore(abc.ABC):
         namespace_id: str,
         *,
         scope: str,
-        parent_path: str | None,
+        parent_dir: str | None,
         read_rules: list[Permission] | None,
     ) -> list[Any]:
         """Return the predicates selecting live, non-tombstone search files in ``scope``.
@@ -648,8 +648,8 @@ class BaseSqlMetadataStore(abc.ABC):
             versions.c.is_tombstone == False,  # noqa: E712
             path_startswith(files.c.path, prefix=scope),
         ]
-        if parent_path is not None:
-            predicates.append(files.c.parent_path == parent_key(parent_path))
+        if parent_dir is not None:
+            predicates.append(files.c.parent_path == parent_key(parent_dir))
         if not in_trash(scope):
             predicates.append(sa.not_(path_startswith(files.c.path, prefix=TRASH_PREFIX)))
         if read_rules is not None:
@@ -662,7 +662,7 @@ class BaseSqlMetadataStore(abc.ABC):
         namespace_id: str,
         *,
         scope: str,
-        parent_path: str | None,
+        parent_dir: str | None,
         read_rules: list[Permission] | None,
     ) -> sa.Select:
         """Return a subquery of the content hashes that visible live current versions in ``scope`` hold.
@@ -675,9 +675,7 @@ class BaseSqlMetadataStore(abc.ABC):
             select(versions.c.content_hash)
             .select_from(versions.join(files, _current_version_of_file()))
             .where(
-                *cls._search_scope_predicates(
-                    namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
-                )
+                *cls._search_scope_predicates(namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules)
             )
         )
 

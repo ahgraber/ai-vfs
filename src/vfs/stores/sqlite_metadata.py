@@ -84,8 +84,8 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
 
     async def index_text(
         self,
-        version_id: str,
         *,
+        version_id: str,
         content_hash: str,
         params_hash: str,
         text: str,
@@ -122,14 +122,14 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
 
     async def regex_candidates(
         self,
-        namespace_id: str,
         *,
+        namespace_id: str,
         scope: str,
         literal: str | None,
         read_rules: list[Permission] | None = None,
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
         start_at: str | None = None,
-        batch: int,
+        limit: int,
     ) -> list[tuple[str, str]]:
         """Return REGEX candidates admitted by the trigram index, in ``content_hash`` order.
 
@@ -148,7 +148,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             source.c.params_hash.in_(accepted),
             source.c.content_hash.in_(
                 self._store._visible_content_hashes(
-                    namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+                    namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
                 )
             ),
         ]
@@ -163,7 +163,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             sa.select(ranked.c.content_hash, ranked.c.raw_text)
             .where(ranked.c.profile_rank == 1)
             .order_by(ranked.c.content_hash)
-            .limit(batch)
+            .limit(limit)
         )
         async with self._store._operation():
             rows = (await self._store._db.execute(statement)).fetchall()
@@ -171,13 +171,13 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
 
     async def fulltext_candidates(
         self,
-        namespace_id: str,
         *,
+        namespace_id: str,
         scope: str,
         query: str,
-        mode: FullTextMatchMode,
+        match_mode: FullTextMatchMode,
         read_rules: list[Permission] | None = None,
-        parent_path: str | None = None,
+        parent_dir: str | None = None,
         start_at: tuple[float, str] | None = None,
         limit: int,
     ) -> list[tuple[str, float]]:
@@ -193,7 +193,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         # with a space (every term must appear); ANY joins them with OR. BM25 already ranks
         # documents matching more and rarer terms higher.
         phrases = ['"' + token.replace('"', '""') + '"' for token in tokens]
-        fts_query = (" OR " if mode == FullTextMatchMode.ANY else " ").join(phrases)
+        fts_query = (" OR " if match_mode == FullTextMatchMode.ANY else " ").join(phrases)
         serving, accepted = await self._profiles()
         source = _SEARCH_FTS_WORDS
         ranked = (
@@ -204,7 +204,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
                 source.c.params_hash.in_(accepted),
                 source.c.content_hash.in_(
                     self._store._visible_content_hashes(
-                        namespace_id, scope=scope, parent_path=parent_path, read_rules=read_rules
+                        namespace_id, scope=scope, parent_dir=parent_dir, read_rules=read_rules
                     )
                 ),
             )

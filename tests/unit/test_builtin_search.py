@@ -33,7 +33,7 @@ def _regex(pattern: str, path_text: dict[str, str]) -> list[SearchResult]:
     compiled = compile_line_regex(pattern)
     results: list[SearchResult] = []
     for entry, text in zip(_entries_only(list(path_text)), path_text.values()):
-        results.extend(regex_line_results(entry, text, compiled))
+        results.extend(regex_line_results(entry, text=text, compiled=compiled))
     return results
 
 
@@ -50,16 +50,16 @@ class TestGlobSearch:
     def test_non_recursive_glob_matches_only_the_scope_level(self):
         """NonRecursiveGlob: `*.py` returns the scope's direct `.py` file, not a nested one."""
         entries = _entries_only(["/src/a.py", "/src/b.txt", "/src/sub/c.py"])
-        assert _paths(glob_search(entries, "*.py", "/src/")) == {"/src/a.py"}
+        assert _paths(glob_search(entries, pattern="*.py", scope="/src/")) == {"/src/a.py"}
 
     def test_double_star_glob_matches_every_depth(self):
         """RecursiveGlob: `**/*.py` returns the `.py` files at every depth under the scope."""
         entries = _entries_only(["/src/a.py", "/src/b.txt", "/src/sub/c.py"])
-        assert _paths(glob_search(entries, "**/*.py", "/src/")) == {"/src/a.py", "/src/sub/c.py"}
+        assert _paths(glob_search(entries, pattern="**/*.py", scope="/src/")) == {"/src/a.py", "/src/sub/c.py"}
 
     def test_recursive_deeply_nested(self):
         entries = _entries_only(["/src/a.py", "/src/pkg/b.py", "/src/pkg/sub/deep/c.py"])
-        assert _paths(glob_search(entries, "**/*.py", "/src/")) == {
+        assert _paths(glob_search(entries, pattern="**/*.py", scope="/src/")) == {
             "/src/a.py",
             "/src/pkg/b.py",
             "/src/pkg/sub/deep/c.py",
@@ -68,16 +68,19 @@ class TestGlobSearch:
     def test_directory_qualified_recursive(self):
         """pkg/**/*.py must only match .py files under pkg/, not sibling dirs."""
         entries = _entries_only(["/src/a.py", "/src/pkg/b.py", "/src/pkg/sub/c.py", "/src/other/d.py"])
-        assert _paths(glob_search(entries, "pkg/**/*.py", "/src/")) == {"/src/pkg/b.py", "/src/pkg/sub/c.py"}
+        assert _paths(glob_search(entries, pattern="pkg/**/*.py", scope="/src/")) == {
+            "/src/pkg/b.py",
+            "/src/pkg/sub/c.py",
+        }
 
     def test_non_recursive_excludes_nested(self):
         """*.txt must not match files in subdirectories."""
         entries = _entries_only(["/a.txt", "/sub/b.txt"])
-        assert _paths(glob_search(entries, "*.txt", "/")) == {"/a.txt"}
+        assert _paths(glob_search(entries, pattern="*.txt", scope="/")) == {"/a.txt"}
 
     def test_glob_over_no_files_returns_nothing(self):
         """A glob over an empty file list returns no results."""
-        assert glob_search([], "*.py", "/") == []
+        assert glob_search([], pattern="*.py", scope="/") == []
 
 
 @pytest.mark.parametrize(
@@ -97,7 +100,7 @@ def test_directory_qualified_glob(pattern, expected):
     """DirectoryQualifiedGlob: a pattern matches the whole relative path, one segment per segment."""
     entries = _entries_only(["/src/tests/test_main.py", "/src/tests/unit/test_deep.py", "/src/main.py"])
 
-    assert _paths(glob_search(entries, pattern, "/src/")) == expected
+    assert _paths(glob_search(entries, pattern=pattern, scope="/src/")) == expected
 
 
 def test_glob_with_many_double_stars_stays_polynomial(monkeypatch):
@@ -125,7 +128,7 @@ def test_glob_with_many_double_stars_stays_polynomial(monkeypatch):
     results, counted = {}, {}
     for name, pattern in {"no-match": "**/" * 12 + "nomatch", "match": "**/d3/**/a.py"}.items():
         comparisons, bound = 0, len(deep.strip("/").split("/")) * len(pattern.split("/"))
-        results[name] = [result.path for result in glob_search(entries, pattern, "/")]
+        results[name] = [result.path for result in glob_search(entries, pattern=pattern, scope="/")]
         counted[name] = comparisons
 
     assert results == {"no-match": [], "match": [deep]}
@@ -142,12 +145,16 @@ class TestFindSearch:
     def test_find_returns_files_whose_name_matches(self):
         """FindByNamePattern: only the files whose name matches `*.py` are returned, at any depth."""
         entries = _entries_only(["/a.py", "/b.txt", "/sub/c.py"])
-        assert _paths(find_search(entries, "*.py", None)) == {"/a.py", "/sub/c.py"}
+        assert _paths(find_search(entries, query="*.py", find_predicates=None)) == {"/a.py", "/sub/c.py"}
 
     def test_find_matches_across_depths(self):
         """Find searches all depths within scope (unlike non-recursive glob)."""
         entries = _entries_only(["/a.txt", "/d1/b.txt", "/d1/d2/c.txt"])
-        assert _paths(find_search(entries, "*.txt", None)) == {"/a.txt", "/d1/b.txt", "/d1/d2/c.txt"}
+        assert _paths(find_search(entries, query="*.txt", find_predicates=None)) == {
+            "/a.txt",
+            "/d1/b.txt",
+            "/d1/d2/c.txt",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +212,7 @@ class TestGlobProperties:
     @given(paths=st.lists(_rel_path, min_size=0, max_size=10))
     def test_non_recursive_never_returns_nested(self, paths: list[str]):
         """Non-recursive glob *.X must never return files with / in the relative path."""
-        for r in glob_search(_entries_only(paths), "*", "/"):
+        for r in glob_search(_entries_only(paths), pattern="*", scope="/"):
             relative = r.path[1:]  # strip leading /
             assert "/" not in relative, f"Non-recursive glob returned nested path {r.path}"
 
@@ -214,8 +221,8 @@ class TestGlobProperties:
     def test_recursive_is_superset_of_non_recursive(self, paths: list[str]):
         """**/* must return at least everything * returns for the same scope."""
         entries = _entries_only(paths)
-        non_rec_paths = _paths(glob_search(entries, "*", "/"))
-        rec_paths = _paths(glob_search(entries, "**/*", "/"))
+        non_rec_paths = _paths(glob_search(entries, pattern="*", scope="/"))
+        rec_paths = _paths(glob_search(entries, pattern="**/*", scope="/"))
         assert non_rec_paths <= rec_paths, f"Non-recursive results not a subset: {non_rec_paths - rec_paths}"
 
 

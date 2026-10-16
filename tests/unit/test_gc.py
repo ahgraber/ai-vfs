@@ -244,7 +244,9 @@ class TestGarbageCollector:
         content_hash = "abandoned-hash"
         await meta.touch_blob(content_hash=content_hash)
         await blob.put(content_hash=content_hash, data=b"data")
-        await nts.index_text("v-gone", content_hash=content_hash, params_hash=nts.params_hash, text="indexed text")
+        await nts.index_text(
+            version_id="v-gone", content_hash=content_hash, params_hash=nts.params_hash, text="indexed text"
+        )
         if abandoned_by == "fence-lost":
             monkeypatch.setattr(meta, "verify_and_renew_reclaim", AsyncMock(return_value=False))
         else:
@@ -311,7 +313,9 @@ class TestGarbageCollector:
         content_hash = "stalled-text-delete"
         await meta.touch_blob(content_hash=content_hash)
         await blob.put(content_hash=content_hash, data=b"data")
-        await nts.index_text("v-gone", content_hash=content_hash, params_hash=nts.params_hash, text="indexed text")
+        await nts.index_text(
+            version_id="v-gone", content_hash=content_hash, params_hash=nts.params_hash, text="indexed text"
+        )
         events: list[str] = []
         writer: list[asyncio.Task] = []
         original_delete = nts.delete_text_artifacts

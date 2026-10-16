@@ -179,10 +179,16 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
     )
     content_hash = _hash("migrating content")
     await nts.index_text(
-        str(ULID()), content_hash=content_hash, params_hash=old_profile, text="needle from the old extractor"
+        version_id=str(ULID()),
+        content_hash=content_hash,
+        params_hash=old_profile,
+        text="needle from the old extractor",
     )
     await nts.index_text(
-        str(ULID()), content_hash=content_hash, params_hash=new_profile, text="needle from the new extractor"
+        version_id=str(ULID()),
+        content_hash=content_hash,
+        params_hash=new_profile,
+        text="needle from the new extractor",
     )
     entry = SearchMetaEntry(
         path="/migrating.txt",

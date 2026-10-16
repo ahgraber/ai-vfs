@@ -16,7 +16,7 @@ from vfs.search._regex import CompiledLineRegex, matching_lines
 from vfs.search._types import SearchMetaEntry
 
 
-def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
+def _glob_matches(segments: list[str], *, pattern: list[str]) -> bool:
     """Return whether path ``segments`` match glob ``pattern`` segments, the whole path.
 
     ``*``, ``?``, and ``[...]`` match within one segment; ``**`` matches zero or more
@@ -25,21 +25,25 @@ def _glob_matches(segments: list[str], pattern: list[str]) -> bool:
     """
 
     @functools.cache
-    def match(index: int, position: int) -> bool:
+    def match(index: int, *, position: int) -> bool:
         if position == len(pattern):
             return index == len(segments)
         if pattern[position] == "**":
-            return match(index, position + 1) or (index < len(segments) and match(index + 1, position))
+            return match(index, position=position + 1) or (
+                index < len(segments) and match(index + 1, position=position)
+            )
         return (
             index < len(segments)
             and fnmatch.fnmatchcase(segments[index], pattern[position])
-            and match(index + 1, position + 1)
+            and match(index + 1, position=position + 1)
         )
 
-    return match(0, 0)
+    return match(0, position=0)
 
 
-def find_entry_matches(entry: SearchMetaEntry | FileStat, query: str, find_predicates: FindPredicates | None) -> bool:
+def find_entry_matches(
+    entry: SearchMetaEntry | FileStat, *, query: str, find_predicates: FindPredicates | None
+) -> bool:
     """Return whether ``entry`` meets a FIND search: its name matches the ``query`` glob and every predicate."""
     name = PurePosixPath(entry.path).name
     if not fnmatch.fnmatch(name, query):
@@ -58,18 +62,18 @@ def find_entry_matches(entry: SearchMetaEntry | FileStat, query: str, find_predi
     return all(checks)
 
 
-def glob_search(entries: list[SearchMetaEntry], pattern: str, scope: str) -> list[SearchResult]:
+def glob_search(entries: list[SearchMetaEntry], *, pattern: str, scope: str) -> list[SearchResult]:
     """Return the entries whose path relative to ``scope`` matches the glob ``pattern``."""
     pattern_segments = pattern.split("/")
     return [
         SearchResult(path=entry.path, version_number=entry.version_number)
         for entry in entries
-        if _glob_matches(entry.path[len(scope) :].split("/"), pattern_segments)
+        if _glob_matches(entry.path[len(scope) :].split("/"), pattern=pattern_segments)
     ]
 
 
 def find_search(
-    entries: list[SearchMetaEntry], query: str, find_predicates: FindPredicates | None
+    entries: list[SearchMetaEntry], *, query: str, find_predicates: FindPredicates | None
 ) -> list[SearchResult]:
     """Return the entries whose name matches the ``query`` glob and every one of ``find_predicates``.
 
@@ -79,11 +83,11 @@ def find_search(
     return [
         SearchResult(path=entry.path, version_number=entry.version_number)
         for entry in entries
-        if find_entry_matches(entry, query, find_predicates)
+        if find_entry_matches(entry, query=query, find_predicates=find_predicates)
     ]
 
 
-def regex_line_results(entry: SearchMetaEntry, text: str, compiled: CompiledLineRegex) -> list[SearchResult]:
+def regex_line_results(entry: SearchMetaEntry, *, text: str, compiled: CompiledLineRegex) -> list[SearchResult]:
     """Return one result per line of ``entry``'s ``text`` that ``compiled`` matches, in line order."""
     return [
         SearchResult(
@@ -92,5 +96,5 @@ def regex_line_results(entry: SearchMetaEntry, text: str, compiled: CompiledLine
             line_number=line_number,
             match_context=context,
         )
-        for line_number, context in matching_lines(text, compiled)
+        for line_number, context in matching_lines(text, compiled=compiled)
     ]

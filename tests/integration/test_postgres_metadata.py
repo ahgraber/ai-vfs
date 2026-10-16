@@ -309,7 +309,7 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch = _ch("hello postgres world")
         artifact = await nts.index_text(
-            str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="hello postgres world"
+            version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="hello postgres world"
         )
 
         assert artifact.status == "ready"
@@ -329,14 +329,16 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch_s3 = _ch("deploy to s3")
         ch_archive = _ch("deploy to archive")
-        await nts.index_text(str(ULID()), content_hash=ch_s3, params_hash=nts.params_hash, text="deploy to s3")
         await nts.index_text(
-            str(ULID()), content_hash=ch_archive, params_hash=nts.params_hash, text="deploy to archive"
+            version_id=str(ULID()), content_hash=ch_s3, params_hash=nts.params_hash, text="deploy to s3"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_archive, params_hash=nts.params_hash, text="deploy to archive"
         )
 
         entries = [_search_meta_entry("/deploy.txt", ch_s3), _search_meta_entry("/archive.txt", ch_archive)]
         for mode in (FullTextMatchMode.ALL, FullTextMatchMode.ANY):
-            response = await native_search(nts, "s3", SearchType.FULLTEXT, entries, mode=mode)
+            response = await native_search(nts, "s3", SearchType.FULLTEXT, entries, match_mode=mode)
             assert {r.path for r in response} == {"/deploy.txt"}, (
                 f"mode={mode}: 's3' must match only the document containing it"
             )
@@ -347,7 +349,7 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch = _ch("this is a category of things")
         await nts.index_text(
-            str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="this is a category of things"
+            version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="this is a category of things"
         )
 
         entries = [_search_meta_entry("/cat.txt", ch)]
@@ -363,7 +365,9 @@ class TestPostgresNativeTextSearch:
         """
         nts = pg_store.native_text_search()
         ch = _ch("deploy to s3 bucket")
-        await nts.index_text(str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="deploy to s3 bucket")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="deploy to s3 bucket"
+        )
         entries = [_search_meta_entry("/deploy.txt", ch)]
 
         regex = await native_search(nts, "deploy", SearchType.REGEX, entries)
@@ -381,7 +385,10 @@ class TestPostgresNativeTextSearch:
         with pytest.raises(RuntimeError):
             async with pg_store.transaction():
                 await nts.index_text(
-                    str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="rolled back postgres text"
+                    version_id=str(ULID()),
+                    content_hash=ch,
+                    params_hash=nts.params_hash,
+                    text="rolled back postgres text",
                 )
                 raise RuntimeError("force rollback")
 
@@ -396,10 +403,14 @@ class TestPostgresNativeTextSearch:
         ch_b = _ch("hello world test")
         ch_c = _ch("no numbers here at all")
 
-        await nts.index_text(str(ULID()), content_hash=ch_a, params_hash=nts.params_hash, text="foo bar baz unique")
-        await nts.index_text(str(ULID()), content_hash=ch_b, params_hash=nts.params_hash, text="hello world test")
         await nts.index_text(
-            str(ULID()), content_hash=ch_c, params_hash=nts.params_hash, text="no numbers here at all"
+            version_id=str(ULID()), content_hash=ch_a, params_hash=nts.params_hash, text="foo bar baz unique"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_b, params_hash=nts.params_hash, text="hello world test"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_c, params_hash=nts.params_hash, text="no numbers here at all"
         )
 
         entries = [
@@ -421,16 +432,19 @@ class TestPostgresNativeTextSearch:
         ch_none = _ch("java scala kotlin rust go")
 
         await nts.index_text(
-            str(ULID()),
+            version_id=str(ULID()),
             content_hash=ch_high,
             params_hash=nts.params_hash,
             text="python python python python high frequency",
         )
         await nts.index_text(
-            str(ULID()), content_hash=ch_low, params_hash=nts.params_hash, text="python appears once only here low"
+            version_id=str(ULID()),
+            content_hash=ch_low,
+            params_hash=nts.params_hash,
+            text="python appears once only here low",
         )
         await nts.index_text(
-            str(ULID()), content_hash=ch_none, params_hash=nts.params_hash, text="java scala kotlin rust go"
+            version_id=str(ULID()), content_hash=ch_none, params_hash=nts.params_hash, text="java scala kotlin rust go"
         )
 
         entries = [
@@ -463,11 +477,15 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch_one = _ch("hello world")
         ch_both = _ch("hello s3 bucket")
-        await nts.index_text(str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world")
-        await nts.index_text(str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket"
+        )
 
         entries = [_search_meta_entry("/one.txt", ch_one), _search_meta_entry("/both.txt", ch_both)]
-        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
+        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
 
         paths = [r.path for r in response]
         assert set(paths) == {"/one.txt", "/both.txt"}, "ANY mode must return the union of per-term matches"
@@ -485,11 +503,15 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch_one = _ch("hello world")
         ch_both = _ch("hello s3 bucket")
-        await nts.index_text(str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world")
-        await nts.index_text(str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket"
+        )
 
         entries = [_search_meta_entry("/one.txt", ch_one), _search_meta_entry("/both.txt", ch_both)]
-        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL)
+        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
 
         assert {r.path for r in response} == {"/both.txt"}, "ALL mode must require every query term"
 
@@ -499,11 +521,15 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch_both = _ch("hello s3 bucket")
         ch_one = _ch("hello world")
-        await nts.index_text(str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket")
-        await nts.index_text(str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_both, params_hash=nts.params_hash, text="hello s3 bucket"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_one, params_hash=nts.params_hash, text="hello world"
+        )
 
         entries = [_search_meta_entry("/both.txt", ch_both), _search_meta_entry("/one.txt", ch_one)]
-        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
+        response = await native_search(nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
 
         paths = [r.path for r in response]
         assert set(paths) == {"/both.txt", "/one.txt"}
@@ -525,13 +551,17 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch_hit = _ch("hello s3 bucket")
         ch_miss = _ch("java scala kotlin")
-        await nts.index_text(str(ULID()), content_hash=ch_hit, params_hash=nts.params_hash, text="hello s3 bucket")
-        await nts.index_text(str(ULID()), content_hash=ch_miss, params_hash=nts.params_hash, text="java scala kotlin")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_hit, params_hash=nts.params_hash, text="hello s3 bucket"
+        )
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch_miss, params_hash=nts.params_hash, text="java scala kotlin"
+        )
 
         entries = [_search_meta_entry("/hit.txt", ch_hit), _search_meta_entry("/miss.txt", ch_miss)]
 
-        any_resp = await native_search(nts, "hello", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
-        all_resp = await native_search(nts, "hello", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL)
+        any_resp = await native_search(nts, "hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY)
+        all_resp = await native_search(nts, "hello", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL)
 
         assert {r.path for r in any_resp} == {"/hit.txt"}
         assert {r.path for r in any_resp} == {r.path for r in all_resp}, (
@@ -544,7 +574,7 @@ class TestPostgresNativeTextSearch:
         nts = pg_store.native_text_search()
         ch = _ch("delete me postgres content")
         await nts.index_text(
-            str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="delete me postgres content"
+            version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="delete me postgres content"
         )
 
         entries = [_search_meta_entry("/del.txt", ch)]
@@ -566,7 +596,7 @@ class TestPostgresNativeTextSearch:
 
         # Index under a synthetic old params_hash.
         await nts.index_text(
-            str(ULID()), content_hash=ch, params_hash=old_params, text="retiring this profile content"
+            version_id=str(ULID()), content_hash=ch, params_hash=old_params, text="retiring this profile content"
         )
 
         # The entry was indexed under old_params — visible when queried with old_params manually.
@@ -597,7 +627,7 @@ class TestPostgresNativeTextSearch:
         content_hash = _ch("keep me alive")
         await blob_store.put(content_hash=content_hash, data=content)
         await nts.index_text(
-            str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
+            version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
         )
 
         # A live (non-tombstone) version references the content.
@@ -657,7 +687,7 @@ class TestPostgresNativeTextSearch:
         entries = []
         for path, text in documents.items():
             ch = _ch(text)
-            await nts.index_text(str(ULID()), content_hash=ch, params_hash=nts.params_hash, text=text)
+            await nts.index_text(version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text=text)
             entries.append(_search_meta_entry(path, ch))
 
         patterns = [
@@ -697,14 +727,18 @@ class TestPostgresNativeTextSearch:
         entries = []
         for path, text in documents.items():
             ch = _ch(text)
-            await pg_nts.index_text(str(ULID()), content_hash=ch, params_hash=pg_nts.params_hash, text=text)
-            await sqlite_nts.index_text(str(ULID()), content_hash=ch, params_hash=sqlite_nts.params_hash, text=text)
+            await pg_nts.index_text(version_id=str(ULID()), content_hash=ch, params_hash=pg_nts.params_hash, text=text)
+            await sqlite_nts.index_text(
+                version_id=str(ULID()), content_hash=ch, params_hash=sqlite_nts.params_hash, text=text
+            )
             entries.append(_search_meta_entry(path, ch))
 
         async with no_task_leaks(action="raise"):
-            pg_ft = await native_search(pg_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL)
+            pg_ft = await native_search(
+                pg_nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL
+            )
             sqlite_ft = await native_search(
-                sqlite_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ALL
+                sqlite_nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ALL
             )
 
         assert {r.path for r in pg_ft} == {r.path for r in sqlite_ft} == {"/s3.txt"}, (
@@ -738,15 +772,19 @@ class TestPostgresNativeTextSearch:
         entries = []
         for path, text in documents.items():
             ch = _ch(text)
-            await pg_nts.index_text(str(ULID()), content_hash=ch, params_hash=pg_nts.params_hash, text=text)
-            await sqlite_nts.index_text(str(ULID()), content_hash=ch, params_hash=sqlite_nts.params_hash, text=text)
+            await pg_nts.index_text(version_id=str(ULID()), content_hash=ch, params_hash=pg_nts.params_hash, text=text)
+            await sqlite_nts.index_text(
+                version_id=str(ULID()), content_hash=ch, params_hash=sqlite_nts.params_hash, text=text
+            )
             entries.append(_search_meta_entry(path, ch))
 
         # Act: run the same ANY-mode FULLTEXT query against both native backends.
         async with no_task_leaks(action="raise"):
-            pg_resp = await native_search(pg_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY)
+            pg_resp = await native_search(
+                pg_nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY
+            )
             sqlite_resp = await native_search(
-                sqlite_nts, "hello s3", SearchType.FULLTEXT, entries, mode=FullTextMatchMode.ANY
+                sqlite_nts, "hello s3", SearchType.FULLTEXT, entries, match_mode=FullTextMatchMode.ANY
             )
 
         pg_paths = [r.path for r in pg_resp]
@@ -788,7 +826,7 @@ class TestPostgresNativeTextSearch:
         entries = []
         for path, text in documents.items():
             ch = _ch(text)
-            await nts.index_text(str(ULID()), content_hash=ch, params_hash=nts.params_hash, text=text)
+            await nts.index_text(version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text=text)
             entries.append(_search_meta_entry(path, ch))
         compiled = compile_line_regex(pattern)
         brute_force = {
@@ -1285,8 +1323,8 @@ async def test_list_search_files_excludes_tombstoned_current_version(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_search_files_respect_parent_path(pg_store):
-    await store_collection_contract.check_search_files_respect_parent_path(pg_store)
+async def test_search_files_respect_parent_dir(pg_store):
+    await store_collection_contract.check_search_files_respect_parent_dir(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1328,8 +1366,8 @@ async def test_candidates_limited_to_visible_scope(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_candidates_limited_to_parent_path(pg_store):
-    await native_candidate_contract.check_candidates_limited_to_parent_path(pg_store)
+async def test_candidates_limited_to_parent_dir(pg_store):
+    await native_candidate_contract.check_candidates_limited_to_parent_dir(pg_store)
 
 
 @pytest.mark.asyncio
@@ -1451,8 +1489,8 @@ async def test_visible_occurrences_paged(pg_store):
 
 
 @pytest.mark.asyncio
-async def test_count_stragglers_respects_parent_path(pg_store):
-    await native_candidate_contract.check_count_stragglers_respects_parent_path(pg_store)
+async def test_count_stragglers_respects_parent_dir(pg_store):
+    await native_candidate_contract.check_count_stragglers_respects_parent_dir(pg_store)
 
 
 @pytest.mark.asyncio

@@ -129,8 +129,8 @@ class TestNativeTextSearchStorage:
         # Index the same content twice (different version IDs, same content_hash).
         v1 = str(ULID())
         v2 = str(ULID())
-        await nts.index_text(v1, content_hash=content_hash, params_hash=nts.params_hash, text="hello world")
-        await nts.index_text(v2, content_hash=content_hash, params_hash=nts.params_hash, text="hello world")
+        await nts.index_text(version_id=v1, content_hash=content_hash, params_hash=nts.params_hash, text="hello world")
+        await nts.index_text(version_id=v2, content_hash=content_hash, params_hash=nts.params_hash, text="hello world")
 
         rows = await nts_store._execute_fetchall(
             "SELECT COUNT(*) FROM search_text_artifacts WHERE content_hash=? AND provider_key=?",
@@ -150,7 +150,10 @@ class TestNativeTextSearchStorage:
         with pytest.raises(RuntimeError):
             async with nts_store.transaction():
                 await nts.index_text(
-                    version_id, content_hash=content_hash, params_hash=nts.params_hash, text="rolled back content"
+                    version_id=version_id,
+                    content_hash=content_hash,
+                    params_hash=nts.params_hash,
+                    text="rolled back content",
                 )
                 # Also write a version row to verify both are rolled back together.
                 v = make_version("ns", file_id=file_meta.id, num=1, content_hash=content_hash)
@@ -182,7 +185,7 @@ class TestNativeTextSearchStorage:
         await nts_store.touch_blob(content_hash=content_hash)
         await blob_store.put(content_hash=content_hash, data=content)
         await nts.index_text(
-            str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
+            version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
         )
 
         # Write and immediately remove the only version reference.
@@ -225,7 +228,7 @@ class TestNativeTextSearchStorage:
         content_hash = _blake3.blake3(content).hexdigest()
         await blob_store.put(content_hash=content_hash, data=content)
         await nts.index_text(
-            str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
+            version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
         )
 
         # A live (non-tombstone) version references the content at check time.
@@ -798,7 +801,7 @@ class TestNativeTextSearchCapability:
         async def count(principal_id: str, scope: str) -> int:
             rules = await vfs_nts._meta.get_permissions(principal_id=principal_id, namespace_id=ns.id)
             return await nts.count_search_stragglers(
-                ns.id, scope=scope, read_rules=rules, accepted_params_hashes=accepted
+                namespace_id=ns.id, scope=scope, read_rules=rules, accepted_params_hashes=accepted
             )
 
         assert await count(reader.id, "/") == 1
@@ -859,9 +862,9 @@ class TestNativeTextSearchCapability:
         original_candidates = nts.regex_candidates
         text_rows_read = 0
 
-        async def count_text_rows(*args, **kwargs):
+        async def count_text_rows(**kwargs):
             nonlocal text_rows_read
-            rows = await original_candidates(*args, **kwargs)
+            rows = await original_candidates(**kwargs)
             text_rows_read += len(rows)
             return rows
 
@@ -1108,7 +1111,9 @@ class TestDerivedIndexRebuild:
             await store.close()
             pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
         ch = _hash("hello s3 bucket")
-        await nts.index_text(str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="hello s3 bucket")
+        await nts.index_text(
+            version_id=str(ULID()), content_hash=ch, params_hash=nts.params_hash, text="hello s3 bucket"
+        )
         async with store._operation():
             await store._db.exec_driver_sql(
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",
@@ -1260,8 +1265,8 @@ async def test_candidates_limited_to_visible_scope(nts_store):
 
 
 @pytest.mark.asyncio
-async def test_candidates_limited_to_parent_path(nts_store):
-    await native_candidate_contract.check_candidates_limited_to_parent_path(nts_store)
+async def test_candidates_limited_to_parent_dir(nts_store):
+    await native_candidate_contract.check_candidates_limited_to_parent_dir(nts_store)
 
 
 @pytest.mark.asyncio
@@ -1383,8 +1388,8 @@ async def test_visible_occurrences_byte_order(nts_store):
 
 
 @pytest.mark.asyncio
-async def test_count_stragglers_respects_parent_path(nts_store):
-    await native_candidate_contract.check_count_stragglers_respects_parent_path(nts_store)
+async def test_count_stragglers_respects_parent_dir(nts_store):
+    await native_candidate_contract.check_count_stragglers_respects_parent_dir(nts_store)
 
 
 @pytest.mark.asyncio
