@@ -36,7 +36,7 @@ async def heartbeat(*, interval: float = 0.01) -> AsyncIterator[Heartbeat]:
 
 
 def ticks_during_calls(
-    beat: Heartbeat, method: Callable[..., Awaitable[Any]], *, delay: float = 0.2
+    beat: Heartbeat, *, method: Callable[..., Awaitable[Any]], delay: float = 0.2
 ) -> tuple[Callable[..., Awaitable[Any]], list[int]]:
     """Wrap ``method`` so each call waits ``delay`` seconds, then runs it.
 

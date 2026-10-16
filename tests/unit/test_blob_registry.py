@@ -12,7 +12,9 @@ from vfs.errors import ConflictError, NotFoundError
 
 
 async def _bootstrap(vfs):
-    return await self_admin(vfs, {"read", "write"}, admin_name="blob-admin", namespace_name="blob-namespace")
+    return await self_admin(
+        vfs, operations={"read", "write"}, admin_name="blob-admin", namespace_name="blob-namespace"
+    )
 
 
 @pytest.mark.asyncio

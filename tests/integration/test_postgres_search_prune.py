@@ -45,7 +45,7 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def _seed(store, texts: list[str]) -> list[SearchMetaEntry]:
+async def _seed(store, *, texts: list[str]) -> list[SearchMetaEntry]:
     """Bulk-insert one ready artifact per text and return the matching search entries."""
     nts = store.native_text_search()
     now = datetime.now(timezone.utc)
@@ -120,7 +120,7 @@ def _capture_artifact_statements(store) -> list[tuple[str, object]]:
     return captured
 
 
-async def _explain(store, statement: str, parameters) -> dict:
+async def _explain(store, *, statement: str, parameters) -> dict:
     async with store._engine.connect() as conn:
         raw = await conn.exec_driver_sql(f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}", parameters)
         plan = raw.scalar()
@@ -132,16 +132,20 @@ async def test_regex_prune_reads_only_candidates(pg_store):
     """10 000 rows, 5 contain the pattern's literal: the prune reads about 5 rows, not 10 000."""
     texts = [f"filler line {index}" for index in range(_FILLER_ROWS)]
     texts += [f"needle-{index} xyzzy marker" for index in range(_MATCHING_ROWS)]
-    entries = await _seed(pg_store, texts)
+    entries = await _seed(pg_store, texts=texts)
     captured = _capture_artifact_statements(pg_store)
 
     response = await native_search(
-        pg_store.native_text_search(), r"xyzzy \w+", SearchType.REGEX, entries, create_files=False
+        pg_store.native_text_search(),
+        query=r"xyzzy \w+",
+        search_type=SearchType.REGEX,
+        entries=entries,
+        create_files=False,
     )
 
     rows_read = 0
     for statement, parameters in captured:
-        rows_read += (await _explain(pg_store, statement, parameters))["Actual Rows"]
+        rows_read += (await _explain(pg_store, statement=statement, parameters=parameters))["Actual Rows"]
     assert len({result.path for result in response}) == _MATCHING_ROWS
     assert rows_read == _MATCHING_ROWS
 
@@ -151,15 +155,19 @@ async def test_fulltext_uses_tsvector_index(pg_store):
     """The FULLTEXT match is served by the ``to_tsvector('simple', raw_text)`` expression index."""
     texts = [f"filler line {index}" for index in range(_FILLER_ROWS)]
     texts += [f"quokka sighting {index}" for index in range(_MATCHING_ROWS)]
-    entries = await _seed(pg_store, texts)
+    entries = await _seed(pg_store, texts=texts)
     captured = _capture_artifact_statements(pg_store)
 
     response = await native_search(
-        pg_store.native_text_search(), "quokka", SearchType.FULLTEXT, entries, create_files=False
+        pg_store.native_text_search(),
+        query="quokka",
+        search_type=SearchType.FULLTEXT,
+        entries=entries,
+        create_files=False,
     )
 
     [(statement, parameters)] = captured
-    plan = await _explain(pg_store, statement, parameters)
+    plan = await _explain(pg_store, statement=statement, parameters=parameters)
     assert len(response) == _MATCHING_ROWS
     assert "idx_sta_fulltext_simple" in json.dumps(plan)
 
@@ -198,7 +206,7 @@ async def test_regex_reads_one_text_per_content_during_profile_migration(pg_stor
         version_number=1,
     )
 
-    response = await native_search(nts, "needle", SearchType.REGEX, [entry])
+    response = await native_search(nts, query="needle", search_type=SearchType.REGEX, entries=[entry])
 
     assert [(result.path, result.match_context) for result in response] == [
         ("/migrating.txt", "needle from the new extractor")

@@ -23,7 +23,9 @@ from vfs.vfs import VFS
 
 
 async def _admin_with_read_write_delete(vfs):
-    return await self_admin(vfs, {"read", "write", "delete"}, admin_name="move-admin", namespace_name="move-namespace")
+    return await self_admin(
+        vfs, operations={"read", "write", "delete"}, admin_name="move-admin", namespace_name="move-namespace"
+    )
 
 
 @pytest.mark.asyncio
@@ -392,7 +394,7 @@ async def test_move_rejects_a_destination_inside_its_own_source(vfs_instance, mo
     await vfs_instance.move(
         namespace_id=namespace.id, src="/x/a.md", dst="/b.md", principal_id=principal.id, replace=True
     )
-    before = {(file.path, file.former_path) for file in await _all_files(vfs_instance, namespace.id)}
+    before = {(file.path, file.former_path) for file in await _all_files(vfs_instance, namespace_id=namespace.id)}
     check_permission = AsyncMock(side_effect=AssertionError("permission check must not run"))
     monkeypatch.setattr(vfs_instance, "_require_perm", check_permission)
 
@@ -400,16 +402,18 @@ async def test_move_rejects_a_destination_inside_its_own_source(vfs_instance, mo
         await vfs_instance.move(namespace_id=namespace.id, src=src, dst=dst, principal_id=principal.id)
 
     check_permission.assert_not_awaited()
-    assert {(file.path, file.former_path) for file in await _all_files(vfs_instance, namespace.id)} == before
+    assert {
+        (file.path, file.former_path) for file in await _all_files(vfs_instance, namespace_id=namespace.id)
+    } == before
 
 
 async def _admin_with_admin_read_write_delete(vfs):
     return await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="move-owner", namespace_name="owned-namespace"
+        vfs, operations={"admin", "read", "write", "delete"}, admin_name="move-owner", namespace_name="owned-namespace"
     )
 
 
-async def _restricted_agent(vfs, namespace_id, admin_id, grants):
+async def _restricted_agent(vfs, *, namespace_id, admin_id, grants):
     agent = await vfs.create_principal("restricted-agent")
     for prefix, operations in grants.items():
         await vfs.grant(
@@ -447,14 +451,14 @@ async def test_subtree_move_refused_unless_grants_are_uniform_over_both_subtrees
     await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=admin.id)
     if restricted_file is not None:
         await vfs_instance.write(restricted_file, namespace_id=namespace.id, data=b"secret", principal_id=admin.id)
-    before = {(file.path, file.id) for file in await _all_files(vfs_instance, namespace.id)}
-    agent = await _restricted_agent(vfs_instance, namespace.id, admin.id, grants)
+    before = {(file.path, file.id) for file in await _all_files(vfs_instance, namespace_id=namespace.id)}
+    agent = await _restricted_agent(vfs_instance, namespace_id=namespace.id, admin_id=admin.id, grants=grants)
 
     with pytest.raises(PermissionDeniedError) as raised:
         await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/out/", principal_id=agent.id)
 
     assert "private" not in str(raised.value)
-    assert {(file.path, file.id) for file in await _all_files(vfs_instance, namespace.id)} == before
+    assert {(file.path, file.id) for file in await _all_files(vfs_instance, namespace_id=namespace.id)} == before
 
 
 @pytest.mark.asyncio
@@ -463,9 +467,9 @@ async def test_subtree_move_allowed_when_narrower_grants_keep_the_needed_operati
     await vfs_instance.write("/notes/private/s.md", namespace_id=namespace.id, data=b"s", principal_id=admin.id)
     agent = await _restricted_agent(
         vfs_instance,
-        namespace.id,
-        admin.id,
-        {"/notes/": _FULL, "/notes/private/": {"read", "delete"}, "/out/": {"read", "write"}},
+        namespace_id=namespace.id,
+        admin_id=admin.id,
+        grants={"/notes/": _FULL, "/notes/private/": {"read", "delete"}, "/out/": {"read", "write"}},
     )
 
     await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/out/", principal_id=agent.id)
@@ -473,7 +477,7 @@ async def test_subtree_move_allowed_when_narrower_grants_keep_the_needed_operati
     assert await vfs_instance.read("/out/private/s.md", namespace_id=namespace.id, principal_id=agent.id) == b"s"
 
 
-async def _all_files(vfs, namespace_id):
+async def _all_files(vfs, *, namespace_id):
     listed, _ = await vfs._meta.list_dir(
         namespace_id=namespace_id, directory="/", recursive=True, include_trash=True, limit=10_000
     )

@@ -71,7 +71,7 @@ def _stub_nts(real_nts=None) -> MagicMock:
     return stub
 
 
-def _call_arguments(method, stub_method: AsyncMock) -> dict:
+def _call_arguments(method, *, stub_method: AsyncMock) -> dict:
     """Return the stub's last call bound to ``method``'s signature, keyed by parameter name."""
     call = stub_method.call_args
     return inspect.signature(method).bind(None, *call.args, **call.kwargs).arguments
@@ -103,7 +103,7 @@ def _entry(
 
 async def _agent_with_read_write(vfs: VFS) -> tuple:
     """Return ``(namespace, admin, agent)``; the agent may read and write ``/``."""
-    return await admin_and_agent(vfs, {"read", "write"})
+    return await admin_and_agent(vfs, operations={"read", "write"})
 
 
 # ---------------------------------------------------------------------------
@@ -145,7 +145,8 @@ class TestNativeCapabilityServesRegex:
 
         stub_nts.fulltext_candidates.assert_called_once()
         assert (
-            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["query"] == "content"
+            _call_arguments(NativeTextSearch.fulltext_candidates, stub_method=stub_nts.fulltext_candidates)["query"]
+            == "content"
         )
 
     @pytest.mark.asyncio
@@ -168,7 +169,9 @@ class TestNativeCapabilityServesRegex:
         )
 
         assert (
-            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["match_mode"]
+            _call_arguments(NativeTextSearch.fulltext_candidates, stub_method=stub_nts.fulltext_candidates)[
+                "match_mode"
+            ]
             == FullTextMatchMode.ANY
         )
 
@@ -187,7 +190,9 @@ class TestNativeCapabilityServesRegex:
         )
 
         assert (
-            _call_arguments(NativeTextSearch.fulltext_candidates, stub_nts.fulltext_candidates)["match_mode"]
+            _call_arguments(NativeTextSearch.fulltext_candidates, stub_method=stub_nts.fulltext_candidates)[
+                "match_mode"
+            ]
             == FullTextMatchMode.ALL
         )
 
@@ -206,7 +211,7 @@ class TestNativeCapabilityServesRegex:
             "xyz", namespace_id=ns.id, scope="/src/", search_type=SearchType.REGEX, principal_id=p.id, recursive=False
         )
 
-        arguments = _call_arguments(NativeTextSearch.regex_candidates, stub_nts.regex_candidates)
+        arguments = _call_arguments(NativeTextSearch.regex_candidates, stub_method=stub_nts.regex_candidates)
         assert (arguments["namespace_id"], arguments["scope"]) == (ns.id, "/src/")
         assert [rule.path_prefix for rule in arguments["read_rules"]] == ["/"]
         assert arguments["parent_dir"] == "/src/"
@@ -532,14 +537,14 @@ async def test_glob_and_find_page_in_path_order(vfs_no_audit, monkeypatch, nativ
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
     paths = [f"/data/f{i:03}.py" for i in range(250)]
-    await seed_files(vfs_no_audit._meta, ns.id, dict.fromkeys(paths, "h"), indexed=False)
-    await seed_files(vfs_no_audit._meta, ns.id, {"/data/other.txt": "h"}, indexed=False)
+    await seed_files(vfs_no_audit._meta, namespace_id=ns.id, paths_to_hashes=dict.fromkeys(paths, "h"), indexed=False)
+    await seed_files(vfs_no_audit._meta, namespace_id=ns.id, paths_to_hashes={"/data/other.txt": "h"}, indexed=False)
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs_no_audit.search(
             "*.py", namespace_id=ns.id, scope="/data/", search_type=search_type, principal_id=p.id, **kw
         ),
-        100,
+        page_size=100,
     )
 
     assert [len(page.items) for page in pages] == [100, 100, 50]
@@ -551,7 +556,12 @@ async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
     """GlobPageWorkBounded: a 10-result page reads a bounded batch of files from the store."""
     monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await seed_files(vfs_no_audit._meta, ns.id, {f"/data/f{i:05}.py": "h" for i in range(10_000)}, indexed=False)
+    await seed_files(
+        vfs_no_audit._meta,
+        namespace_id=ns.id,
+        paths_to_hashes={f"/data/f{i:05}.py": "h" for i in range(10_000)},
+        indexed=False,
+    )
     batch_sizes = []
     list_search_files = vfs_no_audit._meta.list_search_files
 
@@ -578,8 +588,18 @@ async def test_glob_page_work_bounded(vfs_no_audit, monkeypatch):
 async def test_sparse_glob_last_page_scans_rest(vfs_no_audit, monkeypatch):
     """SparseGlobLastPageScansRest: when only the first 10 files match, the page proves it is the last."""
     ns, _, p = await _agent_with_read_write(vfs_no_audit)
-    await seed_files(vfs_no_audit._meta, ns.id, {f"/data/a{i}.py": "h" for i in range(10)}, indexed=False)
-    await seed_files(vfs_no_audit._meta, ns.id, {f"/data/b{i:05}.txt": "h" for i in range(9_990)}, indexed=False)
+    await seed_files(
+        vfs_no_audit._meta,
+        namespace_id=ns.id,
+        paths_to_hashes={f"/data/a{i}.py": "h" for i in range(10)},
+        indexed=False,
+    )
+    await seed_files(
+        vfs_no_audit._meta,
+        namespace_id=ns.id,
+        paths_to_hashes={f"/data/b{i:05}.txt": "h" for i in range(9_990)},
+        indexed=False,
+    )
     blob_reads = count_blob_reads(vfs_no_audit, monkeypatch=monkeypatch)
 
     page = await vfs_no_audit.search(
@@ -701,7 +721,7 @@ async def test_scope_naming_a_hidden_file_looks_missing(vfs_no_audit, monkeypatc
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, admin, reader = await admin_and_reader(
         vfs_no_audit,
-        {"/": {"read"}, "/secret/": set()},
+        grants={"/": {"read"}, "/secret/": set()},
         namespace_name="scope-hidden",
         admin_name="scope-hidden-admin",
         reader_name="scope-hidden-reader",
@@ -731,7 +751,7 @@ async def test_hidden_file_scope_searches_the_readable_directory_beneath(
         monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, admin, reader = await admin_and_reader(
         vfs_no_audit,
-        {"/src/": {"read"}},
+        grants={"/src/": {"read"}},
         namespace_name="scope-hidden-parent",
         admin_name="scope-hidden-parent-admin",
         reader_name="scope-hidden-parent-reader",
@@ -750,7 +770,10 @@ async def test_hidden_file_scope_searches_the_readable_directory_beneath(
 async def test_deleted_file_scope_searches_the_directory(vfs_no_audit):
     """A deleted file is not a file: scope /old searches /old/ without refusal."""
     ns, admin = await self_admin(
-        vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="old-admin", namespace_name="scope-deleted"
+        vfs_no_audit,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="old-admin",
+        namespace_name="scope-deleted",
     )
     await vfs_no_audit.write("/old", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
     await vfs_no_audit.write("/old/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
@@ -767,7 +790,10 @@ async def test_deleted_file_scope_searches_the_directory(vfs_no_audit):
 async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
     """A trash entry as the scope is refused for a reader of its former path and looks missing to anyone else."""
     ns, admin = await self_admin(
-        vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="scope-trash"
+        vfs_no_audit,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="trash-admin",
+        namespace_name="scope-trash",
     )
     trash_path = await displace_secret(vfs_no_audit, namespace=ns, admin=admin, content=b"needle\n")
     former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=ns, admin=admin)
@@ -878,7 +904,7 @@ async def test_store_without_capability_needs_no_native_operations(tmp_path, mon
             functools.partial(
                 vfs.search, query, namespace_id=ns.id, scope="/src/", search_type=search_type, principal_id=p.id
             ),
-            2,
+            page_size=2,
         )
 
         found = [result.path for page in pages for result in page.items]
@@ -894,7 +920,7 @@ async def test_brute_force_regex_never_reads_an_unreadable_file(vfs_no_audit, mo
     """OutOfScopePathRefused: a brute-force search reads no content of a file the principal may not read."""
     monkeypatch.setattr(vfs_no_audit._meta, "native_text_search", lambda: None)
     ns, admin, reader = await admin_and_reader(
-        vfs_no_audit, {"/": {"read"}, "/hidden/": set()}, namespace_name="brute-force-scope"
+        vfs_no_audit, grants={"/": {"read"}, "/hidden/": set()}, namespace_name="brute-force-scope"
     )
     await vfs_no_audit.write("/hidden/x.txt", namespace_id=ns.id, data=b"needle hidden", principal_id=admin.id)
     await vfs_no_audit.write("/open/y.txt", namespace_id=ns.id, data=b"needle open", principal_id=admin.id)

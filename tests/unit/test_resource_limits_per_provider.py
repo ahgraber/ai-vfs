@@ -50,7 +50,7 @@ async def world(vfs_no_audit):
     from tests.vfs_world import admin_and_reader
 
     ns, admin, agent = await admin_and_reader(
-        vfs_no_audit, {"/": {"read", "write", "execute"}}, namespace_name="limits"
+        vfs_no_audit, grants={"/": {"read", "write", "execute"}}, namespace_name="limits"
     )
     await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"hello\n", principal_id=admin.id)
     return vfs_no_audit, ns, agent

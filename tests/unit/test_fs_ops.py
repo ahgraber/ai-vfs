@@ -48,7 +48,7 @@ async def _setup_vfs(vfs: VFS):
     """Bootstrap a namespace and a principal with full access; return (ns, principal)."""
     ns, _, agent = await admin_and_agent(
         vfs,
-        {"read", "write", "delete", "admin"},
+        operations={"read", "write", "delete", "admin"},
         namespace_name="testns",
         admin_name="admin-user",
         agent_name="agent-user",
@@ -235,7 +235,7 @@ class TestVerbLimitBounds:
     """ShellOperationsLayer pages per CollectionPaging, so ls, grep and find (directory or file), and glob refuse a limit outside 1..page_max."""
 
     @staticmethod
-    async def _call(fs_ops: FsOperations, verb: str, limit: int):
+    async def _call(fs_ops: FsOperations, *, verb: str, limit: int):
         if verb == "ls":
             return await fs_ops.ls("/src/", limit=limit)
         if verb == "grep_directory":
@@ -259,7 +259,7 @@ class TestVerbLimitBounds:
         fs_ops = fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=max_result_items))
 
         with pytest.raises(ValueError, match="limit must be between 1 and"):
-            await self._call(fs_ops, verb, limit)
+            await self._call(fs_ops, verb=verb, limit=limit)
 
 
 class TestGrepPropagatesColdIndex:
@@ -372,7 +372,7 @@ class TestFindWithPredicates:
         """find of a file the principal may not read answers as find of a missing path does."""
         ns, admin, reader = await admin_and_reader(
             vfs_no_audit,
-            {"/": {"read"}, "/secret/": set()},
+            grants={"/": {"read"}, "/secret/": set()},
             namespace_name="find-hidden",
             admin_name="find-hidden-admin",
             reader_name="find-hidden-reader",
@@ -488,7 +488,7 @@ async def test_ls_long_includes_size(otel_env, monkeypatch):
 
     sizes = {entry["path"]: entry["size"] for entry in result["items"]}
     assert sizes == {"/workspace/b.txt": 2, "/workspace/hello.txt": 11, "/workspace/sub/": None}
-    assert len(spans_named(exporter, "vfs.stat_many")) == 1
+    assert len(spans_named(exporter, name="vfs.stat_many")) == 1
     assert outside == []
 
 
@@ -931,13 +931,16 @@ def _verb_calls(fs_ops):
     }
 
 
-async def _write_verb_corpus(vfs_obj, session, ns, agent, count=120):
+async def _write_verb_corpus(vfs_obj, *, session, ns, agent, count=120):
     """Create ``/p/f000.txt`` onward holding ``needle``: the first written, the rest seeded with its content."""
     from tests.bulk_seed import seed_files
 
     first = await vfs_obj.write("/p/f000.txt", namespace_id=ns.id, data=b"needle\n", principal_id=agent.id)
     await seed_files(
-        vfs_obj._meta, ns.id, {f"/p/f{index:03}.txt": first.content_hash for index in range(1, count)}, indexed=True
+        vfs_obj._meta,
+        namespace_id=ns.id,
+        paths_to_hashes={f"/p/f{index:03}.txt": first.content_hash for index in range(1, count)},
+        indexed=True,
     )
     await session.cd("/p/")
 
@@ -947,7 +950,7 @@ async def _write_verb_corpus(vfs_obj, session, ns, agent, count=120):
 async def test_verb_page_clamped_by_ceiling(env, verb):
     """VerbPageClampedByCeiling: a page holds at most max_result_items, and names the ceiling only when it cut the page."""
     vfs_obj, session, ns, agent = env
-    await _write_verb_corpus(vfs_obj, session, ns, agent)
+    await _write_verb_corpus(vfs_obj, session=session, ns=ns, agent=agent)
     call = _verb_calls(fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=50)))[verb]
 
     over = await call(limit=100)
@@ -965,7 +968,7 @@ async def test_verb_page_clamped_by_ceiling(env, verb):
 async def test_verb_ceiling_not_named_when_nothing_follows(env, verb):
     """A limit above the ceiling does not report truncation when every result fits the page."""
     vfs_obj, session, ns, agent = env
-    await _write_verb_corpus(vfs_obj, session, ns, agent, count=30)
+    await _write_verb_corpus(vfs_obj, session=session, ns=ns, agent=agent, count=30)
     call = _verb_calls(fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=50)))[verb]
 
     page = await call(limit=100)
@@ -1018,7 +1021,7 @@ async def _pages(call, *args, **kwargs) -> list[dict]:
 async def test_verb_cursor_continues(env, verb):
     """VerbCursorContinues: three calls return all 120 results once, each charging one operation."""
     vfs_obj, session, ns, agent = env
-    await _write_verb_corpus(vfs_obj, session, ns, agent)
+    await _write_verb_corpus(vfs_obj, session=session, ns=ns, agent=agent)
     counter = OperationCounter(1000)
     call = _verb_calls(
         fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=50), counter=counter)
@@ -1047,7 +1050,7 @@ async def test_non_recursive_grep_pages(env):
     )
     direct = {f"/src/f{index:02}.txt": "needle-hash" for index in range(30)}
     deeper = {f"/src/d{index // 30}/f{index:03}.txt": "needle-hash" for index in range(300)}
-    await seed_files(vfs_obj._meta, ns.id, {**direct, **deeper}, indexed=True)
+    await seed_files(vfs_obj._meta, namespace_id=ns.id, paths_to_hashes={**direct, **deeper}, indexed=True)
     fs_ops = fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=10))
 
     pages = await _pages(fs_ops.grep, "needle", "/src/", recursive=False)
@@ -1063,7 +1066,7 @@ async def test_ls_pages_children(env):
 
     vfs_obj, session, ns, _agent = env
     paths = [f"/p/f{index:03}.txt" for index in range(150)] + [f"/p/d{index:03}/x.txt" for index in range(100)]
-    await seed_files(vfs_obj._meta, ns.id, dict.fromkeys(paths, "h"), indexed=False)
+    await seed_files(vfs_obj._meta, namespace_id=ns.id, paths_to_hashes=dict.fromkeys(paths, "h"), indexed=False)
     fs_ops = fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=100))
 
     pages = await _pages(fs_ops.ls, "/p/")
@@ -1074,7 +1077,7 @@ async def test_ls_pages_children(env):
     )
 
 
-async def _write_grep_file_operand(vfs_obj, ns, agent):
+async def _write_grep_file_operand(vfs_obj, *, ns, agent):
     """Write ``/p/a.txt`` with matches on lines 1, 3, and 4, and a sibling ``/p/a.txt.bak`` that also matches."""
     await vfs_obj.write(
         "/p/a.txt", namespace_id=ns.id, data=b"needle 1\nplain\nneedle 2\nneedle 3\n", principal_id=agent.id
@@ -1086,7 +1089,7 @@ async def _write_grep_file_operand(vfs_obj, ns, agent):
 async def test_grep_file_operand(env):
     """GrepFileOperand: a file path matches only that file's lines, in line order, paged by line."""
     vfs_obj, session, ns, agent = env
-    await _write_grep_file_operand(vfs_obj, ns, agent)
+    await _write_grep_file_operand(vfs_obj, ns=ns, agent=agent)
     fs_ops = fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=2))
 
     pages = await _pages(fs_ops.grep, "needle", "/p/a.txt")
@@ -1103,7 +1106,7 @@ async def test_grep_hidden_file_operand_looks_missing(vfs_no_audit):
     """InvisiblePruning: grep of a file the principal may not read answers as grep of a missing path does."""
     ns, admin, reader = await admin_and_reader(
         vfs_no_audit,
-        {"/": {"read"}, "/secret/": set()},
+        grants={"/": {"read"}, "/secret/": set()},
         namespace_name="grep-hidden",
         admin_name="grep-hidden-admin",
         reader_name="grep-hidden-reader",
@@ -1123,7 +1126,7 @@ async def test_grep_hidden_file_operand_looks_missing(vfs_no_audit):
 async def test_grep_file_operand_charges_one_operation_per_page(env):
     """GrepFileOperand: each page of a file grep is one operation."""
     vfs_obj, session, ns, agent = env
-    await _write_grep_file_operand(vfs_obj, ns, agent)
+    await _write_grep_file_operand(vfs_obj, ns=ns, agent=agent)
     counter = OperationCounter(1000)
     fs_ops = fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=2), counter=counter)
 
@@ -1136,7 +1139,7 @@ async def test_grep_file_operand_charges_one_operation_per_page(env):
 async def test_grep_file_operand_resolves_a_relative_path(env):
     """GrepFileOperand: a relative file operand resolves against the session's working directory."""
     vfs_obj, session, ns, agent = env
-    await _write_grep_file_operand(vfs_obj, ns, agent)
+    await _write_grep_file_operand(vfs_obj, ns=ns, agent=agent)
     fs_ops = fs_operations_for(session, resource_limits=ResourceLimits(max_result_items=2))
     await session.cd("/p/")
 
@@ -1177,7 +1180,7 @@ async def test_grep_file_cursor_refused_for_other_principal_and_namespace(env):
     )
     other_ns, _, other_ns_agent = await admin_and_agent(
         vfs_obj,
-        {"read", "write"},
+        operations={"read", "write"},
         namespace_name="other-ns",
         admin_name="other-ns-admin",
         agent_name="other-ns-agent",
@@ -1222,7 +1225,7 @@ async def test_grep_file_cursor_with_malformed_key_refused(env, key):
     cursor = (await fs_ops.grep("needle", "/p/a.txt"))["next_cursor"]
 
     with pytest.raises(ValueError, match="invalid cursor"):
-        await fs_ops.grep("needle", "/p/a.txt", cursor=paging_properties.with_key(cursor, key))
+        await fs_ops.grep("needle", "/p/a.txt", cursor=paging_properties.with_key(cursor, key=key))
 
 
 @pytest.mark.asyncio

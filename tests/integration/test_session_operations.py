@@ -18,7 +18,7 @@ async def _setup_session(vfs, *, cwd: str = "/workspace") -> tuple[Session, str,
     Optionally pre-positions the session at ``cwd``.
     """
     ns, _, p = await admin_and_agent(
-        vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
+        vfs, operations={"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
     )
     session = Session(vfs, namespace_id=ns.id, principal_id=p.id)
     if cwd != "/":

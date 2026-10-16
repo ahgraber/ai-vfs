@@ -26,7 +26,7 @@ from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 
 def _version(
-    ns: str, file_id: str, num: int, *, content_hash: str = "hash1", is_tombstone: bool = False
+    ns: str, *, file_id: str, num: int, content_hash: str = "hash1", is_tombstone: bool = False
 ) -> VersionMeta:
     return make_version(
         ns,
@@ -268,7 +268,7 @@ class TestFileAndVersionOps:
     @pytest.mark.asyncio
     async def test_put_version_first(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
-        v = _version("ns1", file_meta.id, 1)
+        v = _version("ns1", file_id=file_meta.id, num=1)
         await sqlite_store.put_version(version=v, expected_version=None)
         f = await sqlite_store.get_file(namespace_id="ns1", path="/a.py")
         assert f is not None
@@ -277,9 +277,9 @@ class TestFileAndVersionOps:
     @pytest.mark.asyncio
     async def test_put_version_cas_ok(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
-        v1 = _version("ns1", file_meta.id, 1)
+        v1 = _version("ns1", file_id=file_meta.id, num=1)
         await sqlite_store.put_version(version=v1, expected_version=None)
-        v2 = _version("ns1", file_meta.id, 2)
+        v2 = _version("ns1", file_id=file_meta.id, num=2)
         await sqlite_store.put_version(version=v2, expected_version=1)
         f = await sqlite_store.get_file(namespace_id="ns1", path="/a.py")
         assert f.current_version_number == 2
@@ -287,9 +287,9 @@ class TestFileAndVersionOps:
     @pytest.mark.asyncio
     async def test_put_version_cas_conflict(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
-        v1 = _version("ns1", file_meta.id, 1)
+        v1 = _version("ns1", file_id=file_meta.id, num=1)
         await sqlite_store.put_version(version=v1, expected_version=None)
-        v2 = _version("ns1", file_meta.id, 2)
+        v2 = _version("ns1", file_id=file_meta.id, num=2)
         with pytest.raises(ConflictError):
             await sqlite_store.put_version(version=v2, expected_version=99)
 
@@ -297,9 +297,9 @@ class TestFileAndVersionOps:
     async def test_put_version_cas_conflict_no_orphan(self, sqlite_store):
         """Failed CAS must not leave an orphaned version row."""
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
-        v1 = _version("ns1", file_meta.id, 1)
+        v1 = _version("ns1", file_id=file_meta.id, num=1)
         await sqlite_store.put_version(version=v1, expected_version=None)
-        v2 = _version("ns1", file_meta.id, 2)
+        v2 = _version("ns1", file_id=file_meta.id, num=2)
         with pytest.raises(ConflictError):
             await sqlite_store.put_version(version=v2, expected_version=99)
         # Trigger an auto-commit via an unrelated operation to confirm the
@@ -316,9 +316,9 @@ class TestFileAndVersionOps:
         leaving the pointer at 5 and inserting no orphan version row."""
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 6):
-            v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
+            v = _version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             await sqlite_store.put_version(version=v, expected_version=None if i == 1 else i - 1)
-        stale = _version("ns1", file_meta.id, 6, content_hash="h6")
+        stale = _version("ns1", file_id=file_meta.id, num=6, content_hash="h6")
         with pytest.raises(ConflictError):
             await sqlite_store.put_version(version=stale, expected_version=3)
         # Pointer unchanged and the rejected write left no version row behind.
@@ -339,8 +339,8 @@ class TestFileAndVersionOps:
     @pytest.mark.asyncio
     async def test_get_version_by_number(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
-        v1 = _version("ns1", file_meta.id, 1, content_hash="h1")
-        v2 = _version("ns1", file_meta.id, 2, content_hash="h2")
+        v1 = _version("ns1", file_id=file_meta.id, num=1, content_hash="h1")
+        v2 = _version("ns1", file_id=file_meta.id, num=2, content_hash="h2")
         await sqlite_store.put_version(version=v1, expected_version=None)
         await sqlite_store.put_version(version=v2, expected_version=1)
         result = await sqlite_store.get_version(file_id=file_meta.id, version_number=1)
@@ -350,7 +350,7 @@ class TestFileAndVersionOps:
     async def test_list_versions(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 4):
-            v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
+            v = _version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await sqlite_store.put_version(version=v, expected_version=ev)
         versions = (await sqlite_store.list_versions(file_id=file_meta.id, limit=10_000))[0]
@@ -558,7 +558,7 @@ class TestAuditSearchNamesGC:
     async def test_list_reclaimable_versions(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 4):
-            v = _version("ns1", file_meta.id, i, content_hash=f"h{i}")
+            v = _version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
             ev = None if i == 1 else i - 1
             await sqlite_store.put_version(version=v, expected_version=ev)
         policy = RetentionPolicy(max_recent_versions=1)
@@ -584,12 +584,12 @@ class TestAuditSearchNamesGC:
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.md")
         for number in (1, 2, 3):
             await sqlite_store.put_version(
-                version=_version("ns1", file_meta.id, number, content_hash=f"a-{number}"),
+                version=_version("ns1", file_id=file_meta.id, num=number, content_hash=f"a-{number}"),
                 expected_version=None if number == 1 else number - 1,
             )
         if deleted:
             await sqlite_store.put_version(
-                version=_version("ns1", file_meta.id, 4, content_hash="tombstone", is_tombstone=True),
+                version=_version("ns1", file_id=file_meta.id, num=4, content_hash="tombstone", is_tombstone=True),
                 expected_version=3,
             )
         policy = RetentionPolicy(max_recent_versions=0, keep_current_version=keep_current)
@@ -611,7 +611,9 @@ class TestAuditSearchNamesGC:
             file_meta = await create_file(sqlite_store, ns="ns1", path=path)
             for version_number in range(1, 4):
                 await sqlite_store.put_version(
-                    version=_version("ns1", file_meta.id, version_number, content_hash=f"{path}-{version_number}"),
+                    version=_version(
+                        "ns1", file_id=file_meta.id, num=version_number, content_hash=f"{path}-{version_number}"
+                    ),
                     expected_version=None if version_number == 1 else version_number - 1,
                 )
 
@@ -637,8 +639,8 @@ class TestAuditSearchNamesGC:
     @pytest.mark.asyncio
     async def test_delete_versions(self, sqlite_store):
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
-        v1 = _version("ns1", file_meta.id, 1)
-        v2 = _version("ns1", file_meta.id, 2)
+        v1 = _version("ns1", file_id=file_meta.id, num=1)
+        v2 = _version("ns1", file_id=file_meta.id, num=2)
         await sqlite_store.put_version(version=v1, expected_version=None)
         await sqlite_store.put_version(version=v2, expected_version=1)
         await sqlite_store.delete_versions(version_ids=[v1.id])
@@ -664,7 +666,7 @@ class TestConcurrencyAndIsolation:
         async with no_task_leaks(action="raise"):
             await asyncio.gather(
                 *[
-                    sqlite_store.put_version(version=_version("ns", files[i].id, 1), expected_version=None)
+                    sqlite_store.put_version(version=_version("ns", file_id=files[i].id, num=1), expected_version=None)
                     for i in range(20)
                 ]
             )
@@ -784,7 +786,7 @@ class TestConcurrencyAndIsolation:
         assert child_connection is not parent_connection
 
 
-def _skew_store_clock(monkeypatch, skew: timedelta) -> None:
+def _skew_store_clock(skew: timedelta, *, monkeypatch) -> None:
     """Make the SQL store module's application clock read ``skew`` ahead of real time.
 
     This is the view of a replica whose host clock has drifted; coordination state must
@@ -847,7 +849,7 @@ async def test_root_child_listing_hides_the_trash_prefix(sqlite_store):
     assert has_more is False
 
 
-async def _backdate_blob_touches(store: SQLiteMetadataStore, content_hashes: list[str], age: timedelta) -> None:
+async def _backdate_blob_touches(store: SQLiteMetadataStore, *, content_hashes: list[str], age: timedelta) -> None:
     """Set the registry touch time of ``content_hashes`` to ``age`` ago, which no store method does."""
     async with store._operation():
         await store._db.execute(
@@ -866,7 +868,7 @@ class TestBlobRegistryAndCoordination:
         await sqlite_store.touch_blob(content_hash="orphan")
         await sqlite_store.touch_blob(content_hash="referenced")
         await sqlite_store.touch_blob(content_hash="in-progress")
-        await _backdate_blob_touches(sqlite_store, ["orphan", "referenced"], timedelta(days=2))
+        await _backdate_blob_touches(sqlite_store, content_hashes=["orphan", "referenced"], age=timedelta(days=2))
         file_meta = FileMeta(
             namespace_id="ns1",
             path="/referenced.txt",
@@ -903,7 +905,7 @@ class TestBlobRegistryAndCoordination:
         hashes = ["first", "second", "orphan"]
         for content_hash in hashes:
             await sqlite_store.touch_blob(content_hash=content_hash)
-        await _backdate_blob_touches(sqlite_store, hashes, timedelta(days=2))
+        await _backdate_blob_touches(sqlite_store, content_hashes=hashes, age=timedelta(days=2))
         for namespace_id, content_hash in (("ns1", "first"), ("ns2", "second")):
             owner = await create_file(sqlite_store, ns=namespace_id, path=f"/{content_hash}.txt")
             await sqlite_store.put_version(
@@ -928,7 +930,7 @@ class TestBlobRegistryAndCoordination:
     async def test_skewed_replica_clock_cannot_take_a_live_lease(self, sqlite_store, monkeypatch):
         """Lease expiry is judged on the database clock, not the caller's."""
         assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-a", ttl=timedelta(minutes=5)) is True
-        _skew_store_clock(monkeypatch, timedelta(hours=1))
+        _skew_store_clock(timedelta(hours=1), monkeypatch=monkeypatch)
 
         assert await sqlite_store.acquire_gc_lease(key="sweep", owner="worker-b", ttl=timedelta(minutes=5)) is False
 
@@ -936,7 +938,7 @@ class TestBlobRegistryAndCoordination:
     async def test_skewed_replica_clock_cannot_claim_a_freshly_touched_blob(self, sqlite_store, monkeypatch):
         """The grace window is measured on the database clock."""
         assert await sqlite_store.touch_blob(content_hash="hash") is True
-        _skew_store_clock(monkeypatch, timedelta(days=2))
+        _skew_store_clock(timedelta(days=2), monkeypatch=monkeypatch)
 
         claimed = await sqlite_store.claim_blob_for_reclaim(
             content_hash="hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(hours=24)
@@ -953,7 +955,7 @@ class TestBlobRegistryAndCoordination:
         assert await sqlite_store.claim_blob_for_reclaim(
             content_hash="hash", owner="gc-worker", ttl=timedelta(minutes=5), grace=timedelta(seconds=-1)
         )
-        _skew_store_clock(monkeypatch, timedelta(hours=1))
+        _skew_store_clock(timedelta(hours=1), monkeypatch=monkeypatch)
 
         assert await sqlite_store.touch_blob(content_hash="hash") is False
         async with sqlite_store.transaction():

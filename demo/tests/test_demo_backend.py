@@ -226,7 +226,7 @@ def test_trim_trailing_blank_rows_all_blank_yields_empty():
     assert _trim_trailing_blank_rows([["", ""], ["", ""]]) == []
 
 
-def _tool_turn(call_id: str, result: str) -> list:
+def _tool_turn(call_id: str, *, result: str) -> list:
     """One complete read_file tool exchange: an assistant call then its return."""
     return [
         ModelResponse(parts=[ToolCallPart(tool_name="read_file", args={"path": f"/{call_id}"}, tool_call_id=call_id)]),
@@ -237,8 +237,8 @@ def _tool_turn(call_id: str, result: str) -> list:
 def test_safe_cut_never_splits_a_tool_call_from_its_return():
     messages = [
         ModelRequest(parts=[UserPromptPart(content="hi")]),
-        *_tool_turn("c1", "A"),  # indices 1 (call), 2 (return)
-        *_tool_turn("c2", "B"),  # indices 3 (call), 4 (return)
+        *_tool_turn("c1", result="A"),  # indices 1 (call), 2 (return)
+        *_tool_turn("c2", result="B"),  # indices 3 (call), 4 (return)
     ]
     # A cut at index 2 would leave c1's call in the head but its return at the boundary;
     # it must snap back to before the call (index 1).
@@ -252,8 +252,8 @@ async def test_compactor_summarizes_head_and_keeps_tail_orphan_free():
     compact = build_compactor(TestModel(custom_output_text="BRIEFING"), token_budget=1, keep_tail=2)
     messages = [
         ModelRequest(parts=[UserPromptPart(content="x" * 100)]),
-        *_tool_turn("c1", "y" * 100),
-        *_tool_turn("c2", "z" * 100),
+        *_tool_turn("c1", result="y" * 100),
+        *_tool_turn("c2", result="z" * 100),
     ]  # 5 messages, well over a 1-token budget
 
     out = await compact(messages)
@@ -276,14 +276,14 @@ async def test_compactor_summarizes_head_and_keeps_tail_orphan_free():
 @pytest.mark.asyncio
 async def test_compactor_leaves_history_under_budget_untouched():
     compact = build_compactor(TestModel(custom_output_text="unused"), token_budget=1_000_000, keep_tail=2)
-    messages = [ModelRequest(parts=[UserPromptPart(content="small")]), *_tool_turn("c1", "ok")]
+    messages = [ModelRequest(parts=[UserPromptPart(content="small")]), *_tool_turn("c1", result="ok")]
     assert await compact(messages) is messages
 
 
 def _stub_models_get(monkeypatch, *, payload=None, exc=None):
     """Replace `model_info.httpx.get` with a stub returning `payload` (200) or raising `exc`."""
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(url, *, headers=None, timeout=None):
         if exc is not None:
             raise exc
         return httpx.Response(200, json=payload, request=httpx.Request("GET", url))

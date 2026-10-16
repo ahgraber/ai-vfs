@@ -9,7 +9,7 @@ from tests.vfs_world import self_admin
 
 async def _world_with_file(vfs):
     namespace, principal = await self_admin(
-        vfs, {"read", "write"}, admin_name="call-form-admin", namespace_name="call-form-namespace"
+        vfs, operations={"read", "write"}, admin_name="call-form-admin", namespace_name="call-form-namespace"
     )
     await vfs.write("/a.md", namespace_id=namespace.id, principal_id=principal.id, data=b"text")
     return namespace, principal

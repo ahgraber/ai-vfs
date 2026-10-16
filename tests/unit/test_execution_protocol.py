@@ -123,7 +123,7 @@ class _ProviderWithoutReset:
 async def test_provider_without_reset_satisfies_protocol(vfs_no_audit):
     """ProviderWithoutResetSatisfiesProtocol: execute and capabilities are the whole protocol."""
     provider = _ProviderWithoutReset()
-    ns, _admin, agent = await admin_and_agent(vfs_no_audit, {"read", "execute"}, namespace_name="no-reset")
+    ns, _admin, agent = await admin_and_agent(vfs_no_audit, operations={"read", "execute"}, namespace_name="no-reset")
 
     with patch.object(registry, "resolve_execution_provider", return_value=provider):
         result = await vfs_no_audit.execute("ran", namespace_id=ns.id, principal_id=agent.id, provider_name="minimal")
@@ -155,7 +155,7 @@ async def test_provider_receives_arguments_by_name(vfs_no_audit):
     from vfs.protocols.fs_port import FsPort
 
     provider = _RecordingProvider()
-    ns, _admin, agent = await admin_and_agent(vfs_no_audit, {"read", "execute"}, namespace_name="by-name")
+    ns, _admin, agent = await admin_and_agent(vfs_no_audit, operations={"read", "execute"}, namespace_name="by-name")
     limits = ResourceLimits(max_operations=7)
 
     with patch.object(registry, "resolve_execution_provider", return_value=provider):

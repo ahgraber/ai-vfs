@@ -40,7 +40,7 @@ def captured_spans() -> Iterator:
         tracing._tracer._real_tracer = None  # type: ignore[attr-defined]
 
 
-def spans_named(exporter, name):
+def spans_named(exporter, *, name):
     """Return the finished spans called ``name``."""
     return [s for s in exporter.get_finished_spans() if s.name == name]
 
@@ -50,7 +50,7 @@ def root_names(exporter):
     return [s.name for s in exporter.get_finished_spans() if s.parent is None]
 
 
-def descends_from(exporter, span, ancestor):
+def descends_from(exporter, *, span, ancestor):
     """Return whether ``ancestor`` is on ``span``'s parent chain, the transitive form of :func:`children_of`."""
     by_id = {s.context.span_id: s for s in exporter.get_finished_spans()}
     parent = span.parent
@@ -61,7 +61,7 @@ def descends_from(exporter, span, ancestor):
     return False
 
 
-def children_of(exporter, parent):
+def children_of(exporter, *, parent):
     """Return the finished spans whose direct parent is ``parent``."""
     return [
         s for s in exporter.get_finished_spans() if s.parent is not None and s.parent.span_id == parent.context.span_id

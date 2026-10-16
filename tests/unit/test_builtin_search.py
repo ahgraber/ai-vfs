@@ -28,7 +28,7 @@ def _entries_only(paths: list[str]) -> list[SearchMetaEntry]:
     return [SearchMetaEntry(path=p, content_hash="00", size=0, updated_at=now, version_number=1) for p in paths]
 
 
-def _regex(pattern: str, path_text: dict[str, str]) -> list[SearchResult]:
+def _regex(pattern: str, *, path_text: dict[str, str]) -> list[SearchResult]:
     """Return the regex-line results of ``pattern`` over each path's text, in path-mapping order."""
     compiled = compile_line_regex(pattern)
     results: list[SearchResult] = []
@@ -165,7 +165,7 @@ class TestFindSearch:
 class TestRegexSearch:
     def test_single_match(self):
         """Exactly one match returned with correct line number and context."""
-        results = _regex("TODO", {"/src/main.py": "line 1\nline 2\n# TODO: fix this\nline 4\n"})
+        results = _regex("TODO", path_text={"/src/main.py": "line 1\nline 2\n# TODO: fix this\nline 4\n"})
         assert results == [
             SearchResult(
                 path="/src/main.py",
@@ -176,21 +176,21 @@ class TestRegexSearch:
         ]
 
     def test_multiple_matches_same_file(self):
-        results = _regex("TODO", {"/a.py": "TODO first\nclean\nTODO second\n"})
+        results = _regex("TODO", path_text={"/a.py": "TODO first\nclean\nTODO second\n"})
         assert [r.line_number for r in results] == [1, 3]
 
     def test_regex_returns_only_the_matching_file(self):
         """GrepMatchesContent: of two files, only the one containing the pattern is returned."""
-        results = _regex("HERE", {"/a.py": "match HERE\n", "/b.py": "nothing\n"})
+        results = _regex("HERE", path_text={"/a.py": "match HERE\n", "/b.py": "nothing\n"})
         assert [r.path for r in results] == ["/a.py"]
 
     def test_regex_without_a_match_returns_nothing(self):
         """GrepNoMatch: a pattern no line contains returns no results."""
-        assert _regex("NOTFOUND", {"/src/main.py": "nothing here\n"}) == []
+        assert _regex("NOTFOUND", path_text={"/src/main.py": "nothing here\n"}) == []
 
     def test_regex_over_an_empty_file_returns_nothing(self):
         """GrepNoMatch: an empty file has no line to match."""
-        assert _regex("anything", {"/a.py": ""}) == []
+        assert _regex("anything", path_text={"/a.py": ""}) == []
 
 
 # ---------------------------------------------------------------------------
@@ -244,7 +244,7 @@ class TestRegexProperties:
     @given(lines=_lines_with_literal)
     def test_line_numbers_are_the_lines_containing_the_literal(self, lines: list[tuple[str, bool]]):
         """GrepMatchesContent: the results are exactly the lines containing the literal, by line number."""
-        results = _regex("abc", {"/f.txt": "\n".join(line for line, _ in lines)})
+        results = _regex("abc", path_text={"/f.txt": "\n".join(line for line, _ in lines)})
 
         expected = [number for number, (_, has_literal) in enumerate(lines, start=1) if has_literal]
         assert [r.line_number for r in results] == expected
@@ -253,7 +253,7 @@ class TestRegexProperties:
     @given(lines=_lines_with_literal)
     def test_match_context_is_the_matching_line(self, lines: list[tuple[str, bool]]):
         """GrepMatchesContent: each result's match_context is its stripped line, which contains the literal."""
-        results = _regex("abc", {"/f.txt": "\n".join(line for line, _ in lines)})
+        results = _regex("abc", path_text={"/f.txt": "\n".join(line for line, _ in lines)})
 
         assert results, "every drawn example has a line containing the literal"
         for r in results:
@@ -284,18 +284,18 @@ async def brute_force_vfs(tmp_path, monkeypatch):
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
     vfs.blob_reads = count_blob_reads(vfs, monkeypatch=monkeypatch)
     ns, admin = await self_admin(
-        vfs, {"admin", "read", "write"}, admin_name="brute-admin", namespace_name="brute-namespace"
+        vfs, operations={"admin", "read", "write"}, admin_name="brute-admin", namespace_name="brute-namespace"
     )
     yield vfs, ns.id, admin.id
     await vfs.close()
 
 
-async def _write_numbered(vfs, ns_id, principal_id, contents: list[bytes]) -> list[str]:
-    """Write ``contents`` to ``/f00.txt``, ``/f01.txt``, … and return the paths in path order."""
+async def _write_numbered(vfs, *, namespace_id, principal_id, data_items: list[bytes]) -> list[str]:
+    """Write ``data_items`` to ``/f00.txt``, ``/f01.txt``, … and return the paths in path order."""
     paths = []
-    for index, content in enumerate(contents):
+    for index, data in enumerate(data_items):
         path = f"/f{index:02}.txt"
-        await vfs.write(path, namespace_id=ns_id, data=content, principal_id=principal_id)
+        await vfs.write(path, namespace_id=namespace_id, data=data, principal_id=principal_id)
         paths.append(path)
     return paths
 
@@ -305,7 +305,12 @@ async def test_brute_force_page_within_budget(brute_force_vfs):
     """BruteForceRegexPageWithinBudget: 5 matches in the first of 12 files, limit=5, budget 10."""
     vfs, ns_id, principal_id = brute_force_vfs
     first = b"needle 1\nneedle 2\nneedle 3\nneedle 4\nneedle 5\n"
-    await _write_numbered(vfs, ns_id, principal_id, [first] + [f"plain {i}".encode() for i in range(11)])
+    await _write_numbered(
+        vfs,
+        namespace_id=ns_id,
+        principal_id=principal_id,
+        data_items=[first] + [f"plain {i}".encode() for i in range(11)],
+    )
     vfs.blob_reads.clear()
 
     page = await vfs.search(
@@ -335,13 +340,13 @@ async def test_brute_force_look_ahead_finds_next_result(brute_force_vfs):
     vfs, ns_id, principal_id = brute_force_vfs
     contents = [b"plain"] * 8
     contents[0], contents[2] = b"needle a", b"needle b"
-    await _write_numbered(vfs, ns_id, principal_id, contents)
+    await _write_numbered(vfs, namespace_id=ns_id, principal_id=principal_id, data_items=contents)
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs.search(
             "needle", namespace_id=ns_id, scope="/", search_type=SearchType.REGEX, principal_id=principal_id, **kw
         ),
-        1,
+        page_size=1,
     )
 
     assert [[r.path for r in page.items] for page in pages] == [["/f00.txt"], ["/f02.txt"]]
@@ -351,7 +356,9 @@ async def test_brute_force_look_ahead_finds_next_result(brute_force_vfs):
 async def test_brute_force_budget_exceeded(brute_force_vfs):
     """BruteForceRegexBudgetExceeded, BudgetCeilingEnforced, RegexFallbackToBruteForce: 11 non-matching files exceed the budget after 10 reads."""
     vfs, ns_id, principal_id = brute_force_vfs
-    await _write_numbered(vfs, ns_id, principal_id, [f"plain {i}".encode() for i in range(11)])
+    await _write_numbered(
+        vfs, namespace_id=ns_id, principal_id=principal_id, data_items=[f"plain {i}".encode() for i in range(11)]
+    )
     vfs.blob_reads.clear()
 
     with pytest.raises(ReadBudgetExceededError):
@@ -380,7 +387,12 @@ async def test_brute_force_cursor_does_not_reread_files(brute_force_vfs):
     """A budget-stop cursor resumes after the last file read: the next page reads none of them."""
     vfs, ns_id, principal_id = brute_force_vfs
     first = b"needle 1\nneedle 2\n"
-    await _write_numbered(vfs, ns_id, principal_id, [first] + [f"plain {i}".encode() for i in range(14)])
+    await _write_numbered(
+        vfs,
+        namespace_id=ns_id,
+        principal_id=principal_id,
+        data_items=[first] + [f"plain {i}".encode() for i in range(14)],
+    )
     vfs.blob_reads.clear()
 
     page = await vfs.search(
@@ -408,7 +420,9 @@ async def test_brute_force_cursor_does_not_reread_files(brute_force_vfs):
 async def test_brute_force_cursor_after_a_finished_file_does_not_reread_it(brute_force_vfs):
     """A page whose look-ahead result lies in a later file resumes after the last page file."""
     vfs, ns_id, principal_id = brute_force_vfs
-    await _write_numbered(vfs, ns_id, principal_id, [b"needle 1\nneedle 2\n", b"needle 3\n"])
+    await _write_numbered(
+        vfs, namespace_id=ns_id, principal_id=principal_id, data_items=[b"needle 1\nneedle 2\n", b"needle 3\n"]
+    )
     first_hash = (await vfs.versions("/f00.txt", namespace_id=ns_id, principal_id=principal_id)).items[0].content_hash
 
     page = await vfs.search(
@@ -434,7 +448,12 @@ async def test_brute_force_cursor_after_a_finished_file_does_not_reread_it(brute
 async def test_brute_force_cursor_skips_files_read_before_the_look_ahead(brute_force_vfs):
     """Non-matching files read between the last result and the look-ahead are not read again."""
     vfs, ns_id, principal_id = brute_force_vfs
-    await _write_numbered(vfs, ns_id, principal_id, [b"needle 1", b"plain 1", b"plain 2", b"needle 2"])
+    await _write_numbered(
+        vfs,
+        namespace_id=ns_id,
+        principal_id=principal_id,
+        data_items=[b"needle 1", b"plain 1", b"plain 2", b"needle 2"],
+    )
     plain_hashes = {
         (await vfs.versions(path, namespace_id=ns_id, principal_id=principal_id)).items[0].content_hash
         for path in ("/f01.txt", "/f02.txt")
@@ -479,7 +498,7 @@ async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_
             recursive=False,
             **kw,
         ),
-        2,
+        page_size=2,
     )
 
     assert [[(r.path, r.line_number) for r in page.items] for page in pages] == [
@@ -492,7 +511,7 @@ async def test_brute_force_resume_inside_a_path_of_a_non_recursive_search(brute_
 async def test_brute_force_invalid_pattern_matches_nothing_and_reads_no_file(brute_force_vfs):
     """RegexContentSearch: a pattern RE2 cannot compile matches nothing, in one final page, reading no file."""
     vfs, ns_id, principal_id = brute_force_vfs
-    await _write_numbered(vfs, ns_id, principal_id, [b"needle"] * 3)
+    await _write_numbered(vfs, namespace_id=ns_id, principal_id=principal_id, data_items=[b"needle"] * 3)
     vfs.blob_reads.clear()
 
     page = await vfs.search(
@@ -529,5 +548,5 @@ async def test_brute_force_cursor_with_malformed_key_refused(brute_force_vfs, ke
             search_type=SearchType.REGEX,
             principal_id=principal_id,
             limit=1,
-            cursor=paging_properties.with_key(cursor, key),
+            cursor=paging_properties.with_key(cursor, key=key),
         )

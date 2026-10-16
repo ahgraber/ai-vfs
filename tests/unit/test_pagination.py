@@ -18,20 +18,23 @@ from vfs.protocols.search import FindPredicates
 
 async def _admin_with_admin_read_write_delete(vfs):
     return await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="pagination-admin", namespace_name="pagination-namespace"
+        vfs,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="pagination-admin",
+        namespace_name="pagination-namespace",
     )
 
 
 @pytest.mark.asyncio
 async def test_list_paged_exactly_once(vfs_instance):
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _seed_files(vfs_instance, namespace, [f"/data/file-{index:03}.txt" for index in range(250)])
+    await _seed_files(vfs_instance, namespace=namespace, paths=[f"/data/file-{index:03}.txt" for index in range(250)])
 
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs_instance.list(
             "/data/", namespace_id=namespace.id, principal_id=principal.id, recursive=True, **kw
         ),
-        100,
+        page_size=100,
     )
 
     assert [len(page.items) for page in pages] == [100, 100, 50]
@@ -125,7 +128,7 @@ async def test_regex_results_paged(vfs_instance):
             principal_id=principal.id,
             **kw,
         ),
-        100,
+        page_size=100,
     )
 
     assert [len(page.items) for page in pages] == [100, 100, 50]
@@ -141,20 +144,20 @@ async def test_regex_results_paged(vfs_instance):
         assert lines == sorted(lines)
 
 
-async def _pages_after(first_cursor, fetch, page_size):
+async def _pages_after(first_cursor, *, fetch, page_size):
     """Follow ``fetch(limit=, cursor=)`` from ``first_cursor`` to its last page through ``page_all``."""
 
     async def resume(*, limit, cursor):
         return await fetch(limit=limit, cursor=cursor or first_cursor)
 
-    pages, _ = await paging_properties.page_all(resume, page_size)
+    pages, _ = await paging_properties.page_all(resume, page_size=page_size)
     return pages
 
 
-async def _remaining_paths(vfs, namespace_id, principal_id, cursor, query, search_type, **kwargs):
+async def _remaining_paths(vfs, *, namespace_id, principal_id, cursor, query, search_type, **kwargs):
     pages = await _pages_after(
         cursor,
-        lambda **kw: vfs.search(
+        fetch=lambda **kw: vfs.search(
             query,
             namespace_id=namespace_id,
             scope="/text/",
@@ -163,7 +166,7 @@ async def _remaining_paths(vfs, namespace_id, principal_id, cursor, query, searc
             **kw,
             **kwargs,
         ),
-        1,
+        page_size=1,
     )
     return [result.path for page in pages for result in page.items]
 
@@ -188,7 +191,14 @@ async def test_regex_paging_continues_after_the_cursor_row_stops_matching(vfs_in
     first, cursor = result_page.items, result_page.next_cursor
     await vfs_instance.write("/text/b.txt", namespace_id=namespace.id, data=b"no match now", principal_id=principal.id)
 
-    rest = await _remaining_paths(vfs_instance, namespace.id, principal.id, cursor, "needle", SearchType.REGEX)
+    rest = await _remaining_paths(
+        vfs_instance,
+        namespace_id=namespace.id,
+        principal_id=principal.id,
+        cursor=cursor,
+        query="needle",
+        search_type=SearchType.REGEX,
+    )
 
     assert [result.path for result in first] == ["/text/a.txt", "/text/b.txt"]
     assert rest == ["/text/c.txt", "/text/d.txt"]
@@ -218,11 +228,11 @@ async def test_fulltext_paging_continues_after_the_cursor_rows_score_changes(vfs
 
     rest = await _remaining_paths(
         vfs_instance,
-        namespace.id,
-        principal.id,
-        cursor,
-        "alpha beta",
-        SearchType.FULLTEXT,
+        namespace_id=namespace.id,
+        principal_id=principal.id,
+        cursor=cursor,
+        query="alpha beta",
+        search_type=SearchType.FULLTEXT,
         match_mode=FullTextMatchMode.ANY,
     )
 
@@ -250,7 +260,7 @@ async def test_fulltext_any_pages_in_rank_order(vfs_instance):
             match_mode=FullTextMatchMode.ANY,
             **kw,
         ),
-        1,
+        page_size=1,
     )
     results = [result for page in pages for result in page.items]
 
@@ -316,7 +326,7 @@ _MODEL_SETTINGS = settings(
 @pytest.mark.asyncio
 async def test_listings_match_model(vfs_instance, case):
     """list and list_children page to the model's entries, in byte order, over arbitrary trees and grants."""
-    await paging_properties.check_listings_match_model(vfs_instance, case)
+    await paging_properties.check_listings_match_model(vfs_instance, case=case)
 
 
 @_MODEL_SETTINGS
@@ -324,29 +334,29 @@ async def test_listings_match_model(vfs_instance, case):
 @pytest.mark.asyncio
 async def test_versions_match_model(vfs_instance, case):
     """versions pages to the model's version numbers for any history length and limit."""
-    await paging_properties.check_versions_match_model(vfs_instance, case)
+    await paging_properties.check_versions_match_model(vfs_instance, case=case)
 
 
 # --- CollectionPaging: list and list_children ---
 
 
-async def _write_files(vfs, namespace, principal, paths):
+async def _write_files(vfs, *, namespace, principal, paths):
     for path in paths:
         await vfs.write(path, namespace_id=namespace.id, data=b"x", principal_id=principal.id)
 
 
-async def _seed_files(vfs, namespace, paths):
+async def _seed_files(vfs, *, namespace, paths):
     """Insert live, unindexed files at ``paths`` directly into the store, for listing tests that read no content."""
-    await seed_files(vfs._meta, namespace.id, dict.fromkeys(paths, "h"), indexed=False)
+    await seed_files(vfs._meta, namespace_id=namespace.id, paths_to_hashes=dict.fromkeys(paths, "h"), indexed=False)
 
 
-async def _list_page(vfs, namespace, principal, path="/data/", **kwargs):
+async def _list_page(vfs, *, namespace, principal, path="/data/", **kwargs):
     return await vfs.list(
         path, namespace_id=namespace.id, principal_id=principal.id, recursive=kwargs.pop("recursive", True), **kwargs
     )
 
 
-async def _children_page(vfs, namespace, principal, path="/data/", **kwargs):
+async def _children_page(vfs, *, namespace, principal, path="/data/", **kwargs):
     return await vfs.list_children(path, namespace_id=namespace.id, principal_id=principal.id, **kwargs)
 
 
@@ -357,19 +367,19 @@ _COLLECTION_OPERATIONS = {"list": _list_page, "list_children": _children_page}
 _HISTORY_PATH = "/data/history.txt"
 
 
-async def _versions_page(vfs, namespace, principal, path=_HISTORY_PATH, **kwargs):
+async def _versions_page(vfs, *, namespace, principal, path=_HISTORY_PATH, **kwargs):
     return await vfs.versions(path, namespace_id=namespace.id, principal_id=principal.id, **kwargs)
 
 
-async def _write_history(vfs, namespace, principal, count, path=_HISTORY_PATH):
+async def _write_history(vfs, *, namespace, principal, count, path=_HISTORY_PATH):
     for number in range(1, count + 1):
         await vfs.write(path, namespace_id=namespace.id, data=f"v{number}".encode(), principal_id=principal.id)
 
 
-def _search_operation(search_type: SearchType, query: str):
+def _search_operation(search_type: SearchType, *, query: str):
     """Return a paged-operation callable that runs ``search_type`` over ``/data/``."""
 
-    async def search_page(vfs, namespace, principal, path="/data/", **kwargs):
+    async def search_page(vfs, *, namespace, principal, path="/data/", **kwargs):
         return await vfs.search(
             query, namespace_id=namespace.id, scope=path, search_type=search_type, principal_id=principal.id, **kwargs
         )
@@ -379,10 +389,10 @@ def _search_operation(search_type: SearchType, query: str):
 
 #: Search types over files whose content is ``x``: each type matches every file.
 _SEARCH_OPERATIONS = {
-    "search-glob": _search_operation(SearchType.GLOB, "**/*"),
-    "search-find": _search_operation(SearchType.FIND, "*"),
-    "search-regex": _search_operation(SearchType.REGEX, "x"),
-    "search-fulltext": _search_operation(SearchType.FULLTEXT, "x"),
+    "search-glob": _search_operation(SearchType.GLOB, query="**/*"),
+    "search-find": _search_operation(SearchType.FIND, query="*"),
+    "search-regex": _search_operation(SearchType.REGEX, query="x"),
+    "search-fulltext": _search_operation(SearchType.FULLTEXT, query="x"),
 }
 
 #: Every paged operation whose limit and cursor binding the shared tests check.
@@ -393,9 +403,11 @@ _PAGED_OPERATIONS = {**_COLLECTION_OPERATIONS, "versions": _versions_page, **_SE
 async def test_limit_is_a_maximum(vfs_instance):
     """LimitIsAMaximum: 7 files and limit=10 give one page of 7 with no cursor."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(7)])
+    await _write_files(
+        vfs_instance, namespace=namespace, principal=principal, paths=[f"/data/f{i}.txt" for i in range(7)]
+    )
 
-    page = await _list_page(vfs_instance, namespace, principal, limit=10)
+    page = await _list_page(vfs_instance, namespace=namespace, principal=principal, limit=10)
 
     assert len(page.items) == 7
     assert page.next_cursor is None
@@ -408,9 +420,11 @@ async def test_limit_is_a_maximum(vfs_instance):
 async def test_default_page_size_applies(small_page_vfs, operation):
     """DefaultPageSizeApplies: without limit, a page holds the configured default size."""
     namespace, principal = await _admin_with_admin_read_write_delete(small_page_vfs)
-    await _write_files(small_page_vfs, namespace, principal, [f"/data/f{i}.txt" for i in range(8)])
+    await _write_files(
+        small_page_vfs, namespace=namespace, principal=principal, paths=[f"/data/f{i}.txt" for i in range(8)]
+    )
 
-    page = await _COLLECTION_OPERATIONS[operation](small_page_vfs, namespace, principal)
+    page = await _COLLECTION_OPERATIONS[operation](small_page_vfs, namespace=namespace, principal=principal)
 
     assert len(page.items) == 5
     assert page.next_cursor is not None
@@ -422,14 +436,18 @@ async def test_exact_multiple_has_no_empty_final_page(vfs_instance, operation):
     """ExactMultipleHasNoEmptyFinalPage: 200 items at limit=100 give exactly two pages."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     if operation == "versions":
-        await _write_history(vfs_instance, namespace, principal, 200)
+        await _write_history(vfs_instance, namespace=namespace, principal=principal, count=200)
     elif operation in _COLLECTION_OPERATIONS:
-        await _seed_files(vfs_instance, namespace, [f"/data/f{i:03}.txt" for i in range(200)])
+        await _seed_files(vfs_instance, namespace=namespace, paths=[f"/data/f{i:03}.txt" for i in range(200)])
     else:
-        await _write_files(vfs_instance, namespace, principal, [f"/data/f{i:03}.txt" for i in range(200)])
+        await _write_files(
+            vfs_instance, namespace=namespace, principal=principal, paths=[f"/data/f{i:03}.txt" for i in range(200)]
+        )
     fetch = _PAGED_OPERATIONS[operation]
 
-    pages, _ = await paging_properties.page_all(lambda **kw: fetch(vfs_instance, namespace, principal, **kw), 100)
+    pages, _ = await paging_properties.page_all(
+        lambda **kw: fetch(vfs_instance, namespace=namespace, principal=principal, **kw), page_size=100
+    )
 
     assert [len(page.items) for page in pages] == [100, 100]
 
@@ -442,16 +460,26 @@ async def test_limit_out_of_range_refused(vfs_instance, operation, limit):
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
 
     with pytest.raises(ValueError, match="limit"):
-        await _PAGED_OPERATIONS[operation](vfs_instance, namespace, principal, limit=limit)
+        await _PAGED_OPERATIONS[operation](vfs_instance, namespace=namespace, principal=principal, limit=limit)
 
 
 #: Calls that must refuse a cursor minted for a recursive ``list`` of ``/data/`` in the first namespace.
 _LIST_CURSOR_MISUSES = {
-    "other-path": lambda vfs, ns, other_ns, who, cursor: _list_page(vfs, ns, who, path="/other/", cursor=cursor),
-    "non-recursive": lambda vfs, ns, other_ns, who, cursor: _list_page(vfs, ns, who, recursive=False, cursor=cursor),
-    "other-namespace": lambda vfs, ns, other_ns, who, cursor: _list_page(vfs, other_ns, who, cursor=cursor),
-    "search": lambda vfs, ns, other_ns, who, cursor: _SEARCH_OPERATIONS["search-glob"](vfs, ns, who, cursor=cursor),
-    "list_children": lambda vfs, ns, other_ns, who, cursor: _children_page(vfs, ns, who, cursor=cursor),
+    "other-path": lambda vfs, *, ns, other_ns, who, cursor: _list_page(
+        vfs, namespace=ns, principal=who, path="/other/", cursor=cursor
+    ),
+    "non-recursive": lambda vfs, *, ns, other_ns, who, cursor: _list_page(
+        vfs, namespace=ns, principal=who, recursive=False, cursor=cursor
+    ),
+    "other-namespace": lambda vfs, *, ns, other_ns, who, cursor: _list_page(
+        vfs, namespace=other_ns, principal=who, cursor=cursor
+    ),
+    "search": lambda vfs, *, ns, other_ns, who, cursor: _SEARCH_OPERATIONS["search-glob"](
+        vfs, namespace=ns, principal=who, cursor=cursor
+    ),
+    "list_children": lambda vfs, *, ns, other_ns, who, cursor: _children_page(
+        vfs, namespace=ns, principal=who, cursor=cursor
+    ),
 }
 
 
@@ -462,11 +490,15 @@ async def test_cursor_refused_for_other_arguments(vfs_instance, misuse):
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     other_namespace = await vfs_instance.create_namespace("pagination-other", principal_id=principal.id)
     await vfs_instance.bootstrap_admin(principal_id=principal.id, namespace_id=other_namespace.id)
-    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
-    cursor = (await _list_page(vfs_instance, namespace, principal, limit=1)).next_cursor
+    await _write_files(
+        vfs_instance, namespace=namespace, principal=principal, paths=[f"/data/f{i}.txt" for i in range(3)]
+    )
+    cursor = (await _list_page(vfs_instance, namespace=namespace, principal=principal, limit=1)).next_cursor
 
     with pytest.raises(ValueError, match=r"minted for list\(.*'/data/'"):
-        await _LIST_CURSOR_MISUSES[misuse](vfs_instance, namespace, other_namespace, principal, cursor)
+        await _LIST_CURSOR_MISUSES[misuse](
+            vfs_instance, ns=namespace, other_ns=other_namespace, who=principal, cursor=cursor
+        )
 
 
 #: Calls that must refuse a ``list_children`` cursor for ``/data/`` or a ``versions`` cursor for
@@ -474,25 +506,33 @@ async def test_cursor_refused_for_other_arguments(vfs_instance, misuse):
 _CHILDREN_AND_VERSIONS_CURSOR_MISUSES = {
     "children-other-path": (
         "list_children",
-        lambda vfs, ns, other_ns, who, cursor: _children_page(vfs, ns, who, path="/other/", cursor=cursor),
+        lambda vfs, *, ns, other_ns, who, cursor: _children_page(
+            vfs, namespace=ns, principal=who, path="/other/", cursor=cursor
+        ),
     ),
     "children-other-namespace": (
         "list_children",
-        lambda vfs, ns, other_ns, who, cursor: _children_page(vfs, other_ns, who, cursor=cursor),
+        lambda vfs, *, ns, other_ns, who, cursor: _children_page(
+            vfs, namespace=other_ns, principal=who, cursor=cursor
+        ),
     ),
     "children-as-non-recursive-list": (
         "list_children",
-        lambda vfs, ns, other_ns, who, cursor: _list_page(vfs, ns, who, recursive=False, cursor=cursor),
+        lambda vfs, *, ns, other_ns, who, cursor: _list_page(
+            vfs, namespace=ns, principal=who, recursive=False, cursor=cursor
+        ),
     ),
     "versions-other-path": (
         "versions",
-        lambda vfs, ns, other_ns, who, cursor: _versions_page(
-            vfs, ns, who, path="/data/other-history.txt", cursor=cursor
+        lambda vfs, *, ns, other_ns, who, cursor: _versions_page(
+            vfs, namespace=ns, principal=who, path="/data/other-history.txt", cursor=cursor
         ),
     ),
     "versions-other-namespace": (
         "versions",
-        lambda vfs, ns, other_ns, who, cursor: _versions_page(vfs, other_ns, who, cursor=cursor),
+        lambda vfs, *, ns, other_ns, who, cursor: _versions_page(
+            vfs, namespace=other_ns, principal=who, cursor=cursor
+        ),
     ),
 }
 
@@ -513,20 +553,23 @@ async def test_children_and_versions_cursors_refused_for_other_arguments(vfs_ins
     )
     for space in (namespace, other_namespace):
         await _write_files(
-            vfs_instance, space, principal, [f"/{d}/f{i}.txt" for d in ("data", "other") for i in range(3)]
+            vfs_instance,
+            namespace=space,
+            principal=principal,
+            paths=[f"/{d}/f{i}.txt" for d in ("data", "other") for i in range(3)],
         )
         for path in (_HISTORY_PATH, "/data/other-history.txt"):
-            await _write_history(vfs_instance, space, principal, 3, path=path)
+            await _write_history(vfs_instance, namespace=space, principal=principal, count=3, path=path)
     kind, call = _CHILDREN_AND_VERSIONS_CURSOR_MISUSES[misuse]
     if kind == "list_children":
-        cursor = (await _children_page(vfs_instance, namespace, principal, limit=1)).next_cursor
+        cursor = (await _children_page(vfs_instance, namespace=namespace, principal=principal, limit=1)).next_cursor
         minted_for = r"minted for list_children\(.*'/data/'"
     else:
-        cursor = (await _versions_page(vfs_instance, namespace, principal, limit=1)).next_cursor
+        cursor = (await _versions_page(vfs_instance, namespace=namespace, principal=principal, limit=1)).next_cursor
         minted_for = rf"minted for versions\(.*'{_HISTORY_PATH}'"
 
     with pytest.raises(ValueError, match=minted_for):
-        await call(vfs_instance, namespace, other_namespace, principal, cursor)
+        await call(vfs_instance, ns=namespace, other_ns=other_namespace, who=principal, cursor=cursor)
 
 
 @pytest.mark.asyncio
@@ -542,13 +585,15 @@ async def test_cursor_refused_for_other_principal(vfs_instance, operation):
         path_prefix="/",
         operations={"read"},
     )
-    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
-    await _write_history(vfs_instance, namespace, principal, 3)
+    await _write_files(
+        vfs_instance, namespace=namespace, principal=principal, paths=[f"/data/f{i}.txt" for i in range(3)]
+    )
+    await _write_history(vfs_instance, namespace=namespace, principal=principal, count=3)
     fetch = _PAGED_OPERATIONS[operation]
-    cursor = (await fetch(vfs_instance, namespace, principal, limit=1)).next_cursor
+    cursor = (await fetch(vfs_instance, namespace=namespace, principal=principal, limit=1)).next_cursor
 
     with pytest.raises(ValueError, match=f"minted for {operation.split('-')[0]}\\("):
-        await fetch(vfs_instance, namespace, other, limit=1, cursor=cursor)
+        await fetch(vfs_instance, namespace=namespace, principal=other, limit=1, cursor=cursor)
 
 
 #: A search that mints a cursor, and the same search with exactly one argument other than
@@ -574,7 +619,9 @@ _SEARCH_ARGUMENT_CHANGES = {
 async def test_search_cursor_refused_for_other_arguments(vfs_instance, argument):
     """CursorRefusedForOtherArguments: a search cursor is accepted only with the arguments that minted it."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
+    await _write_files(
+        vfs_instance, namespace=namespace, principal=principal, paths=[f"/data/f{i}.txt" for i in range(3)]
+    )
     minted_with, changed = _SEARCH_ARGUMENT_CHANGES[argument]
 
     async def search(*, query, search_type, scope="/data/", **kwargs):
@@ -600,12 +647,16 @@ async def test_cursor_survives_writes(vfs_instance):
     """CursorSurvivesWrites: a later write and an unrelated delete do not invalidate a cursor."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     stable = [f"/data/f{i}.txt" for i in range(4)]
-    await _write_files(vfs_instance, namespace, principal, [*stable, "/elsewhere.txt"])
-    first = await _list_page(vfs_instance, namespace, principal, limit=2)
+    await _write_files(vfs_instance, namespace=namespace, principal=principal, paths=[*stable, "/elsewhere.txt"])
+    first = await _list_page(vfs_instance, namespace=namespace, principal=principal, limit=2)
 
     await vfs_instance.write("/data/g-later.txt", namespace_id=namespace.id, data=b"x", principal_id=principal.id)
     await vfs_instance.delete("/elsewhere.txt", namespace_id=namespace.id, principal_id=principal.id)
-    rest = await _pages_after(first.next_cursor, lambda **kw: _list_page(vfs_instance, namespace, principal, **kw), 2)
+    rest = await _pages_after(
+        first.next_cursor,
+        fetch=lambda **kw: _list_page(vfs_instance, namespace=namespace, principal=principal, **kw),
+        page_size=2,
+    )
     listed = [entry.path for page in [first, *rest] for entry in page.items]
 
     assert listed == [*stable, "/data/g-later.txt"]
@@ -619,13 +670,17 @@ async def test_cursor_survives_writes_on_every_paged_collection(vfs_instance, op
     """
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     stable = [f"/data/f{i}.txt" for i in range(4)]
-    await _write_files(vfs_instance, namespace, principal, [*stable, "/elsewhere.txt"])
+    await _write_files(vfs_instance, namespace=namespace, principal=principal, paths=[*stable, "/elsewhere.txt"])
     fetch = _PAGED_OPERATIONS[operation]
-    first = await fetch(vfs_instance, namespace, principal, limit=2)
+    first = await fetch(vfs_instance, namespace=namespace, principal=principal, limit=2)
 
     await vfs_instance.write("/data/g-later.txt", namespace_id=namespace.id, data=b"x", principal_id=principal.id)
     await vfs_instance.delete("/elsewhere.txt", namespace_id=namespace.id, principal_id=principal.id)
-    rest = await _pages_after(first.next_cursor, lambda **kw: fetch(vfs_instance, namespace, principal, **kw), 2)
+    rest = await _pages_after(
+        first.next_cursor,
+        fetch=lambda **kw: fetch(vfs_instance, namespace=namespace, principal=principal, **kw),
+        page_size=2,
+    )
     paths = [item.path for page in [first, *rest] for item in page.items]
 
     assert [paths.count(path) for path in stable] == [1, 1, 1, 1]
@@ -651,14 +706,14 @@ async def test_versions_of_a_path_with_no_file_raises_not_found(vfs_instance):
 async def test_versions_cursor_after_move_raises_not_found(vfs_instance):
     """VersionsCursorAfterMoveNotFound: a history cursor replayed after its file moved away raises NotFoundError."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_history(vfs_instance, namespace, principal, 5)
-    first = await _versions_page(vfs_instance, namespace, principal, limit=2)
+    await _write_history(vfs_instance, namespace=namespace, principal=principal, count=5)
+    first = await _versions_page(vfs_instance, namespace=namespace, principal=principal, limit=2)
     await vfs_instance.move(
         namespace_id=namespace.id, src=_HISTORY_PATH, dst="/data/moved.txt", principal_id=principal.id
     )
 
     with pytest.raises(NotFoundError):
-        await _versions_page(vfs_instance, namespace, principal, limit=2, cursor=first.next_cursor)
+        await _versions_page(vfs_instance, namespace=namespace, principal=principal, limit=2, cursor=first.next_cursor)
     moved = [
         v
         async for v in vfs_instance.iter_versions(
@@ -675,12 +730,14 @@ async def test_versions_cursor_survives_a_newer_version(vfs_instance):
     and every version that existed when paging began appears exactly once.
     """
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_history(vfs_instance, namespace, principal, 5)
-    first = await _versions_page(vfs_instance, namespace, principal, limit=2)
+    await _write_history(vfs_instance, namespace=namespace, principal=principal, count=5)
+    first = await _versions_page(vfs_instance, namespace=namespace, principal=principal, limit=2)
 
     await vfs_instance.write(_HISTORY_PATH, namespace_id=namespace.id, data=b"v6", principal_id=principal.id)
     rest = await _pages_after(
-        first.next_cursor, lambda **kw: _versions_page(vfs_instance, namespace, principal, **kw), 2
+        first.next_cursor,
+        fetch=lambda **kw: _versions_page(vfs_instance, namespace=namespace, principal=principal, **kw),
+        page_size=2,
     )
 
     assert [v.version_number for page in [first, *rest] for v in page.items] == [5, 4, 3, 2, 1]
@@ -701,20 +758,22 @@ async def test_cursor_does_not_disclose_hidden_path(vfs_instance, monkeypatch, o
         operation = "search-regex"
     namespace, principal, reader = await admin_and_reader(
         vfs_instance,
-        {"/": {"read"}, "/data/secret/": set()},
+        grants={"/": {"read"}, "/data/secret/": set()},
         namespace_name="pagination-namespace",
         admin_name="pagination-admin",
         reader_name="pagination-limited-reader",
     )
     await _write_files(
         vfs_instance,
-        namespace,
-        principal,
-        [f"/data/a{i}.txt" for i in range(3)] + [f"/data/secret/s{i}.txt" for i in range(3)] + ["/data/z.txt"],
+        namespace=namespace,
+        principal=principal,
+        paths=[f"/data/a{i}.txt" for i in range(3)] + [f"/data/secret/s{i}.txt" for i in range(3)] + ["/data/z.txt"],
     )
     fetch = {**_COLLECTION_OPERATIONS, **_SEARCH_OPERATIONS}[operation]
 
-    pages, keys = await paging_properties.page_all(lambda **kw: fetch(vfs_instance, namespace, reader, **kw), 1)
+    pages, keys = await paging_properties.page_all(
+        lambda **kw: fetch(vfs_instance, namespace=namespace, principal=reader, **kw), page_size=1
+    )
 
     assert keys
     assert not any("secret" in str(key) for key in keys)
@@ -738,10 +797,16 @@ async def test_children_interleave_by_name(vfs_instance, limit):
     ``/p/a.txt`` (``/`` is 0x2F, ``.`` is 0x2E).
     """
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, ["/p/b.txt", "/p/a.txt", "/p/a/x.txt", "/p/c/y.txt"])
+    await _write_files(
+        vfs_instance,
+        namespace=namespace,
+        principal=principal,
+        paths=["/p/b.txt", "/p/a.txt", "/p/a/x.txt", "/p/c/y.txt"],
+    )
 
     pages, _ = await paging_properties.page_all(
-        lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), limit
+        lambda **kw: _children_page(vfs_instance, namespace=namespace, principal=principal, path="/p/", **kw),
+        page_size=limit,
     )
 
     assert [(type(item).__name__, item.path) for page in pages for item in page.items] == [
@@ -756,10 +821,11 @@ async def test_children_interleave_by_name(vfs_instance, limit):
 async def test_children_name_tie_file_first(vfs_instance):
     """ChildrenNameTieFileFirst: a file and a directory of the same name list file first, across a page boundary."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, ["/p/x", "/p/x/inner.txt"])
+    await _write_files(vfs_instance, namespace=namespace, principal=principal, paths=["/p/x", "/p/x/inner.txt"])
 
     pages, _ = await paging_properties.page_all(
-        lambda **kw: _children_page(vfs_instance, namespace, principal, path="/p/", **kw), 1
+        lambda **kw: _children_page(vfs_instance, namespace=namespace, principal=principal, path="/p/", **kw),
+        page_size=1,
     )
 
     assert [(type(item).__name__, item.path) for page in pages for item in page.items] == [
@@ -775,10 +841,10 @@ async def test_children_name_tie_file_first(vfs_instance):
 async def test_history_paged_to_end(vfs_instance):
     """HistoryPagedToEnd, ListVersionsNewestFirst: 5 versions at limit=3 give 5, 4, 3 then 2, 1."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_history(vfs_instance, namespace, principal, 5)
+    await _write_history(vfs_instance, namespace=namespace, principal=principal, count=5)
 
     pages, _ = await paging_properties.page_all(
-        lambda **kw: _versions_page(vfs_instance, namespace, principal, **kw), 3
+        lambda **kw: _versions_page(vfs_instance, namespace=namespace, principal=principal, **kw), page_size=3
     )
 
     assert [[version.version_number for version in page.items] for page in pages] == [[5, 4, 3], [2, 1]]
@@ -811,12 +877,20 @@ _MALFORMED_SEARCH_KEYS = [
 async def test_search_cursor_with_malformed_key_refused(vfs_instance, operation, key):
     """A search cursor whose key has the wrong shape for its search type is an invalid cursor."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    await _write_files(vfs_instance, namespace, principal, [f"/data/f{i}.txt" for i in range(3)])
+    await _write_files(
+        vfs_instance, namespace=namespace, principal=principal, paths=[f"/data/f{i}.txt" for i in range(3)]
+    )
     fetch = _SEARCH_OPERATIONS[operation]
-    cursor = (await fetch(vfs_instance, namespace, principal, limit=1)).next_cursor
+    cursor = (await fetch(vfs_instance, namespace=namespace, principal=principal, limit=1)).next_cursor
 
     with pytest.raises(ValueError, match="invalid cursor"):
-        await fetch(vfs_instance, namespace, principal, limit=1, cursor=paging_properties.with_key(cursor, key))
+        await fetch(
+            vfs_instance,
+            namespace=namespace,
+            principal=principal,
+            limit=1,
+            cursor=paging_properties.with_key(cursor, key=key),
+        )
 
 
 #: Any JSON value a tampered cursor key could hold, including paths and hashes of the scope.
@@ -854,24 +928,30 @@ async def test_tampered_search_cursor_stays_inside_the_callers_results(vfs_insta
         suffix = str(ULID())
         namespace, admin, reader = await admin_and_reader(
             vfs_instance,
-            {"/": {"read"}, "/data/secret/": set()},
+            grants={"/": {"read"}, "/data/secret/": set()},
             namespace_name=f"tamper-{suffix}",
             admin_name=f"tamper-admin-{suffix}",
             reader_name=f"tamper-reader-{suffix}",
         )
         await _write_files(
             vfs_instance,
-            namespace,
-            admin,
-            [f"/data/a{i}.txt" for i in range(3)] + ["/data/secret/s0.txt", "/data/z.txt"],
+            namespace=namespace,
+            principal=admin,
+            paths=[f"/data/a{i}.txt" for i in range(3)] + ["/data/secret/s0.txt", "/data/z.txt"],
         )
         fetch = _SEARCH_OPERATIONS[operation]
-        visible = {item.path for item in (await fetch(vfs_instance, namespace, reader, limit=1000)).items}
-        cursor = (await fetch(vfs_instance, namespace, reader, limit=1)).next_cursor
+        visible = {
+            item.path for item in (await fetch(vfs_instance, namespace=namespace, principal=reader, limit=1000)).items
+        }
+        cursor = (await fetch(vfs_instance, namespace=namespace, principal=reader, limit=1)).next_cursor
 
         try:
             page = await fetch(
-                vfs_instance, namespace, reader, limit=2, cursor=paging_properties.with_key(cursor, key)
+                vfs_instance,
+                namespace=namespace,
+                principal=reader,
+                limit=2,
+                cursor=paging_properties.with_key(cursor, key=key),
             )
         except ValueError:
             return
@@ -897,7 +977,7 @@ async def test_regex_cursor_resuming_inside_a_hidden_file_reveals_nothing(vfs_in
         monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
     namespace, admin, reader = await admin_and_reader(
         vfs_instance,
-        {"/": {"read"}, "/data/secret/": set()},
+        grants={"/": {"read"}, "/data/secret/": set()},
         namespace_name="hidden-resume-namespace",
         admin_name="hidden-resume-admin",
         reader_name="hidden-resume-reader",
@@ -906,10 +986,16 @@ async def test_regex_cursor_resuming_inside_a_hidden_file_reveals_nothing(vfs_in
     for path in ["/data/a.txt", "/data/b.txt", hidden]:
         await vfs_instance.write(path, namespace_id=namespace.id, data=b"x\nx\n", principal_id=admin.id)
     fetch = _SEARCH_OPERATIONS["search-regex"]
-    cursor = (await fetch(vfs_instance, namespace, reader, limit=1)).next_cursor
+    cursor = (await fetch(vfs_instance, namespace=namespace, principal=reader, limit=1)).next_cursor
     forged = [cursor_key(cursor)[0], hidden, 1] if native else [hidden, 1]
 
-    page = await fetch(vfs_instance, namespace, reader, limit=10, cursor=paging_properties.with_key(cursor, forged))
+    page = await fetch(
+        vfs_instance,
+        namespace=namespace,
+        principal=reader,
+        limit=10,
+        cursor=paging_properties.with_key(cursor, key=forged),
+    )
 
     assert (page.items, page.next_cursor) == ([], None)
 
@@ -934,9 +1020,9 @@ async def test_search_cursor_outside_the_query_refused(vfs_instance, operation, 
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await _write_files(
         vfs_instance,
-        namespace,
-        principal,
-        ["/data/a.txt", "/data/b.txt", "/data/c.txt", "/data/sub/b.txt", "/other/c.txt"],
+        namespace=namespace,
+        principal=principal,
+        paths=["/data/a.txt", "/data/b.txt", "/data/c.txt", "/data/sub/b.txt", "/other/c.txt"],
     )
     occupant = await vfs_instance.stat("/data/b.txt", namespace_id=namespace.id, principal_id=principal.id)
     await vfs_instance.move(
@@ -945,18 +1031,20 @@ async def test_search_cursor_outside_the_query_refused(vfs_instance, operation, 
     if forged_path == "trashed":
         forged_path = f"/.trash/{occupant.id}/b.txt"
     fetch = _SEARCH_OPERATIONS[operation]
-    cursor = (await fetch(vfs_instance, namespace, principal, path=scope, recursive=recursive, limit=1)).next_cursor
+    cursor = (
+        await fetch(vfs_instance, namespace=namespace, principal=principal, path=scope, recursive=recursive, limit=1)
+    ).next_cursor
     key = [forged_path if isinstance(part, str) and part.startswith("/") else part for part in cursor_key(cursor)]
 
     with pytest.raises(ValueError, match="invalid cursor"):
         await fetch(
             vfs_instance,
-            namespace,
-            principal,
+            namespace=namespace,
+            principal=principal,
             path=scope,
             recursive=recursive,
             limit=1,
-            cursor=paging_properties.with_key(cursor, key),
+            cursor=paging_properties.with_key(cursor, key=key),
         )
 
 
@@ -974,7 +1062,10 @@ async def test_search_cursors_accepted_across_scope_shapes(vfs_instance, operati
     """
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
     await _write_files(
-        vfs_instance, namespace, principal, ["/a.txt", "/b.txt", "/data/a.txt", "/data/b.txt", "/data/sub/c.txt"]
+        vfs_instance,
+        namespace=namespace,
+        principal=principal,
+        paths=["/a.txt", "/b.txt", "/data/a.txt", "/data/b.txt", "/data/sub/c.txt"],
     )
     for _ in range(2):
         await vfs_instance.write("/data/b.txt", namespace_id=namespace.id, data=b"x", principal_id=principal.id)
@@ -984,9 +1075,14 @@ async def test_search_cursors_accepted_across_scope_shapes(vfs_instance, operati
         await vfs_instance.write("/data/a.txt", namespace_id=namespace.id, data=b"x", principal_id=principal.id)
     fetch = _SEARCH_OPERATIONS[operation]
 
-    whole = await fetch(vfs_instance, namespace, principal, path=scope, recursive=recursive, limit=1000)
+    whole = await fetch(
+        vfs_instance, namespace=namespace, principal=principal, path=scope, recursive=recursive, limit=1000
+    )
     pages, _ = await paging_properties.page_all(
-        lambda **kw: fetch(vfs_instance, namespace, principal, path=scope, recursive=recursive, **kw), 1
+        lambda **kw: fetch(
+            vfs_instance, namespace=namespace, principal=principal, path=scope, recursive=recursive, **kw
+        ),
+        page_size=1,
     )
 
     assert len(whole.items) >= 2
@@ -1015,7 +1111,7 @@ async def test_regex_resume_inside_a_path_of_a_non_recursive_search(vfs_instance
             recursive=False,
             **kw,
         ),
-        2,
+        page_size=2,
     )
 
     matches = [(result.path, result.line_number) for page in pages for result in page.items]
@@ -1047,7 +1143,7 @@ async def test_fulltext_pages_equal_scores_across_distinct_contents(vfs_instance
             principal_id=principal.id,
             **kw,
         ),
-        limit,
+        page_size=limit,
     )
 
     results = [result for page in pages for result in page.items]

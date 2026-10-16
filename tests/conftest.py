@@ -30,9 +30,9 @@ async def vfs_instance(tmp_path):
 async def admin_factory(vfs_instance):
     """Return an async callable that bootstraps a fresh admin principal in a namespace."""
 
-    async def make(ns_id: str, display_name: str = "test-admin"):
+    async def make(namespace_id: str, *, display_name: str = "test-admin"):
         admin = await vfs_instance.create_principal(display_name)
-        await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=ns_id)
+        await vfs_instance.bootstrap_admin(principal_id=admin.id, namespace_id=namespace_id)
         return admin
 
     return make

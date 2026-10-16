@@ -72,16 +72,19 @@ async def replicas(metadata_uri, tmp_path) -> AsyncIterator[tuple[VFS, VFS]]:
 
 async def _admin_with_admin_read_write_delete(vfs: VFS) -> tuple[str, str]:
     namespace, principal = await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="replica-admin", namespace_name="replica-namespace"
+        vfs,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="replica-admin",
+        namespace_name="replica-namespace",
     )
     return namespace.id, principal.id
 
 
-async def _seed_orphan(vfs: VFS, content: bytes) -> str:
-    """Register and store ``content`` with no version referencing it."""
-    content_hash = blake3.blake3(content).hexdigest()
+async def _seed_orphan(vfs: VFS, *, data: bytes) -> str:
+    """Register and store ``data`` with no version referencing it."""
+    content_hash = blake3.blake3(data).hexdigest()
     assert await vfs._meta.touch_blob(content_hash=content_hash)
-    await vfs._blob.put(content_hash=content_hash, data=content)
+    await vfs._blob.put(content_hash=content_hash, data=data)
     return content_hash
 
 
@@ -96,7 +99,7 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
     writer, collector = replicas
     namespace_id, principal_id = await _admin_with_admin_read_write_delete(writer)
     content = b"shared content that GC is reclaiming"
-    await _seed_orphan(collector, content)
+    await _seed_orphan(collector, data=content)
 
     gc_paused, release_gc = asyncio.Event(), asyncio.Event()
     original_has_refs = collector._meta.has_version_references
@@ -184,7 +187,7 @@ async def test_live_referenced_content_never_swept(replicas):
     writer, collector = replicas
     namespace_id, principal_id = await _admin_with_admin_read_write_delete(writer)
     await writer.write("/live.txt", namespace_id=namespace_id, data=b"referenced content", principal_id=principal_id)
-    orphan_hash = await _seed_orphan(collector, b"unreferenced content")
+    orphan_hash = await _seed_orphan(collector, data=b"unreferenced content")
 
     async with no_task_leaks(action="raise"), asyncio.timeout(_ACT_TIMEOUT_SECONDS):
         result = await collector.run_gc()

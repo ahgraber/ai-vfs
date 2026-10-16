@@ -77,14 +77,14 @@ def cursor_key(cursor: str) -> list[Any]:
     return json.loads(base64.urlsafe_b64decode(cursor.encode()))["key"]
 
 
-def with_key(cursor: str, key: list[Any]) -> str:
+def with_key(cursor: str, *, key: list[Any]) -> str:
     """Return ``cursor`` re-encoded with ``key`` as its keyset position and its bind unchanged."""
     payload = json.loads(base64.urlsafe_b64decode(cursor.encode()))
     payload["key"] = key
     return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
 
 
-async def page_all(fetch: Any, page_size: int) -> tuple[list[Any], list[list[Any]]]:
+async def page_all(fetch: Any, *, page_size: int) -> tuple[list[Any], list[list[Any]]]:
     """Follow ``fetch(limit=, cursor=)`` to its last page; return the pages and each cursor's key.
 
     Asserts the paging invariants every collection shares: a page holds at most
@@ -112,18 +112,18 @@ def _items(pages: list[Any]) -> list[Any]:
     return [item for page in pages for item in page.items]
 
 
-async def _namespace_with_reader(vfs: VFS, rules: dict[str, frozenset[str]]) -> tuple[Any, Any, Any]:
+async def _namespace_with_reader(vfs: VFS, *, rules: dict[str, frozenset[str]]) -> tuple[Any, Any, Any]:
     """Create a namespace, its admin, and a reader holding ``rules``."""
     return await admin_and_reader(
         vfs,
-        rules,
+        grants=rules,
         namespace_name=f"paging-{ULID()}",
         admin_name=f"paging-admin-{ULID()}",
         reader_name=f"paging-reader-{ULID()}",
     )
 
 
-def _visible(case: ListingCase, reader_id: str, namespace_id: str) -> list[str]:
+def _visible(case: ListingCase, *, reader_id: str, namespace_id: str) -> list[str]:
     """Return the in-scope paths the reader may read, in byte order."""
     rules = [
         Permission(
@@ -142,7 +142,7 @@ def _visible(case: ListingCase, reader_id: str, namespace_id: str) -> list[str]:
     )
 
 
-def _expected_children(scope: str, visible: list[str]) -> list[tuple[str, str]]:
+def _expected_children(scope: str, *, visible: list[str]) -> list[tuple[str, str]]:
     """Return ``(entry type, path)`` of the scope's children, ordered as ``LC_ALL=C ls`` orders names."""
     children: dict[tuple[str, bool], tuple[str, str]] = {}
     for path in visible:
@@ -154,7 +154,7 @@ def _expected_children(scope: str, visible: list[str]) -> list[tuple[str, str]]:
     return [children[key] for key in sorted(children, key=lambda key: (key[0].encode(), key[1]))]
 
 
-async def check_listings_match_model(vfs: VFS, case: ListingCase) -> None:
+async def check_listings_match_model(vfs: VFS, *, case: ListingCase) -> None:
     """ListDirectoryContents, ListDirectoryChildren, InvisiblePruning, CollectionPaging over one case.
 
     ``list`` returns the visible in-scope files (only the direct ones when not recursive)
@@ -162,41 +162,41 @@ async def check_listings_match_model(vfs: VFS, case: ListingCase) -> None:
     prefixes holding a visible file, by name with a file before a same-named directory.
     Each cursor names only a position the reader was already shown.
     """
-    namespace, admin, reader = await _namespace_with_reader(vfs, case.rules)
+    namespace, admin, reader = await _namespace_with_reader(vfs, rules=case.rules)
     for path in sorted(case.paths):
         await vfs.write(path, namespace_id=namespace.id, data=b"x", principal_id=admin.id)
-    visible = _visible(case, reader.id, namespace.id)
+    visible = _visible(case, reader_id=reader.id, namespace_id=namespace.id)
     direct_parent = case.scope.rstrip("/") or "/"
 
     list_pages, list_keys = await page_all(
         lambda **kw: vfs.list(
             case.scope, namespace_id=namespace.id, principal_id=reader.id, recursive=case.recursive, **kw
         ),
-        case.page_size,
+        page_size=case.page_size,
     )
     child_pages, child_keys = await page_all(
         lambda **kw: vfs.list_children(case.scope, namespace_id=namespace.id, principal_id=reader.id, **kw),
-        case.page_size,
+        page_size=case.page_size,
     )
 
     listed_paths = [entry.path for entry in _items(list_pages)]
     assert listed_paths == [path for path in visible if case.recursive or posixpath.dirname(path) == direct_parent]
     assert all(key[0] in listed_paths for key in list_keys), "a list cursor names an unlisted path"
     child_entries = [(type(entry).__name__, entry.path) for entry in _items(child_pages)]
-    assert child_entries == _expected_children(case.scope, visible)
+    assert child_entries == _expected_children(case.scope, visible=visible)
     shown = {(posixpath.basename(path.rstrip("/")), kind == "DirectoryEntry") for kind, path in child_entries}
     assert all(tuple(key) in shown for key in child_keys), "a list_children cursor names an unlisted child"
 
 
-async def check_versions_match_model(vfs: VFS, case: VersionsCase) -> None:
+async def check_versions_match_model(vfs: VFS, *, case: VersionsCase) -> None:
     """ListVersionsNewestFirst, CollectionPaging: pages concatenate to ``count..1``."""
-    namespace, admin, _ = await _namespace_with_reader(vfs, {})
+    namespace, admin, _ = await _namespace_with_reader(vfs, rules={})
     for number in range(1, case.count + 1):
         await vfs.write("/history.txt", namespace_id=namespace.id, data=f"v{number}".encode(), principal_id=admin.id)
 
     version_pages, _ = await page_all(
         lambda **kw: vfs.versions("/history.txt", namespace_id=namespace.id, principal_id=admin.id, **kw),
-        case.page_size,
+        page_size=case.page_size,
     )
 
     assert [version.version_number for version in _items(version_pages)] == list(range(case.count, 0, -1))

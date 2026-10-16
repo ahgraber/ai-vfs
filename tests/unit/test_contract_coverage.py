@@ -59,7 +59,7 @@ def _checks(contract: str) -> set[str]:
     }
 
 
-def _excluded(backend: str, contract: str, check: str) -> bool:
+def _excluded(backend: str, *, contract: str, check: str) -> bool:
     return (backend, contract, check) in EXCLUDED or (backend, contract, "*") in EXCLUDED
 
 
@@ -68,7 +68,9 @@ def _excluded(backend: str, contract: str, check: str) -> bool:
 def test_backend_runs_every_contract_check(backend, contract):
     sources = "\n".join((_TESTS / name).read_text() for name in BACKEND_FILES[backend])
     missing = {
-        check for check in _checks(contract) if f"{check}(" not in sources and not _excluded(backend, contract, check)
+        check
+        for check in _checks(contract)
+        if f"{check}(" not in sources and not _excluded(backend, contract=contract, check=check)
     }
 
     assert not missing, f"{backend} never runs {sorted(missing)}"

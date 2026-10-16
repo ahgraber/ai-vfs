@@ -13,7 +13,9 @@ from vfs.vfs import VFS
 
 
 async def _owner(vfs: VFS):
-    return await self_admin(vfs, {"read", "write", "delete"}, admin_name="stat-admin", namespace_name="stat-ns")
+    return await self_admin(
+        vfs, operations={"read", "write", "delete"}, admin_name="stat-admin", namespace_name="stat-ns"
+    )
 
 
 @pytest.mark.asyncio
@@ -102,7 +104,7 @@ async def test_batched_stat_matches_stat(vfs_no_audit, monkeypatch):
 async def _reader_with_secret(vfs: VFS, *, secret_exists: bool):
     namespace, admin, reader = await admin_and_reader(
         vfs,
-        {"/": {"read"}, "/secret/": set()},
+        grants={"/": {"read"}, "/secret/": set()},
         namespace_name=f"omit-{secret_exists}",
         admin_name=f"admin-{secret_exists}",
         reader_name=f"reader-{secret_exists}",
@@ -148,7 +150,10 @@ async def test_batched_stat_includes_tombstoned_file(vfs_no_audit):
 async def test_batched_stat_decides_trash_entries_by_former_path(vfs_no_audit):
     """BatchedStat: a trash entry is governed by its former path, exactly as ``stat`` decides it."""
     namespace, admin = await self_admin(
-        vfs_no_audit, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-ns"
+        vfs_no_audit,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="trash-admin",
+        namespace_name="trash-ns",
     )
     trash_path = await displace_secret(vfs_no_audit, namespace=namespace, admin=admin)
     former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=namespace, admin=admin)

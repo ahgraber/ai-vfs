@@ -189,12 +189,14 @@ async def test_put_version_insert_failure_leaves_pointer_unadvanced(mongo_store)
     """
     # Establish version 1.
     created = await create_file(mongo_store, ns="ns1", path="/a.py")
-    await mongo_store.put_version(version=_version("ns1", created.id, 1, content_hash="h1"), expected_version=None)
+    await mongo_store.put_version(
+        version=_version("ns1", file_id=created.id, num=1, content_hash="h1"), expected_version=None
+    )
 
-    decoy = _version("ns1", created.id, 2, content_hash="decoy")
+    decoy = _version("ns1", file_id=created.id, num=2, content_hash="decoy")
     await mongo_store._db.versions.insert_one(mongo_store._version_to_doc(decoy))
 
-    conflicting = _version("ns1", created.id, 2, content_hash="h2")
+    conflicting = _version("ns1", file_id=created.id, num=2, content_hash="h2")
     with pytest.raises(VersionCollisionError):
         await mongo_store.put_version(version=conflicting, expected_version=1)
 
@@ -246,7 +248,7 @@ async def test_set_permission_rejects_a_non_canonical_prefix(mongo_store):
     await store_collection_contract.check_set_permission_rejects_a_non_canonical_prefix(mongo_store)
 
 
-def _file(ns: str, path: str, *, is_deleted: bool = False) -> FileMeta:
+def _file(ns: str, *, path: str, is_deleted: bool = False) -> FileMeta:
     now = utc_now()
     return FileMeta(
         namespace_id=ns,
@@ -260,7 +262,7 @@ def _file(ns: str, path: str, *, is_deleted: bool = False) -> FileMeta:
 
 
 def _version(
-    ns: str, file_id: str, num: int, *, content_hash: str = "hash1", is_tombstone: bool = False
+    ns: str, *, file_id: str, num: int, content_hash: str = "hash1", is_tombstone: bool = False
 ) -> VersionMeta:
     return make_version(
         ns,
@@ -279,7 +281,7 @@ async def test_list_dir_non_recursive_and_recursive(mongo_store):
     excludes deeper paths (remainder containing '/') and includes only direct children;
     recursive=True includes nested paths. Mirrors the SQLite list_dir semantics."""
     for p in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
-        await mongo_store.put_file(file=_file("ns1", p))
+        await mongo_store.put_file(file=_file("ns1", path=p))
 
     non_recursive, _ = await mongo_store.list_dir(namespace_id="ns1", directory="/src/", recursive=False, limit=10_000)
     assert {r.path for r in non_recursive} == {"/src/a.py", "/src/b.py"}
@@ -358,7 +360,7 @@ async def test_list_reclaimable_versions(mongo_store):
     created = await create_file(mongo_store, ns="ns1", path="/a.py")
     for i in range(1, 5):
         await mongo_store.put_version(
-            version=_version("ns1", created.id, i, content_hash=f"h{i}"),
+            version=_version("ns1", file_id=created.id, num=i, content_hash=f"h{i}"),
             expected_version=None if i == 1 else i - 1,
         )
 
@@ -376,12 +378,13 @@ async def test_zero_recent_versions_still_keeps_the_current_version(mongo_store,
     created = await create_file(mongo_store, ns="ns1", path="/a.md")
     for number in (1, 2, 3):
         await mongo_store.put_version(
-            version=_version("ns1", created.id, number, content_hash=f"a-{number}"),
+            version=_version("ns1", file_id=created.id, num=number, content_hash=f"a-{number}"),
             expected_version=None if number == 1 else number - 1,
         )
     if deleted:
         await mongo_store.put_version(
-            version=_version("ns1", created.id, 4, content_hash="tombstone", is_tombstone=True), expected_version=3
+            version=_version("ns1", file_id=created.id, num=4, content_hash="tombstone", is_tombstone=True),
+            expected_version=3,
         )
 
     reclaimable, cursor = await mongo_store.list_reclaimable_versions(
@@ -402,7 +405,7 @@ async def test_iter_versions_for_gc_resumes_after_a_position(mongo_store):
     created = await create_file(mongo_store, ns="ns1", path="/log.txt")
     for number in range(1, 5):
         await mongo_store.put_version(
-            version=_version("ns1", created.id, number, content_hash=f"log-{number}"),
+            version=_version("ns1", file_id=created.id, num=number, content_hash=f"log-{number}"),
             expected_version=None if number == 1 else number - 1,
         )
     everything = [
@@ -540,7 +543,7 @@ async def test_predicate_compiler_matches_evaluator_on_mongo(mongo_store):
     from vfs.access.predicate import mongo_visible_predicate
 
     for path in COMPILER_CORPUS:
-        await mongo_store.put_file(file=_file("ns1", path))
+        await mongo_store.put_file(file=_file("ns1", path=path))
 
     for rule_values in COMPILER_RULE_SETS:
         rules = rules_from(rule_values)
@@ -554,7 +557,7 @@ async def test_predicate_compiler_matches_evaluator_on_mongo(mongo_store):
 async def test_paged_list_prunes_in_store_so_the_cursor_names_a_visible_path(mongo_store):
     """ListDirectoryContents + InvisiblePruning: hidden rows never become a page's last key."""
     for path in ["/a.md", "/hidden-1.md", "/hidden-2.md", "/pub/b.md", "/pub/c.md"]:
-        await mongo_store.put_file(file=_file("ns1", path))
+        await mongo_store.put_file(file=_file("ns1", path=path))
     rules = [
         Permission(
             id="pub",
@@ -610,7 +613,7 @@ def _read_rules(*prefixes: str) -> list[Permission]:
 async def test_put_file_refuses_a_path_owned_by_another_live_file(mongo_store):
     """PathOwnedByOneFile on the document family, with a live owner."""
     owner = await create_file(mongo_store, ns="ns1", path="/a.md")
-    intruder = _file("ns1", "/a.md")
+    intruder = _file("ns1", path="/a.md")
 
     with pytest.raises(DestinationExistsError):
         await mongo_store.put_file(file=intruder)
@@ -841,7 +844,7 @@ async def test_fulltext_unsupported_names_capability(mongo_vfs):
     from vfs.errors import SearchTypeUnsupportedError
     from vfs.models import SearchType
 
-    ns, _, agent = await admin_and_agent(mongo_vfs, {"read", "write"})
+    ns, _, agent = await admin_and_agent(mongo_vfs, operations={"read", "write"})
     with pytest.raises(SearchTypeUnsupportedError) as raised:
         await mongo_vfs.search(
             "hello", namespace_id=ns.id, scope="/", search_type=SearchType.FULLTEXT, principal_id=agent.id
@@ -856,7 +859,7 @@ async def test_stat_reports_sizes_on_mongo(mongo_vfs):
     from tests.vfs_world import admin_and_agent
 
     vfs = mongo_vfs
-    ns, _, agent = await admin_and_agent(vfs, {"read", "write", "delete"})
+    ns, _, agent = await admin_and_agent(vfs, operations={"read", "write", "delete"})
     await vfs.write("/a.md", namespace_id=ns.id, data=b"x" * 1234, principal_id=agent.id)
     await vfs.write("/gone.md", namespace_id=ns.id, data=b"soon gone", principal_id=agent.id)
     await vfs.delete("/gone.md", namespace_id=ns.id, principal_id=agent.id)

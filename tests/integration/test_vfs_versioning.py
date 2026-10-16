@@ -9,7 +9,9 @@ from tests.vfs_world import admin_and_agent
 
 async def _agent_with_read_write_delete(vfs):
     """Return ``(namespace, admin, agent)``; the agent may read, write, and delete ``/``."""
-    return await admin_and_agent(vfs, {"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin")
+    return await admin_and_agent(
+        vfs, operations={"read", "write", "delete"}, namespace_name="test-ws", admin_name="test-admin"
+    )
 
 
 class TestVFSVersions:

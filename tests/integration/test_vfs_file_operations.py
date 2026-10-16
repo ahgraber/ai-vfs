@@ -17,7 +17,7 @@ async def _setup_ns_principal(vfs):
     """
     ns, admin, p = await admin_and_agent(
         vfs,
-        {"read", "write", "delete"},
+        operations={"read", "write", "delete"},
         namespace_name="test-ws",
         admin_name="test-admin",
         agent_name="agent-alice",

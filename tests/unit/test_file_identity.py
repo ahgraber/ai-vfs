@@ -11,7 +11,7 @@ from vfs.errors import NotFoundError
 
 async def _admin_with_read_write_delete(vfs):
     return await self_admin(
-        vfs, {"read", "write", "delete"}, admin_name="identity-admin", namespace_name="identity-namespace"
+        vfs, operations={"read", "write", "delete"}, admin_name="identity-admin", namespace_name="identity-namespace"
     )
 
 

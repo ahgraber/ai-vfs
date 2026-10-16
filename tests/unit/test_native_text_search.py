@@ -67,12 +67,12 @@ async def nts_store():
     await store.close()
 
 
-async def _setup_vfs(vfs: VFS, ops: set[str] | None = None):
+async def _setup_vfs(vfs: VFS, *, ops: set[str] | None = None):
     """Bootstrap namespace + agent; returns (namespace, agent_principal).
 
     ``ops`` overrides the operations granted to the agent (default read+write).
     """
-    ns, _, agent = await admin_and_agent(vfs, ops or {"read", "write"})
+    ns, _, agent = await admin_and_agent(vfs, operations=ops or {"read", "write"})
     return ns, agent
 
 
@@ -431,7 +431,7 @@ class TestNativeTextSearchCapability:
     @pytest.mark.asyncio
     async def test_move_destination_propagates_search_meta(self, vfs_nts, monkeypatch):
         """MoveDestinationPropagatesSearchMeta: a moved file is searchable at the destination, no blob reads."""
-        ns, agent = await _setup_vfs(vfs_nts, {"read", "write", "delete"})
+        ns, agent = await _setup_vfs(vfs_nts, ops={"read", "write", "delete"})
         await vfs_nts.write("/old.py", namespace_id=ns.id, data=b"def relocate(): return 2", principal_id=agent.id)
         await vfs_nts.move(namespace_id=ns.id, src="/old.py", dst="/new.py", principal_id=agent.id)
 
@@ -836,16 +836,16 @@ class TestNativeTextSearchCapability:
         await vfs_nts.delete("/pub/deleted.txt", namespace_id=ns.id, principal_id=admin.id)
         accepted = await nts.accepted_params_hashes()
 
-        async def count(principal_id: str, scope: str) -> int:
+        async def count(scope: str, *, principal_id: str) -> int:
             rules = await vfs_nts._meta.get_permissions(principal_id=principal_id, namespace_id=ns.id)
             return await nts.count_search_stragglers(
                 namespace_id=ns.id, scope=scope, read_rules=rules, accepted_params_hashes=accepted
             )
 
-        assert await count(reader.id, "/") == 1
-        assert await count(reader.id, "/pub/") == 1
-        assert await count(admin.id, "/") == 2
-        assert await count(admin.id, "/pub/") == 1
+        assert await count("/", principal_id=reader.id) == 1
+        assert await count("/pub/", principal_id=reader.id) == 1
+        assert await count("/", principal_id=admin.id) == 2
+        assert await count("/pub/", principal_id=admin.id) == 1
 
     @pytest.mark.asyncio
     async def test_restricted_principal_is_not_blocked_by_a_hidden_straggler(self, vfs_nts):
@@ -1064,7 +1064,7 @@ class TestFulltextWordRepresentation:
 class TestDerivedIndexRebuild:
     """DerivedIndexRebuild: the word index is rebuilt from raw_text at init, idempotently."""
 
-    async def _word_row_count(self, store, content_hash: str) -> int:
+    async def _word_row_count(self, store, *, content_hash: str) -> int:
         rows = await store._execute_fetchall(
             "SELECT COUNT(*) FROM search_fts_words WHERE provider_key=? AND content_hash=?",
             params=(store.native_text_search().provider_key, content_hash),
@@ -1088,11 +1088,11 @@ class TestDerivedIndexRebuild:
                 "DELETE FROM search_fts_words WHERE provider_key=? AND content_hash=?",
                 (nts.provider_key, ch),
             )
-        assert await self._word_row_count(store, ch) == 0
+        assert await self._word_row_count(store, content_hash=ch) == 0
 
         # Re-run the init-time backfill: it rebuilds from raw_text only.
         await store._backfill_word_index()
-        assert await self._word_row_count(store, ch) == 1
+        assert await self._word_row_count(store, content_hash=ch) == 1
 
         # FULLTEXT now serves the rebuilt content with zero blob reads.
         blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
@@ -1119,8 +1119,8 @@ class TestDerivedIndexRebuild:
 
         # A re-run with everything already present inserts nothing (idempotent).
         await store._backfill_word_index()
-        assert await self._word_row_count(store, ch_a) == 1
-        assert await self._word_row_count(store, ch_b) == 1
+        assert await self._word_row_count(store, content_hash=ch_a) == 1
+        assert await self._word_row_count(store, content_hash=ch_b) == 1
 
         # Simulate a partially-built index: drop only /a.txt's word row, then resume.
         async with store._operation():
@@ -1130,8 +1130,8 @@ class TestDerivedIndexRebuild:
             )
         await store._backfill_word_index()
         # Only the missing row is filled; the present row is not duplicated.
-        assert await self._word_row_count(store, ch_a) == 1
-        assert await self._word_row_count(store, ch_b) == 1
+        assert await self._word_row_count(store, content_hash=ch_a) == 1
+        assert await self._word_row_count(store, content_hash=ch_b) == 1
 
         # The shared term returns exactly one occurrence per path (no duplicate results).
         results = (
@@ -1362,7 +1362,9 @@ async def test_accepted_params_hashes_follow_the_profile(nts_store):
 )
 @pytest.mark.asyncio
 async def test_fulltext_walk_matches_one_shot(nts_store, texts, mode, bound):
-    await native_candidate_contract.check_fulltext_walk_matches_one_shot(nts_store, texts, mode, bound)
+    await native_candidate_contract.check_fulltext_walk_matches_one_shot(
+        nts_store, texts=texts, mode=mode, bound=bound
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1370,7 +1372,7 @@ async def test_fulltext_walk_matches_one_shot(nts_store, texts, mode, bound):
 # ---------------------------------------------------------------------------
 
 
-async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **kwargs):
+async def _pages(vfs, *, namespace_id, principal_id, query, search_type, limit, **kwargs):
     """Follow a search of ``/`` to its last page and return the pages."""
     pages, _ = await paging_properties.page_all(
         lambda **kw: vfs.search(
@@ -1382,7 +1384,7 @@ async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **k
             **kwargs,
             **kw,
         ),
-        limit,
+        page_size=limit,
     )
     return pages
 
@@ -1390,7 +1392,9 @@ async def _pages(vfs, namespace_id, principal_id, query, search_type, limit, **k
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
 async def test_page_work_bounded_by_candidates(vfs_nts, monkeypatch, search_type):
-    await native_candidate_contract.check_page_work_bounded_by_candidates(vfs_nts, monkeypatch, search_type)
+    await native_candidate_contract.check_page_work_bounded_by_candidates(
+        vfs_nts, monkeypatch=monkeypatch, search_type=search_type
+    )
 
 
 @pytest.mark.asyncio
@@ -1421,7 +1425,9 @@ async def test_regex_matches_shared_content_across_pages(vfs_nts):
     await vfs_nts.write("/a.py", namespace_id=ns.id, data=content, principal_id=agent.id)
     await vfs_nts.write("/b.py", namespace_id=ns.id, data=content, principal_id=agent.id)
 
-    pages = await _pages(vfs_nts, ns.id, agent.id, "needle", SearchType.REGEX, 4)
+    pages = await _pages(
+        vfs_nts, namespace_id=ns.id, principal_id=agent.id, query="needle", search_type=SearchType.REGEX, limit=4
+    )
 
     matches = [(result.path, result.line_number) for page in pages for result in page.items]
     assert [len(page.items) for page in pages] == [4, 2]
@@ -1435,7 +1441,9 @@ async def test_fulltext_shared_content_across_pages(vfs_nts):
     for path in ("/a.md", "/b.md", "/c.md"):
         await vfs_nts.write(path, namespace_id=ns.id, data=b"shared quokka text", principal_id=agent.id)
 
-    pages = await _pages(vfs_nts, ns.id, agent.id, "quokka", SearchType.FULLTEXT, 1)
+    pages = await _pages(
+        vfs_nts, namespace_id=ns.id, principal_id=agent.id, query="quokka", search_type=SearchType.FULLTEXT, limit=1
+    )
 
     assert [[result.path for result in page.items] for page in pages] == [["/a.md"], ["/b.md"], ["/c.md"]]
     assert pages[-1].next_cursor is None
@@ -1450,7 +1458,13 @@ async def test_ranked_results_page_in_rank_order(vfs_nts):
         await vfs_nts.write(f"/doc-{index}.txt", namespace_id=ns.id, data=text.encode(), principal_id=agent.id)
 
     pages = await _pages(
-        vfs_nts, ns.id, agent.id, "alpha beta", SearchType.FULLTEXT, 4, match_mode=FullTextMatchMode.ANY
+        vfs_nts,
+        namespace_id=ns.id,
+        principal_id=agent.id,
+        query="alpha beta",
+        search_type=SearchType.FULLTEXT,
+        limit=4,
+        match_mode=FullTextMatchMode.ANY,
     )
 
     assert len(pages) == 2

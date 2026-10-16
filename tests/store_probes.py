@@ -50,14 +50,14 @@ def record_audit_events(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch) -> list[Au
     return events
 
 
-def _on_store_calls(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch, on_call: Callable[[str, bool], None]) -> None:
-    """Call ``on_call(name, inside)`` before every store protocol call ``vfs`` makes from now on."""
+def _on_store_calls(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch, on_call: Callable[..., None]) -> None:
+    """Call ``on_call(name, inside=...)`` before every store protocol call ``vfs`` makes from now on."""
     for prefix, store, protocol in (("metadata", vfs._meta, MetadataStore), ("blob", vfs._blob, BlobStore)):
         for name in get_protocol_members(protocol):
             original = getattr(store, name)
 
             def record(*args: Any, _original: Any = original, _name: str = f"{prefix}.{name}", **kwargs: Any) -> Any:
-                on_call(_name, _child_spans.get())
+                on_call(_name, inside=_child_spans.get())
                 return _original(*args, **kwargs)
 
             monkeypatch.setattr(store, name, record)
@@ -72,7 +72,7 @@ def record_store_calls(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch) -> list[tup
     call is outside.  The names are recorded either way.
     """
     calls: list[tuple[str, bool]] = []
-    _on_store_calls(vfs, monkeypatch=monkeypatch, on_call=lambda name, inside: calls.append((name, inside)))
+    _on_store_calls(vfs, monkeypatch=monkeypatch, on_call=lambda name, *, inside: calls.append((name, inside)))
     return calls
 
 
@@ -102,7 +102,7 @@ def record_store_calls_outside_operations(vfs: VFS, *, monkeypatch: pytest.Monke
     """
     outside: list[str] = []
     _on_store_calls(
-        vfs, monkeypatch=monkeypatch, on_call=lambda name, inside: None if inside else outside.append(name)
+        vfs, monkeypatch=monkeypatch, on_call=lambda name, *, inside: None if inside else outside.append(name)
     )
     return outside
 

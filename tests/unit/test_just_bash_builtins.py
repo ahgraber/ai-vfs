@@ -137,7 +137,7 @@ async def _make_world(vfs):
     everything = {"read", "write", "delete", "execute"}
     ns, admin, reader = await admin_and_reader(
         vfs,
-        {"/": everything, "/denied/": set(), "/out/": {"write"}, "/ro/": {"read"}},
+        grants={"/": everything, "/denied/": set(), "/out/": {"write"}, "/ro/": {"read"}},
         namespace_name="builtins",
     )
     for path, content in (("/denied/plan.txt", SECRET), ("/out/log.txt", b"kept\n"), ("/p/a.txt", b"a\n")):
@@ -157,7 +157,7 @@ async def otel_world(otel_vfs_instance):
     return await _make_world(otel_vfs_instance)
 
 
-async def _run(world, code: str) -> ExecutionResult:
+async def _run(world, *, code: str) -> ExecutionResult:
     vfs, ns, _admin, reader = world
     async with no_task_leaks(action="raise"), no_thread_leaks(action="raise"):
         return await vfs.execute(
@@ -175,7 +175,7 @@ async def _run(world, code: str) -> ExecutionResult:
 async def test_builtin_failure_on_a_file_ends_only_the_command(world, builtin, path):
     """The builtin fails or succeeds on its own; the next command runs and prints no secret or identity."""
     _vfs, ns, _admin, reader = world
-    result = await _run(world, f"{INVOCATIONS[builtin].format(path=path)}; echo after")
+    result = await _run(world, code=f"{INVOCATIONS[builtin].format(path=path)}; echo after")
 
     assert (result.success, result.error_type) == (True, None), result.stderr
     assert result.output.endswith("after\n")
@@ -193,7 +193,7 @@ async def test_builtin_failure_on_a_file_ends_only_the_command(world, builtin, p
 )
 async def test_failed_builtin_writes_a_posix_message(world, command, message):
     """A builtin that does not catch a denial reports ``<command>: <path>: Permission denied`` and exits 1."""
-    result = await _run(world, f"{command}; echo exit=$?")
+    result = await _run(world, code=f"{command}; echo exit=$?")
 
     assert (result.output, result.stderr) == ("exit=1\n", message)
 
@@ -209,7 +209,7 @@ async def test_failed_builtin_writes_a_posix_message(world, command, message):
     ],
 )
 async def test_denied_builtin_inside_a_pipeline_or_subshell_ends_only_the_command(world, script):
-    result = await _run(world, script)
+    result = await _run(world, code=script)
 
     assert (result.success, result.output.endswith("after\n")) == (True, True)
 
@@ -217,7 +217,7 @@ async def test_denied_builtin_inside_a_pipeline_or_subshell_ends_only_the_comman
 @pytest.mark.asyncio
 async def test_denied_operand_does_not_stop_the_other_operands_of_cat(world):
     """``cat`` handles each operand's error itself, so it goes on to the later operands, as in bash."""
-    result = await _run(world, "cat /p/a.txt /denied/plan.txt /p/a.txt")
+    result = await _run(world, code="cat /p/a.txt /denied/plan.txt /p/a.txt")
 
     assert (result.output, result.stderr) == ("a\na\n", "cat: /denied/plan.txt: Permission denied\n")
 
@@ -244,7 +244,7 @@ async def test_appending_to_an_unreadable_file_keeps_its_content(world, script):
     """AppendNeverReplacesAnUnreadableFile: an append or a touch fails only itself and keeps a write-only file."""
     vfs, ns, admin, _reader = world
 
-    result = await _run(world, f"{script}; echo after")
+    result = await _run(world, code=f"{script}; echo after")
 
     assert (result.success, result.output.endswith("after\n")) == (True, True)
     assert "Permission denied" in result.stderr
@@ -254,7 +254,7 @@ async def test_appending_to_an_unreadable_file_keeps_its_content(world, script):
 @pytest.mark.asyncio
 async def test_input_redirect_from_a_denied_file_ends_the_run(world):
     """DeniedInputRedirectEndsTheRun: just-bash reads the redirect outside any command."""
-    result = await _run(world, "echo early; cat < /denied/plan.txt; echo after")
+    result = await _run(world, code="echo early; cat < /denied/plan.txt; echo after")
 
     assert (result.success, result.error_type) == (False, "permission_denied")
     assert result.stderr == "bash: /denied/plan.txt: Permission denied\n"
@@ -262,7 +262,7 @@ async def test_input_redirect_from_a_denied_file_ends_the_run(world):
 
 @pytest.mark.asyncio
 async def test_test_builtin_answers_false_for_a_denied_file(world):
-    result = await _run(world, "[ -f /denied/plan.txt ] || echo absent")
+    result = await _run(world, code="[ -f /denied/plan.txt ] || echo absent")
 
     assert (result.success, result.output) == (True, "absent\n")
 
@@ -272,7 +272,7 @@ async def test_touch_creates_only_missing_files(world):
     """TouchCreatesOnlyMissingFiles: a new empty file, and no new version of an existing one."""
     vfs, ns, admin, _reader = world
 
-    result = await _run(world, "touch /p/a.txt /p/new.txt")
+    result = await _run(world, code="touch /p/a.txt /p/new.txt")
 
     assert (result.success, result.stderr) == (True, "")
     assert await vfs.read("/p/new.txt", namespace_id=ns.id, principal_id=admin.id) == b""
@@ -281,7 +281,7 @@ async def test_touch_creates_only_missing_files(world):
 
 @pytest.mark.asyncio
 async def test_touch_refuses_a_time_option(world):
-    result = await _run(world, "touch -d 2020-01-01 /p/a.txt")
+    result = await _run(world, code="touch -d 2020-01-01 /p/a.txt")
 
     assert (result.success, result.error_type) == (False, "nonzero_exit")
     assert result.stderr.startswith("touch: unsupported option -d")
@@ -298,7 +298,7 @@ async def test_touch_refuses_a_time_option(world):
 async def test_cp_copies_content_into_a_new_file(world, script, copies):
     vfs, ns, admin, _reader = world
 
-    result = await _run(world, script)
+    result = await _run(world, code=script)
 
     assert (result.success, result.stderr) == (True, "")
     for path, content in copies.items():
@@ -311,7 +311,7 @@ async def test_cp_to_an_unwritable_destination_fails_and_writes_nothing(world, d
     """just-bash's ``cp`` words a failed write as ``cannot copy '<src>'``, so only the denial is asserted."""
     vfs, ns, admin, _reader = world
 
-    result = await _run(world, f"cp /p/a.txt {destination}; echo exit=$?")
+    result = await _run(world, code=f"cp /p/a.txt {destination}; echo exit=$?")
 
     assert (result.output, "Permission denied" in result.stderr) == ("exit=1\n", True)
     with pytest.raises(NotFoundError):
@@ -321,7 +321,7 @@ async def test_cp_to_an_unwritable_destination_fails_and_writes_nothing(world, d
 @pytest.mark.asyncio
 async def test_mkdir_in_a_denied_directory_fails_only_its_command(world):
     """FsPortMkdirRequiresWrite: mkdir where the principal may not write fails, and the next command runs."""
-    result = await _run(world, "mkdir /ro/d; echo exit=$?; echo after")
+    result = await _run(world, code="mkdir /ro/d; echo exit=$?; echo after")
 
     assert result.stderr == "mkdir: cannot create directory '/ro/d': Permission denied\n"
     assert result.output == "exit=1\nafter\n"
@@ -339,7 +339,7 @@ async def test_mkdir_in_a_denied_directory_fails_only_its_command(world):
 )
 async def test_creating_in_the_trash_fails_only_its_command(world, command, message):
     """TrashPrefix: a command that would create a path in the trash fails with the trash message; the run goes on."""
-    result = await _run(world, f"{command}; echo exit=$?; echo after")
+    result = await _run(world, code=f"{command}; echo exit=$?; echo after")
 
     assert (result.success, result.stderr) == (True, message)
     assert result.output == "exit=1\nafter\n"
@@ -360,7 +360,7 @@ async def test_refused_operation_spends_budget(world):
     assert result.error_type == "budget_exceeded", result
 
 
-async def _smallest_budget(world, script: str) -> int:
+async def _smallest_budget(world, *, script: str) -> int:
     """Return the smallest ``max_operations`` under which ``script`` runs without exceeding its budget."""
     vfs, ns, _admin, reader = world
     for budget in range(10):
@@ -387,7 +387,10 @@ async def test_refused_call_costs_one_operation(world, command, stops_before_the
 
     On a missing file the same command fails on its first lookup and never makes the refused call.
     """
-    assert await _smallest_budget(world, command) == await _smallest_budget(world, stops_before_the_refusal) + 1
+    assert (
+        await _smallest_budget(world, script=command)
+        == await _smallest_budget(world, script=stops_before_the_refusal) + 1
+    )
 
 
 @pytest.mark.asyncio
@@ -429,12 +432,12 @@ async def test_touch_does_not_contain_a_value_error_outside_the_trash(world, mon
     """The touch override reports only a refused trash path; any other ValueError ends the run."""
     from vfs.execution.fs_port import SessionFsPort
 
-    async def broken(self, path, data):
+    async def broken(self, *, path, data):
         raise ValueError("not a refusal")
 
     monkeypatch.setattr(SessionFsPort, "write", broken)
 
-    result = await _run(world, "touch /p/new.txt; echo after")
+    result = await _run(world, code="touch /p/new.txt; echo after")
 
     assert (result.success, result.error_type) == (False, "internal_error")
 
@@ -467,7 +470,7 @@ async def test_store_value_error_ends_the_run(world, monkeypatch, command, metho
 
     monkeypatch.setattr(SessionFsPort, method, broken)
 
-    result = await _run(world, f"{command}; echo after")
+    result = await _run(world, code=f"{command}; echo after")
 
     assert (result.success, result.error_type) == (False, "internal_error")
     assert "after" not in str(result.output)
@@ -490,7 +493,7 @@ async def test_type_probes_ask_without_a_failed_operation(otel_world):
     )
 
     with captured_spans() as exporter:
-        result = await _run(otel_world, script)
+        result = await _run(otel_world, code=script)
 
     operations = [span for span in exporter.get_finished_spans() if span.name.startswith("vfs.")]
     assert (result.success, result.output) == (True, "no-file\nno-dir\nnone\n"), result.stderr
@@ -508,7 +511,7 @@ async def test_deleted_file_is_not_a_file(world):
         "touch /p/gone.txt; test -f /p/gone.txt && echo recreated"
     )
 
-    result = await _run(world, script)
+    result = await _run(world, code=script)
 
     assert result.success, result.stderr
     assert result.output == "absent\nnot-a-file\nls-missing\ngrep-missing\nrecreated\n", result.stderr

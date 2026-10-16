@@ -32,11 +32,14 @@ DIRECTORIES = st.lists(
 )
 
 
-async def check_prefix_queries_match_literally(vfs: VFS, directories: list[str], prefix: str) -> None:
+async def check_prefix_queries_match_literally(vfs: VFS, *, directories: list[str], prefix: str) -> None:
     """Assert that listing, child listing, FIND search, the reindex listing, and a subtree move
     treat ``prefix`` as a literal string."""
     namespace, admin = await self_admin(
-        vfs, {"read", "write", "delete"}, admin_name=f"prefix-{uuid.uuid4()}", namespace_name=f"prefix-{uuid.uuid4()}"
+        vfs,
+        operations={"read", "write", "delete"},
+        admin_name=f"prefix-{uuid.uuid4()}",
+        namespace_name=f"prefix-{uuid.uuid4()}",
     )
     paths = sorted({f"{directory}f.txt" for directory in directories} | {f"{prefix}f.txt"})
     for path in paths:
@@ -73,6 +76,8 @@ async def check_prefix_queries_match_literally(vfs: VFS, directories: list[str],
 
 async def check_spec_examples(vfs: VFS) -> None:
     """UnderscoreInPrefixMatchesLiterally, PercentInPrefixMatchesLiterally, and a backslash prefix."""
-    await check_prefix_queries_match_literally(vfs, ["/my_dir/", "/myXdir/"], "/my_dir/")
-    await check_prefix_queries_match_literally(vfs, ["/data%2F/", "/data%2Fextra/", "/dataX2F/"], "/data%2F/")
-    await check_prefix_queries_match_literally(vfs, ["/a\\b/", "/ab/", "/a\\\\b/"], "/a\\b/")
+    await check_prefix_queries_match_literally(vfs, directories=["/my_dir/", "/myXdir/"], prefix="/my_dir/")
+    await check_prefix_queries_match_literally(
+        vfs, directories=["/data%2F/", "/data%2Fextra/", "/dataX2F/"], prefix="/data%2F/"
+    )
+    await check_prefix_queries_match_literally(vfs, directories=["/a\\b/", "/ab/", "/a\\\\b/"], prefix="/a\\b/")

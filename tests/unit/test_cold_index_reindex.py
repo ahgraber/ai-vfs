@@ -43,19 +43,19 @@ from vfs.vfs import VFS
 
 async def _setup_vfs(vfs: VFS):
     """Bootstrap namespace + agent; returns (namespace, agent_principal)."""
-    ns, _, agent = await admin_and_agent(vfs, {"read", "write"})
+    ns, _, agent = await admin_and_agent(vfs, operations={"read", "write"})
     return ns, agent
 
 
-async def _get_version(vfs: VFS, ns_id: str, path: str):
+async def _get_version(vfs: VFS, *, namespace_id: str, path: str):
     """Look up a version by path via the file's stable identity."""
-    file = await vfs._meta.get_file(namespace_id=ns_id, path=path)
+    file = await vfs._meta.get_file(namespace_id=namespace_id, path=path)
     return await vfs._meta.get_version(file_id=file.id) if file else None
 
 
-async def _clear_search_meta(vfs: VFS, ns_id: str, path: str) -> None:
+async def _clear_search_meta(vfs: VFS, *, namespace_id: str, path: str) -> None:
     """Remove all search artifacts from a version's search_meta (simulates un-indexed state)."""
-    ver = await _get_version(vfs, ns_id, path)
+    ver = await _get_version(vfs, namespace_id=namespace_id, path=path)
     if ver:
         await set_search_meta(vfs._meta, version_id=ver.id, search_meta={})
 
@@ -157,7 +157,7 @@ async def test_migrate_reindex_retire_runbook_keeps_search_up(vfs_nts):
 
     assert reindexed == 1
     assert [result.path for result in results] == ["/old.txt"]
-    version = await _get_version(vfs_nts, ns.id, "/old.txt")
+    version = await _get_version(vfs_nts, namespace_id=ns.id, path="/old.txt")
     assert SearchArtifact.from_dict(version.search_meta[nts.provider_key]).params_hash == "profile-v2"
 
 
@@ -170,7 +170,7 @@ async def test_trash_scoped_reindex_clears_trash_stragglers(vfs_nts):
     occupant = await vfs_nts.stat("/b.txt", namespace_id=ns.id, principal_id=agent.id)
     await vfs_nts._meta.displace_to_trash(file_id=occupant.id)
     trash_path = f"/.trash/{occupant.id}/b.txt"
-    await _clear_search_meta(vfs_nts, ns.id, trash_path)
+    await _clear_search_meta(vfs_nts, namespace_id=ns.id, path=trash_path)
 
     await vfs_nts.reindex(ns.id, scope="/.trash/")
     results = (
@@ -303,7 +303,7 @@ async def test_malformed_stored_artifact_is_derived_again(vfs_nts, operation):
         derived = await vfs_nts.rollback("/file.txt", namespace_id=ns.id, target_version=1, principal_id=agent.id)
     else:
         assert await vfs_nts.reindex(ns.id) == 1
-        derived = await _get_version(vfs_nts, ns.id, "/file.txt")
+        derived = await _get_version(vfs_nts, namespace_id=ns.id, path="/file.txt")
 
     artifact = SearchArtifact.from_dict(derived.search_meta[nts.provider_key])
     assert artifact.status == "ready"
@@ -380,7 +380,7 @@ class TestAnyStragglerFailsLoud:
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/indexed.txt", namespace_id=ns.id, data=b"indexed phrase here", principal_id=agent.id)
         await vfs_nts.write("/straggler.txt", namespace_id=ns.id, data=b"straggler phrase here", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/straggler.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/straggler.txt")
 
         blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
@@ -396,7 +396,7 @@ class TestAnyStragglerFailsLoud:
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/indexed.txt", namespace_id=ns.id, data=b"galaxy clusters", principal_id=agent.id)
         await vfs_nts.write("/straggler.txt", namespace_id=ns.id, data=b"galaxy winds", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/straggler.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/straggler.txt")
 
         blob_reads = count_blob_reads(vfs_nts, monkeypatch=monkeypatch)
 
@@ -584,7 +584,7 @@ class TestColdIndexFailsLoud:
         """ColdIndexFailsLoud: a single straggler (not a budget overflow) raises ReindexRequiredError."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/a.txt", namespace_id=ns.id, data=b"content here", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/a.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/a.txt")
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(
@@ -597,8 +597,8 @@ class TestColdIndexFailsLoud:
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/sub/a.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
         await vfs_nts.write("/sub/b.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/sub/a.txt")
-        await _clear_search_meta(vfs_nts, ns.id, "/sub/b.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/sub/a.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/sub/b.txt")
 
         with pytest.raises(ReindexRequiredError) as exc_info:
             await vfs_nts.search(
@@ -660,7 +660,7 @@ class TestBinaryUnsupportedSkipsBudget:
 
         await vfs_nts.write("/binary.bin", namespace_id=ns.id, data=b"\xff\xfe\x00binary", principal_id=agent.id)
         await vfs_nts.write("/text.txt", namespace_id=ns.id, data=b"hello world", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/binary.bin")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/binary.bin")
 
         with pytest.raises(ReindexRequiredError, match="reindex"):
             await vfs_nts.search(
@@ -749,13 +749,17 @@ async def test_reindex_without_capability_changes_nothing(vfs_nts, monkeypatch):
     monkeypatch.setattr(vfs_nts._meta, "native_text_search", lambda: None)
     for path in ("/a.txt", "/b.txt"):
         await vfs_nts.write(path, namespace_id=ns.id, data=path.encode(), principal_id=agent.id)
-    seeded = await _get_version(vfs_nts, ns.id, "/a.txt")
+    seeded = await _get_version(vfs_nts, namespace_id=ns.id, path="/a.txt")
     await set_search_meta(vfs_nts._meta, version_id=seeded.id, search_meta={"vfs.sqlite_fts5": {"status": "ready"}})
-    before = {path: (await _get_version(vfs_nts, ns.id, path)).search_meta for path in ("/a.txt", "/b.txt")}
+    before = {
+        path: (await _get_version(vfs_nts, namespace_id=ns.id, path=path)).search_meta for path in ("/a.txt", "/b.txt")
+    }
 
     assert await vfs_nts.reindex(ns.id) == 0
 
-    after = {path: (await _get_version(vfs_nts, ns.id, path)).search_meta for path in ("/a.txt", "/b.txt")}
+    after = {
+        path: (await _get_version(vfs_nts, namespace_id=ns.id, path=path)).search_meta for path in ("/a.txt", "/b.txt")
+    }
     assert after == before
     assert before["/a.txt"] == {"vfs.sqlite_fts5": {"status": "ready"}}
 
@@ -768,7 +772,7 @@ class TestBatchReindex:
         paths = ["/a.txt", "/b.txt", "/c.txt"]
         for path in paths:
             await vfs_nts.write(path, namespace_id=ns.id, data=f"content for {path}".encode(), principal_id=agent.id)
-            await _clear_search_meta(vfs_nts, ns.id, path)  # simulate un-indexed state
+            await _clear_search_meta(vfs_nts, namespace_id=ns.id, path=path)  # simulate un-indexed state
 
         count = await vfs_nts.reindex(ns.id)
 
@@ -776,7 +780,7 @@ class TestBatchReindex:
 
         nts = vfs_nts._meta.native_text_search()
         for path in paths:
-            ver = await _get_version(vfs_nts, ns.id, path)
+            ver = await _get_version(vfs_nts, namespace_id=ns.id, path=path)
             assert nts.provider_key in ver.search_meta, f"{path}: NTS key absent after reindex"
             artifact = SearchArtifact.from_dict(ver.search_meta[nts.provider_key])
             assert artifact.status == "ready", f"{path}: expected ready artifact, got {artifact.status}"
@@ -787,7 +791,7 @@ class TestBatchReindex:
         """BatchReindex: after reindex, search returns matches with zero blob reads."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/doc.txt", namespace_id=ns.id, data=b"reindexed content here", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/doc.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/doc.txt")
 
         await vfs_nts.reindex(ns.id)
 
@@ -807,13 +811,13 @@ class TestBatchReindex:
         """BatchReindex: binary files receive an 'unsupported' artifact (not an error)."""
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/binary.bin", namespace_id=ns.id, data=b"\xff\xfe\x00binary", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/binary.bin")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/binary.bin")
 
         count = await vfs_nts.reindex(ns.id)
 
         assert count == 1
         nts = vfs_nts._meta.native_text_search()
-        ver = await _get_version(vfs_nts, ns.id, "/binary.bin")
+        ver = await _get_version(vfs_nts, namespace_id=ns.id, path="/binary.bin")
         artifact = SearchArtifact.from_dict(ver.search_meta[nts.provider_key])
         assert artifact.status == "unsupported"
 
@@ -823,16 +827,16 @@ class TestBatchReindex:
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/src/a.txt", namespace_id=ns.id, data=b"in scope", principal_id=agent.id)
         await vfs_nts.write("/other/b.txt", namespace_id=ns.id, data=b"out of scope", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/src/a.txt")
-        await _clear_search_meta(vfs_nts, ns.id, "/other/b.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/src/a.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/other/b.txt")
 
         count = await vfs_nts.reindex(ns.id, scope="/src/")
 
         assert count == 1
 
         nts = vfs_nts._meta.native_text_search()
-        ver_in = await _get_version(vfs_nts, ns.id, "/src/a.txt")
-        ver_out = await _get_version(vfs_nts, ns.id, "/other/b.txt")
+        ver_in = await _get_version(vfs_nts, namespace_id=ns.id, path="/src/a.txt")
+        ver_out = await _get_version(vfs_nts, namespace_id=ns.id, path="/other/b.txt")
         assert nts.provider_key in ver_in.search_meta, "/src/a.txt should be reindexed"
         assert nts.provider_key not in ver_out.search_meta, "/other/b.txt must not be reindexed"
 
@@ -849,7 +853,7 @@ class TestSearchPerformsNoLazyBackfill:
     async def test_failloud_writes_nothing_and_reindex_is_the_remedy(self, vfs_nts, monkeypatch):
         ns, agent = await _setup_vfs(vfs_nts)
         await vfs_nts.write("/doc.txt", namespace_id=ns.id, data=b"recoverable content", principal_id=agent.id)
-        await _clear_search_meta(vfs_nts, ns.id, "/doc.txt")
+        await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/doc.txt")
 
         # First search fails loud and must NOT write an artifact (no lazy backfill).
         with pytest.raises(ReindexRequiredError):
@@ -858,7 +862,7 @@ class TestSearchPerformsNoLazyBackfill:
             )
 
         nts = vfs_nts._meta.native_text_search()
-        ver = await _get_version(vfs_nts, ns.id, "/doc.txt")
+        ver = await _get_version(vfs_nts, namespace_id=ns.id, path="/doc.txt")
         assert nts.provider_key not in ver.search_meta, "fail-loud search must not backfill an artifact"
 
         # A second search before reindex still fails loud (no self-healing happened).
@@ -958,7 +962,7 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
     ns, agent = await _setup_vfs(vfs_nts)
     await vfs_nts.write("/src/a.py", namespace_id=ns.id, data=b"needle\n", principal_id=agent.id)
     await vfs_nts.write("/src/sub/b.py", namespace_id=ns.id, data=b"needle\n", principal_id=agent.id)
-    await _clear_search_meta(vfs_nts, ns.id, "/src/sub/b.py")
+    await _clear_search_meta(vfs_nts, namespace_id=ns.id, path="/src/sub/b.py")
 
     direct = await vfs_nts.search(
         "needle",
@@ -984,7 +988,7 @@ async def test_non_recursive_freshness_ignores_descendants(vfs_nts):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search_type", [SearchType.REGEX, SearchType.FULLTEXT])
 async def test_straggler_between_pages_fails_loud(vfs_nts, search_type):
-    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type)
+    await native_candidate_contract.check_straggler_between_pages_fails_loud(vfs_nts, search_type=search_type)
 
 
 @pytest.mark.asyncio

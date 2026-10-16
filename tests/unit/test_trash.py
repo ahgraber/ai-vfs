@@ -23,11 +23,14 @@ from vfs.session import Session
 
 async def _admin_with_admin_read_write_delete(vfs):
     return await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-namespace"
+        vfs,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="trash-admin",
+        namespace_name="trash-namespace",
     )
 
 
-async def _displace(vfs, namespace_id: str, principal_id: str):
+async def _displace(vfs, *, namespace_id: str, principal_id: str):
     await vfs.write("/a.md", namespace_id=namespace_id, data=b"source", principal_id=principal_id)
     await vfs.write("/b.md", namespace_id=namespace_id, data=b"occupant", principal_id=principal_id)
     occupant = await vfs.stat("/b.md", namespace_id=namespace_id, principal_id=principal_id)
@@ -86,7 +89,7 @@ async def test_subtree_move_that_would_land_a_member_in_trash_rejected(vfs_insta
 @pytest.mark.asyncio
 async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    _occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
+    _occupant, trash_path = await _displace(vfs_instance, namespace_id=namespace.id, principal_id=principal.id)
     await vfs_instance.write("/c.md", namespace_id=namespace.id, data=b"live", principal_id=principal.id)
 
     listed = (await vfs_instance.list("/", namespace_id=namespace.id, principal_id=principal.id, recursive=True)).items
@@ -109,7 +112,7 @@ async def test_trash_excluded_from_root_listing_and_search(vfs_instance):
 @pytest.mark.asyncio
 async def test_trash_listed_when_scoped_with_former_path(vfs_instance):
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
+    occupant, trash_path = await _displace(vfs_instance, namespace_id=namespace.id, principal_id=principal.id)
 
     listed = (
         await vfs_instance.list("/.trash/", namespace_id=namespace.id, principal_id=principal.id, recursive=True)
@@ -143,7 +146,7 @@ async def test_trash_entry_readable_and_versions_queryable(vfs_instance):
 @pytest.mark.asyncio
 async def test_restore_from_trash_clears_former_path(vfs_instance):
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
+    occupant, trash_path = await _displace(vfs_instance, namespace_id=namespace.id, principal_id=principal.id)
 
     await vfs_instance.move(
         namespace_id=namespace.id,
@@ -165,7 +168,7 @@ async def test_directory_form_move_out_of_trash_rejected(vfs_instance, monkeypat
     """TrashPrefix: entries are restored one file at a time. A directory-form source would
     be authorized against its trash path, not each entry's former path."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
-    occupant, trash_path = await _displace(vfs_instance, namespace.id, principal.id)
+    occupant, trash_path = await _displace(vfs_instance, namespace_id=namespace.id, principal_id=principal.id)
     src = trash_path.rsplit("/", 1)[0] + "/" if source == "entry-directory" else "/.trash/"
     calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
@@ -353,7 +356,7 @@ async def test_trash_search_visibility_follows_former_path(vfs_instance, monkeyp
     else:
         monkeypatch.setattr(vfs_instance._meta, "native_text_search", lambda: None)
 
-    await access_search_contract.check_trash_search_follows_former_path(vfs_instance, search_types)
+    await access_search_contract.check_trash_search_follows_former_path(vfs_instance, search_types=search_types)
 
 
 @pytest.mark.asyncio
@@ -525,7 +528,7 @@ async def test_rollback_in_trash_refused(vfs_instance, monkeypatch):
     """RollbackInTrashRejected: a trash entry's content cannot change, so rollback fails before any store call."""
     namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
     await vfs_instance.write("/b.md", namespace_id=namespace.id, data=b"v1", principal_id=admin.id)
-    _occupant, trash_path = await _displace(vfs_instance, namespace.id, admin.id)
+    _occupant, trash_path = await _displace(vfs_instance, namespace_id=namespace.id, principal_id=admin.id)
     before = await vfs_instance.read(trash_path, namespace_id=namespace.id, principal_id=admin.id)
     calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
@@ -542,7 +545,7 @@ async def test_rollback_in_trash_refused(vfs_instance, monkeypatch):
 async def test_execute_in_trash_refused(vfs_instance, monkeypatch, cwd):
     """ExecuteInTrashRejected: code cannot run with its working directory in the trash."""
     namespace, admin = await self_admin(
-        vfs_instance, {"read", "execute"}, admin_name="runner", namespace_name="execute-trash"
+        vfs_instance, operations={"read", "execute"}, admin_name="runner", namespace_name="execute-trash"
     )
     calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
@@ -559,7 +562,7 @@ async def test_execute_in_trash_refused(vfs_instance, monkeypatch, cwd):
 async def test_session_execute_after_cd_into_trash_refused(vfs_instance):
     """ExecuteInTrashRejected through a session whose cwd is the trash root."""
     namespace, admin = await self_admin(
-        vfs_instance, {"read", "execute"}, admin_name="runner", namespace_name="session-trash"
+        vfs_instance, operations={"read", "execute"}, admin_name="runner", namespace_name="session-trash"
     )
     session = Session(vfs_instance, namespace_id=namespace.id, principal_id=admin.id)
     await session.cd("/.trash/")

@@ -36,7 +36,7 @@ class TestAccessControl:
     async def test_cross_namespace_denied(self, vfs_instance, admin_factory):
         ns_a = await vfs_instance.create_namespace("ws-a", principal_id="admin")
         ns_b = await vfs_instance.create_namespace("ws-b", principal_id="admin")
-        admin_a = await admin_factory(ns_a.id, "admin-a")
+        admin_a = await admin_factory(ns_a.id, display_name="admin-a")
         p = await vfs_instance.create_principal("agent")
         await vfs_instance.grant(
             grantor_id=admin_a.id,
@@ -333,7 +333,9 @@ async def test_store_pruned_search_matches_per_path_check(backend_vfs):
     """StorePrunedSearchMatchesPerPathCheck on the server backends."""
     backend, vfs = backend_vfs
 
-    await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs, _BACKEND_SEARCH_TYPES[backend])
+    await access_search_contract.check_store_pruned_search_matches_per_path_check(
+        vfs, search_types=_BACKEND_SEARCH_TYPES[backend]
+    )
 
 
 @pytest.mark.asyncio
@@ -341,7 +343,9 @@ async def test_trash_search_visibility_follows_former_path(backend_vfs):
     """TrashSearchVisibilityFollowsFormerPath on the server backends."""
     backend, vfs = backend_vfs
 
-    await access_search_contract.check_trash_search_follows_former_path(vfs, _BACKEND_SEARCH_TYPES[backend])
+    await access_search_contract.check_trash_search_follows_former_path(
+        vfs, search_types=_BACKEND_SEARCH_TYPES[backend]
+    )
 
 
 @pytest.mark.asyncio
@@ -357,7 +361,7 @@ async def test_scope_is_a_directory(backend_vfs):
     """UnslashedScopeIsADirectory and ScopeNamingReadableFileRefused on the server backends."""
     backend, vfs = backend_vfs
 
-    await access_search_contract.check_scope_is_a_directory(vfs, _BACKEND_SEARCH_TYPES[backend])
+    await access_search_contract.check_scope_is_a_directory(vfs, search_types=_BACKEND_SEARCH_TYPES[backend])
 
 
 #: One backend database serves every example: each case creates its own namespace.
@@ -375,7 +379,7 @@ async def test_listings_match_model(backend_vfs, case):
     """list and list_children page to the model's entries, in byte order, on the server backends."""
     _, vfs = backend_vfs
 
-    await paging_properties.check_listings_match_model(vfs, case)
+    await paging_properties.check_listings_match_model(vfs, case=case)
 
 
 @_MODEL_SETTINGS
@@ -385,7 +389,7 @@ async def test_versions_match_model(backend_vfs, case):
     """versions pages to the model's version numbers on the server backends."""
     _, vfs = backend_vfs
 
-    await paging_properties.check_versions_match_model(vfs, case)
+    await paging_properties.check_versions_match_model(vfs, case=case)
 
 
 @pytest.mark.asyncio
@@ -404,4 +408,4 @@ async def test_prefix_queries_match_literally(backend_vfs, data, directories):
     _, vfs = backend_vfs
     prefix = data.draw(st.sampled_from(directories))
 
-    await prefix_literal_contract.check_prefix_queries_match_literally(vfs, directories, prefix)
+    await prefix_literal_contract.check_prefix_queries_match_literally(vfs, directories=directories, prefix=prefix)

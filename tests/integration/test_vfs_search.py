@@ -10,7 +10,7 @@ from vfs.models import SearchType
 
 async def _agent_with_read_write(vfs):
     """Return ``(namespace, admin, agent)``; the agent may read and write ``/``."""
-    return await admin_and_agent(vfs, {"read", "write"}, namespace_name="test-ws", admin_name="test-admin")
+    return await admin_and_agent(vfs, operations={"read", "write"}, namespace_name="test-ws", admin_name="test-admin")
 
 
 class TestVFSSearch:

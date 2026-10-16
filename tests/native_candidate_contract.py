@@ -30,7 +30,7 @@ from vfs.models import FullTextMatchMode, Permission, SearchType, VersionMeta
 from vfs.vfs import VFS
 
 
-async def _index(store: Any, path: str, content_hash: str, text: str, *, params_hash: str | None = None, ns: str = NS):
+async def _index(store: Any, *, path: str, content_hash: str, text: str, params_hash: str | None = None, ns: str = NS):
     """Create a file at ``path`` holding ``content_hash`` and index ``text`` for that content."""
     nts = store.native_text_search()
     await put_file(store, path=path, content_hash=content_hash, ns=ns)
@@ -39,7 +39,7 @@ async def _index(store: Any, path: str, content_hash: str, text: str, *, params_
     )
 
 
-async def _walk(fetch: Any, key: Any, bound: int) -> list[list[Any]]:
+async def _walk(fetch: Any, *, key: Any, bound: int) -> list[list[Any]]:
     """Read candidate batches to the end, each batch starting at the last candidate of the previous one."""
     batches: list[list[Any]] = []
     start_at = None
@@ -72,8 +72,8 @@ def _distinct(batches: list[list[Any]]) -> list[Any]:
 async def _index_regex_corpus(store: Any) -> None:
     """Index 1,000 contents under ``/r/`` that hold ``needle`` and one that does not."""
     for i in _shuffled(1000):
-        await _index(store, f"/r/{i:04}.txt", f"c{i:04}", f"line one\nneedle {i}\n")
-    await _index(store, "/r/other.txt", "d0000", "haystack only\n")
+        await _index(store, path=f"/r/{i:04}.txt", content_hash=f"c{i:04}", text=f"line one\nneedle {i}\n")
+    await _index(store, path="/r/other.txt", content_hash="d0000", text="haystack only\n")
 
 
 async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
@@ -83,11 +83,11 @@ async def check_regex_candidates_batched_in_stable_order(store: Any) -> None:
     nts = store.native_text_search()
 
     batches = await _walk(
-        lambda start_at, bound: nts.regex_candidates(
+        lambda *, start_at, bound: nts.regex_candidates(
             namespace_id=NS, scope="/r/", literal="needle", read_rules=rules, start_at=start_at, limit=bound
         ),
-        lambda candidate: candidate[0],
-        100,
+        key=lambda candidate: candidate[0],
+        bound=100,
     )
 
     candidates = _distinct(batches)
@@ -104,11 +104,11 @@ async def check_regex_candidates_without_literal_admit_every_content(store: Any)
 
     everything = await nts.regex_candidates(namespace_id=NS, scope="/r/", literal=None, read_rules=rules, limit=2000)
     batches = await _walk(
-        lambda start_at, bound: nts.regex_candidates(
+        lambda *, start_at, bound: nts.regex_candidates(
             namespace_id=NS, scope="/r/", literal=None, read_rules=rules, start_at=start_at, limit=bound
         ),
-        lambda candidate: candidate[0],
-        100,
+        key=lambda candidate: candidate[0],
+        bound=100,
     )
 
     assert len(everything) == 1001
@@ -124,7 +124,10 @@ async def check_literal_free_regex_pages_across_candidate_batches(vfs: VFS) -> N
     query across batches.
     """
     ns, admin = await self_admin(
-        vfs, {"admin", "read", "write"}, admin_name="literal-free-admin", namespace_name="literal-free-namespace"
+        vfs,
+        operations={"admin", "read", "write"},
+        admin_name="literal-free-admin",
+        namespace_name="literal-free-namespace",
     )
     nts = vfs._meta.native_text_search()
     contents = {f"/n/{i:03}.txt": f"literal-free-{i:03}" for i in range(150)}
@@ -132,13 +135,13 @@ async def check_literal_free_regex_pages_across_candidate_batches(vfs: VFS) -> N
         await nts.index_text(
             version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=f"line {i}"
         )
-    await seed_files(vfs._meta, ns.id, contents, indexed=True)
+    await seed_files(vfs._meta, namespace_id=ns.id, paths_to_hashes=contents, indexed=True)
 
     pages, _ = await page_all(
         lambda **kw: vfs.search(
             "[0-9]+", namespace_id=ns.id, scope="/n/", search_type=SearchType.REGEX, principal_id=admin.id, **kw
         ),
-        100,
+        page_size=100,
     )
 
     paths = [result.path for page in pages for result in page.items]
@@ -150,13 +153,13 @@ async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
     """FulltextCandidatesPagedInRankOrder: 300 matching contents with tied scores, page bound 100."""
     texts = ["alpha beta gamma", "alpha delta", "beta epsilon zeta eta"]
     for i in _shuffled(300):
-        await _index(store, f"/f/{i:03}.txt", f"c{i:03}", texts[i % 3])
-    await _index(store, "/f/none.txt", "d000", "omega")
+        await _index(store, path=f"/f/{i:03}.txt", content_hash=f"c{i:03}", text=texts[i % 3])
+    await _index(store, path="/f/none.txt", content_hash="d000", text="omega")
     rules = read_rules()
     nts = store.native_text_search()
 
     batches = await _walk(
-        lambda start_at, bound: nts.fulltext_candidates(
+        lambda *, start_at, bound: nts.fulltext_candidates(
             namespace_id=NS,
             scope="/f/",
             query="alpha beta",
@@ -165,8 +168,8 @@ async def check_fulltext_candidates_paged_in_rank_order(store: Any) -> None:
             start_at=start_at,
             limit=bound,
         ),
-        lambda candidate: (candidate[1], candidate[0]),
-        100,
+        key=lambda candidate: (candidate[1], candidate[0]),
+        bound=100,
     )
 
     candidates = _distinct(batches)
@@ -182,7 +185,7 @@ FULLTEXT_TIE_TEXTS = st.lists(
 
 
 async def check_fulltext_walk_matches_one_shot(
-    store: Any, texts: list[str], mode: FullTextMatchMode, bound: int
+    store: Any, *, texts: list[str], mode: FullTextMatchMode, bound: int
 ) -> None:
     """FulltextCandidatesPagedInRankOrder over one drawn corpus: a batched walk equals one ranked read.
 
@@ -190,7 +193,7 @@ async def check_fulltext_walk_matches_one_shot(
     """
     ns = f"ns-{ULID()}"
     for i in _shuffled(len(texts)):
-        await _index(store, f"/t/{i:02}.txt", f"{ns}-{i:02}", texts[i], ns=ns)
+        await _index(store, path=f"/t/{i:02}.txt", content_hash=f"{ns}-{i:02}", text=texts[i], ns=ns)
     rules = read_rules()
     nts = store.native_text_search()
 
@@ -198,7 +201,7 @@ async def check_fulltext_walk_matches_one_shot(
         namespace_id=ns, scope="/t/", query="alpha beta", match_mode=mode, read_rules=rules, limit=1000
     )
     batches = await _walk(
-        lambda start_at, bound: nts.fulltext_candidates(
+        lambda *, start_at, bound: nts.fulltext_candidates(
             namespace_id=ns,
             scope="/t/",
             query="alpha beta",
@@ -207,8 +210,8 @@ async def check_fulltext_walk_matches_one_shot(
             start_at=start_at,
             limit=bound,
         ),
-        lambda candidate: (candidate[1], candidate[0]),
-        bound,
+        key=lambda candidate: (candidate[1], candidate[0]),
+        bound=bound,
     )
 
     assert one_shot == sorted(one_shot, key=lambda candidate: (-candidate[1], candidate[0]))
@@ -222,12 +225,12 @@ async def _index_scope_corpus(store: Any) -> list[Permission]:
     visible: ``c-hidden`` under the hidden prefix, ``c-other-ns`` in another namespace, and
     ``c-old``, a version that ``c-new`` replaced.
     """
-    await _index(store, "/v/seen.txt", "c-seen", "needle seen")
-    await _index(store, "/v/deep/nested.txt", "c-nested", "needle nested")
-    await _index(store, "/v/hidden/secret.txt", "c-hidden", "needle hidden")
-    await _index(store, "/v/shared.txt", "c-shared", "needle shared")
-    await _index(store, "/v/hidden/shared.txt", "c-shared", "needle shared")
-    await _index(store, "/v/elsewhere.txt", "c-other-ns", "needle other", ns="ns2")
+    await _index(store, path="/v/seen.txt", content_hash="c-seen", text="needle seen")
+    await _index(store, path="/v/deep/nested.txt", content_hash="c-nested", text="needle nested")
+    await _index(store, path="/v/hidden/secret.txt", content_hash="c-hidden", text="needle hidden")
+    await _index(store, path="/v/shared.txt", content_hash="c-shared", text="needle shared")
+    await _index(store, path="/v/hidden/shared.txt", content_hash="c-shared", text="needle shared")
+    await _index(store, path="/v/elsewhere.txt", content_hash="c-other-ns", text="needle other", ns="ns2")
     replaced = await put_file(store, path="/v/replaced.txt", content_hash="c-old")
     await store.native_text_search().index_text(
         version_id=str(ULID()),
@@ -280,9 +283,9 @@ async def check_candidates_prefer_serving_profile_and_accept_previous(store: Any
     """MigrationInProgressServesBothProfiles at store level: one row per content, serving text first."""
     nts = store.native_text_search()
     await store.set_index_profile(provider_key=nts.provider_key, serving="p2", accepted={"p1", "p2"})
-    await _index(store, "/m/both.txt", "c-both", "needle previous", params_hash="p1")
+    await _index(store, path="/m/both.txt", content_hash="c-both", text="needle previous", params_hash="p1")
     await nts.index_text(version_id=str(ULID()), content_hash="c-both", params_hash="p2", text="needle serving")
-    await _index(store, "/m/old.txt", "c-old", "needle previous", params_hash="p1")
+    await _index(store, path="/m/old.txt", content_hash="c-old", text="needle previous", params_hash="p1")
     rules = read_rules()
 
     regex = await nts.regex_candidates(namespace_id=NS, scope="/m/", literal="needle", read_rules=rules, limit=100)
@@ -313,7 +316,7 @@ async def check_accepted_params_hashes_follow_the_profile(store: Any) -> None:
 
 
 async def check_page_work_bounded_by_candidates(
-    vfs: VFS, monkeypatch: pytest.MonkeyPatch, search_type: SearchType
+    vfs: VFS, *, monkeypatch: pytest.MonkeyPatch, search_type: SearchType
 ) -> None:
     """RegexPageWorkBoundedByCandidates, StoredTextReadsBoundedByCandidates over ``vfs``'s native store.
 
@@ -322,7 +325,7 @@ async def check_page_work_bounded_by_candidates(
     about 5, not 10,000.
     """
     ns, admin = await self_admin(
-        vfs, {"admin", "read", "write"}, admin_name="bounded-admin", namespace_name="bounded-namespace"
+        vfs, operations={"admin", "read", "write"}, admin_name="bounded-admin", namespace_name="bounded-namespace"
     )
     nts = vfs._meta.native_text_search()
     await nts.index_text(
@@ -333,8 +336,13 @@ async def check_page_work_bounded_by_candidates(
         await nts.index_text(
             version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=f"xyzzy {i}"
         )
-    await seed_files(vfs._meta, ns.id, {f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)}, indexed=True)
-    await seed_files(vfs._meta, ns.id, matching, indexed=True)
+    await seed_files(
+        vfs._meta,
+        namespace_id=ns.id,
+        paths_to_hashes={f"/filler-{i:05}.txt": "filler-hash" for i in range(9_995)},
+        indexed=True,
+    )
+    await seed_files(vfs._meta, namespace_id=ns.id, paths_to_hashes=matching, indexed=True)
     candidates_read, occurrences_read = [], []
     candidate_query = "regex_candidates" if search_type == SearchType.REGEX else "fulltext_candidates"
     original_candidates, original_occurrences = getattr(nts, candidate_query), nts.visible_occurrences
@@ -366,10 +374,10 @@ async def check_page_work_bounded_by_candidates(
     assert sum(occurrences_read) <= 5
 
 
-async def check_straggler_between_pages_fails_loud(vfs: VFS, search_type: SearchType) -> None:
+async def check_straggler_between_pages_fails_loud(vfs: VFS, *, search_type: SearchType) -> None:
     """StragglerBetweenPagesFailsLoud: a straggler that appears after page 1 fails page 2 of a native search."""
     ns, admin = await self_admin(
-        vfs, {"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
+        vfs, operations={"admin", "read", "write"}, admin_name="straggler-admin", namespace_name="straggler-namespace"
     )
     for index in range(3):
         await vfs.write(f"/f{index}.txt", namespace_id=ns.id, data=b"needle\n", principal_id=admin.id)
@@ -481,7 +489,7 @@ async def check_count_stragglers_matches_freshness(store: Any) -> None:
     """StragglerCountMatchesFreshness: two fresh, one missing, one drifted, one retired profile, one unsupported -> 3."""
     nts = store.native_text_search()
 
-    async def file_with(path: str, artifact: dict | None) -> None:
+    async def file_with(path: str, *, artifact: dict | None) -> None:
         search_meta = None if artifact is None else {nts.provider_key: artifact}
         await put_file(store, path=path, content_hash=f"c{path}", search_meta=search_meta)
 
@@ -492,12 +500,12 @@ async def check_count_stragglers_matches_freshness(store: Any) -> None:
             "params_hash": params_hash or nts.params_hash,
         }
 
-    await file_with("/f/fresh1.txt", artifact("/f/fresh1.txt"))
-    await file_with("/f/fresh2.txt", artifact("/f/fresh2.txt"))
-    await file_with("/f/missing.txt", None)
-    await file_with("/f/drifted.txt", artifact("/f/drifted.txt", content_hash="c-older-content"))
-    await file_with("/f/retired.txt", artifact("/f/retired.txt", params_hash="retired-profile"))
-    await file_with("/f/binary.bin", artifact("/f/binary.bin", status="unsupported"))
+    await file_with("/f/fresh1.txt", artifact=artifact("/f/fresh1.txt"))
+    await file_with("/f/fresh2.txt", artifact=artifact("/f/fresh2.txt"))
+    await file_with("/f/missing.txt", artifact=None)
+    await file_with("/f/drifted.txt", artifact=artifact("/f/drifted.txt", content_hash="c-older-content"))
+    await file_with("/f/retired.txt", artifact=artifact("/f/retired.txt", params_hash="retired-profile"))
+    await file_with("/f/binary.bin", artifact=artifact("/f/binary.bin", status="unsupported"))
 
     count = await nts.count_search_stragglers(
         namespace_id=NS, scope="/f/", read_rules=read_rules(), accepted_params_hashes={nts.params_hash}

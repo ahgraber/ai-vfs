@@ -53,7 +53,7 @@ COMPILER_RULE_SETS = [
 ]
 
 
-def permission(prefix: str, operations: set[str]) -> Permission:
+def permission(prefix: str, *, operations: set[str]) -> Permission:
     """Build one rule of the compiler tests' principal on ``prefix``."""
     return Permission(
         id=f"permission:{prefix}",
@@ -67,10 +67,10 @@ def permission(prefix: str, operations: set[str]) -> Permission:
 
 def rules_from(rule_values: dict[str, set[str]]) -> list[Permission]:
     """Build the rules of one ``{path_prefix: operations}`` entry of ``COMPILER_RULE_SETS``."""
-    return [permission(prefix, operations) for prefix, operations in rule_values.items()]
+    return [permission(prefix, operations=operations) for prefix, operations in rule_values.items()]
 
 
-async def _may_read(vfs: VFS, namespace_id: str, path: str, *, principal_id: str) -> bool:
+async def _may_read(vfs: VFS, *, namespace_id: str, path: str, principal_id: str) -> bool:
     """Return the public per-path read decision (access-control ``PermissionCheck``)."""
     try:
         await vfs.require_permission(path, namespace_id=namespace_id, principal_id=principal_id, operation="read")
@@ -79,7 +79,7 @@ async def _may_read(vfs: VFS, namespace_id: str, path: str, *, principal_id: str
     return True
 
 
-async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_types: list[SearchType]) -> None:
+async def check_store_pruned_search_matches_per_path_check(vfs: VFS, *, search_types: list[SearchType]) -> None:
     """StorePrunedSearchMatchesPerPathCheck: paged search results equal the per-path read decision.
 
     Grants: read on ``/``, no operations on ``/secret/``, read on ``/secret/shared/``, and
@@ -89,7 +89,7 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     """
     namespace, admin, reader = await admin_and_reader(
         vfs,
-        {
+        grants={
             "/": {"read"},
             "/secret/": set(),
             "/secret/shared/": {"read"},
@@ -114,7 +114,9 @@ async def check_store_pruned_search_matches_per_path_check(vfs: VFS, search_type
     paths = [f"{prefixes[i % len(prefixes)]}f{i:04}.md" for i in range(1000)]
     for path in paths:
         await vfs.write(path, namespace_id=namespace.id, data=_CONTENT, principal_id=admin.id)
-    expected = {path for path in paths if await _may_read(vfs, namespace.id, path, principal_id=reader.id)}
+    expected = {
+        path for path in paths if await _may_read(vfs, namespace_id=namespace.id, path=path, principal_id=reader.id)
+    }
     assert any(path.startswith("/secret/shared/") for path in expected)
     assert not any(path.startswith("/secret/f") for path in expected)
     assert any(path.startswith("/pub/deeper/") for path in expected)
@@ -155,14 +157,17 @@ def assert_names_capability_only(message: str) -> None:
     ]
 
 
-async def check_trash_search_follows_former_path(vfs: VFS, search_types: list[SearchType]) -> None:
+async def check_trash_search_follows_former_path(vfs: VFS, *, search_types: list[SearchType]) -> None:
     """TrashSearchVisibilityFollowsFormerPath: a search of the trash returns an entry to a reader of its former path only.
 
     A principal who may read every path except the former path finds nothing, even with a read
     rule on the trash prefix written to the store directly.
     """
     namespace, admin = await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-search-admin", namespace_name="trash-search"
+        vfs,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="trash-search-admin",
+        namespace_name="trash-search",
     )
     trash_path = await displace_secret(vfs, namespace=namespace, admin=admin, content=_CONTENT)
     former_path_reader, outsider = await secret_reader_and_outsider(vfs, namespace=namespace, admin=admin)
@@ -193,7 +198,10 @@ async def check_stored_trash_rule_hides_nothing_from_stat(vfs: VFS) -> None:
     The entry's former path decides; the outsider may not read it, so the entry looks missing.
     """
     namespace, admin = await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-stat-admin", namespace_name="trash-stat"
+        vfs,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="trash-stat-admin",
+        namespace_name="trash-stat",
     )
     trash_path = await displace_secret(vfs, namespace=namespace, admin=admin, content=_CONTENT)
     _former_path_reader, outsider = await secret_reader_and_outsider(vfs, namespace=namespace, admin=admin)
@@ -203,14 +211,14 @@ async def check_stored_trash_rule_hides_nothing_from_stat(vfs: VFS) -> None:
         await vfs.stat(trash_path, namespace_id=namespace.id, principal_id=outsider.id)
 
 
-async def check_scope_is_a_directory(vfs: VFS, search_types: list[SearchType]) -> None:
+async def check_scope_is_a_directory(vfs: VFS, *, search_types: list[SearchType]) -> None:
     """UnslashedScopeIsADirectory and ScopeNamingReadableFileRefused through ``VFS.search``.
 
     Scope ``/src`` returns ``/src/a.md`` and never the sibling ``/srcfoo/b.md``; a scope that
     names a readable file raises ``ValueError``.
     """
     namespace, admin = await self_admin(
-        vfs, {"admin", "read", "write"}, admin_name="scope-admin", namespace_name="scope-directory"
+        vfs, operations={"admin", "read", "write"}, admin_name="scope-admin", namespace_name="scope-directory"
     )
     for path in ("/src/a.md", "/srcfoo/b.md"):
         await vfs.write(path, namespace_id=namespace.id, data=_CONTENT, principal_id=admin.id)

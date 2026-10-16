@@ -31,7 +31,9 @@ from vfs.session import Session
 
 async def _owner(vfs):
     """Return ``(namespace, principal)`` for a principal holding read, write, delete, and admin on ``/``."""
-    return await self_admin(vfs, {"read", "write", "delete", "admin"}, admin_name="owner", namespace_name="lookup")
+    return await self_admin(
+        vfs, operations={"read", "write", "delete", "admin"}, admin_name="owner", namespace_name="lookup"
+    )
 
 
 @pytest.mark.asyncio
@@ -179,7 +181,7 @@ async def _proj_reader(vfs):
 
     ``/proj/a.txt`` and ``/other/b.txt`` exist.
     """
-    ns, admin, reader = await admin_and_reader(vfs, {"/proj/": {"read"}}, namespace_name="lookup-proj")
+    ns, admin, reader = await admin_and_reader(vfs, grants={"/proj/": {"read"}}, namespace_name="lookup-proj")
     await vfs.write("/proj/a.txt", namespace_id=ns.id, data=b"a", principal_id=admin.id)
     await vfs.write("/other/b.txt", namespace_id=ns.id, data=b"b", principal_id=admin.id)
     return ns, reader
@@ -222,7 +224,7 @@ async def test_lookup_miss_beneath_a_readable_directory_is_nothing(vfs_no_audit)
 async def test_denied_file_over_a_readable_directory_reports_the_directory(vfs_no_audit):
     """PathLookup: a file at /proj the principal may not read does not hide the readable directory /proj/."""
     vfs = vfs_no_audit
-    ns, admin, reader = await admin_and_reader(vfs, {"/proj/": {"read"}}, namespace_name="lookup-collision")
+    ns, admin, reader = await admin_and_reader(vfs, grants={"/proj/": {"read"}}, namespace_name="lookup-collision")
     await vfs.write("/proj", namespace_id=ns.id, data=b"file", principal_id=admin.id)
     await vfs.write("/proj/a.txt", namespace_id=ns.id, data=b"a", principal_id=admin.id)
 

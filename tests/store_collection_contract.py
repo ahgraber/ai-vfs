@@ -599,10 +599,13 @@ async def check_child_listing_issues_one_statement_per_page(vfs: Any, *, monkeyp
     from tests.vfs_world import self_admin
 
     namespace, principal = await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="children-admin", namespace_name="children-paged"
+        vfs,
+        operations={"admin", "read", "write", "delete"},
+        admin_name="children-admin",
+        namespace_name="children-paged",
     )
     paths = [f"/p/f{i:03}.txt" for i in range(150)] + [f"/p/d{i:03}/deep/x.txt" for i in range(100)]
-    await seed_files(vfs._meta, namespace.id, dict.fromkeys(paths, "h"), indexed=False)
+    await seed_files(vfs._meta, namespace_id=namespace.id, paths_to_hashes=dict.fromkeys(paths, "h"), indexed=False)
     statements_per_call: list[int] = []
     inside_call = False
     original = vfs._meta.list_children
@@ -625,7 +628,8 @@ async def check_child_listing_issues_one_statement_per_page(vfs: Any, *, monkeyp
     sa.event.listen(engine, "before_cursor_execute", record)
     try:
         pages, _ = await page_all(
-            lambda **kw: vfs.list_children("/p/", namespace_id=namespace.id, principal_id=principal.id, **kw), 100
+            lambda **kw: vfs.list_children("/p/", namespace_id=namespace.id, principal_id=principal.id, **kw),
+            page_size=100,
         )
     finally:
         sa.event.remove(engine, "before_cursor_execute", record)

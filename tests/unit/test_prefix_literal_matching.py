@@ -19,4 +19,6 @@ async def test_spec_examples(vfs_no_audit):
 async def test_prefix_queries_match_literally(vfs_no_audit, data, directories):
     """Every prefix query returns exactly the paths that start with the prefix as a string."""
     prefix = data.draw(st.sampled_from(directories))
-    await prefix_literal_contract.check_prefix_queries_match_literally(vfs_no_audit, directories, prefix)
+    await prefix_literal_contract.check_prefix_queries_match_literally(
+        vfs_no_audit, directories=directories, prefix=prefix
+    )

@@ -14,7 +14,9 @@ from vfs.errors import NotFoundError, PermissionDeniedError
 @pytest.mark.asyncio
 async def test_permitted_check_returns_none(vfs_no_audit):
     """PermittedCheckReturns: a principal with read on ``/workspace/`` passes the read check, which returns ``None``."""
-    namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/workspace/": {"read"}}, namespace_name="ok")
+    namespace, _admin, reader = await admin_and_reader(
+        vfs_no_audit, grants={"/workspace/": {"read"}}, namespace_name="ok"
+    )
 
     result = await vfs_no_audit.require_permission(
         "/workspace/", namespace_id=namespace.id, principal_id=reader.id, operation="read"
@@ -23,7 +25,7 @@ async def test_permitted_check_returns_none(vfs_no_audit):
     assert result is None
 
 
-async def _operation_outcome(vfs, operation: str, namespace_id: str, principal_id: str) -> type | None:
+async def _operation_outcome(vfs, *, operation: str, namespace_id: str, principal_id: str) -> type | None:
     """Run the VFS operation of type ``operation`` on ``/w/a.md`` and return the permission error it raised, if any."""
     calls = {
         "read": lambda: vfs.read("/w/a.md", namespace_id=namespace_id, principal_id=principal_id),
@@ -57,7 +59,7 @@ async def test_check_matches_operation_decision(vfs_no_audit, operation, granted
     grants = {"/w/": needed} if granted else {}
     namespace, admin, principal = await admin_and_reader(
         vfs_no_audit,
-        grants,
+        grants=grants,
         namespace_name=f"{operation}-{granted}",
         admin_name=f"a-{operation}-{granted}",
         reader_name=f"p-{operation}-{granted}",
@@ -73,7 +75,12 @@ async def test_check_matches_operation_decision(vfs_no_audit, operation, granted
         checked = type(exc)
 
     assert checked == (None if granted else PermissionDeniedError)
-    assert await _operation_outcome(vfs_no_audit, operation, namespace.id, principal.id) == checked
+    assert (
+        await _operation_outcome(
+            vfs_no_audit, operation=operation, namespace_id=namespace.id, principal_id=principal.id
+        )
+        == checked
+    )
 
 
 @pytest.mark.asyncio
@@ -81,7 +88,7 @@ async def test_execute_check_requires_read_on_cwd(vfs_no_audit):
     """CheckMatchesOperationDecision: a run also reads its ``cwd``, so ``execute`` without ``read`` fails
     the check as it fails the run."""
     namespace, _admin, principal = await admin_and_reader(
-        vfs_no_audit, {"/w/": {"execute"}}, namespace_name="execute-only"
+        vfs_no_audit, grants={"/w/": {"execute"}}, namespace_name="execute-only"
     )
 
     with pytest.raises(PermissionDeniedError):
@@ -97,7 +104,7 @@ async def test_execute_check_requires_read_on_cwd(vfs_no_audit):
 async def _displaced_secret(vfs):
     """Displace ``/secret/plan.md`` into the trash; return the namespace, its admin, and the trash path."""
     namespace, admin = await self_admin(
-        vfs, {"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-ns"
+        vfs, operations={"admin", "read", "write", "delete"}, admin_name="trash-admin", namespace_name="trash-ns"
     )
     return namespace, admin, await displace_secret(vfs, namespace=namespace, admin=admin)
 
@@ -138,7 +145,9 @@ async def test_trash_directory_check_follows_readable_entry(vfs_no_audit):
 @pytest.mark.asyncio
 async def test_unknown_operation_refused_before_storage(vfs_no_audit, monkeypatch):
     """UnknownOperationRefused: an operation outside the operation types fails before any store call."""
-    namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/": {"read"}}, namespace_name="unknown-op")
+    namespace, _admin, reader = await admin_and_reader(
+        vfs_no_audit, grants={"/": {"read"}}, namespace_name="unknown-op"
+    )
     calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="rename"):
@@ -152,7 +161,9 @@ async def test_unknown_operation_refused_before_storage(vfs_no_audit, monkeypatc
 @pytest.mark.asyncio
 async def test_non_canonical_path_refused(vfs_no_audit, monkeypatch):
     """PermissionCheck: a non-canonical path raises ``ValueError`` before any store call."""
-    namespace, _admin, reader = await admin_and_reader(vfs_no_audit, {"/": {"read"}}, namespace_name="non-canonical")
+    namespace, _admin, reader = await admin_and_reader(
+        vfs_no_audit, grants={"/": {"read"}}, namespace_name="non-canonical"
+    )
     calls = record_store_calls(vfs_no_audit, monkeypatch=monkeypatch)
 
     with pytest.raises(ValueError, match="canonical"):

@@ -869,7 +869,7 @@ class TestTierEvaluator:
         """TierBasedRetention: the GC enumerator yields a deleted file's content versions, not its tombstone."""
         ns, _, agent = await admin_and_agent(
             vfs_instance,
-            {"read", "write", "delete"},
+            operations={"read", "write", "delete"},
             namespace_name="gc-tombstone",
             admin_name="gc-tombstone-admin",
             agent_name="gc-tombstone-agent",
@@ -1086,7 +1086,7 @@ async def test_hash_registered_and_held_before_bytes_stored(vfs_no_audit, monkey
     """HashRegisteredBeforeBytesStored: when the blob store receives new bytes, the hash is already registered
     and held by the write, so GC would not reclaim it although no version references it yet."""
     vfs = vfs_no_audit
-    ns, _, agent = await admin_and_agent(vfs, {"read", "write"}, namespace_name="registry-order")
+    ns, _, agent = await admin_and_agent(vfs, operations={"read", "write"}, namespace_name="registry-order")
     grace = timedelta(seconds=vfs._config.gc_blob_grace_seconds)
     seen: list[tuple[bool, bool]] = []
     original_put = vfs._blob.put

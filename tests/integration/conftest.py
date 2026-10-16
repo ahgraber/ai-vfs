@@ -132,7 +132,7 @@ def _prompt_hot_stack(session: pytest.Session) -> str:
     return {"r": "reuse", "reuse": "reuse", "t": "teardown", "teardown": "teardown"}.get(answer, "abort")
 
 
-def _ensure_stack(session: pytest.Session, mode: str) -> None:
+def _ensure_stack(session: pytest.Session, *, mode: str) -> None:
     """Provision the compose stack per ``mode`` and record teardown ownership (see module docstring)."""
     global _session_owns_stack
     cli = _container_cli()
@@ -179,7 +179,7 @@ def _ephemeral_bucket_name() -> str:
     return f"aivfs-test-{worker}".lower()
 
 
-async def _empty_bucket(client, bucket: str) -> None:
+async def _empty_bucket(client, *, bucket: str) -> None:
     paginator = client.get_paginator("list_objects_v2")
     async for page in paginator.paginate(Bucket=bucket):
         contents = page.get("Contents") or []
@@ -190,7 +190,7 @@ async def _empty_bucket(client, bucket: str) -> None:
             )
 
 
-async def _s3_bucket_op(op: str, bucket: str) -> bool:
+async def _s3_bucket_op(op: str, *, bucket: str) -> bool:
     """Create-clean (``op="create"``) or delete (``op="delete"``) an ephemeral S3 bucket.
 
     Returns True on success. Best-effort: a missing ``aiobotocore`` or any connection/client
@@ -214,9 +214,9 @@ async def _s3_bucket_op(op: str, bucket: str) -> bool:
                     await client.create_bucket(Bucket=bucket)
                 except ClientError:
                     pass  # already exists (e.g. a crashed prior run) — fall through to clean it
-                await _empty_bucket(client, bucket)  # ensure a clean bucket
+                await _empty_bucket(client, bucket=bucket)  # ensure a clean bucket
             elif op == "delete":
-                await _empty_bucket(client, bucket)
+                await _empty_bucket(client, bucket=bucket)
                 try:
                     await client.delete_bucket(Bucket=bucket)
                 except ClientError:
@@ -242,19 +242,19 @@ def s3_bucket() -> Iterator[str]:
         yield explicit
         return
     bucket = _ephemeral_bucket_name()
-    if not asyncio.run(_s3_bucket_op("create", bucket)):
+    if not asyncio.run(_s3_bucket_op("create", bucket=bucket)):
         pytest.skip("requires aiobotocore and a reachable S3 endpoint to provision a test bucket")
     try:
         yield bucket
     finally:
-        asyncio.run(_s3_bucket_op("delete", bucket))
+        asyncio.run(_s3_bucket_op("delete", bucket=bucket))
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Bring the stack up under ``AIVFS_INTEGRATION``."""
     mode = _integration_mode()
     if mode != "off":
-        _ensure_stack(session, mode)
+        _ensure_stack(session, mode=mode)
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:  # noqa: ARG001 — pytest hook signature

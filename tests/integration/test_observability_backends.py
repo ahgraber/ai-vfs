@@ -45,13 +45,13 @@ async def test_write_child_spans_on_backend(backend_vfs, monkeypatch):
 
     PostgreSQL also indexes the text natively; MongoDB has no native search.
     """
-    ns, _, agent = await admin_and_agent(backend_vfs, {"read", "write"}, namespace_name="otel-backend")
+    ns, _, agent = await admin_and_agent(backend_vfs, operations={"read", "write"}, namespace_name="otel-backend")
     native_search = backend_vfs._meta.native_text_search() is not None
     calls = record_store_calls(backend_vfs, monkeypatch=monkeypatch)
     with captured_spans() as exporter:
         await backend_vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
-    [write_span] = spans_named(exporter, "vfs.write")
-    children = {s.name for s in children_of(exporter, write_span)}
+    [write_span] = spans_named(exporter, name="vfs.write")
+    children = {s.name for s in children_of(exporter, parent=write_span)}
     expected = {"blob.put"}
     if native_search:
         expected.add("search.index_text")
@@ -78,11 +78,13 @@ async def test_write_child_span_names_same_on_every_backend(tmp_path):
             )
             await vfs.initialize()
             try:
-                ns, _, agent = await admin_and_agent(vfs, {"read", "write"}, namespace_name="otel-same")
+                ns, _, agent = await admin_and_agent(vfs, operations={"read", "write"}, namespace_name="otel-same")
                 with captured_spans() as exporter:
                     await vfs.write("/a.txt", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
-                [write_span] = spans_named(exporter, "vfs.write")
-                names[backend] = {s.name for s in children_of(exporter, write_span) if s.name.startswith("metadata.")}
+                [write_span] = spans_named(exporter, name="vfs.write")
+                names[backend] = {
+                    s.name for s in children_of(exporter, parent=write_span) if s.name.startswith("metadata.")
+                }
             finally:
                 await vfs.close()
 

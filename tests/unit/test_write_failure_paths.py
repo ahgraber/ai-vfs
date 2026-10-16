@@ -12,7 +12,9 @@ from vfs.errors import RetryableTransactionError, VersionCollisionError
 
 
 async def _bootstrap(vfs):
-    return await self_admin(vfs, {"read", "write"}, admin_name="write-admin", namespace_name="write-namespace")
+    return await self_admin(
+        vfs, operations={"read", "write"}, admin_name="write-admin", namespace_name="write-namespace"
+    )
 
 
 @pytest.mark.asyncio

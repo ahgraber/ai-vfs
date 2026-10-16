@@ -20,7 +20,7 @@ from vfs.stores.schema import files
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 
-def _reference_readable(rule_values: dict[str, set[str]], path: str) -> bool:
+def _reference_readable(rule_values: dict[str, set[str]], *, path: str) -> bool:
     """Most-specific-prefix read check written independently of ``vfs.access.evaluate``.
 
     Walks the rules from longest prefix to shortest and lets the first one that covers
@@ -65,9 +65,9 @@ def test_visible_matches_per_path_check_property(rule_values, paths):
     The per-path check is an independent reference implementation, so the property fails if
     the shared evaluator gets the most-specific rule or the segment boundary wrong.
     """
-    rules = [permission(prefix, operations) for prefix, operations in rule_values.items()]
+    rules = [permission(prefix, operations=operations) for prefix, operations in rule_values.items()]
 
-    expected = {path for path in paths if _reference_readable(rule_values, path)}
+    expected = {path for path in paths if _reference_readable(rule_values, path=path)}
     assert visible(rules, paths=paths) == expected
     assert {path for path in paths if allowed(rules, path=path, operation="read")} == expected
 
@@ -75,9 +75,9 @@ def test_visible_matches_per_path_check_property(rule_values, paths):
 @pytest.mark.asyncio
 async def test_predicate_compiler_matches_evaluator_on_sqlite(sqlite_store):
     rules = [
-        permission("/", {"read"}),
-        permission("/private", {"write"}),
-        permission("/private/public", {"read"}),
+        permission("/", operations={"read"}),
+        permission("/private", operations={"write"}),
+        permission("/private/public", operations={"read"}),
     ]
     paths = ["/a.txt", "/private/hidden.txt", "/private/public/readable.txt", "/z/file.txt"]
     for path in paths:
@@ -141,7 +141,7 @@ async def test_sql_predicate_matches_evaluator_on_metacharacter_paths(sqlite_sto
         )
 
 
-def _mongo_clause_matches(clause: dict, path: str, field: str) -> bool:
+def _mongo_clause_matches(clause: dict, *, path: str, field: str) -> bool:
     """Evaluate a compiled Mongo visibility clause against one path.
 
     Mirrors how the server applies the document so the compiler's regex logic is testable
@@ -149,9 +149,9 @@ def _mongo_clause_matches(clause: dict, path: str, field: str) -> bool:
     handled; anything else is a compiler change the test must be updated for.
     """
     if "$or" in clause:
-        return any(_mongo_clause_matches(inner, path, field) for inner in clause["$or"])
+        return any(_mongo_clause_matches(inner, path=path, field=field) for inner in clause["$or"])
     if "$and" in clause:
-        return all(_mongo_clause_matches(inner, path, field) for inner in clause["$and"])
+        return all(_mongo_clause_matches(inner, path=path, field=field) for inner in clause["$and"])
     if field in clause:
         condition = clause[field]
         if "$regex" in condition:
@@ -222,7 +222,9 @@ def test_mongo_predicate_equals_evaluator_for_arbitrary_rules_and_paths(rule_val
 
     compiled = mongo_visible_predicate(rules)
 
-    assert {path for path in paths if _mongo_clause_matches(compiled, path, "path")} == visible(rules, paths=paths)
+    assert {path for path in paths if _mongo_clause_matches(compiled, path=path, field="path")} == visible(
+        rules, paths=paths
+    )
 
 
 def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
@@ -230,7 +232,7 @@ def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
     for rule_values in COMPILER_RULE_SETS:
         rules = rules_from(rule_values)
         compiled = mongo_visible_predicate(rules)
-        matched = {path for path in COMPILER_CORPUS if _mongo_clause_matches(compiled, path, "path")}
+        matched = {path for path in COMPILER_CORPUS if _mongo_clause_matches(compiled, path=path, field="path")}
 
         assert matched == visible(rules, paths=COMPILER_CORPUS), (
             f"Mongo predicate diverged from the evaluator for rules {rule_values}"
@@ -240,9 +242,9 @@ def test_mongo_predicate_matches_evaluator_on_metacharacter_paths():
 @pytest.mark.asyncio
 async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
     rules = [
-        permission("/", {"read"}),
-        permission("/private", {"write"}),
-        permission("/private/public", {"read"}),
+        permission("/", operations={"read"}),
+        permission("/private", operations={"write"}),
+        permission("/private/public", operations={"read"}),
     ]
     for path in ("/a.txt", "/private/hidden.txt", "/private/public/readable.txt"):
         await sqlite_store.put_file(
@@ -267,7 +269,10 @@ async def test_child_prefix_listing_uses_visible_descendants(sqlite_store):
 @pytest.mark.asyncio
 async def test_list_and_search_fetch_rules_once(vfs_instance, monkeypatch):
     namespace, principal = await self_admin(
-        vfs_instance, {"read", "write"}, admin_name="permission-admin", namespace_name="permission-namespace"
+        vfs_instance,
+        operations={"read", "write"},
+        admin_name="permission-admin",
+        namespace_name="permission-namespace",
     )
     await vfs_instance.write("/file.txt", namespace_id=namespace.id, data=b"content", principal_id=principal.id)
     get_permissions = AsyncMock(wraps=vfs_instance._meta.get_permissions)
@@ -302,7 +307,9 @@ async def test_store_pruned_search_matches_per_path_check(vfs_instance, monkeypa
     elif vfs_instance._meta.native_text_search() is None:
         pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
 
-    await access_search_contract.check_store_pruned_search_matches_per_path_check(vfs_instance, search_types)
+    await access_search_contract.check_store_pruned_search_matches_per_path_check(
+        vfs_instance, search_types=search_types
+    )
 
 
 @pytest.mark.asyncio
@@ -321,7 +328,7 @@ async def test_scope_is_a_directory(vfs_instance, monkeypatch, native, search_ty
     elif vfs_instance._meta.native_text_search() is None:
         pytest.skip("FTS5 trigram tokenizer not available (SQLite < 3.34)")
 
-    await access_search_contract.check_scope_is_a_directory(vfs_instance, search_types)
+    await access_search_contract.check_scope_is_a_directory(vfs_instance, search_types=search_types)
 
 
 @pytest.mark.asyncio
@@ -329,7 +336,7 @@ async def test_child_prefixes_follow_visibility(vfs_instance):
     """ChildPrefixesFollowVisibility: a child directory lists only when it holds a visible descendant."""
     namespace, admin, reader = await admin_and_reader(
         vfs_instance,
-        {"/": {"read"}, "/private/": set(), "/private/public/": {"read"}, "/sealed/": set()},
+        grants={"/": {"read"}, "/private/": set(), "/private/public/": {"read"}, "/sealed/": set()},
         namespace_name="children-namespace",
         admin_name="children-admin",
         reader_name="children-reader",

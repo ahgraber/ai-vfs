@@ -23,7 +23,7 @@ NAMESPACE = "ns1"
 _ALL = 100_000
 
 
-async def ensure_files(store: Any, entries: list[SearchMetaEntry]) -> None:
+async def ensure_files(store: Any, *, entries: list[SearchMetaEntry]) -> None:
     """Create a file for each entry whose path no file owns yet, current version = the entry's content."""
     for entry in entries:
         if await store.get_file(namespace_id=NAMESPACE, path=entry.path) is not None:
@@ -43,10 +43,10 @@ async def ensure_files(store: Any, entries: list[SearchMetaEntry]) -> None:
 
 async def native_search(
     target: Any,
+    *,
     query: str,
     search_type: SearchType,
     entries: list[SearchMetaEntry],
-    *,
     match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
     create_files: bool = True,
 ) -> list[SearchResult]:
@@ -57,7 +57,7 @@ async def native_search(
     """
     store = target._store if hasattr(target, "index_text") else target
     if create_files:
-        await ensure_files(store, entries)
+        await ensure_files(store, entries=entries)
     nts = store.native_text_search()
     paths_by_hash: dict[str, list[SearchMetaEntry]] = {}
     for entry in entries:

@@ -17,7 +17,7 @@ TRASH_WRITE_REFUSAL = (
 
 
 async def self_admin(
-    vfs: VFS, operations: Set[str], *, admin_name: str, namespace_name: str
+    vfs: VFS, *, operations: Set[str], admin_name: str, namespace_name: str
 ) -> tuple[Namespace, Principal]:
     """Create a principal that owns a new namespace and holds ``operations`` on ``/``.
 
@@ -38,8 +38,8 @@ async def self_admin(
 
 async def admin_and_reader(
     vfs: VFS,
-    grants: Mapping[str, Set[str]],
     *,
+    grants: Mapping[str, Set[str]],
     namespace_name: str,
     admin_name: str = "admin",
     reader_name: str = "reader",
@@ -50,7 +50,7 @@ async def admin_and_reader(
     Returns ``(namespace, admin, reader)``.
     """
     namespace, admin = await self_admin(
-        vfs, {"admin", "read", "write"}, admin_name=admin_name, namespace_name=namespace_name
+        vfs, operations={"admin", "read", "write"}, admin_name=admin_name, namespace_name=namespace_name
     )
     reader = await vfs.create_principal(reader_name)
     for prefix, operations in grants.items():
@@ -123,8 +123,8 @@ async def store_rule(vfs: VFS, *, principal_id: str, namespace_id: str, prefix: 
 
 async def admin_and_agent(
     vfs: VFS,
-    operations: Set[str],
     *,
+    operations: Set[str],
     namespace_name: str = "ns",
     admin_name: str = "admin",
     agent_name: str = "agent",

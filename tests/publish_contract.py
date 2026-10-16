@@ -80,7 +80,10 @@ async def _publish(
 async def check_stale_publish_does_not_hide_newer_version(vfs: VFS, *, operation: str, namespace_name: str) -> None:
     """A publish that read version 2 lands as version 5 after 3 and 4 were published and 2 and 3 reclaimed."""
     namespace, principal = await self_admin(
-        vfs, {"read", "write", "delete"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
+        vfs,
+        operations={"read", "write", "delete"},
+        admin_name=f"{namespace_name}-admin",
+        namespace_name=namespace_name,
     )
     ns = namespace.id
     for content in (b"v1", b"v2"):
@@ -112,7 +115,10 @@ async def check_current_version_moved_before_every_attempt_exhausts(
     can stop it.
     """
     namespace, principal = await self_admin(
-        vfs, {"read", "write", "delete"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
+        vfs,
+        operations={"read", "write", "delete"},
+        admin_name=f"{namespace_name}-admin",
+        namespace_name=namespace_name,
     )
     ns = namespace.id
     await vfs.write("/f.txt", namespace_id=ns, data=b"v1", principal_id=principal.id)
@@ -136,7 +142,7 @@ async def check_current_version_moved_before_every_attempt_exhausts(
 async def check_concurrent_create_lands_as_next_version(vfs: VFS, *, operation: str, namespace_name: str) -> None:
     """A publish that found the path free, after another writer created it, lands as version 2 of that file."""
     namespace, principal = await self_admin(
-        vfs, {"read", "write"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
+        vfs, operations={"read", "write"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
     )
     ns = namespace.id
     if operation == "copy":
@@ -159,7 +165,7 @@ async def check_create_race_with_expected_version_raises_destination_exists(
 ) -> None:
     """A create with ``expected_version=0`` that loses the race raises DestinationExistsError and changes nothing."""
     namespace, principal = await self_admin(
-        vfs, {"read", "write"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
+        vfs, operations={"read", "write"}, admin_name=f"{namespace_name}-admin", namespace_name=namespace_name
     )
     ns = namespace.id
     if operation == "copy":

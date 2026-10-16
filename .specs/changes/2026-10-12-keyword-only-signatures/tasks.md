@@ -122,10 +122,21 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 9. Test helpers
 
-- [ ] 9.1 Run ruff `PLR0917` (`max-positional-args = 1`) over `tests/` and `demo/tests/`, and make every test helper it reports follow the rule; leave test functions, fixtures, and callbacks registered with a third-party library unchanged (design `ExemptionByCaller`).
+- [x] 9.1 Run ruff `PLR0917` (`max-positional-args = 1`) over `tests/` and `demo/tests/`, and make every test helper it reports follow the rule; leave test functions, fixtures, and callbacks registered with a third-party library unchanged (design `ExemptionByCaller`).
   The storage group already converted the helpers it touched (`store_builders.py`, `store_probes.py`, `publish_contract.py`, `store_collection_contract.py`, and the store fakes).
   Order each helper's parameters as design `ContextByKeyword` describes.
-- [ ] 9.2 Update the callers of each changed helper, and run the full suite.
+  Result (2026-10-16): ruff reported 429 functions: 309 test functions, 11 fixtures, 1 pytest hook, and 108 other functions.
+  Of the 108, 98 now follow the rule.
+  A helper that works through a `VFS`, store, session, or exporter keeps that object first, as the storage group's helpers do.
+  A helper whose first parameter was a principal or a test tool takes the value it acts on first.
+  The lambda callbacks that the tests call with several positional arguments follow the rule too, although ruff does not check lambdas.
+  Helper parameters named `ns_id`, `content`, and `contents` are now `namespace_id`, `data`, and `data_items`, following design `ParameterNamesStandardized`.
+  `lock_in_order` takes its two files by keyword as `first` and `second`.
+  The other 10 functions keep their signatures.
+  Six are stand-ins for third-party callables: a pydantic-ai `FunctionModel` function, three SQLAlchemy cursor listeners, `fnmatch.fnmatchcase`, and `importlib.util.find_spec`.
+  Four are module-level or nested methods whose `self` ruff counts as a positional parameter.
+- [x] 9.2 Update the callers of each changed helper, and run the full suite.
+  Result (2026-10-16): the integration suite found one call that the rewrite missed, through the `admin_factory` fixture, and it is fixed.
 - [ ] 9.3 Test: add a smoke test in `demo/tests/` that runs the demo's startup in `demo/backend/__main__.py` with the model endpoint, the web server, and tracing replaced, and checks the arguments each startup call receives.
   No test runs that startup today, so a call there that the rewrite misses (such as one made through `asyncio.to_thread`) fails only when the demo starts.
 

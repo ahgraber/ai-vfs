@@ -42,7 +42,7 @@ async def test_minimal_metadata_adapter_runs_end_to_end(tmp_path):
     store = vfs._meta
     try:
         namespace, principal = await self_admin(
-            vfs, {"read", "write", "delete"}, admin_name="admin", namespace_name="ns"
+            vfs, operations={"read", "write", "delete"}, admin_name="admin", namespace_name="ns"
         )
         ns, pid = namespace.id, principal.id
 

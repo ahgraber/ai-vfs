@@ -219,7 +219,7 @@ class TestNativeFilesystemMount:
             ["from pathlib import Path", "for _ in range(3):", "    Path('/ws/a.txt').read_text()", "'ok'"]
         )
         async with no_thread_leaks(action="raise"), heartbeat() as beat:
-            slow_read, ticks_during_reads = ticks_during_calls(beat, vfs.read)
+            slow_read, ticks_during_reads = ticks_during_calls(beat, method=vfs.read)
             monkeypatch.setattr(vfs, "read", slow_read)
             result = await vfs.execute(
                 code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty", cwd="/ws/"
@@ -230,7 +230,7 @@ class TestNativeFilesystemMount:
         assert all(during >= 2 for during in ticks_during_reads), ticks_during_reads
 
 
-async def _execute_without_leaks(vfs, code, ns, agent, **kwargs):
+async def _execute_without_leaks(vfs, *, code, ns, agent, **kwargs):
     """Run ``code`` through ``vfs.execute`` with Monty, failing on a leaked asyncio task or thread."""
     from pyleak import no_task_leaks, no_thread_leaks
 
@@ -247,7 +247,7 @@ async def test_native_iterdir_shows_subdirectories(env):
         await vfs.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
     code = "from pathlib import Path\n[child.name for child in Path('/p').iterdir()]"
 
-    result = await _execute_without_leaks(vfs, code, ns, agent)
+    result = await _execute_without_leaks(vfs, code=code, ns=ns, agent=agent)
 
     assert (result.success, result.output) == (True, ["a", "b.txt"])
 
@@ -261,7 +261,9 @@ async def test_native_iterdir_over_ceiling_fails(env):
         await vfs.write(f"/big/{index}.txt", namespace_id=ns.id, data=b"x", principal_id=agent.id)
     code = "from pathlib import Path\nlist(Path('/big').iterdir())"
 
-    result = await _execute_without_leaks(vfs, code, ns, agent, resource_limits=ResourceLimits(max_result_items=3))
+    result = await _execute_without_leaks(
+        vfs, code=code, ns=ns, agent=agent, resource_limits=ResourceLimits(max_result_items=3)
+    )
 
     assert (result.success, result.error_type) == (False, "budget_exceeded")
     assert "max_result_items" in result.error_message
@@ -285,7 +287,9 @@ async def test_native_iterdir_refusal_caught_by_code_is_handled(env):
         ]
     )
 
-    result = await _execute_without_leaks(vfs, code, ns, agent, resource_limits=ResourceLimits(max_result_items=3))
+    result = await _execute_without_leaks(
+        vfs, code=code, ns=ns, agent=agent, resource_limits=ResourceLimits(max_result_items=3)
+    )
 
     assert (result.success, result.output) == (True, "refused")
 
@@ -299,7 +303,9 @@ async def test_opening_a_new_file_for_append_asks_without_a_failed_read(otel_vfs
     from tests.vfs_world import admin_and_agent
 
     vfs = otel_vfs_instance
-    ns, _admin, agent = await admin_and_agent(vfs, {"read", "write", "execute"}, namespace_name="append-probe")
+    ns, _admin, agent = await admin_and_agent(
+        vfs, operations={"read", "write", "execute"}, namespace_name="append-probe"
+    )
     code = "f = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27x\x27)\nf = open(\x27/ws/new.txt\x27, \x27a\x27)\nf.write(\x27y\x27)\nopen(\x27/ws/new.txt\x27).read()"
 
     with captured_spans() as exporter:

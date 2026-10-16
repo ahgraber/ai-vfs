@@ -166,7 +166,7 @@ class TestSessionPathsOnRealVfs:
     async def _session(vfs) -> tuple[Session, str, str]:
         namespace, admin, reader = await admin_and_reader(
             vfs,
-            {"/workspace/": {"read"}, "/data/": {"read"}, "/src/": {"read", "write"}},
+            grants={"/workspace/": {"read"}, "/data/": {"read"}, "/src/": {"read", "write"}},
             namespace_name="session-paths",
         )
         return Session(vfs, namespace_id=namespace.id, principal_id=reader.id), namespace.id, admin.id
@@ -199,7 +199,7 @@ class TestSessionPathsOnRealVfs:
         ``execute`` and ``require_permission`` have their own principal tests.
         """
         namespace, admin, reader = await admin_and_reader(
-            vfs_no_audit, {"/a/": {"read"}}, namespace_name="as-principal"
+            vfs_no_audit, grants={"/a/": {"read"}}, namespace_name="as-principal"
         )
         for path in ("/a/open.txt", "/b/secret.txt"):
             await vfs_no_audit.write(path, namespace_id=namespace.id, data=b"needle", principal_id=admin.id)
@@ -250,7 +250,7 @@ class TestSessionPathsOnRealVfs:
         other fails here.  For those spellings either outcome is allowed (``expected`` is None).
         """
         namespace, _, reader = await admin_and_reader(
-            vfs_no_audit, {"/": {"read"}, "//": set()}, namespace_name="cd-stored"
+            vfs_no_audit, grants={"/": {"read"}, "//": set()}, namespace_name="cd-stored"
         )
         session = Session(vfs_no_audit, namespace_id=namespace.id, principal_id=reader.id)
         await session.cd("/workspace/")
@@ -281,7 +281,7 @@ class TestSessionRequirePermission:
         the path resolved against cwd, for the session's namespace and principal."""
         namespace, _, reader = await admin_and_reader(
             vfs_no_audit,
-            {"/workspace/": {"read"}, "/workspace/src/": {"read", "write"}, "/workspace/src/b.py": set()},
+            grants={"/workspace/": {"read"}, "/workspace/src/": {"read", "write"}, "/workspace/src/b.py": set()},
             namespace_name="relative-check",
         )
         session = Session(vfs_no_audit, namespace_id=namespace.id, principal_id=reader.id)
@@ -316,9 +316,9 @@ class TestSessionRequirePermission:
 # --- Collections and iterate-all against a real VFS ---
 
 
-async def _reader_session(vfs, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
+async def _reader_session(vfs, *, grants: dict[str, set[str]]) -> tuple[Session, str, str]:
     """Return a session for a reader holding ``grants``, its namespace, and an admin that can write."""
-    namespace, admin, reader = await admin_and_reader(vfs, grants, namespace_name="iterate-all")
+    namespace, admin, reader = await admin_and_reader(vfs, grants=grants, namespace_name="iterate-all")
     return Session(vfs, namespace_id=namespace.id, principal_id=reader.id), namespace.id, admin.id
 
 
@@ -329,7 +329,7 @@ async def _collect(iterator) -> list:
 @pytest.mark.asyncio
 async def test_session_collections_return_page(small_page_vfs):
     """SessionCollectionsReturnPage: list, list_children, search, and versions return a Page, with and without limit."""
-    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, grants={"/": {"read"}})
     for index in range(3):
         await small_page_vfs.write(
             f"/data/{index}.txt", namespace_id=namespace_id, data=b"needle", principal_id=admin_id
@@ -356,7 +356,7 @@ async def test_session_collections_return_page(small_page_vfs):
 @pytest.mark.asyncio
 async def test_iter_list_spans_pages(small_page_vfs):
     """IterListSpansPages: five files at a page size of 2 are yielded once each, in path order."""
-    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, grants={"/": {"read"}})
     paths = [f"/data/{index}.txt" for index in range(5)]
     for path in reversed(paths):
         await small_page_vfs.write(path, namespace_id=namespace_id, data=b"x", principal_id=admin_id)
@@ -369,7 +369,7 @@ async def test_iter_list_spans_pages(small_page_vfs):
 @pytest.mark.asyncio
 async def test_iter_list_resolves_a_relative_prefix_through_cwd(small_page_vfs):
     """A relative prefix resolves against ``cwd``: the root-level and sibling-prefix files stay out."""
-    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, grants={"/": {"read"}})
     paths = [f"/data/sub/{index}.txt" for index in range(3)]
     for path in [*paths, "/data/subway/x.txt", "/sub/x.txt"]:
         await small_page_vfs.write(path, namespace_id=namespace_id, data=b"x", principal_id=admin_id)
@@ -383,7 +383,7 @@ async def test_iter_list_resolves_a_relative_prefix_through_cwd(small_page_vfs):
 @pytest.mark.asyncio
 async def test_iter_list_excludes_unreadable(small_page_vfs):
     """IterListExcludesUnreadable: only the files the principal may read are yielded."""
-    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/data/public/": {"read"}})
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, grants={"/data/public/": {"read"}})
     for path in ["/data/public/a.txt", "/data/public/b.txt", "/data/public/c.txt", "/data/secret/d.txt"]:
         await small_page_vfs.write(path, namespace_id=namespace_id, data=b"x", principal_id=admin_id)
 
@@ -398,9 +398,12 @@ async def test_iter_stops_early(small_page_vfs, monkeypatch):
     """IterStopsEarly: consuming 5 of 1,000 files at a page size of 100 requests exactly one page."""
     from tests.bulk_seed import seed_files
 
-    session, namespace_id, _ = await _reader_session(small_page_vfs, {"/": {"read"}})
+    session, namespace_id, _ = await _reader_session(small_page_vfs, grants={"/": {"read"}})
     await seed_files(
-        small_page_vfs._meta, namespace_id, {f"/data/{i:04}.txt": "h0" for i in range(1000)}, indexed=False
+        small_page_vfs._meta,
+        namespace_id=namespace_id,
+        paths_to_hashes={f"/data/{i:04}.txt": "h0" for i in range(1000)},
+        indexed=False,
     )
     page_requests = []
     original = small_page_vfs.list
@@ -439,8 +442,13 @@ async def test_other_iterators_stop_early(small_page_vfs, monkeypatch, iterator)
     """IterStopsEarly: consuming 5 of 30 items at a page size of 10 requests exactly one page."""
     from tests.bulk_seed import seed_files
 
-    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
-    await seed_files(small_page_vfs._meta, namespace_id, {f"/data/{i:02}.txt": "h0" for i in range(30)}, indexed=False)
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, grants={"/": {"read"}})
+    await seed_files(
+        small_page_vfs._meta,
+        namespace_id=namespace_id,
+        paths_to_hashes={f"/data/{i:02}.txt": "h0" for i in range(30)},
+        indexed=False,
+    )
     for number in range(30):
         await small_page_vfs.write(
             "/data/history.txt", namespace_id=namespace_id, data=f"v{number}".encode(), principal_id=admin_id
@@ -473,7 +481,7 @@ async def test_iter_matches_paged_results(small_page_vfs):
     default that changes the result, so an iterator that drops an argument or skips path
     resolution yields something else.
     """
-    session, namespace_id, admin_id = await _reader_session(small_page_vfs, {"/": {"read"}})
+    session, namespace_id, admin_id = await _reader_session(small_page_vfs, grants={"/": {"read"}})
     for path in ["/p/b.txt", "/p/a.txt", "/p/a/x.txt", "/p/d.txt", "/p/e.txt"]:
         await small_page_vfs.write(
             path, namespace_id=namespace_id, data=b"alpha needle\nneedle\n", principal_id=admin_id
@@ -509,7 +517,7 @@ async def test_iter_matches_paged_results(small_page_vfs):
     }
 
     for name, (iterator, fetch) in pairs.items():
-        pages, _ = await paging_properties.page_all(fetch, 1)
+        pages, _ = await paging_properties.page_all(fetch, page_size=1)
         paged = [item for page in pages for item in page.items]
         assert len(pages) > 2, name
         assert await _collect(iterator) == paged, name
@@ -517,7 +525,9 @@ async def test_iter_matches_paged_results(small_page_vfs):
 
 async def _session_in_w(vfs) -> Session:
     """Return an owner's session whose cwd is ``/w/``, over ``/w/a.txt`` (5 bytes) and ``/b.txt``."""
-    namespace, admin = await self_admin(vfs, {"read", "write"}, admin_name="admin", namespace_name="session-stat")
+    namespace, admin = await self_admin(
+        vfs, operations={"read", "write"}, admin_name="admin", namespace_name="session-stat"
+    )
     await vfs.write("/w/a.txt", namespace_id=namespace.id, data=b"hello", principal_id=admin.id)
     await vfs.write("/b.txt", namespace_id=namespace.id, data=b"bee", principal_id=admin.id)
     session = Session(vfs, namespace_id=namespace.id, principal_id=admin.id)
@@ -562,7 +572,9 @@ def test_search_scope_and_type_are_keyword_only():
 
 async def _session_with_file(vfs) -> tuple[Session, str, str]:
     """Return a session for an admin of a fresh namespace holding ``/a.md`` (two versions), its namespace, and the admin."""
-    namespace, admin = await self_admin(vfs, {"read", "write"}, admin_name="call-form", namespace_name="call-forms")
+    namespace, admin = await self_admin(
+        vfs, operations={"read", "write"}, admin_name="call-form", namespace_name="call-forms"
+    )
     for data in (b"one", b"two"):
         await vfs.write("/a.md", namespace_id=namespace.id, principal_id=admin.id, data=data)
     return Session(vfs, namespace_id=namespace.id, principal_id=admin.id), namespace.id, admin.id
@@ -604,7 +616,7 @@ async def test_vfs_and_session_share_leading_argument(vfs_no_audit):
 @pytest.mark.asyncio
 async def test_constructor_arguments_by_name(vfs_no_audit):
     """ConstructorArgumentsByName: the namespace and principal are refused by position and accepted by name."""
-    namespace, admin = await self_admin(vfs_no_audit, {"read"}, admin_name="ctor", namespace_name="ctor")
+    namespace, admin = await self_admin(vfs_no_audit, operations={"read"}, admin_name="ctor", namespace_name="ctor")
 
     with pytest.raises(TypeError, match="positional"):
         Session(vfs_no_audit, namespace.id, admin.id)

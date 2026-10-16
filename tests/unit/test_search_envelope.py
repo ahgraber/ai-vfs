@@ -211,18 +211,20 @@ class TestSearchArtifactRoundTrip:
         assert restored.status == "ready"
 
 
-async def _owner_without_native_search(vfs, monkeypatch):
+async def _owner_without_native_search(vfs, *, monkeypatch):
     """Return ``(namespace, principal)`` on ``vfs`` with its store's native search capability removed."""
     from tests.vfs_world import self_admin
 
     monkeypatch.setattr(vfs._meta, "native_text_search", lambda: None)
-    return await self_admin(vfs, {"read", "write"}, admin_name="manifest-admin", namespace_name="manifest-ns")
+    return await self_admin(
+        vfs, operations={"read", "write"}, admin_name="manifest-admin", namespace_name="manifest-ns"
+    )
 
 
 @pytest.mark.asyncio
 async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit, monkeypatch):
     """EmptySearchMetaByDefault (write): without NativeTextSearch the written version's manifest is empty."""
-    ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
+    ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch=monkeypatch)
     version = await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"text", principal_id=p.id)
     stored = await vfs_no_audit._meta.get_version(file_id=version.file_id)
     assert (version.search_meta, stored.search_meta) == ({}, {})
@@ -232,7 +234,7 @@ async def test_write_publishes_empty_search_meta_without_capability(vfs_no_audit
 @pytest.mark.parametrize("operation", ["copy", "rollback"])
 async def test_copy_and_rollback_publish_empty_search_meta_without_capability(vfs_no_audit, monkeypatch, operation):
     """EmptySearchMetaByDefault (copy, rollback): a manifest written while the capability existed is not carried forward."""
-    ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch)
+    ns, p = await _owner_without_native_search(vfs_no_audit, monkeypatch=monkeypatch)
     source = await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"one", principal_id=p.id)
     if operation == "rollback":
         await vfs_no_audit.write("/a.txt", namespace_id=ns.id, data=b"two", principal_id=p.id)

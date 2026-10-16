@@ -20,7 +20,7 @@ from vfs.models import SearchArtifact
 from vfs.stores.schema import files, versions
 
 
-async def seed_files(store: Any, namespace_id: str, paths_to_hashes: dict[str, str], *, indexed: bool) -> None:
+async def seed_files(store: Any, *, namespace_id: str, paths_to_hashes: dict[str, str], indexed: bool) -> None:
     """Insert one live file per path whose single current version holds the given content hash.
 
     With ``indexed=True`` each version carries a ``ready`` artifact for the store's native

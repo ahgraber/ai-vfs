@@ -53,7 +53,7 @@ async def env(vfs_no_audit):
 async def otel_session_env(otel_vfs_instance):
     """A full-access principal's session on an OTel-enabled VFS; returns (vfs, ns, agent, session)."""
     ns, _admin, agent = await admin_and_agent(
-        otel_vfs_instance, {"read", "write", "delete", "execute"}, namespace_name="port-otel"
+        otel_vfs_instance, operations={"read", "write", "delete", "execute"}, namespace_name="port-otel"
     )
     return otel_vfs_instance, ns, agent, Session(otel_vfs_instance, namespace_id=ns.id, principal_id=agent.id)
 
@@ -416,7 +416,7 @@ async def test_no_port_operation_calls_stores_outside_an_operation(otel_session_
 async def test_mkdir_without_write_refused_and_charged(vfs_no_audit):
     """FsPortMkdirRequiresWrite: mkdir checks the write grant, and a refused mkdir is charged like any call."""
     ns, _admin, reader = await admin_and_reader(
-        vfs_no_audit, {"/": {"read", "write"}, "/ro/": {"read"}}, namespace_name="mkdir-ns"
+        vfs_no_audit, grants={"/": {"read", "write"}, "/ro/": {"read"}}, namespace_name="mkdir-ns"
     )
     limits = ResourceLimits(max_operations=2)
     port = SessionFsPort(
@@ -436,7 +436,7 @@ async def test_mkdir_without_write_refused_and_charged(vfs_no_audit):
 async def test_mkdir_checks_the_directory_form_of_the_path(vfs_no_audit):
     """FsPortMkdirRequiresWrite: a write grant stored on the directory itself permits mkdir of that directory."""
     ns, _admin, reader = await admin_and_reader(
-        vfs_no_audit, {"/": {"read"}, "/ro/w/": {"read", "write"}}, namespace_name="mkdir-form"
+        vfs_no_audit, grants={"/": {"read"}, "/ro/w/": {"read", "write"}}, namespace_name="mkdir-form"
     )
     port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=reader.id))
 

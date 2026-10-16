@@ -68,6 +68,7 @@ class FakeProvider:
     def __init__(
         self,
         result: ExecutionResult | None = None,
+        *,
         raise_exc: BaseException | None = None,
         sleep_seconds: float = 0.0,
     ) -> None:
@@ -101,7 +102,7 @@ class WritingProvider(FakeProvider):
         return result
 
 
-async def assert_nothing_ran(vfs: Any, namespace_id: str, provider: WritingProvider, *, principal_id: str) -> None:
+async def assert_nothing_ran(vfs: Any, *, namespace_id: str, provider: WritingProvider, principal_id: str) -> None:
     """Assert that ``provider`` never ran: it recorded no call and ``/ran.txt`` does not exist."""
     assert provider.execute_calls == []
     with pytest.raises(NotFoundError):
@@ -214,7 +215,7 @@ class TestExecuteRequiresPermission:
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
             )
 
-        await assert_nothing_ran(vfs, ns.id, provider, principal_id=agent.id)
+        await assert_nothing_ran(vfs, namespace_id=ns.id, provider=provider, principal_id=agent.id)
 
 
 class TestExecuteCwdDenied:
@@ -252,7 +253,7 @@ class TestExecuteCwdDenied:
                 cwd="/",
             )
 
-        await assert_nothing_ran(vfs, ns.id, provider, principal_id=agent.id)
+        await assert_nothing_ran(vfs, namespace_id=ns.id, provider=provider, principal_id=agent.id)
 
     @pytest.mark.asyncio
     async def test_execute_on_granted_cwd_succeeds(self, env):
@@ -266,7 +267,7 @@ class TestExecuteCwdDenied:
             operations={"execute", "read"},
         )
 
-        provider = FakeProvider(result=ExecutionResult(success=True, output="done"))
+        provider = FakeProvider(ExecutionResult(success=True, output="done"))
 
         from vfs.execution import registry
 
@@ -309,7 +310,7 @@ class TestExecuteGrantedAllowsFakeProvider:
         )
 
         expected = ExecutionResult(success=True, output=42)
-        provider = FakeProvider(result=expected)
+        provider = FakeProvider(expected)
 
         from vfs.execution import registry
 
@@ -347,7 +348,7 @@ class TestExecuteAudited:
         vfs._config.audit_log_enabled = True
 
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
-        provider = FakeProvider(result=ExecutionResult(success=True, output="done"))
+        provider = FakeProvider(ExecutionResult(success=True, output="done"))
         from vfs.execution import registry
 
         with patch.object(registry, "resolve_execution_provider", return_value=provider):
@@ -616,7 +617,7 @@ class TestErrorTranslationTable:
 async def test_sandbox_sees_a_failed_transaction_as_one_to_retry(vfs_instance, monkeypatch):
     """A sandbox script that catches a failed store transaction sees a message that says to retry, not to re-read."""
     ns, admin = await self_admin(
-        vfs_instance, {"read", "write", "execute"}, admin_name="admin", namespace_name="retry-view"
+        vfs_instance, operations={"read", "write", "execute"}, admin_name="admin", namespace_name="retry-view"
     )
     await vfs_instance.write("/a.txt", namespace_id=ns.id, data=b"a", principal_id=admin.id)
 
@@ -713,7 +714,7 @@ class TestSessionExecuteProxiesToVfs:
     """
 
     @staticmethod
-    async def _run(session, vfs, monkeypatch) -> list:
+    async def _run(session, *, vfs, monkeypatch) -> list:
         """Run a no-op through ``session`` on a fake provider; return the execute audit events."""
         vfs._config.audit_log_enabled = True
         events = record_audit_events(vfs, monkeypatch=monkeypatch)
@@ -738,7 +739,7 @@ class TestSessionExecuteProxiesToVfs:
         session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/workspace/")
 
-        [event] = await self._run(session, vfs, monkeypatch)
+        [event] = await self._run(session, vfs=vfs, monkeypatch=monkeypatch)
 
         assert (event.namespace_id, event.principal_id, event.path) == (ns.id, agent.id, "/workspace/")
 
@@ -756,7 +757,7 @@ class TestSessionExecuteProxiesToVfs:
         session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         await session.cd("/data/")
 
-        [event] = await self._run(session, vfs, monkeypatch)
+        [event] = await self._run(session, vfs=vfs, monkeypatch=monkeypatch)
 
         assert event.path == "/data/"
 
@@ -768,7 +769,7 @@ class TestFindPredicatesPassthrough:
     """
 
     @staticmethod
-    async def _search_both(vfs, ns, agent, search_type, find_predicates) -> tuple[set[str], set[str]]:
+    async def _search_both(vfs, *, ns, agent, search_type, find_predicates) -> tuple[set[str], set[str]]:
         """Return the paths a search finds through a session and through the VFS."""
         session = Session(vfs, namespace_id=ns.id, principal_id=agent.id)
         through_session = await session.search(
@@ -785,7 +786,7 @@ class TestFindPredicatesPassthrough:
         return {r.path for r in through_session.items}, {r.path for r in through_vfs.items}
 
     @staticmethod
-    async def _write_corpus(vfs, ns, agent) -> None:
+    async def _write_corpus(vfs, *, ns, agent) -> None:
         for path in ("/a.py", "/b.txt", "/src/c.py"):
             await vfs.write(path, namespace_id=ns.id, data=b"x", principal_id=agent.id)
 
@@ -795,10 +796,10 @@ class TestFindPredicatesPassthrough:
         from vfs.protocols.search import FindPredicates
 
         vfs, ns, admin, agent = env
-        await self._write_corpus(vfs, ns, agent)
+        await self._write_corpus(vfs, ns=ns, agent=agent)
 
         through_session, through_vfs = await self._search_both(
-            vfs, ns, agent, SearchType.FIND, FindPredicates(name="*.py")
+            vfs, ns=ns, agent=agent, search_type=SearchType.FIND, find_predicates=FindPredicates(name="*.py")
         )
 
         assert through_session == through_vfs == {"/a.py", "/src/c.py"}
@@ -809,9 +810,11 @@ class TestFindPredicatesPassthrough:
         from vfs.models import SearchType
 
         vfs, ns, admin, agent = env
-        await self._write_corpus(vfs, ns, agent)
+        await self._write_corpus(vfs, ns=ns, agent=agent)
 
-        through_session, through_vfs = await self._search_both(vfs, ns, agent, SearchType.FIND, None)
+        through_session, through_vfs = await self._search_both(
+            vfs, ns=ns, agent=agent, search_type=SearchType.FIND, find_predicates=None
+        )
 
         assert through_session == through_vfs == {"/a.py", "/b.txt", "/src/c.py"}
 
@@ -823,7 +826,9 @@ _HAS_BOTH_PROVIDERS = all(importlib.util.find_spec(m) is not None for m in ("pyd
 @pytest.mark.skipif(not _HAS_BOTH_PROVIDERS, reason="needs both the monty and just-bash extras")
 async def test_provider_named_per_call(vfs_instance, monkeypatch):
     """ProviderNamedPerCall: with default settings, each call runs on the provider it names."""
-    ns, admin = await self_admin(vfs_instance, {"read", "execute"}, admin_name="admin", namespace_name="per-call")
+    ns, admin = await self_admin(
+        vfs_instance, operations={"read", "execute"}, admin_name="admin", namespace_name="per-call"
+    )
     events = record_audit_events(vfs_instance, monkeypatch=monkeypatch)
 
     python = await vfs_instance.execute("1 + 1", namespace_id=ns.id, principal_id=admin.id, provider_name="monty")

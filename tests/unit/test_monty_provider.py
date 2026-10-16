@@ -249,7 +249,7 @@ class TestGrepBridgesAsyncSearch:
         vfs, ns, admin, agent = env
         await vfs.write("/workspace/hello.py", namespace_id=ns.id, data=b"hello", principal_id=agent.id)
         async with no_task_leaks(action="raise"), heartbeat() as beat:
-            slow_search, ticks_during_search = ticks_during_calls(beat, vfs.search)
+            slow_search, ticks_during_search = ticks_during_calls(beat, method=vfs.search)
             monkeypatch.setattr(vfs, "search", slow_search)
             result = await vfs.execute(
                 "await grep('hello', '/workspace/')",
