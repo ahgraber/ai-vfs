@@ -113,6 +113,8 @@ Ladders to the north star's design principle 4, "Portable and embeddable": one c
 - Every function, private helpers included, takes the value it acts on first and the namespace and principal by keyword, so the change leaves one order in the codebase (decided with the user on 2026-10-16).
   The exported `resolve_path` follows the same order, `resolve_path(path, *, cwd)` (decided with the user on 2026-10-16).
 - The internal audit helper for a permission change takes `grantor_id` and `grantee_id`, following the convention that a call with two principals names each by its role, and the `permission_change` audit event records the grantee under the detail key `grantee_id` (decided with the user on 2026-10-16).
+- The demo backend follows the same naming conventions: its inspector route takes `?directory=` and returns `directory` where it used `prefix`, and its helpers take `namespace_id` where they took `ns_id` (decided with the user on 2026-10-16).
+  The demo has no spec; its bundled inspector UI changed with the route.
 
 ## Placement
 

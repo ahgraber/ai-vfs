@@ -267,3 +267,19 @@ dataclasses (models, paging, execution results and limits)
   Mitigation: `AGENTS.md` states the rule, and the audit command in `InternalsCheckedByReview` reports each function that breaks it.
 - **A third-party store or provider written against the old protocols fails on its first call.**
   Mitigation: the CHANGELOG entry gives the migration, and the package has no release.
+
+## Spec Changes
+
+The spec commit that made protocol methods keyword-only and settled parameter names, on 2026-10-15, edited these scenarios.
+Each edit follows a requirement change decided with the user that day, and none narrows a guarantee: each refusal step now refuses more calls than before.
+
+- storage `MinimalAdapterRunsEndToEnd`, `OptionalArgumentIsKeywordOnly`, `EveryArgumentByName` (was `SecondArgumentByName`), `S3AdapterRoundTrip`, and `BlobPutArgumentsByName` (was `BlobPutDataByName`): the steps name every protocol argument.
+  Source: decision `ProtocolsTakeKeywordsOnly`.
+- execution `ProviderReceivesArgumentsByName`, and the FS-port scenarios `FsPortMkdirRequiresWrite`, `FsPortProbeMissIsNotAnError`, `FsPortMoveKeepsHistory`, `FsPortMoveRefusesOccupiedDestination`, and `FsPortListIncludesChildDirectories`: the steps name every provider and FS-port argument.
+  Source: decision `ProtocolsTakeKeywordsOnly`.
+- session `CopyBothPathsResolved`: the step calls `session.copy(src=..., dst=...)`.
+  Source: decision `SourceAndDestinationByName`.
+- file-operations `LeadingArgumentByPosition`: the step calls `session.write("/a.md", data=...)`.
+  Source: decision `ParameterNamesStandardized`.
+
+The user approved the commit that made these edits on 2026-10-15.
