@@ -191,7 +191,9 @@ A requirement that defines a protocol member (`ExecutionProtocol`, `FsPortContra
 ### Decision: KeywordOnlyDataclasses
 
 **Chosen:** Every dataclass in `src/vfs` and `demo/backend` declares `kw_only=True`.
-pydantic models already accept keyword arguments only, so they do not change.
+Subclasses of pydantic's `BaseModel` accept keyword arguments only, so they do not change.
+`VFSConfig` is a pydantic-settings `BaseSettings`, whose inherited constructor takes the settings library's options (`_env_file` and others) by position, so `VFSConfig` declares `__init__(self, **values)`.
+A test walks `vfs.__all__` and checks every exported function, constructor, and public method, so a constructor inherited from a library cannot escape the rule unseen.
 
 **Rationale:** A dataclass constructor takes one parameter per field, and a field reordering would change the meaning of a positional construction such as `ResourceLimits(30.0, None, 1000)`.
 `kw_only=True` is stricter than the rule (it leaves no positional field), which suits data, and Python 3.11 (the project's minimum) supports it.

@@ -306,6 +306,53 @@ def test_exported_dataclasses_refuse_positional_fields(cls):
         cls(*values.values())
 
 
+def _positional_parameters(func) -> list[str]:
+    """Return the parameters of ``func`` that a call may pass by position, leaving out the bound instance."""
+    parameters = list(inspect.signature(func).parameters.values())
+    if parameters and parameters[0].name in ("self", "cls", "__pydantic_self__"):
+        parameters = parameters[1:]
+    return [p.name for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+
+
+def _exported_callables() -> list:
+    """Every function in ``vfs.__all__``, and the constructor and public methods of every exported class.
+
+    A constructor is read from ``__init__``, not from the class: pydantic rewrites a model's class
+    signature to its fields, which hides the options its inherited ``__init__`` takes by position.
+    Protocol classes are left out; their methods take no argument by position, which the pins above check.
+    Methods a class inherits from a library, other than the constructor, are the library's API and are not walked.
+    """
+    import vfs
+
+    found = []
+    for name in vfs.__all__:
+        obj = getattr(vfs, name)
+        if not inspect.isclass(obj):
+            found.append(pytest.param(obj, id=name))
+        elif not getattr(obj, "_is_protocol", False):
+            found.append(pytest.param(obj.__init__, id=f"{name}()"))
+            for attr, member in vars(obj).items():
+                function = member.__func__ if isinstance(member, (staticmethod, classmethod)) else member
+                if not attr.startswith("_") and inspect.isfunction(function):
+                    found.append(pytest.param(function, id=f"{name}.{attr}"))
+    return found
+
+
+@pytest.mark.parametrize("func", _exported_callables())
+def test_exports_take_at_most_one_positional_argument(func):
+    """KeywordOnlyArguments: every function, constructor, and public method the ``vfs`` package exports takes at most one argument by position."""
+    assert len(_positional_parameters(func)) <= 1, _positional_parameters(func)
+
+
+def test_config_refuses_arguments_by_position():
+    """KeywordOnlyArguments: ``VFSConfig`` takes its settings, and the options of the settings library, by name only."""
+    from vfs import VFSConfig
+
+    with pytest.raises(TypeError, match="positional"):
+        VFSConfig("sqlite:///./by-position.db")
+    assert VFSConfig(page_size=7, _env_file=None).page_size == 7
+
+
 _NATIVE_SEARCH_SHAPES = {
     "index_text": "*, version_id, content_hash, params_hash, text",
     "regex_candidates": "*, namespace_id, scope, literal, read_rules, parent_dir, start_at, limit",

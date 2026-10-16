@@ -55,6 +55,24 @@ class TestCachedBlobStore:
         assert result == b"data"
         inner_store.get.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_delete_removes_from_inner_and_cache(self, cached_store, inner_store):
+        await cached_store.put(content_hash="hash1", data=b"data")
+        await cached_store.delete(content_hash="hash1")
+        inner_store.delete.assert_awaited_once_with(content_hash="hash1")
+        # The cache no longer holds it, so a read goes to the inner store.
+        await cached_store.get(content_hash="hash1")
+        inner_store.get.assert_awaited_once_with(content_hash="hash1")
+
+    @pytest.mark.asyncio
+    async def test_exists_answers_from_cache_then_inner(self, cached_store, inner_store):
+        inner_store.exists.return_value = False
+        await cached_store.put(content_hash="hash1", data=b"data")
+        assert await cached_store.exists(content_hash="hash1") is True
+        inner_store.exists.assert_not_awaited()
+        assert await cached_store.exists(content_hash="hash2") is False
+        inner_store.exists.assert_awaited_once_with(content_hash="hash2")
+
     def test_conforms_to_protocol(self, cached_store):
         assert isinstance(cached_store, BlobStore)
 

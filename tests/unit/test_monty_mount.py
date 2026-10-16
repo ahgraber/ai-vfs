@@ -315,3 +315,60 @@ async def test_opening_a_new_file_for_append_asks_without_a_failed_read(otel_vfs
     assert (result.success, result.output) == (True, "xy"), result.error_message
     assert operations
     assert [span.name for span in operations if span.status.status_code is StatusCode.ERROR] == []
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_native_path_queries_report_the_vfs(env):
+    """MontyNativeFilesystemMount: pathlib's existence, type, size, and byte reads in the sandbox report VFS state."""
+    vfs, ns, _, agent = env
+    await vfs.write("/ws/a.txt", namespace_id=ns.id, data=b"abc", principal_id=agent.id)
+    code = (
+        "from pathlib import Path\n"
+        "f = Path('/ws/a.txt')\n"
+        "d = Path('/ws/')\n"
+        "m = Path('/ws/missing.txt')\n"
+        "[f.exists(), m.exists(), f.is_file(), d.is_file(), d.is_dir(), f.is_dir(), f.stat().st_size, f.read_bytes()]"
+    )
+
+    result = await _execute_without_leaks(vfs, code=code, ns=ns, agent=agent, cwd="/ws/")
+
+    assert (result.success, result.output) == (True, [True, False, True, False, True, False, 3, b"abc"]), (
+        result.error_message
+    )
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_native_path_mutations_reach_the_vfs(env):
+    """MontyNativeFilesystemMount: pathlib's byte write and unlink in the sandbox change the VFS."""
+    vfs, ns, _, agent = env
+    await vfs.write("/ws/old.txt", namespace_id=ns.id, data=b"old", principal_id=agent.id)
+    code = (
+        "from pathlib import Path\nPath('/ws/b.bin').write_bytes(b'\\x00\\x01')\nPath('/ws/old.txt').unlink()\n'done'"
+    )
+
+    result = await _execute_without_leaks(vfs, code=code, ns=ns, agent=agent, cwd="/ws/")
+
+    assert (result.success, result.output) == (True, "done"), result.error_message
+    assert await vfs.read("/ws/b.bin", namespace_id=ns.id, principal_id=agent.id) == b"\x00\x01"
+    with pytest.raises(NotFoundError):
+        await vfs.read("/ws/old.txt", namespace_id=ns.id, principal_id=agent.id)
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_native_mkdir_requires_write(env):
+    """MontyNativeFilesystemMount: pathlib's mkdir in the sandbox succeeds where the principal may write and is refused where it may not."""
+    vfs, ns, admin, writer = env
+    reader = await vfs.create_principal("reader")
+    await vfs.grant(
+        grantor_id=admin.id, grantee_id=reader.id, namespace_id=ns.id, path_prefix="/", operations={"read", "execute"}
+    )
+    code = "from pathlib import Path\nPath('/ws/sub').mkdir()\n'made'"
+
+    allowed = await _execute_without_leaks(vfs, code=code, ns=ns, agent=writer, cwd="/ws/")
+    refused = await _execute_without_leaks(vfs, code=code, ns=ns, agent=reader, cwd="/ws/")
+
+    assert (allowed.success, allowed.output) == (True, "made"), allowed.error_message
+    assert (refused.success, refused.error_type) == (False, "permission_denied")

@@ -44,6 +44,14 @@ class VFSConfig(BaseSettings):
     default_timeout_seconds: float = 30.0
     default_max_operations: int = 1000
 
+    def __init__(self, **values: Any) -> None:
+        """Take every setting by name.
+
+        The inherited constructor takes the settings library's options (``_env_file`` and others)
+        by position; this one passes them through by name only.
+        """
+        super().__init__(**values)
+
     @model_validator(mode="before")
     @classmethod
     def _refuse_removed_settings(cls, data: Any) -> Any:
