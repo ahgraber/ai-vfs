@@ -40,33 +40,38 @@ async def serve(settings: Settings) -> None:
             from .tracing import start_tracing
 
             tracing = await start_tracing(
-                world.tmp_dir, settings.host, settings.mlflow_port, settings.mlflow_experiment
+                world.tmp_dir, host=settings.host, port=settings.mlflow_port, experiment=settings.mlflow_experiment
             )
         except Exception as exc:  # noqa: BLE001 — tracing is best-effort; chat must still run
             print(f"mlflow tracing disabled: {exc!r}")
 
-    model = build_model(settings.model_name, settings.openai_base_url, settings.openai_api_key, settings.api_style)
+    model = build_model(
+        settings.model_name,
+        base_url=settings.openai_base_url,
+        api_key=settings.openai_api_key,
+        api_style=settings.api_style,
+    )
 
     # Learn the real context window from the endpoint (omlx exposes it as `max_model_len`);
     # AIVFS_CONTEXT_TOKENS is the fallback for endpoints that don't. Off the loop: the probe
     # is a blocking HTTP call, and there is no live connection to starve at startup.
     context_window, window_source = await asyncio.to_thread(
         resolve_context_window,
-        settings.openai_base_url,
         settings.model_name,
-        settings.openai_api_key,
+        base_url=settings.openai_base_url,
+        api_key=settings.openai_api_key,
         fallback=settings.context_window_tokens,
     )
     agent = build_agent(
         model,
-        settings.enabled_sets,
+        enabled_sets=settings.enabled_sets,
         context_window_tokens=context_window,
         compact_fraction=settings.compact_fraction,
     )
 
     app = create_app(
         world,
-        agent,
+        agent=agent,
         model_name=settings.model_name,
         enabled_sets=settings.enabled_sets,
         static_dir=STATIC_DIR,

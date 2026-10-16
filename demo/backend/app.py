@@ -32,8 +32,8 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 def create_app(
     world: DemoWorld,
-    agent: Agent[AgentDeps, str],
     *,
+    agent: Agent[AgentDeps, str],
     model_name: str,
     enabled_sets: set[str],
     static_dir: pathlib.Path | None = None,
@@ -77,21 +77,26 @@ def create_app(
         )
 
     @app.get("/api/vfs/tree")
-    async def get_tree(prefix: str = Query(default="/")) -> dict:
-        paths = await vfs_tree(vfs, world.namespace_id, world.admin_id, prefix)
-        return {"prefix": prefix, "paths": paths}
+    async def get_tree(directory: str = Query(default="/")) -> dict:
+        paths = await vfs_tree(directory, vfs=vfs, namespace_id=world.namespace_id, principal_id=world.admin_id)
+        return {"directory": directory, "paths": paths}
 
     @app.get("/api/vfs/file")
-    async def get_file(path: str = Query(...), version: int | None = Query(default=None)) -> dict:
-        return await vfs_read_file(vfs, world.namespace_id, world.admin_id, path, version_number=version)
+    async def get_file(path: str = Query(...), *, version: int | None = Query(default=None)) -> dict:
+        return await vfs_read_file(
+            path, vfs=vfs, namespace_id=world.namespace_id, principal_id=world.admin_id, version_number=version
+        )
 
     @app.get("/api/vfs/diff")
     async def get_diff(
         path: str = Query(...),
+        *,
         older: int | None = Query(default=None),
         newer: int | None = Query(default=None),
     ) -> dict:
-        return await vfs_diff(vfs, world.namespace_id, world.admin_id, path, older=older, newer=newer)
+        return await vfs_diff(
+            path, vfs=vfs, namespace_id=world.namespace_id, principal_id=world.admin_id, older=older, newer=newer
+        )
 
     @app.post("/api/vfs/upload")
     async def upload(file: UploadFile) -> dict:

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
-type TreeResp = { prefix: string; paths: string[] }
+type TreeResp = { directory: string; paths: string[] }
 type Version = { version_number: number; size: number }
 type FileResp = { path: string; version_number: number | null; content: string; versions: Version[] }
 type DiffResp = { path: string; older: number | null; newer: number | null; diff: string; note?: string }
@@ -42,7 +42,7 @@ export function VfsInspector() {
 
   const refreshTree = useCallback(async () => {
     try {
-      setPaths((await getJSON<TreeResp>("/api/vfs/tree?prefix=/")).paths)
+      setPaths((await getJSON<TreeResp>("/api/vfs/tree?directory=/")).paths)
       setError(null)
     } catch (e) {
       setError(String(e))

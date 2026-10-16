@@ -55,7 +55,7 @@ def _session(deps: AgentDeps) -> Session:
     return Session(deps.vfs, namespace_id=deps.namespace_id, principal_id=deps.principal_id)
 
 
-def _cap_output(text: str, hint: str = "read a narrower span or narrow the command") -> str:
+def _cap_output(text: str, *, hint: str = "read a narrower span or narrow the command") -> str:
     """Return ``text`` cut to ``OUTPUT_MAX_CHARS``: two thirds from its head, one third from its tail.
 
     The tail keeps the end of a long log, where a build or test run reports its failure.
@@ -67,7 +67,7 @@ def _cap_output(text: str, hint: str = "read a narrower span or narrow the comma
     return f"{head}\n-- {cut} characters cut; {hint} --\n{tail}"
 
 
-def _cap_line(line: str, around: int = 0) -> str:
+def _cap_line(line: str, *, around: int = 0) -> str:
     """Return ``line`` cut to a ``LINE_MAX_CHARS`` window centered on offset ``around``."""
     if len(line) <= LINE_MAX_CHARS:
         return line
@@ -100,7 +100,7 @@ def _fmt_exec(result) -> str:
     return _cap_output("\n".join(parts))
 
 
-def _render_lines(text: str, start: int | None, end: int | None) -> str:
+def _render_lines(text: str, *, start: int | None, end: int | None) -> str:
     """Render a file for reading: a numbered span, or a capped default window.
 
     With `start`/`end` (1-based, inclusive) the selected lines are prefixed with their line
@@ -140,16 +140,16 @@ def _render_hits(results, *, more: bool = False, pattern: str | None = None) -> 
         loc = r.path + (f":{r.line_number}" if r.line_number else "")
         if r.match_context:
             found = compiled.search(r.match_context) if compiled is not None else None
-            lines.append(f"{loc}: {_cap_line(r.match_context, found.start() if found else 0)}")
+            lines.append(f"{loc}: {_cap_line(r.match_context, around=found.start() if found else 0)}")
         else:
             lines.append(loc)
     if more:
         lines.append(f"-- showing the first {len(results)} matches; more may follow, so narrow the query --")
-    return _cap_output("\n".join(lines), "narrow the query") if lines else "(no matches)"
+    return _cap_output("\n".join(lines), hint="narrow the query") if lines else "(no matches)"
 
 
 # --- code set ---
-async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:
+async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:  # noqa: PLR0917
     """Run a Python snippet in the Monty sandbox. Deprecated — prefer `run_code`, which runs the same sandbox but also exposes the other tools as callable functions.
 
     Monty is a *subset* of Python — not a full interpreter. Importable stdlib modules: `sys`, `typing`, `asyncio`, `math`, `json`, `re`, `datetime`, `os`, `pathlib` — and nothing else; no third-party packages, no `class` definitions, no `import *`. File I/O via `open`/`pathlib`/`os` reads and writes the same files the other tools see (no network). The value of the *last expression* is returned; you do not need to `print` it. Each run is time- and resource-limited (~15s, capped operations and read size).
@@ -165,7 +165,7 @@ async def run_python(ctx: RunContext[AgentDeps], code: str) -> str:
     return f"[deprecated: prefer run_code] {_fmt_exec(result)}"
 
 
-async def run_bash(ctx: RunContext[AgentDeps], code: str) -> str:
+async def run_bash(ctx: RunContext[AgentDeps], code: str) -> str:  # noqa: PLR0917
     """Run a bash snippet. File commands, pipes, and tools like `grep`, `find`, and `glob` operate on the same files the other tools see; there is no network access. Each run is time- and resource-limited (~15s, capped file operations and read size), so avoid long-running or unbounded commands."""
     result = await ctx.deps.vfs.execute(
         code,
@@ -178,19 +178,19 @@ async def run_bash(ctx: RunContext[AgentDeps], code: str) -> str:
 
 
 # --- files set ---
-async def read_file(ctx: RunContext[AgentDeps], path: str, start: int | None = None, end: int | None = None) -> str:
+async def read_file(ctx: RunContext[AgentDeps], path: str, start: int | None = None, end: int | None = None) -> str:  # noqa: PLR0917
     """Read a file by absolute path. Windowed reads are standard practice: omit `start`/`end` to read the first 200 lines (a longer file is truncated to that window with a footer giving the total line count and how to continue); pass `start`/`end` (1-based, inclusive) to read a specific line span. Windowed and spanned output carries line-number prefixes, so request the next window by number. Prefer paging through windows to reading whole files, to preserve context."""
     text = (await _session(ctx.deps).read(path)).decode("utf-8", errors="replace")
-    return _render_lines(text, start, end)
+    return _render_lines(text, start=start, end=end)
 
 
-async def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
+async def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:  # noqa: PLR0917
     """Create or update a file at an absolute path. Each write saves a new version rather than overwriting; returns the new version number."""
     version = await _session(ctx.deps).write(path, data=content.encode("utf-8"))
     return f"wrote {path} -> v{version.version_number} ({version.size} bytes)"
 
 
-def _collapse_listing(paths: list[str], path: str) -> list[str]:
+def _collapse_listing(paths: list[str], *, path: str) -> list[str]:
     """Collapse full file paths to the entries directly under `path` (one `ls` level).
 
     Files at this level are returned as their basename; anything deeper is folded to its
@@ -210,19 +210,19 @@ def _collapse_listing(paths: list[str], path: str) -> list[str]:
     return sorted(entries)
 
 
-async def list_dir(ctx: RunContext[AgentDeps], path: str = "/", recursive: bool = False) -> str:
+async def list_dir(ctx: RunContext[AgentDeps], path: str = "/", recursive: bool = False) -> str:  # noqa: PLR0917
     """List a directory, like `ls`. Returns the entries directly under `path`: files as their name, subdirectories with a trailing `/`. Pass `recursive=True` to instead list every file path beneath `path` as full paths (like `ls -R`)."""
     metas = [meta async for meta in _session(ctx.deps).iter_list(path, recursive=True)]
-    entries = sorted(m.path for m in metas) if recursive else _collapse_listing([m.path for m in metas], path)
+    entries = sorted(m.path for m in metas) if recursive else _collapse_listing([m.path for m in metas], path=path)
     if not entries:
         return f"(empty under {path})"
     shown = entries[:DEFAULT_PAGE_SIZE]
     if len(entries) > len(shown):
         shown.append(f"-- showing {len(shown)} of {len(entries)} entries; list a subdirectory to see more --")
-    return _cap_output("\n".join(shown), "list a subdirectory")
+    return _cap_output("\n".join(shown), hint="list a subdirectory")
 
 
-async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "regex") -> str:
+async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "regex") -> str:  # noqa: PLR0917
     """Search file *contents*, like `grep`. Each hit is returned as `path:line: matched text`, so `read_file` can then fetch that span.
 
     `mode` selects how `query` matches:
@@ -236,7 +236,7 @@ async def search_content(ctx: RunContext[AgentDeps], query: str, mode: str = "re
     return _render_hits(page.items, more=page.next_cursor is not None, pattern=pattern)
 
 
-async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name") -> str:
+async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name") -> str:  # noqa: PLR0917
     """Find files by *name/path*, like `find` — returns matching paths, not contents.
 
     `kind` selects how `pattern` matches:
@@ -249,7 +249,7 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
     return _render_hits(page.items, more=page.next_cursor is not None)
 
 
-async def undo(ctx: RunContext[AgentDeps], path: str) -> str:
+async def undo(ctx: RunContext[AgentDeps], path: str) -> str:  # noqa: PLR0917
     """Undo the last change to a file, restoring the content of its previous version. This appends a new version rather than erasing history, so calling `undo` again returns the file to where it started (undo/redo toggle). Also brings back a file that was just deleted."""
     session = _session(ctx.deps)
     history = (await session.versions(path, limit=2)).items
@@ -260,7 +260,7 @@ async def undo(ctx: RunContext[AgentDeps], path: str) -> str:
     return f"undid {path} -> restored v{target}'s content as v{version.version_number} ({version.size} bytes)"
 
 
-async def delete_file(ctx: RunContext[AgentDeps], path: str) -> str:
+async def delete_file(ctx: RunContext[AgentDeps], path: str) -> str:  # noqa: PLR0917
     """Delete the file at an absolute path."""
     version = await _session(ctx.deps).delete(path)
     return f"deleted {path} (tombstone v{version.version_number})"
@@ -283,7 +283,7 @@ INSTRUCTIONS = (
 )
 
 
-def build_model(model_name: str, base_url: str, api_key: str, api_style: str) -> Model:
+def build_model(model_name: str, *, base_url: str, api_key: str, api_style: str) -> Model:
     """Pick the model class from `api_style` and point it at the local endpoint."""
     provider = OpenAIProvider(base_url=base_url, api_key=api_key)
     if api_style == "responses":
@@ -293,8 +293,8 @@ def build_model(model_name: str, base_url: str, api_key: str, api_style: str) ->
 
 def build_agent(
     model: Model,
-    enabled_sets: set[str],
     *,
+    enabled_sets: set[str],
     context_window_tokens: int = 32_768,
     compact_fraction: float = 0.6,
 ) -> Agent[AgentDeps, str]:

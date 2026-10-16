@@ -35,7 +35,7 @@ class Tracing:
     experiment_id: str
 
 
-async def start_tracing(tmp_dir: str, host: str, port: int, experiment: str) -> Tracing:
+async def start_tracing(tmp_dir: str, *, host: str, port: int, experiment: str) -> Tracing:
     """Launch `mlflow server`, wait until it answers, and wire OTel to its OTLP endpoint."""
     proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell, no untrusted input
         [

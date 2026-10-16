@@ -29,10 +29,10 @@ _WINDOW_KEYS = ("max_input_tokens", "max_model_len", "max_context_length", "cont
 
 
 def resolve_context_window(
-    base_url: str,
     model: str,
-    api_key: str,
     *,
+    base_url: str,
+    api_key: str,
     fallback: int,
 ) -> tuple[int, str]:
     """Return `(window_tokens, source)` for `model`, falling back to `fallback` on any failure.

@@ -62,7 +62,7 @@ def _estimate_tokens(messages: list[ModelMessage]) -> int:
     return chars // CHARS_PER_TOKEN
 
 
-def _has_open_call(messages: list[ModelMessage], cut: int) -> bool:
+def _has_open_call(messages: list[ModelMessage], *, cut: int) -> bool:
     """Report whether `messages[:cut]` holds a tool call whose return lies at or after `cut`.
 
     Walk the head tracking tool_call_ids that were called but not yet answered; a
@@ -82,10 +82,10 @@ def _has_open_call(messages: list[ModelMessage], cut: int) -> bool:
     return bool(open_ids)
 
 
-def _safe_cut(messages: list[ModelMessage], desired: int) -> int:
+def _safe_cut(messages: list[ModelMessage], *, desired: int) -> int:
     """Largest index <= `desired` at which no tool call spans the cut (0 if none exists)."""
     for cut in range(min(desired, len(messages)), 0, -1):
-        if not _has_open_call(messages, cut):
+        if not _has_open_call(messages, cut=cut):
             return cut
     return 0
 
@@ -119,7 +119,7 @@ def build_compactor(
         estimate = _estimate_tokens(messages)
         if len(messages) <= keep_tail or estimate <= token_budget:
             return messages
-        cut = _safe_cut(messages, len(messages) - keep_tail)
+        cut = _safe_cut(messages, desired=len(messages) - keep_tail)
         if cut <= 0:
             # No safe boundary (e.g. one oversized, still-open turn); send unchanged rather
             # than risk orphaning a tool call.

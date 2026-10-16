@@ -187,29 +187,29 @@ def _xlsx_with_formulas(*, date_time: tuple[int, int, int, int, int, int] = _FIX
 
 
 def test_render_lines_without_bounds_returns_full_text():
-    assert _render_lines(FILE_TEXT, None, None) == FILE_TEXT
+    assert _render_lines(FILE_TEXT, start=None, end=None) == FILE_TEXT
 
 
 def test_render_lines_span_is_inclusive_and_numbered():
-    assert _render_lines(FILE_TEXT, 2, 3) == "2\tbravo\n3\tcharlie"
+    assert _render_lines(FILE_TEXT, start=2, end=3) == "2\tbravo\n3\tcharlie"
 
 
 def test_render_lines_open_bounds_default_to_file_extent():
-    assert _render_lines(FILE_TEXT, None, 2) == "1\talpha\n2\tbravo"
-    assert _render_lines(FILE_TEXT, 3, None) == "3\tcharlie\n4\tdelta"
+    assert _render_lines(FILE_TEXT, start=None, end=2) == "1\talpha\n2\tbravo"
+    assert _render_lines(FILE_TEXT, start=3, end=None) == "3\tcharlie\n4\tdelta"
 
 
 def test_render_lines_clamps_out_of_range_bounds():
-    assert _render_lines(FILE_TEXT, 0, 99) == "1\talpha\n2\tbravo\n3\tcharlie\n4\tdelta"
+    assert _render_lines(FILE_TEXT, start=0, end=99) == "1\talpha\n2\tbravo\n3\tcharlie\n4\tdelta"
 
 
 def test_render_lines_empty_span_reports_file_length():
-    assert _render_lines(FILE_TEXT, 10, 20) == "(no lines in requested span; file has 4 lines)"
+    assert _render_lines(FILE_TEXT, start=10, end=20) == "(no lines in requested span; file has 4 lines)"
 
 
 def test_render_lines_default_window_caps_long_file_with_footer():
     text = "\n".join(f"line{i}" for i in range(1, 501)) + "\n"
-    out = _render_lines(text, None, None)
+    out = _render_lines(text, start=None, end=None)
     body, _, footer = out.partition("\n\n-- ")
     assert body.splitlines()[0] == "1\tline1"
     assert body.splitlines()[-1] == f"{READ_DEFAULT_LINES}\tline{READ_DEFAULT_LINES}"
@@ -242,9 +242,9 @@ def test_safe_cut_never_splits_a_tool_call_from_its_return():
     ]
     # A cut at index 2 would leave c1's call in the head but its return at the boundary;
     # it must snap back to before the call (index 1).
-    assert _safe_cut(messages, 2) == 1
+    assert _safe_cut(messages, desired=2) == 1
     # A cut between two complete pairs is already safe.
-    assert _safe_cut(messages, 3) == 3
+    assert _safe_cut(messages, desired=3) == 3
 
 
 @pytest.mark.asyncio
@@ -293,7 +293,7 @@ def _stub_models_get(monkeypatch, *, payload=None, exc=None):
 
 def test_resolve_context_window_reads_omlx_max_model_len(monkeypatch):
     _stub_models_get(monkeypatch, payload={"data": [{"id": "Qwen3.6-27B-4bit", "max_model_len": 524288}]})
-    assert resolve_context_window("http://x/v1", "Qwen3.6-27B-4bit", "k", fallback=32768) == (
+    assert resolve_context_window("Qwen3.6-27B-4bit", base_url="http://x/v1", api_key="k", fallback=32768) == (
         524288,
         "endpoint:max_model_len",
     )
@@ -302,13 +302,16 @@ def test_resolve_context_window_reads_omlx_max_model_len(monkeypatch):
 def test_resolve_context_window_prefers_max_input_tokens(monkeypatch):
     # Both keys present: the Anthropic-shape key wins (first in the candidate list).
     _stub_models_get(monkeypatch, payload={"data": [{"id": "m", "max_input_tokens": 200000, "max_model_len": 999}]})
-    assert resolve_context_window("http://x/v1", "m", "k", fallback=32768) == (200000, "endpoint:max_input_tokens")
+    assert resolve_context_window("m", base_url="http://x/v1", api_key="k", fallback=32768) == (
+        200000,
+        "endpoint:max_input_tokens",
+    )
 
 
 def test_resolve_context_window_falls_back_on_null_field(monkeypatch):
     # omlx reports `max_model_len: null` for some models (e.g. MarkItDown).
     _stub_models_get(monkeypatch, payload={"data": [{"id": "MarkItDown", "max_model_len": None}]})
-    assert resolve_context_window("http://x/v1", "MarkItDown", "k", fallback=32768) == (
+    assert resolve_context_window("MarkItDown", base_url="http://x/v1", api_key="k", fallback=32768) == (
         32768,
         "fallback:no-window-field",
     )
@@ -316,12 +319,18 @@ def test_resolve_context_window_falls_back_on_null_field(monkeypatch):
 
 def test_resolve_context_window_falls_back_when_model_not_listed(monkeypatch):
     _stub_models_get(monkeypatch, payload={"data": [{"id": "other", "max_model_len": 8192}]})
-    assert resolve_context_window("http://x/v1", "absent", "k", fallback=32768) == (32768, "fallback:model-not-listed")
+    assert resolve_context_window("absent", base_url="http://x/v1", api_key="k", fallback=32768) == (
+        32768,
+        "fallback:model-not-listed",
+    )
 
 
 def test_resolve_context_window_falls_back_on_connection_error(monkeypatch):
     _stub_models_get(monkeypatch, exc=httpx.ConnectError("refused"))
-    assert resolve_context_window("http://x/v1", "m", "k", fallback=32768) == (32768, "fallback:ConnectError")
+    assert resolve_context_window("m", base_url="http://x/v1", api_key="k", fallback=32768) == (
+        32768,
+        "fallback:ConnectError",
+    )
 
 
 def test_render_hits_includes_line_and_context_when_present():
@@ -394,7 +403,7 @@ def test_fmt_exec_cuts_long_output_but_keeps_the_error_its_head_and_its_tail():
 
 def test_render_lines_cuts_a_long_line_and_gives_its_length():
     text = "short\n" + "x" * 5_000 + "\nend\n"
-    out = _render_lines(text, None, None).splitlines()
+    out = _render_lines(text, start=None, end=None).splitlines()
     assert out[0] == "short" and out[2] == "end"
     assert len(out[1]) <= LINE_MAX_CHARS + 100
     assert "5000 characters" in out[1]
@@ -438,11 +447,11 @@ def test_enabled_sets_rejects_unknown_flag(monkeypatch):
 def test_collapse_listing_folds_subdirs_and_dedupes():
     paths = ["/NORTH-STAR.md", "/README.md", "/specs/auth/spec.md", "/specs/search/spec.md"]
     # Root: files as basenames, one entry per immediate subdir with a trailing slash.
-    assert _collapse_listing(paths, "/") == ["NORTH-STAR.md", "README.md", "specs/"]
+    assert _collapse_listing(paths, path="/") == ["NORTH-STAR.md", "README.md", "specs/"]
     # A nested prefix collapses to its own one level, deduped across deeper files.
-    assert _collapse_listing(paths, "/specs") == ["auth/", "search/"]
+    assert _collapse_listing(paths, path="/specs") == ["auth/", "search/"]
     # A leaf directory shows its files.
-    assert _collapse_listing(paths, "/specs/auth") == ["spec.md"]
+    assert _collapse_listing(paths, path="/specs/auth") == ["spec.md"]
 
 
 @pytest_asyncio.fixture
@@ -450,8 +459,8 @@ async def client_and_world():
     world = await build_world(REPO_ROOT)
     # call_tools=['list_dir'] exercises one safe, no-mutation tool so the stream
     # carries tool-input/tool-output parts without depending on a real model.
-    agent = build_agent(TestModel(call_tools=["list_dir"]), {"files"})
-    app = create_app(world, agent, model_name="test-model", enabled_sets={"files"})
+    agent = build_agent(TestModel(call_tools=["list_dir"]), enabled_sets={"files"})
+    app = create_app(world, agent=agent, model_name="test-model", enabled_sets={"files"})
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://demo.test") as client:
         yield client, world
@@ -554,7 +563,9 @@ async def test_introspection_lists_every_version_across_pages(small_page_world):
     session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     for n in range(3):
         await session.write("/paged.txt", data=f"v{n}".encode())
-    result = await introspect_read_file(world.vfs, world.namespace_id, world.agent_id, "/paged.txt")
+    result = await introspect_read_file(
+        "/paged.txt", vfs=world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id
+    )
     assert [v["version_number"] for v in result["versions"]] == [3, 2, 1]
 
 
@@ -564,7 +575,9 @@ async def test_introspection_diff_defaults_to_the_two_newest_versions(small_page
     session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     for n in range(3):
         await session.write("/diffed.txt", data=f"v{n}\n".encode())
-    result = await introspect_diff(world.vfs, world.namespace_id, world.agent_id, "/diffed.txt")
+    result = await introspect_diff(
+        "/diffed.txt", vfs=world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id
+    )
     assert (result["older"], result["newer"]) == (2, 3)
     assert "-v1" in result["diff"] and "+v2" in result["diff"]
 
@@ -621,7 +634,7 @@ async def test_code_mode_runs_a_program_that_calls_tools_against_the_vfs(world):
             return ModelResponse(parts=[ToolCallPart(tool_name="run_code", args={"code": code})])
         return ModelResponse(parts=[TextPart("done")])
 
-    agent = build_agent(FunctionModel(model_fn), {"codemode"})
+    agent = build_agent(FunctionModel(model_fn), enabled_sets={"codemode"})
     deps = AgentDeps(vfs=world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
     result = await agent.run("uppercase /note.txt", deps=deps)
 
@@ -643,12 +656,28 @@ async def test_health_reports_model_and_tools(client_and_world):
 @pytest.mark.asyncio
 async def test_introspection_sees_seeded_specs(client_and_world):
     client, _ = client_and_world
-    tree = (await client.get("/api/vfs/tree", params={"prefix": "/"})).json()
+    tree = (await client.get("/api/vfs/tree", params={"directory": "/"})).json()
     assert "/NORTH-STAR.md" in tree["paths"]
 
     north_star = (await client.get("/api/vfs/file", params={"path": "/NORTH-STAR.md"})).json()
     assert north_star["content"]
     assert north_star["version_number"] is not None
+
+
+@pytest.mark.asyncio
+async def test_introspection_routes_take_version_parameters(client_and_world):
+    """The file and diff routes pass their optional query parameters through to the introspection functions."""
+    client, world = client_and_world
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.admin_id)
+    for text in (b"one\n", b"two\n", b"three\n"):
+        await session.write("/versions.txt", data=text)
+
+    first = (await client.get("/api/vfs/file", params={"path": "/versions.txt", "version": 1})).json()
+    diffed = (await client.get("/api/vfs/diff", params={"path": "/versions.txt", "older": 1, "newer": 3})).json()
+
+    assert (first["version_number"], first["content"]) == (1, "one\n")
+    assert (diffed["older"], diffed["newer"]) == (1, 3)
+    assert "-one" in diffed["diff"] and "+three" in diffed["diff"]
 
 
 @pytest.mark.asyncio
@@ -660,7 +689,7 @@ async def test_upload_writes_file_and_appears_in_tree(client_and_world):
     assert body["path"] == "/uploads/hello.txt"
     assert body["size"] == len(b"hi there\n")
 
-    tree = (await client.get("/api/vfs/tree", params={"prefix": "/"})).json()
+    tree = (await client.get("/api/vfs/tree", params={"directory": "/"})).json()
     assert "/uploads/hello.txt" in tree["paths"]
 
     got = (await client.get("/api/vfs/file", params={"path": "/uploads/hello.txt"})).json()
@@ -694,7 +723,7 @@ async def test_upload_pdf_writes_extracted_text_sidecar(client_and_world):
     assert body["derived_paths"] == ["/uploads/doc.pdf.md"]
 
     # Both the original and the derived sidecar appear in the tree.
-    tree = (await client.get("/api/vfs/tree", params={"prefix": "/"})).json()
+    tree = (await client.get("/api/vfs/tree", params={"directory": "/"})).json()
     assert "/uploads/doc.pdf" in tree["paths"]
     assert "/uploads/doc.pdf.md" in tree["paths"]
 

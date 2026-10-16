@@ -61,14 +61,14 @@ async def build_world(repo_root: pathlib.Path) -> DemoWorld:
         operations={"read", "write", "delete", "execute"},
     )
 
-    await _seed_specs(vfs, ns.id, admin.id, repo_root)
+    await _seed_specs(vfs, namespace_id=ns.id, principal_id=admin.id, repo_root=repo_root)
 
     return DemoWorld(vfs=vfs, namespace_id=ns.id, admin_id=admin.id, agent_id=agent_principal.id, tmp_dir=tmp_dir)
 
 
-async def _seed_specs(vfs: VFS, ns_id: str, principal_id: str, repo_root: pathlib.Path) -> list[str]:
+async def _seed_specs(vfs: VFS, *, namespace_id: str, principal_id: str, repo_root: pathlib.Path) -> list[str]:
     """Write the baseline specs into the VFS; return the VFS paths created."""
-    session = Session(vfs, namespace_id=ns_id, principal_id=principal_id)
+    session = Session(vfs, namespace_id=namespace_id, principal_id=principal_id)
     sources: list[tuple[pathlib.Path, str]] = [(repo_root / ".specs" / "NORTH-STAR.md", "/NORTH-STAR.md")]
     for spec in sorted((repo_root / ".specs" / "specs").glob("*/spec.md")):
         sources.append((spec, f"/specs/{spec.parent.name}/spec.md"))

@@ -96,10 +96,14 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 7. Demo backend
 
-- [ ] 7.1 Make the functions in `demo/backend/` follow the rule, and update their calls to `VFS`, `Session`, and their own helpers.
+- [x] 7.1 Make the functions in `demo/backend/` follow the rule, and update their calls to `VFS`, `Session`, and their own helpers.
   Mark the pydantic-ai tools, which pydantic-ai calls with `ctx` first, with `# noqa: PLR0917`.
-- [ ] 7.2 Search the demo agent's tool docstrings and prompt text for `VFS` calls in the old order or with a positional second value, and rewrite each one.
-- [ ] 7.3 Run `uv run pytest demo/tests`; record the result.
+  The FastAPI route handlers follow the rule without an exemption, because FastAPI calls them by keyword.
+- [x] 7.2 Search the demo agent's tool docstrings and prompt text for `VFS` calls in the old order or with a positional second value, and rewrite each one.
+  Result (2026-10-16): no tool docstring or prompt text shows a `VFS` or `Session` call, so nothing changed.
+- [x] 7.3 Run `uv run pytest demo/tests`; record the result.
+  Result (2026-10-16): 60 passed.
+  No test starts the demo through `demo/backend/__main__.py`; a positional call there through `asyncio.to_thread` was found by reading the code, not by a test.
 
 ## 8. Notebooks and documentation
 
@@ -114,6 +118,8 @@ A test that pins a signature shape changes with the signature, because this chan
   The storage group already converted the helpers it touched (`store_builders.py`, `store_probes.py`, `publish_contract.py`, `store_collection_contract.py`, and the store fakes).
   Order each helper's parameters as design `ContextByKeyword` describes.
 - [ ] 9.2 Update the callers of each changed helper, and run the full suite.
+- [ ] 9.3 Test: add a smoke test in `demo/tests/` that runs the demo's startup in `demo/backend/__main__.py` with the model endpoint, the web server, and tracing replaced, and checks the arguments each startup call receives.
+  No test runs that startup today, so a call there that the rewrite misses (such as one made through `asyncio.to_thread`) fails only when the demo starts.
 
 ## 10. Enforcement
 
