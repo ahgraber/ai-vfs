@@ -1,4 +1,36 @@
-"""Garbage collector for version and blob cleanup."""
+"""Garbage collection: reclaim old versions and unreferenced blobs.
+
+A sweep does two things, in this order.  It deletes file versions that the retention policy
+does not keep, and then it deletes blobs that no version references.  The ``models`` page
+describes the retention rules (:class:`RetentionPolicy` and :class:`RetentionTier`).  Set
+``retention_max_recent`` in :class:`VFSConfig` to keep the newest N versions of each file.  Set
+``retention_tiers`` to thin older versions by age instead.
+
+Call :meth:`VFS.run_gc` to run a sweep, for all namespaces or for one with ``namespace_id``.  It
+returns a :class:`GCResult` with ``versions_reclaimed`` and ``blobs_reclaimed``.  The version phase
+covers only the namespace you name, but the blob phase always covers every namespace, because a
+blob can be shared.  When another replica holds the sweep lease, the call changes nothing and
+returns a result with ``skipped=True`` and ``reason="lease held"``.
+
+Three properties let a sweep run on a live system:
+
+- A blob is reclaimable only when no version references it and it has gone untouched for
+  ``gc_blob_grace_seconds`` (default 86400, one day).  A blob that a writer has just stored is not
+  reclaimed before the writer publishes its version.
+- One sweep runs at a time across all replicas.  A sweep holds a lease for
+  ``gc_claim_ttl_seconds`` (default 300) and renews it as it works.  If the sweep cannot renew the
+  lease, it stops with a ``RuntimeError``.
+- A sweep saves its position in the metadata store after each batch of ``gc_batch_size`` items
+  (default 1000), so an interrupted sweep resumes where it stopped.
+
+Notes:
+    GC deletes data for good.  A deleted version cannot be read or rolled back to.
+
+See Also:
+    VFS.run_gc: run a sweep.
+    GCResult: the counts a sweep reports.
+    models: the retention rules.
+"""
 
 from __future__ import annotations
 
@@ -32,35 +64,14 @@ def evaluate_tier_retention(
     now: datetime,
     current_version_id: str | None = None,
 ) -> set[str]:
-    """Return the set of version IDs that are reclaimable under the tier rules of *policy*.
+    """Return the IDs of the versions that ``policy`` makes reclaimable at time ``now``.
 
-    The *versions* sequence may arrive in any order; the function is deterministic
-    regardless of enumeration order.  ``now`` is the reference time for age
-    calculations and must be injected by the caller — no ``datetime.now()`` call
-    is made here, keeping the function a pure unit-testable computation.
+    ``versions`` may arrive in any order.  ``now`` is the reference time for each version's age.
+    ``current_version_id`` names the version that ``policy.keep_current_version`` keeps.  With no
+    tiers in ``policy``, every version that an always-keep rule does not keep is reclaimable.
 
-    Always-keep rules:
-
-    * ``keep_first_version`` — the version with the smallest (created_at, version_number)
-      is never returned as reclaimable.
-    * ``keep_current_version`` — the version identified by *current_version_id* is never
-      returned as reclaimable.
-
-    Tier rules (applied only when ``policy.tiers`` is non-empty):
-
-    * Tiers are evaluated newest-first (ascending ``max_age``).  The band for tier *i* is
-      ``[prev_max_age, tier.max_age)``, where *prev_max_age* is 0 for tier 0 and the
-      previous tier's ``max_age`` for tier *i > 0*.
-    * Within a band with ``keep_every=None``: all versions are kept.
-    * Within a band with ``keep_every`` set: versions are grouped into consecutive windows
-      of width ``keep_every`` anchored at *now* (``window_index = floor(age / keep_every)``).
-      For each window the version with the smallest *created_at* (then *version_number* as a
-      tie-breaker) is the survivor; the rest are reclaimable.
-    * Versions whose age >= the last tier's ``max_age`` are outside all tiers and reclaimable
-      (subject to the always-keep rules above).
-
-    When ``policy.tiers`` is empty, only the always-keep rules apply; every other version
-    is reclaimable.
+    See Also:
+        RetentionPolicy: the tier and always-keep rules.
     """
     ordered = sorted(versions, key=lambda v: (v.created_at, v.version_number))
     windows = _TierWindows(policy, now=now, current_version_id=current_version_id, keep_first=True)

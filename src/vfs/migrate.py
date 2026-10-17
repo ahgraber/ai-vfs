@@ -1,13 +1,34 @@
-"""``ai-vfs-migrate``: upgrade the configured metadata database to the packaged schema head.
+"""``ai-vfs-migrate``: upgrade the metadata database to the schema this version of ai-vfs expects.
 
-The command reads the database from ``AIFS_METADATA_STORE_URI``, the variable the store
-itself reads, and requires it to be set: the config default is a local SQLite file, and
-silently migrating that file when an operator meant PostgreSQL would hide the mistake until
-the store refused to start.  There is no URL argument, so a password never reaches the
-process list or shell history.
+The command upgrades the database that ``AIFS_METADATA_STORE_URI`` names, the variable
+:class:`VFSConfig` reads for ``metadata_store_uri``.  The variable must be set: the command has
+no default database and takes no URL argument, so a password never appears in the process list
+or shell history.  It supports ``sqlite:///`` and ``postgresql://`` URIs.
 
-The migrations ship inside the package (``vfs:migrations``) and run in this process through
-Alembic's command API; no ``alembic.ini`` or source checkout is needed.
+Run it before you start a new version of ai-vfs against an existing database, and before the
+first start against a new PostgreSQL database.  The PostgreSQL store refuses to start until
+the schema is at the expected revision.  The migrations ship inside the package, so the command
+needs no ``alembic.ini`` and no source checkout.
+
+On PostgreSQL, migration ``0006`` builds path indexes on the ``files`` table with a plain
+``CREATE INDEX``, which blocks writes to ``files`` until the build finishes.  On a large
+database, run that upgrade in a maintenance window.
+
+The command exits 0 when the upgrade succeeds or the database is already current.  It exits 1,
+without changing the schema, when:
+
+- ``AIFS_METADATA_STORE_URI`` is not set, or names an unsupported backend.
+- ``AIFS_METADATA_STORE_URI`` is a ``mongodb://`` URI, which has no schema migrations.
+- The database holds ai-vfs tables but no Alembic version record, so its revision is unknown.
+  The error message describes how to verify the schema and stamp the revision by hand.
+
+Any other failure, such as a connection error or a failed migration, ends with a traceback and
+exit status 1.  Invalid command-line arguments exit with status 2.
+
+Examples:
+    ```bash
+    AIFS_METADATA_STORE_URI=postgresql://user:pw@host/db ai-vfs-migrate
+    ```
 """
 
 from __future__ import annotations

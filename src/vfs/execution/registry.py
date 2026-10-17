@@ -43,20 +43,20 @@ _EXECUTION_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
 
 
 def resolve_execution_provider(name: str) -> ExecutionProvider:
-    """Return an :class:`~vfs.protocols.execution.ExecutionProvider` for ``name``.
+    """Return a new execution provider for ``name``: ``"monty"`` or ``"just-bash"``.
 
-    Parameters
-    ----------
-    name:
-        Provider name string (e.g. ``"monty"``).
+    :meth:`VFS.execute` calls this with its ``provider_name``.  A missing extra fails here, not at
+    import time.
 
-    Raises
-    ------
-    ValueError
-        When ``name`` is not a registered provider.
-    ImportError
-        When the provider's optional extra is not installed, with an actionable
-        "install ai-vfs[extra]" message (no raw traceback exposed).
+    Raises:
+        ValueError: ``name`` is not a registered provider; the message lists the known names.
+        ImportError: the provider's extra is not installed, and the message gives the
+            ``pip install 'ai-vfs[extra]'`` command; or the provider's adapter module is absent
+            from the build.
+
+    See Also:
+        VFS.execute: run code with a provider.
+        execution: the providers and their extras.
     """
     spec = _EXECUTION_PROVIDERS.get(name)
     if spec is None:

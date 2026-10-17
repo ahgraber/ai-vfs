@@ -89,20 +89,28 @@ class RunDiagnostics:
 
 @dataclass(kw_only=True)
 class FsOperations:
-    """Session-bound shell-operation callables for sandboxed execution.
+    """The shell verbs that sandboxed code calls, bound to one session.
 
-    The callable fields are the ten shell wrappers (``cd``, ``pwd``, ``cat``,
-    ``head``, ``tail``, ``ls``, ``grep``, ``find``, ``glob``, ``write``); each
-    call is counted against the run's operation budget.  Whole-file reads,
-    writes, stats and deletes go through the FS-port, which ``vfs.execute``
-    builds with the same counter and size limits.
+    Each field is an async function: ``cd``, ``pwd``, ``cat``, ``head``, ``tail``, ``ls``, ``grep``,
+    ``find``, ``glob``, and ``write``.  Each call uses one operation from the run's operation budget
+    and acts as the session's principal.  Relative paths resolve against the session's working
+    directory.  A VFS error, such as ``PermissionDeniedError``, raises out of the call.
 
-    Every callable (except ``pwd`` and ``cd``, which never touch data) resolves
-    relative paths through the session's ``cwd`` before invoking the underlying
-    VFS operation.
+    ``cat``, ``head``, and ``tail`` return ``{"lines", "error"}``.  ``error`` is ``None``, or a dict
+    with a ``code`` (``"oversized_read"`` or ``"binary_content"``) and a ``message``.  ``write``
+    returns ``{"version_number", "size", "error"}``, with ``error`` code ``"oversized_write"`` when
+    ``data`` exceeds ``max_write_bytes``.
 
-    Use :func:`fs_operations_for` to construct an instance; do not instantiate
-    directly.
+    ``ls``, ``grep``, ``find``, and ``glob`` each return one page, ``{"items", "next_cursor",
+    "truncated_by"}``, with at most ``max_result_items`` items.  Passing ``next_cursor`` back as
+    ``cursor=`` to the same verb gets the next page.  ``truncated_by`` is ``"max_result_items"``
+    when the cap lowered the call's ``limit`` and more results follow.  Otherwise it is ``None``.
+
+    Get an instance from :func:`fs_operations_for`.  ``diagnostics`` holds the run's
+    :class:`RunDiagnostics`.
+
+    Notes:
+        ``ls(long=True)`` costs one batched stat per page.
     """
 
     # Public shell wrappers
@@ -584,23 +592,17 @@ def fs_operations_for(
     counter: OperationCounter | None = None,
     diagnostics: RunDiagnostics | None = None,
 ) -> FsOperations:
-    """Construct a session-bound :class:`FsOperations` with budget enforcement.
+    """Return the session-bound shell verbs that sandboxed code calls.
 
-    Parameters
-    ----------
-    session:
-        The caller's :class:`~vfs.session.Session` (cwd + namespace + principal).
-    resource_limits:
-        Governs ``max_operations`` (shell-op budget), ``max_read_bytes`` (per-read
-        content cap), and ``max_result_items`` (page ceiling for ls/grep/find/glob).
-    counter:
-        Shared :class:`OperationCounter` to charge each operation against.  When
-        ``None`` a fresh counter scoped to this factory call is created.  Pass the
-        same counter to :class:`~vfs.execution.fs_port.SessionFsPort` so the
-        injected verbs and the native-mount file operations draw from one budget.
-    diagnostics:
-        The run's :class:`RunDiagnostics`, shared with the FS-port the same way.  When
-        ``None`` a fresh one is created.
+    The verbs (``ls``, ``cat``, ``grep``, ``write``, and others) are bound to ``session``.
+    ``resource_limits`` sets the operation budget (``max_operations``), the largest read
+    (``max_read_bytes``), the largest write (``max_write_bytes``), and the largest page
+    (``max_result_items``).  ``counter`` and ``diagnostics`` default to new objects.
+
+    Notes:
+        Pass the same ``counter`` and ``diagnostics`` to ``SessionFsPort`` to give the verbs and the
+        file mount one shared budget.  Without them, the verbs get their own counter, and a
+        ``SessionFsPort`` built without ``counter`` has no budget.
     """
     if counter is None:
         counter = OperationCounter(resource_limits.max_operations)

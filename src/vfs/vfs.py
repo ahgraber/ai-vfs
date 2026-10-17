@@ -329,7 +329,65 @@ def _child_key(child: FileMeta | DirectoryEntry) -> tuple[str, bool]:
 
 
 class VFS:
-    """Virtual file system orchestrator."""
+    """A versioned file system for AI agents, with a permission check on every call, backed by two stores.
+
+    Each file lives in a namespace at an absolute path, such as ``/docs/a.md``.  Each call names
+    a principal, and the VFS checks that principal's grants.  A grant gives operations (``read``,
+    ``write``, ``delete``, ``execute``, or ``admin``) on a path prefix.  Each write creates a
+    version.  Earlier versions stay readable, and :meth:`rollback` restores one.  A delete adds a
+    tombstone, a version that marks the file deleted.  The VFS keeps file metadata in a metadata
+    store and file content in a blob store.
+
+    A :class:`Session` holds a namespace, a principal, and a working directory, for code that works in one namespace as
+    one principal.  Configure the stores with :class:`VFSConfig`.  Call :meth:`initialize` before the first operation
+    and :meth:`close` when done.
+
+    Notes:
+        The ``admin`` operation lets a principal manage grants.  It does not read or write files.
+        An admin that reads or writes files needs a grant that includes those operations.
+
+        The VFS does not shorten what it returns: :meth:`read` returns the whole file, and a
+        search match holds the whole matched line.  A tool that passes results to a model must
+        shorten them first.
+
+    Examples:
+        ```python
+        import asyncio
+
+        from vfs import VFS, VFSConfig
+
+
+        async def main() -> None:
+            config = VFSConfig(
+                metadata_store_uri="sqlite:///./demo.db",
+                blob_store_uri="file:///./demo_blobs/",
+            )
+            vfs = VFS(config)
+            await vfs.initialize()
+            try:
+                ns = await vfs.create_namespace("demo", principal_id="system")
+                admin = await vfs.create_principal("admin", principal_type="user")
+                await vfs.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
+                await vfs.grant(
+                    grantor_id=admin.id,
+                    grantee_id=admin.id,
+                    namespace_id=ns.id,
+                    path_prefix="/",
+                    operations={"admin", "read", "write", "delete", "execute"},
+                )
+                await vfs.write("/docs/a.md", namespace_id=ns.id, principal_id=admin.id, data=b"hello")
+                print(await vfs.read("/docs/a.md", namespace_id=ns.id, principal_id=admin.id))
+            finally:
+                await vfs.close()
+
+
+        asyncio.run(main())
+        ```
+
+    See Also:
+        Session: work in one namespace as one principal, with a working directory.
+        paging: how pages and cursors work.
+    """
 
     def __init__(self, config: VFSConfig | None = None) -> None:
         self._config = config or VFSConfig()
@@ -379,7 +437,15 @@ class VFS:
         return CachedBlobStore(store, cache_dir=cache_dir, max_size_mb=self._config.blob_cache_max_size_mb)
 
     async def initialize(self, *, set_proc_title: bool = False) -> None:
-        """Initialize storage backends and optionally set the process title."""
+        """Initialize the metadata store; it must be called once, before the first operation.
+
+        SQL and SQLite stores create their schema, and MongoDB creates its indexes.  A PostgreSQL store
+        creates nothing and checks the schema.  With ``set_proc_title=True``, the process title
+        becomes ``"ai-vfs: service"``.
+
+        Raises:
+            RuntimeError: the PostgreSQL schema is not at the required revision; run ``ai-vfs-migrate``.
+        """
         await self._meta.initialize()
         nts = self._meta.native_text_search()
         if self._config.otel_enabled and nts is not None:
@@ -388,12 +454,20 @@ class VFS:
             setproctitle.setproctitle("ai-vfs: service")
 
     async def close(self) -> None:
-        """Close the metadata store, then the blob store."""
+        """Close the metadata store, then the blob store; it must be called once, when the VFS is no longer needed."""
         await self._meta.close()
         await self._blob.close()
 
     async def repair_blob_registry(self) -> dict[str, list[str]]:
-        """Report divergence between blob storage and the registry without deleting data."""
+        """Compare the blobs in storage with the blobs in the metadata store's registry, and change nothing.
+
+        Returns a dict with two sorted lists of content hashes.  ``"unregistered_blobs"`` holds
+        hashes that are in blob storage and not in the registry.  ``"missing_blobs"`` holds hashes
+        that are in the registry and not in blob storage.  Both lists are empty when the two agree.
+
+        Notes:
+            The call lists every blob hash in blob storage, so its cost grows with the number of blobs.
+        """
         stored = {content_hash async for content_hash in self._blob.list_hashes()}
         registered = set(await self._meta.list_registered_blob_hashes())
         return {
@@ -427,13 +501,22 @@ class VFS:
     async def require_permission(self, path: str, *, namespace_id: str, principal_id: str, operation: str) -> None:
         """Return when ``principal_id`` may perform ``operation`` on ``path``; raise the error an operation would.
 
-        The decision is the one a VFS operation of that type makes on that single path, so
-        ``execute`` also needs ``read`` on ``path``, the run's ``cwd``:
-        ``PermissionDeniedError``, or ``NotFoundError`` for a trash path the principal may not
-        use or that no file holds.  ``write``, ``execute``, and ``admin`` on a trash path
-        raise the ``ValueError`` that writing into the trash, running code there, and granting
-        on it raise.  An ``operation`` outside the grantable types, or a non-canonical
-        ``path``, raises ``ValueError``.  Every ``ValueError`` is raised before any storage access.
+        ``operation`` is ``read``, ``write``, ``delete``, ``execute``, or ``admin``.  The check is
+        the one the matching VFS operation makes on that single path.  For ``execute``, ``path``
+        is the working directory of the run, and the principal needs ``read`` on it as well.
+        The call changes nothing and returns ``None``.
+
+        A trash path is checked against the path its file held before it moved to the trash.  A principal
+        that may not use a trash path, and a trash path that no file holds, get the same
+        ``NotFoundError``, so the error does not reveal which entries exist.
+
+        Raises:
+            ValueError: ``operation`` is not one of the five types, or ``path`` is not canonical.
+                ``write``, ``execute``, and ``admin`` on a trash path also raise ``ValueError``.
+                Every ``ValueError`` is raised before any storage access.
+            PermissionDeniedError: the principal has no grant of ``operation`` on ``path``.
+            NotFoundError: ``path`` is in the trash, and the principal may not use it or no file holds it.
+
         """
         if operation not in _OPERATION_TYPES:
             raise ValueError(f"operation must be one of {sorted(_OPERATION_TYPES)}, got {operation!r}")
@@ -671,9 +754,17 @@ class VFS:
     async def stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return the file record and its current version's size, reading no blob.
 
-        Raises ``PermissionDeniedError``, or ``NotFoundError`` when no file holds ``path`` or
-        its file has no current version yet.  ``ConflictError`` reports a file that kept
-        changing while it was read.
+        A deleted file returns a ``FileStat`` whose ``is_deleted`` is true.
+
+        Raises:
+            ValueError: ``path`` is not canonical.
+            PermissionDeniedError: the principal may not read ``path``.
+            NotFoundError: no file holds ``path``, or its file has no current version yet.
+            ConflictError: the file kept changing while it was read.
+
+        See Also:
+            lookup: probe a path, where absence is ``None``.
+            stat_many: stat several paths in one operation.
         """
         require_canonical(path)
         with self._op("stat", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
@@ -690,15 +781,23 @@ class VFS:
     async def lookup(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat | DirectoryEntry | None:
         """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``.
 
-        Absence the principal may observe is ``None``, not an error.  Without a trailing ``/``
-        a live file at ``path`` wins over a directory there; with one, only a directory is
-        reported.  A file follows ``stat``, except that a deleted file is nothing.  A path
-        without a trailing ``/`` that the principal may not read raises
-        ``PermissionDeniedError``, whether or not a file holds it, unless the principal may
-        read a directory at that path, which is then reported; a trash path the principal may
-        not use is ``None``.  A directory is reported only when the principal may read a live
-        file beneath it, and the root and the trash root are directories for every principal.
-        A non-canonical path raises ``ValueError`` before any storage access.
+        Unlike :meth:`stat`, absence is ``None``, not an error, so use this to probe a path.
+        Without a trailing ``/``, a live file at ``path`` wins over a directory of the same
+        name.  With a trailing ``/``, only a directory is reported.  A deleted file is treated as
+        absent.  The root and the trash root are directories for every principal.
+
+        Raises:
+            ValueError: ``path`` is not canonical.
+            PermissionDeniedError: ``path`` has no trailing ``/``, the principal may not read it,
+                and the principal may not read a directory at that path.
+
+        Notes:
+            The path check runs before any storage access.  The permission error does not depend on whether a file
+                holds ``path``.  A directory is reported only when the principal may read a live file beneath it. A
+                trash path the principal may not use is ``None``.
+
+        See Also:
+            stat: report a file, raising ``NotFoundError`` when there is none.
         """
         require_canonical(path)
         prefix = dir_prefix(path)
@@ -725,13 +824,18 @@ class VFS:
             return None
 
     async def stat_many(self, paths: list[str], *, namespace_id: str, principal_id: str) -> dict[str, FileStat]:
-        """Return ``stat`` of each path the principal may read, keyed by path, as one operation.
+        """Return :meth:`stat` of each path the principal may read, keyed by path, as one operation.
 
-        A path that is missing or that the principal may not read is absent, so the result
-        tells the two apart no more than ``list`` does.  More than ``VFSConfig.page_max``
-        paths, or a non-canonical path, raises ``ValueError`` before any storage access.
-        The principal's rules are read once; each path costs one record read, and the current
-        versions are read in one batch.
+        A path that is missing, or that the principal may not read, is absent from the result.
+        The result does not tell the two apart, as :meth:`list` does not.
+
+        Raises:
+            ValueError: more than ``VFSConfig.page_max`` paths, or a path is not canonical.
+            ConflictError: a file kept changing on every attempt to read its current version.
+
+        Notes:
+            The ``ValueError`` checks run before any storage access.  The call reads the principal's grants once, reads
+                one record for each path, and reads the current versions in one batch.
         """
         if len(paths) > self._config.page_max:
             raise ValueError(f"stat_many accepts at most {self._config.page_max} paths, got {len(paths)}")
@@ -756,12 +860,32 @@ class VFS:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta]:
-        """Return one page of visible files under ``directory``, in byte order of path.
+        """Return one page of the live files in ``directory`` that the principal may read, in byte order of path.
 
-        ``limit`` defaults to ``VFSConfig.page_size``.  ``next_cursor`` is ``None`` exactly
-        on the last page, and a cursor is accepted only by ``list`` with the same namespace,
-        principal, path, and ``recursive``.  The cursor holds the path of the last file the
-        principal was shown, so it names no path the principal cannot read.
+        By default the page holds the files directly in ``directory``.  With ``recursive=True`` it
+        holds the files in every directory beneath it as well.  A deleted file (a tombstone) is not
+        listed.  A file the principal may not read is left out, and the page does not show that any
+        file was left out.  A directory the principal may not read lists as empty.  The trash is
+        listed only when ``directory`` is in the trash.
+
+        ``limit`` defaults to ``VFSConfig.page_size``.  Paging and cursors work as the ``paging``
+        page describes.  A cursor works only with the same namespace, principal, ``directory``, and
+        ``recursive``.
+
+        Raises:
+            ValueError: ``directory`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
+                or ``cursor`` is malformed or came from a different call.
+
+        See Also:
+            list_children: list the files and the child directories of one directory.
+            iter_list: consume every page.
+            paging: how pages and cursors work.
+
+        Examples:
+            ```python
+            page = await vfs.list("/docs", namespace_id=ns.id, principal_id=admin.id, recursive=True)
+            paths = [meta.path for meta in page.items]
+            ```
         """
         require_canonical(directory)
         page_limit = self._page_limit(limit)
@@ -789,11 +913,24 @@ class VFS:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta | DirectoryEntry]:
-        """Return one page of the visible direct files and child directories of ``directory``.
+        """Return one page of the files and the child directories directly in ``directory``.
 
-        Files and directories interleave by name in byte order, a file before a directory
-        of the same name.  A child directory is listed once, and only when it holds a file
-        the principal may read.  Paging and cursor binding follow :meth:`list`.
+        A file is a ``FileMeta`` and a child directory is a ``DirectoryEntry``.  Files and directories
+        interleave by name in byte order, and a file comes before a directory of the same name.
+        A child directory appears once, and only when it holds a live file the principal may read.
+        A deleted file is not listed.
+
+        ``limit`` defaults to ``VFSConfig.page_size``.  A cursor works only with the same namespace,
+        principal, and ``directory``.
+
+        Raises:
+            ValueError: ``directory`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
+                or ``cursor`` is malformed or came from a different call.
+
+        See Also:
+            list: list the files only, and descend into subdirectories.
+            iter_children: consume every page.
+            paging: how pages and cursors work.
         """
         require_canonical(directory)
         page_limit = self._page_limit(limit)
@@ -829,16 +966,32 @@ class VFS:
         data: bytes,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Write content and create a new immutable version.
+        """Write ``data`` to ``path`` as a new immutable version, and return that version.
 
-        With ``expected_version``, the write applies only while the path's current version
-        number equals it (``0`` for a path that must not exist yet): a mismatch raises
-        ``ConflictError``, another writer taking the version number raises
-        ``VersionCollisionError``, and another writer creating the path first raises
-        ``DestinationExistsError``; none is retried.
-        Without ``expected_version``, a race with another writer is retried; ``VersionCollisionError``
-        reaches the caller only when the retry budget runs out.  ``ConflictError`` also reports
-        content that stayed fenced by GC for the whole budget.
+        A write to a path that holds no file creates the file at version 1.  A write to a deleted
+        file creates a new version after the deletion.
+
+        With ``expected_version``, the write applies only while the path's current version number
+        equals it.  Use ``0`` for a path that must not exist yet.  Without ``expected_version``,
+        a race with another writer is retried.
+
+        Raises:
+            ValueError: ``path`` is not canonical, or lies in the trash prefix.
+            PermissionDeniedError: the principal has no ``write`` grant on ``path``.
+            ConflictError: ``expected_version`` does not match the current version number, or
+                garbage collection kept reclaiming the content on every attempt.
+            VersionCollisionError: another writer took the version number.
+            DestinationExistsError: ``expected_version`` is set and another writer created the
+                path first.
+
+        Notes:
+            A write with ``expected_version`` is not retried.  A write without it retries a race
+            with another writer, and ``VersionCollisionError`` reaches the caller only when the
+            retry budget runs out.
+
+        See Also:
+            copy: create a version from another file's content.
+            rollback: create a version from an earlier version's content.
         """
         require_canonical(path)
         _require_writable(path)
@@ -950,7 +1103,17 @@ class VFS:
         principal_id: str,
         version_number: int | None = None,
     ) -> bytes:
-        """Return blob content for the current version, or a specific version if version_number is given."""
+        """Return the content of the current version of ``path``, or of version ``version_number``.
+
+        Raises:
+            ValueError: ``path`` is not canonical.
+            PermissionDeniedError: the principal has no ``read`` grant on ``path``.
+            NotFoundError: no file holds ``path``, the version does not exist, or the version is
+                a deletion.
+
+        See Also:
+            versions: list the versions of a file.
+        """
         require_canonical(path)
         with self._op("read", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
@@ -966,11 +1129,23 @@ class VFS:
     # --- delete ---
 
     async def delete(self, path: str, *, namespace_id: str, principal_id: str) -> VersionMeta:
-        """Create a tombstone version marking the file deleted; preserves prior versions.
+        """Mark the file at ``path`` deleted with a new tombstone version, and return that version.
 
-        Raises ``NotFoundError`` when the path holds no file.  A race with another writer
-        is retried; ``VersionCollisionError`` reaches the caller only when the retry budget
-        runs out.
+        Earlier versions stay readable by :meth:`read` with ``version_number``.  A later
+        :meth:`write` to ``path`` creates a version after the tombstone.  A race with another
+        writer is retried.
+
+        Raises:
+            ValueError: ``path`` is not canonical.
+            PermissionDeniedError: the principal has no ``delete`` grant on ``path``.
+            NotFoundError: no file record exists at ``path``.
+            VersionCollisionError: another writer took the version number on every attempt.
+
+        Notes:
+            Deleting an already deleted file adds another tombstone.
+
+        See Also:
+            rollback: restore an earlier version.
         """
         require_canonical(path)
         with self._op("delete", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
@@ -1020,15 +1195,30 @@ class VFS:
         principal_id: str,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Copy src to dst within the same namespace, sharing the underlying blob.
+        """Copy the current content of ``src`` to ``dst`` in the same namespace, and return the new version.
 
-        Raises ``NotFoundError`` when ``src`` holds no live file.  ``expected_version`` applies
-        to ``dst`` as in :meth:`write`: a mismatch raises ``ConflictError``, another writer
-        taking the version number raises ``VersionCollisionError``, and another writer
-        creating ``dst`` first raises ``DestinationExistsError``; none is retried.
-        Without ``expected_version``, a race with another writer is retried; ``VersionCollisionError``
-        reaches the caller only when the retry budget runs out.  ``ConflictError`` also reports
-        content that stayed fenced by GC for the whole budget.
+        The copy shares the stored content with ``src`` and creates a new version of ``dst``.
+        ``expected_version`` applies to ``dst`` as it does in :meth:`write`.  Without it, a race
+        with another writer is retried.
+
+        Raises:
+            ValueError: a path is not canonical, or ``dst`` lies in the trash prefix.
+            PermissionDeniedError: the principal has no ``read`` grant on ``src`` or no ``write``
+                grant on ``dst``.
+            NotFoundError: ``src`` holds no live file, or its content was reclaimed.
+            ConflictError: ``expected_version`` does not match the current version number of
+                ``dst``, or garbage collection kept reclaiming the content on every attempt.
+            VersionCollisionError: another writer took the version number.
+            DestinationExistsError: ``expected_version`` is set and another writer created
+                ``dst`` first.
+
+        Notes:
+            A copy with ``expected_version`` is not retried.  A copy without it retries a race
+            with another writer, and ``VersionCollisionError`` reaches the caller only when the
+            retry budget runs out.
+
+        See Also:
+            move: rename a file without creating a version.
         """
         require_canonical(src)
         require_canonical(dst)
@@ -1220,13 +1410,32 @@ class VFS:
         principal_id: str,
         replace: bool = False,
     ) -> VersionMeta:
-        """Rename a file or subtree without creating a version.
+        """Rename a file or a directory subtree without creating a version.
 
-        Raises ``ValueError`` before any storage access when ``src`` and ``dst`` are not both
-        files or both directories, when a directory would move into itself, when a trash
-        directory would move whole, or when ``dst`` is in the trash.  The store's transaction
-        is retried on ``RetryableTransactionError``, which reaches the caller only after the
-        last attempt fails.
+        ``src`` and ``dst`` are both file paths or both directory prefixes ending in ``/``.  The
+        call returns the current version of the moved file.  For a directory, it returns the
+        current version of one of the moved files; which one is unspecified.
+
+        If a live file already holds a destination path, the move raises ``DestinationExistsError``.
+        With ``replace=True`` it moves that file to the trash instead.  A deleted file at a
+        destination path is moved to the trash without ``replace``.  Move a file out of the trash
+        one file at a time.  A file moved out of the trash keeps its deleted state.
+
+        Raises:
+            ValueError: a path is not canonical; ``src`` and ``dst`` are not both files or both
+                directories; a directory would move into itself; a trash directory would move
+                whole; or ``dst``, or a moved file's new path, lies in the trash.
+            PermissionDeniedError: for a file, the principal lacks ``read`` and ``delete`` on
+                ``src``, or lacks ``write`` on ``dst``.  For a directory, the principal's grants
+                do not give ``read`` and ``delete`` over the whole source subtree and ``write``
+                over the whole destination subtree.
+            NotFoundError: ``src`` holds no live file, ``src`` is a directory that holds no files,
+                or ``src`` is a trash path the principal may not use.
+            DestinationExistsError: a live file holds a destination path and ``replace`` is false.
+            RetryableTransactionError: the store's transaction failed on every attempt.
+
+        See Also:
+            copy: create a new version at another path.
         """
         require_canonical(src)
         require_canonical(dst)
@@ -1301,11 +1510,22 @@ class VFS:
     ) -> Page[VersionMeta]:
         """Return one page of the version history of the file at ``path``, newest first.
 
-        Paging and cursor binding follow :meth:`list`; the cursor is bound to ``path`` and
-        holds the number of the last version returned.
+        Paging follows :meth:`list`.  A cursor works only with the same namespace, principal,
+        and ``path``.
 
-        Raises ``NotFoundError`` when no file owns ``path``, including a file that moved
-        away while a caller paged its history; its history is under its new path.
+        Raises:
+            ValueError: ``path`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
+                or ``cursor`` is malformed or came from a different call.
+            PermissionDeniedError: the principal has no ``read`` grant on ``path``.
+            NotFoundError: no file holds ``path``.
+
+        Notes:
+            A file that moved away while a caller paged its history raises ``NotFoundError``;
+            its history is under its new path.
+
+        See Also:
+            iter_versions: consume every page.
+            paging: how pages and cursors work.
         """
         require_canonical(path)
         page_limit = self._page_limit(limit)
@@ -1328,14 +1548,25 @@ class VFS:
         principal_id: str,
         target_version: int,
     ) -> VersionMeta:
-        """Create a new version restoring target_version's content.
+        """Create a new version with the content of version ``target_version``, and return it.
 
-        Raises ``NotFoundError`` when the path or the version does not exist, and
-        ``ConflictError`` when the path comes to hold a different file during the retries.
-        A race with another writer is retried; ``VersionCollisionError`` reaches the caller
-        only when the retry budget runs out.  ``ConflictError`` also reports content that
-        stayed fenced by GC for the whole budget.  A path in the trash prefix raises
-        ``ValueError`` before any storage access: a trash entry's content does not change.
+        Earlier versions are not changed.  The new version records the restored version as its
+        parent.  A race with another writer is retried.
+
+        Raises:
+            ValueError: ``path`` is not canonical, or lies in the trash prefix.
+            PermissionDeniedError: the principal has no ``write`` grant on ``path``.
+            NotFoundError: no file holds ``path``, the version does not exist, or the version's
+                content was reclaimed.
+            ConflictError: the path came to hold a different file during the retries, or
+                garbage collection kept reclaiming the content on every attempt.
+            VersionCollisionError: another writer took the version number on every attempt.
+
+        Notes:
+            The ``ValueError`` checks run before any storage access.
+
+        See Also:
+            versions: list the versions of a file.
         """
         require_canonical(path)
         _require_writable(path)
@@ -1416,32 +1647,59 @@ class VFS:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[SearchResult]:
-        """Return one page of search results in ``scope``, silently pruning what the principal cannot read.
+        """Return one page of search results in ``scope``, leaving out what the principal cannot read.
 
-        ``scope`` names a directory: ``"/src"`` searches ``/src/``, never a sibling such as
-        ``/srcfoo/``.  A scope without a trailing slash that names a file the principal may
-        read raises ``ValueError``; one that names a file the principal may not read answers
-        as a path that holds nothing would.
-        ``recursive=False`` searches only the files directly under ``scope``.
-        ``match_mode`` applies only to ``FULLTEXT`` (``ALL`` = strict-AND, ``ANY`` =
-        ranked-OR).  Paging follows :meth:`list`; the cursor is bound to every argument other
-        than ``limit`` and, for ``FULLTEXT``, to the index profile serving the search.
+        ``scope`` names a directory, so ``"/src"`` searches ``/src/`` and not ``/srcfoo/``.
+        ``recursive=False`` searches only the files directly in ``scope``.  ``match_mode`` applies
+        only to ``FULLTEXT``: ``ALL`` requires every term, and ``ANY`` ranks files by any term.
+        ``find_predicates`` applies to ``FIND``.  ``limit`` defaults to ``VFSConfig.page_size``.
+        A cursor works only with the same arguments except ``limit``.  For ``FULLTEXT``, it also
+        works only while the same index profile serves the search.
 
-        Results are ordered by type: GLOB and FIND by path; REGEX in ``grep -r`` order (the
-        matches of one path contiguous and in line order); FULLTEXT by descending rank.
+        Each result is a ``SearchResult`` that names the file and its current version.
+        ``line_number`` and ``match_context`` are set for ``REGEX`` only, and ``score`` ranks
+        ``FULLTEXT`` hits (it is 1.0 for the other types).  A ``REGEX`` query that does not
+        compile returns an empty page and does not raise.
 
-        Each page reads only what it needs: the store selects files, candidates, and
-        occurrences a batch at a time, from the cursor up to the first result after the
-        page.
+        Raises:
+            ValueError: ``scope`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
+                ``cursor`` is malformed or came from a different call, or a ``FULLTEXT`` query has
+                more than 128 whitespace-separated terms.
+                ``scope`` has no trailing slash and names a file the principal may read.
+            ReindexRequiredError: the store has a native index and a file in ``scope`` lacks a fresh
+                index entry.
+            IndexUnavailableError: the store's native search index fails to answer a ``REGEX`` or
+                ``FULLTEXT`` query.
+            ReadBudgetExceededError: the store has no native index, a ``REGEX`` page read 10 files
+                and none of them matched, and more files remain in ``scope``.
+            SearchTypeUnsupportedError: ``FULLTEXT`` on a store without a native index.
 
-        Dispatch
-        --------
-        - ``GLOB`` / ``FIND``: the built-in search over metadata, with no blob reads.
-        - ``REGEX`` / ``FULLTEXT``: the store's ``NativeTextSearch`` capability when present;
-          every page first checks that the files it covers are freshly indexed and raises
-          :class:`~vfs.errors.ReindexRequiredError` otherwise.
-        - Without the capability, ``REGEX`` reads the files the principal may read in path
-          order, at most 10 per page, and ``FULLTEXT`` raises :class:`~vfs.errors.SearchTypeUnsupportedError`.
+        Notes:
+            ``GLOB`` and ``FIND`` return paths in path order and read no file content.  ``REGEX``
+            returns the matches of one file together and in line order; the order across files is
+            unspecified.  ``FULLTEXT`` returns files by descending rank.  The work of a ``GLOB`` or
+            ``FIND`` page follows the page size, not the size of ``scope``.  The work of a ``REGEX``
+            or ``FULLTEXT`` page also follows how many files match the query.
+
+            Without a native index, a ``REGEX`` page reads at most 10 files, in path order.  Such
+            a page can hold fewer than ``limit`` results and still have a ``next_cursor``.
+
+        See Also:
+            iter_search: consume every page.
+            paging: how pages and cursors work.
+
+        Examples:
+            ```python
+            page = await vfs.search(
+                "TODO",
+                namespace_id=ns.id,
+                principal_id=admin.id,
+                scope="/src",
+                search_type=SearchType.REGEX,
+            )
+            for hit in page.items:
+                print(hit.path, hit.line_number, hit.match_context)
+            ```
         """
         require_canonical(scope)
         named_path, scope = scope, dir_prefix(scope)
@@ -1555,10 +1813,18 @@ class VFS:
     def iter_list(
         self, directory: str, *, namespace_id: str, principal_id: str, recursive: bool = False
     ) -> AsyncIterator[FileMeta]:
-        """Yield every file :meth:`list` pages through, in the same order, one page at a time.
+        """Yield every file that :meth:`list` returns across its pages, in the same order.
 
-        A page is fetched only when the consumer asks for an item beyond the pages already
-        fetched, so stopping early costs no further requests.  There is no total cap.
+        The iterator fetches a page only when the caller asks for an item past the pages already
+        fetched, so a caller that stops early causes no further reads.  The iterator has no total
+        limit, and each page holds up to ``VFSConfig.page_size`` items.
+
+        Raises:
+            ValueError: ``directory`` is not canonical.  The error surfaces when iteration starts.
+
+        See Also:
+            list: fetch one page.
+            paging: how pages and cursors work.
         """
         return self._iter_pages(
             lambda cursor: self.list(
@@ -1569,7 +1835,18 @@ class VFS:
     def iter_children(
         self, directory: str, *, namespace_id: str, principal_id: str
     ) -> AsyncIterator[FileMeta | DirectoryEntry]:
-        """Yield every entry :meth:`list_children` pages through; fetching follows :meth:`iter_list`."""
+        """Yield every entry that :meth:`list_children` returns across its pages, in the same order.
+
+        The iterator fetches a page only when the caller asks for an item past the pages already
+        fetched, and it has no total limit.
+
+        Raises:
+            ValueError: ``directory`` is not canonical.  The error surfaces when iteration starts.
+
+        See Also:
+            list_children: fetch one page.
+            paging: how pages and cursors work.
+        """
         return self._iter_pages(
             lambda cursor: self.list_children(
                 directory, namespace_id=namespace_id, principal_id=principal_id, cursor=cursor
@@ -1588,7 +1865,17 @@ class VFS:
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
     ) -> AsyncIterator[SearchResult]:
-        """Yield every result :meth:`search` pages through; fetching follows :meth:`iter_list`."""
+        """Yield every result that :meth:`search` returns across its pages, in the same order.
+
+        The iterator fetches a page only when the caller asks for an item past the pages already
+        fetched, and it has no total limit.  The arguments are those of :meth:`search` except
+        ``limit`` and ``cursor``.  The errors are those of :meth:`search` except the ``limit`` and
+        ``cursor`` errors, and they surface when iteration starts or when a later page fails.
+
+        See Also:
+            search: fetch one page.
+            paging: how pages and cursors work.
+        """
         return self._iter_pages(
             lambda cursor: self.search(
                 query,
@@ -1604,7 +1891,20 @@ class VFS:
         )
 
     def iter_versions(self, path: str, *, namespace_id: str, principal_id: str) -> AsyncIterator[VersionMeta]:
-        """Yield every version :meth:`versions` pages through, newest first; fetching follows :meth:`iter_list`."""
+        """Yield every version of the file at ``path``, newest first, one page at a time.
+
+        Pages come from :meth:`versions`, and fetching follows :meth:`iter_list`.  A page is
+        fetched only when the consumer asks for an item beyond the pages already fetched.
+
+        Raises:
+            ValueError: ``path`` is not canonical.
+            PermissionDeniedError: the principal has no ``read`` grant on ``path``.
+            NotFoundError: no file holds ``path``.
+
+        See Also:
+            versions: fetch one page.
+            paging: how pages and cursors work.
+        """
         return self._iter_pages(
             lambda cursor: self.versions(path, namespace_id=namespace_id, principal_id=principal_id, cursor=cursor)
         )
@@ -1622,24 +1922,28 @@ class VFS:
         resource_limits=None,
         cwd: str = "/",
     ):
-        """Execute ``code`` in a sandboxed provider, returning an ``ExecutionResult``.
+        """Run ``code`` with the named sandbox provider, as the principal, starting in ``cwd``.
 
-        Two-tier error contract
-        -----------------------
-        **Tier 1** — raises before the provider runs:
+        Every error listed below is raised before any code runs.  After that, every failure comes back
+        in the result: ``success`` is False, ``error_type`` names the kind, such as ``"timeout"``, and
+        ``error_message`` is free of any traceback or host path that the VFS adds.  A Bash
+        ``"nonzero_exit"`` message is the script's own stderr.  Without ``resource_limits``, the run uses
+        the configured default timeout and operation budget; ``timeout`` overrides the timeout in
+        ``resource_limits``.
 
-        - ``ValueError`` for malformed arguments (non-canonical ``cwd``), a ``cwd`` in the
-          trash prefix, or an unknown provider name.
-        - ``ImportError`` (actionable "install ai-vfs[extra]") when the provider's
-          optional dependency is absent.
-        - ``PermissionDeniedError`` when the principal lacks ``execute`` permission on
-          ``cwd`` (before any session or provider is constructed), or ``read`` permission
-          on ``cwd`` (raised by the session's ``cd`` inside the execute span) — consistent
-          with every other VFS operation.
+        Raises:
+            ValueError: ``cwd`` is not canonical or is in the trash, or ``provider_name`` is unknown.
+            ImportError: the provider's optional dependency is not installed; the message names the extra to install.
+            PermissionDeniedError: the principal may not execute in ``cwd``, or may not read it.
 
-        **Tier 2** — all exceptions arising *after* dispatch begins are translated to
-        ``ExecutionResult(success=False, ...)``; no raw traceback, host path, or
-        adapter-internal detail appears in ``error_message``.
+        Notes:
+            With auditing enabled, each call that gets past the checks above records one audit event,
+            whether the run succeeded or failed.  The event has operation ``execute`` and ``path`` set to
+            ``cwd``.  Its ``detail`` holds ``provider``, ``outcome``, and, on failure, ``error_type``.
+
+        See Also:
+            Session.execute: run with a session's namespace, principal, and working directory.
+            execution: the sandbox providers, their limits, and how errors come back.
         """
         # --- Tier 1: validate args and check permission (raises, never returns ExecutionResult) ---
         require_canonical(cwd)
@@ -1790,7 +2094,20 @@ class VFS:
     # --- GC / reindex ---
 
     async def run_gc(self, *, namespace_id: str | None = None):
-        """Run garbage collection and return a GCResult."""
+        """Run one garbage collection sweep and return its ``GCResult``.
+
+        With ``namespace_id``, the sweep reclaims versions only in that namespace.  Without it, the sweep
+        covers every namespace.  The blob phase always covers every namespace.  Only one sweep runs
+        at a time, so when another sweep is running, the call changes nothing and the result has
+        ``skipped=True``.
+
+        Raises:
+            RuntimeError: the sweep could not renew its lease while it ran.
+
+        See Also:
+            gc: what a sweep reclaims, and the settings that control it.
+            GCResult: the counts a sweep reports.
+        """
         gc = GarbageCollector(self._meta, blob_store=self._blob, config=self._config)
         attrs = {"vfs.namespace": namespace_id} if namespace_id is not None else {}
         with self._op("gc", attrs=attrs, child_spans=False):
@@ -1798,13 +2115,29 @@ class VFS:
         return result
 
     async def reindex(self, namespace_id: str, *, scope: str = "/") -> int:
-        """Backfill search metadata for files in scope; returns the count of versions updated.
+        """Bring the search index of the files under ``scope`` up to date; return the number of versions updated.
 
-        With the store's ``NativeTextSearch`` capability, each file's text artifact and
-        ``search_meta`` update commit together, and binary (non-UTF-8) files receive an
-        ``unsupported`` artifact.  Without it there is no index to repair, and the count is 0.
-        An interrupted run resumes after the last page it finished, while the serving
-        index profile is unchanged.
+        An operator calls this after a search raises ``ReindexRequiredError``, and after an index
+        profile migration, so that every file has an entry under the serving profile.  The call checks
+        the current version of each file under ``scope``.  A deleted file is skipped.  So is a file whose
+        entry is fresh: ready, matching the current content, and under the serving profile.  An entry
+        under an older accepted profile is rewritten and counted.  A file that is not UTF-8 text gets an
+        ``unsupported`` entry, which is never fresh, so every call counts that file again.  Files in the
+        trash are skipped unless ``scope`` is in the trash.  The call checks no principal's grants.
+
+        An interrupted run resumes after the last page it finished, if the serving index profile is
+        unchanged.  A store without a native text index has nothing to update, and the count is 0.
+
+        Raises:
+            ValueError: ``scope`` is not canonical.
+
+        Notes:
+            The call reads every file under ``scope`` that needs an entry, so its cost grows with the
+            number of such files.
+
+        See Also:
+            VFS.search: the call that raises ``ReindexRequiredError``.
+            VFS.index_profile_migrate: change the serving index profile.
         """
         require_canonical(scope)
         with self._op("reindex", attrs={"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
@@ -1812,11 +2145,36 @@ class VFS:
         return count
 
     async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:
-        """Begin a dual-profile migration with ``new_params_hash`` serving new writes."""
+        """Make ``new_params_hash`` the serving index profile of ``provider_key``, and keep the old one readable.
+
+        An operator calls this to start an index profile migration.  New writes are indexed under the
+        new profile.  Searches accept entries under the new profile and under the profiles it replaced,
+        so search keeps working while the migration runs.  A migration completes with :meth:`reindex`,
+        which rewrites the older entries, and :meth:`index_profile_retire`, which retires the old profile.
+
+        Raises:
+            ValueError: the metadata store has no native text search for ``provider_key``.
+
+        See Also:
+            VFS.reindex: rewrite entries under the serving profile.
+            VFS.index_profile_retire: retire a profile the migration replaced.
+        """
         await self._indexing.migrate_profile(provider_key, new_params_hash=new_params_hash)
 
     async def index_profile_retire(self, provider_key: str, *, params_hash: str) -> None:
-        """Retire a non-serving profile and sweep its derived text artifacts."""
+        """Retire the index profile ``params_hash`` of ``provider_key``, and delete its entries.
+
+        An operator calls this at the end of an index profile migration, after :meth:`reindex` has
+        rewritten the files under the serving profile.  Searches stop accepting entries under the
+        retired profile.
+
+        Raises:
+            ValueError: ``params_hash`` is the serving profile, or the metadata store has no native
+                text search for ``provider_key``.
+
+        See Also:
+            VFS.index_profile_migrate: start a migration.
+        """
         await self._indexing.retire_profile(provider_key, params_hash=params_hash)
 
     # --- Namespace / permission helpers ---
@@ -1830,16 +2188,23 @@ class VFS:
         path_prefix: str,
         operations: set[str],
     ) -> None:
-        """Grant `grantee_id` the given operations on `path_prefix`.
+        """Grant ``grantee_id`` the ``operations`` on ``path_prefix`` in a namespace.
 
-        The `grantor_id` principal MUST hold the `admin` operation on
-        `path_prefix` (or a less-specific prefix that covers it) within the
-        namespace; otherwise `PermissionDeniedError` is raised and no permission
-        row is written.
+        Only a principal whose deciding grant for ``path_prefix`` includes ``admin`` may call this as
+        ``grantor_id``.  The deciding grant is the longest prefix that applies, so a narrower grant
+        without ``admin`` overrides a wider one with it.  The ``admin`` operation manages grants.  It
+        does not read or write files.  ``operations`` holds any of ``read``, ``write``, ``delete``,
+        ``execute``, and ``admin``; the call does not check the names, and stores unknown strings.
+        A trash entry keeps the access of the path it held before the move, so a grant on a trash path
+        confers nothing and is refused.  A refused call writes no grant.  With auditing enabled, the
+        call records an audit event.
 
-        A `path_prefix` in the trash prefix raises `ValueError` before the admin
-        check or any storage access: a trash entry keeps the access of the path
-        it held before displacement, so a grant there could confer nothing.
+        Raises:
+            ValueError: ``path_prefix`` is not canonical or is in the trash.
+            PermissionDeniedError: ``grantor_id``'s deciding grant for ``path_prefix`` lacks ``admin``.
+
+        See Also:
+            VFS.bootstrap_admin: give the first admin of a namespace its grant.
         """
         require_canonical(path_prefix)
         _require_grantable(path_prefix)
@@ -1869,12 +2234,17 @@ class VFS:
         )
 
     async def bootstrap_admin(self, *, principal_id: str, namespace_id: str) -> None:
-        """One-time grant of `admin` on `/` to the first admin in an empty namespace.
+        """Give ``principal_id`` the ``admin`` operation on ``/`` in a namespace that has no admin yet.
 
-        Rejected with `PermissionDeniedError` if any principal already holds
-        admin in this namespace — the bootstrap door closes as soon as the
-        first admin exists. Subsequent grants must go through the gated
-        `grant()` path.
+        This call checks no caller.  It works only while no principal holds ``admin`` in the namespace.
+        Later grants go through :meth:`grant`.  The ``admin`` operation manages grants.  It does not
+        read or write files.  With auditing enabled, the call records a ``bootstrap_admin`` audit event.
+
+        Raises:
+            PermissionDeniedError: a principal already holds ``admin`` in the namespace.
+
+        See Also:
+            VFS.grant: make later grants, which need an admin.
         """
         if await self._meta.has_any_admin(namespace_id=namespace_id):
             raise PermissionDeniedError(
@@ -1900,11 +2270,17 @@ class VFS:
         await audit(self._meta, event=event, audit_log_enabled=self._config.audit_log_enabled)
 
     async def create_namespace(self, display_name: str, *, principal_id: str) -> Namespace:
-        """Create and register a namespace, returning the Namespace record.
+        """Create a namespace named ``display_name`` and return its ``Namespace`` record.
 
-        ``principal_id`` is recorded as the namespace's creator.
-        Raises ``ConflictError`` when ``display_name`` is taken.  With auditing enabled,
-        records a ``create_namespace`` audit event in the new namespace.
+        ``principal_id`` is recorded as the namespace's creator.  The call checks no grants, and it gives
+        the creator none.  With auditing enabled, the call records a ``create_namespace`` audit event in
+        the new namespace.
+
+        Raises:
+            ConflictError: another namespace has the name ``display_name``.
+
+        See Also:
+            VFS.bootstrap_admin: give a principal the first ``admin`` grant in the new namespace.
         """
         ns = Namespace(
             id=str(ULID()),
@@ -1929,7 +2305,17 @@ class VFS:
         return ns
 
     async def create_principal(self, display_name: str, *, principal_type: str = "agent") -> Principal:
-        """Create and register a principal (UUID4 id), returning the Principal record."""
+        """Create a principal named ``display_name`` and return its ``Principal`` record.
+
+        The principal gets a random UUID4 as its ``id``.  ``principal_type`` is a free-form label.
+        A new principal has no grants.
+
+        Raises:
+            ConflictError: another principal has the name ``display_name``.
+
+        See Also:
+            VFS.grant: give the principal access.
+        """
         p = Principal(
             id=str(uuid.uuid4()),
             display_name=display_name,
@@ -1946,5 +2332,12 @@ class VFS:
         return p
 
     async def resolve_name(self, display_name: str, *, entity_type: str) -> str | None:
-        """Return the entity ID for a display name, or None."""
+        """Return the id of the entity named ``display_name``, or ``None`` when no entity has that name.
+
+        ``entity_type`` is ``"namespace"`` or ``"principal"``.  Names are unique within one type.
+
+        See Also:
+            VFS.create_namespace: create a namespace with a name.
+            VFS.create_principal: create a principal with a name.
+        """
         return await self._meta.resolve_name(entity_type=entity_type, display_name=display_name)

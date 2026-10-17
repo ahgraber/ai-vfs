@@ -1,4 +1,24 @@
-"""Search types callers pass to ``VFS.search`` and the optional native text search capability."""
+"""Search types: the FIND predicates a caller passes, and the optional text-search capability a store offers.
+
+``FindPredicates`` narrows a ``SearchType.FIND`` search in :meth:`VFS.search`.
+``NativeTextSearch`` is a capability a metadata store may offer.
+A store that does not offer it returns ``None`` from ``native_text_search()``.
+A store author reads this page to decide whether to offer the capability and what it must hold.
+
+With the capability, REGEX and FULLTEXT searches run against an index inside the store.
+Without it, REGEX reads file content within a read budget and FULLTEXT raises ``SearchTypeUnsupportedError``.
+GLOB and FIND never use the capability: they read metadata only.
+
+Start with :class:`NativeTextSearch`.
+The VFS calls ``index_text`` when it writes a version and when it reindexes.
+It calls the candidate methods to answer a search.
+It calls ``delete_text_artifacts`` when garbage collection or a profile change retires text.
+
+See Also:
+    MetadataStore: the protocol whose ``native_text_search()`` returns the capability.
+    VFS.search: the search a caller runs.
+    VFS.reindex: index files written before the capability, or under an older profile.
+"""
 
 from __future__ import annotations
 
@@ -11,10 +31,26 @@ from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, 
 
 @dataclass(frozen=True, kw_only=True)
 class FindPredicates:
-    """Typed predicates for FIND searches; all fields optional, combined conjunctively.
+    """Narrow a FIND search by file name, size, modification time, or deleted state.
 
-    ``type`` accepts ``"file"`` (live, non-tombstone), ``"tombstone"``, or ``None``
-    (any).  The VFS's built-in search applies them.
+    Pass an instance as ``find_predicates`` to :meth:`VFS.search` with ``SearchType.FIND``.
+    Every field is optional.
+    A file must meet the search query, a glob on the file name, and every field that is set.
+    An instance with no field set accepts every file.
+    A search cursor works only with the same predicates.
+
+    ``name`` is a glob (``fnmatch``) on the file name, the last path component.
+    ``size_min`` and ``size_max`` are inclusive bounds on the size in bytes.
+    ``mtime_after`` and ``mtime_before`` are exclusive bounds on the time the file was last updated;
+    pass timezone-aware datetimes, because a naive datetime raises ``TypeError``.
+    ``type`` is ``"file"`` for live files, ``"tombstone"`` for deleted files, or ``None`` for either.
+
+    Notes:
+        ``VFS.search`` lists only live files, so ``type="tombstone"`` returns no results.
+        FIND reads metadata only, never file content.
+
+    See Also:
+        VFS.search: run a FIND search.
     """
 
     name: str | None = None
@@ -27,60 +63,55 @@ class FindPredicates:
 
 @runtime_checkable
 class NativeTextSearch(Protocol):
-    """Optional metadata-store capability for accelerated text indexing and search.
+    """A text index inside a metadata store, which serves REGEX and FULLTEXT searches.
 
-    Stores that expose this capability return it from their ``native_text_search()``
-    accessor; stores without it return ``None``.  The VFS dispatches regex/fulltext
-    searches through this capability when present.
+    A store offers the capability by returning an instance from ``native_text_search()``.
+    With it, a REGEX search reads candidate text from the index instead of reading blobs, and
+    FULLTEXT is available.  Without it, REGEX reads file content within a read budget and
+    FULLTEXT is unavailable.
 
-    Identity contract
-    -----------------
-    Searchable text is keyed by ``(provider_key, params_hash, content_hash)`` — mirroring
-    how blobs key bytes by ``content_hash``:
+    The index holds decoded text per content, not per version.  A text record is keyed by
+    ``(provider_key, params_hash, content_hash)``.  Files with the same content share one
+    record.  A candidate method returns contents, and ``visible_occurrences`` expands each
+    content to the files that hold it.  The VFS takes a result's path and version number from
+    the file, never from the text record.
 
-    - ``content_hash``                                → bytes  (blob: document content)
-    - ``(provider_key, params_hash, content_hash)``   → decoded text + status  (search: document text)
-    - ``version_id``                                   → path, version_number, content_hash  (occurrence)
+    A candidate method returns only contents that the current version of a live file holds, in
+    namespace ``namespace_id``, under ``scope``, and visible under ``read_rules``.  ``read_rules=None``
+    applies no read filtering.  A ``parent_dir`` restricts the scope to the files directly under
+    that directory.
 
-    A file *version* is an *occurrence* of content at a path; the searchable text is a
-    property of the content, not the version.  ``params_hash`` in the key lets a
-    tokenizer/extractor change produce a new record without clobbering the old, and lets a
-    profile be retired by sweeping its ``params_hash``.
+    A params profile is one tokenizer and extractor configuration, named by ``params_hash``.
+    A store accepts the serving profile and any profile kept for a migration.  When a content has
+    text under more than one accepted profile, a candidate method returns it once, with the serving
+    profile's text when present.
 
-    Content→occurrence expansion
-    ----------------------------
-    ``regex_candidates`` and ``fulltext_candidates`` return matching *content*, a bounded
-    batch at a time; the VFS expands each content to the visible current versions that hold
-    it (:meth:`visible_occurrences`), one result per occurrence.  Result identity
-    always comes from the visible version (path, version number); the text record's stored
-    fields are never used as result identity.
+    Notes:
+        The index stores decoded file content in the metadata database, so that database is as
+        sensitive as the blob store.  A deployment must protect it with encryption at rest, least-privilege
+        roles, and restricted backup, replica, and analytics access.  One record serves every namespace
+        that holds the content; the query methods enforce namespace isolation.
+        The VFS deletes a record when garbage collection finds its content unreferenced, or when
+        its profile is retired.
 
-    Confidentiality
-    ---------------
-    A store with this capability keeps decoded file content (raw text) in the metadata
-    database, making that database content-bearing at the same sensitivity tier as the
-    blob store.  Protect it accordingly: encryption at rest, least-privilege database
-    roles, restricted backup, replica, and analytics access.  Text records are
-    content-addressed, so one record is shared across namespaces at rest; namespace
-    isolation is enforced at the query boundary only.  A text record is deleted when GC finds
-    its content hash unreferenced, or when its ``params_hash`` profile is retired.
-
-    Attributes
-    ----------
-    provider_key : str
-        Stable string identifying this capability implementation (e.g. ``"vfs.sqlite_fts5"``).
-        Used as the key in the version ``search_meta`` manifest.
-    params_hash : str
-        Short hex digest covering the tokenizer/extractor configuration.  A change to the
-        config produces a new ``params_hash``, allowing the old records to be GC'd via the
-        retired-params_hash sweep without clobbering new ones.
+    See Also:
+        MetadataStore: the protocol that offers the capability.
+        VFS.search: the search that uses it.
     """
 
     provider_key: str
+    """Stable name of this implementation, such as ``"vfs.sqlite_fts5"``.
+
+    It is the key of this capability's artifact in a version's ``search_meta``.
+    """
     params_hash: str
+    """Short hex digest of the tokenizer and extractor configuration this instance indexes with.
+
+    A configuration change yields a new digest, so new text does not overwrite old records.
+    """
 
     async def accepted_params_hashes(self) -> set[str]:
-        """Return every params hash currently accepted for serving."""
+        """Return the params hashes the store accepts: the serving profile and any kept for a migration."""
         ...
 
     async def index_text(
@@ -91,13 +122,17 @@ class NativeTextSearch(Protocol):
         params_hash: str,
         text: str,
     ) -> "SearchArtifact":
-        """Index decoded text for a file version; called inside the version's write transaction.
+        """Store ``text`` as the searchable text of ``content_hash`` and return its artifact.
 
-        Upserts a content-addressed text record keyed by
-        ``(provider_key, params_hash, content_hash)`` and returns a ``ready``
-        ``external`` ``SearchArtifact`` referencing that record.  Content-level errors
-        (undecodable, oversized) produce a ``failed``/``unsupported`` artifact in the same
-        transaction (the write still succeeds); infrastructure errors abort the transaction.
+        Upsert the record keyed by ``(provider_key, params_hash, content_hash)``: a second call for the
+        same key replaces the text.  The returned ``SearchArtifact`` has status ``ready`` and storage
+        ``external``, and the VFS records it in the ``search_meta`` of the version ``version_id``.
+
+        The VFS calls this inside the write's transaction, so the record rolls back with a failed
+        write.  It passes only valid UTF-8 text.
+        The VFS records content that does not decode as an ``unsupported`` artifact itself and does
+        not call this method.  An infrastructure error
+        propagates and aborts the write.
         """
         ...
 
@@ -112,13 +147,21 @@ class NativeTextSearch(Protocol):
         start_at: str | None = None,
         limit: int,
     ) -> list[tuple[str, str]]:
-        """Return up to ``limit`` ``(content_hash, raw_text)`` REGEX candidates in ``content_hash`` order.
+        """Return up to ``limit`` ``(content_hash, text)`` pairs that may hold a REGEX match.
 
-        A candidate is content the trigram representation admits for ``literal`` (every
-        content when ``literal`` is ``None``) and that a visible, live, non-tombstone current
-        version in ``scope`` holds.  ``start_at`` is inclusive: a caller resumes at the last
-        content it did not finish, and drops what it already emitted.  Under several accepted
-        profiles a content is returned once, with the serving profile's text when it has one.
+        The pairs are in ``content_hash`` order.
+        ``literal`` is a string every match must contain, or ``None`` when the pattern has none.
+        The result holds every visible content that contains ``literal``, including a content whose
+        match is on a later line of its text.  It may hold other contents that the index cannot rule
+        out, because the VFS runs the regular expression on each ``text``.  With ``literal=None`` it
+        holds every visible content in scope.
+
+        ``start_at`` is an inclusive lower bound on ``content_hash``.  A caller resumes a walk by
+        passing the last ``content_hash`` it received, and ignores that candidate when it has
+        already handled it.
+
+        Notes:
+            Each call returns the full text of up to ``limit`` contents.
         """
         ...
 
@@ -134,12 +177,21 @@ class NativeTextSearch(Protocol):
         start_at: tuple[float, str] | None = None,
         limit: int,
     ) -> list[tuple[str, float]]:
-        """Return up to ``limit`` ``(content_hash, score)`` FULLTEXT candidates, best first.
+        """Return up to ``limit`` ``(content_hash, score)`` pairs for FULLTEXT matches, best score first.
 
-        Candidates are ranked in the store and ordered by ``(score DESC, content_hash)``;
-        ``start_at`` is an inclusive ``(score, content_hash)`` position in that order.  Scope,
-        visibility, and profile rules match :meth:`regex_candidates`.  Ranking may examine
-        every matching content on each call.
+        Order is by descending ``score``, then ascending ``content_hash``.
+        ``query`` is a sequence of whitespace-separated words.  With ``match_mode`` ``ALL`` a content
+        must contain every word.  With ``ANY`` it must contain at least one, and the store's relevance
+        score ranks the matches.  A query with no word returns an empty list.  Text in ``query`` never
+        acts as an operator of the store's query language.  Scope and visibility rules are those of
+        :meth:`regex_candidates`.
+
+        ``start_at`` is an inclusive ``(score, content_hash)`` position in the return order.  A caller
+        resumes a walk by passing the last pair it received.
+
+        Notes:
+            The store ranks every matching content on each call, so the cost follows the number of
+            matches, not ``limit``.
         """
         ...
 
@@ -154,12 +206,16 @@ class NativeTextSearch(Protocol):
         after: tuple[str, str] | None = None,
         limit: int,
     ) -> tuple[list[tuple[FileMeta, VersionMeta]], bool]:
-        """Return the live files in ``scope`` whose current version has one of ``content_hashes``, and whether more follow.
+        """Return the files that hold any of ``content_hashes``, one page at a time, and whether more follow.
 
-        Ordered by ``(content_hash, path)``; the key is that pair.  ``after`` is the key of
-        the last item of the previous page.  Scope, ``parent_dir``, and trash rules match
-        ``MetadataStore.list_search_files``, and ``read_rules`` prune inside the query, so
-        ``limit`` counts visible entries.
+        Each item is a ``(FileMeta, VersionMeta)`` pair for a live file in ``scope`` whose current
+        version has one of ``content_hashes``.  The second return value is true when a further page
+        exists.
+
+        Items are ordered by ``(content_hash, path)``, with paths in byte order.  ``after`` is that
+        pair for the last item of the previous page, and the next page starts after it.  The scope,
+        ``parent_dir``, and trash rules are those of ``MetadataStore.list_search_files``.
+        ``read_rules`` filters inside the query, so ``limit`` counts only visible files.
         """
         ...
 
@@ -172,13 +228,21 @@ class NativeTextSearch(Protocol):
         accepted_params_hashes: set[str],
         parent_dir: str | None = None,
     ) -> int:
-        """Count visible live files in ``scope`` whose current artifact under this capability is not fresh.
+        """Count the visible live files in ``scope`` that are not indexed under an accepted profile.
 
-        A file counts when its current version lacks an identity-current artifact under an
-        accepted profile.  The scope and visibility match search enumeration: tombstones are
-        excluded, trash entries are counted only when ``scope`` is in the trash, and a trash
-        entry is visible per its former path.  ``parent_dir`` restricts the count to direct
-        children of that directory.
+        A file counts when the artifact of this capability in its current version's ``search_meta``
+        lacks at least one of these:
+
+        - the version's own ``content_hash``;
+        - a ``params_hash`` in ``accepted_params_hashes``;
+        - a status of ``ready``, ``failed``, or ``unsupported``.
+
+        A file with no artifact counts.  This method does not raise for a stale file; a search that
+        gets a count above zero raises ``ReindexRequiredError``.
+
+        The scope and visibility rules are those of the candidate methods.  Files in the trash count
+        only when ``scope`` is in the trash.  The store answers with one aggregate query and reads no
+        file content.
         """
         ...
 
@@ -188,8 +252,9 @@ class NativeTextSearch(Protocol):
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:
-        """Delete the text records of ``content_hashes`` and of every ``retired_params_hashes`` profile.
+        """Delete the text records of ``content_hashes`` under every profile, and of the ``retired_params_hashes``.
 
-        ``content_hashes`` are hashes with no remaining version references.
+        Either list may be empty.  The VFS passes ``content_hashes`` that no version references.
+        Deleting a record that does not exist is not an error.
         """
         ...

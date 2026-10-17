@@ -18,15 +18,24 @@ if TYPE_CHECKING:
 
 
 def resolve_path(path: str, *, cwd: str) -> str:
-    """Resolve a possibly-relative path against a CWD using POSIX semantics.
+    """Return ``path`` as an absolute, normalized path, resolving a relative ``path`` against ``cwd``.
 
-    Absolute paths pass through normalization only; relative paths are joined onto ``cwd`` first.
-    ``posixpath.normpath`` collapses ``.``, ``..``, and duplicate slashes, and clamps
-    traversal above ``/`` (``normpath("/../x") == "/x"``).
+    An absolute ``path`` is only normalized.  A relative ``path`` is joined onto ``cwd`` first.
+    Normalization follows POSIX: it removes ``.`` and duplicate slashes, applies ``..``, and
+    stops ``..`` at the root, so ``"/../x"`` gives ``"/x"``.
 
-    A trailing ``/`` is preserved when the joined input ends with one, so directory-style
-    arguments (e.g. ``"src/"``) reach the VFS as directory prefixes — required by ``list``
-    and ``search``, which match files by string-prefix on the path.
+    A trailing ``/`` on the joined path is kept, so ``"src/"`` stays a directory prefix.
+    The function does not touch the file system and does not check permissions.
+
+    Notes:
+        POSIX leaves a path that starts with exactly two slashes unchanged, so ``"//x"`` stays
+        ``"//x"``.
+
+    Examples:
+        ```python
+        resolve_path("../b/c.txt", cwd="/a/x/")  # "/a/b/c.txt"
+        resolve_path("src/", cwd="/")  # "/src/"
+        ```
     """
     joined = path if posixpath.isabs(path) else posixpath.join(cwd, path)
     result = posixpath.normpath(joined)
@@ -36,10 +45,25 @@ def resolve_path(path: str, *, cwd: str) -> str:
 
 
 class Session:
-    """Stateful (cwd-bearing) facade over a VFS for a single principal in a single namespace.
+    """A view of a :class:`VFS` that holds one namespace and one principal, and resolves relative paths.
 
-    Path arguments may be absolute or relative; relative paths are resolved against ``cwd``
-    via :func:`resolve_path` before delegating to the underlying VFS.
+    A session fixes the namespace and the principal, so a call names neither.  It also holds a
+    working directory, which starts at ``/``; :meth:`cd` changes it.  Create a session with
+    ``Session(vfs, namespace_id=..., principal_id=...)``.  A session holds no resources and has
+    nothing to close.
+
+    A path argument may be absolute or relative.  The session resolves a relative path against
+    the working directory with :func:`resolve_path`, then calls the :class:`VFS` method of the
+    same name for the session's namespace and principal.  The :class:`VFS` still checks the
+    principal's grants on every call.  Errors, return values, and paging are those of the
+    :class:`VFS` method.
+
+    Notes:
+        A cursor is bound to the resolved path.  After :meth:`cd`, a relative path can resolve
+        to a different path, and the :class:`VFS` then rejects the cursor.
+
+    See Also:
+        VFS: the operations a session forwards to, and their full contracts.
     """
 
     def __init__(self, vfs: VFS, *, namespace_id: str, principal_id: str) -> None:
@@ -49,14 +73,26 @@ class Session:
         self._cwd: str = "/"
 
     def pwd(self) -> str:
-        """Return the current working directory."""
+        """Return the current working directory.
+
+        The value is ``/`` until the first :meth:`cd`, and after that it always ends in ``/``.
+        """
         return self._cwd
 
     async def cd(self, path: str) -> None:
-        """Change cwd to ``path`` after checking read permission on it.
+        """Make ``path`` the working directory, if the principal may read it.
 
-        The new cwd is normalized as a directory prefix, always ending in ``/``.
-        On ``PermissionDeniedError`` the cwd is unchanged.
+        ``path`` may be relative to the current working directory.  The new working directory
+        is the resolved path with a trailing ``/`` added when it has none.  The check is a
+        ``read`` permission check on that directory.  Outside the trash, ``cd`` does not check
+        that files exist there.  On any error the working directory does not change.
+
+        Raises:
+            PermissionDeniedError: the principal may not read the directory.
+            NotFoundError: the directory is in the trash and holds no entry the principal may read, or does not exist.
+
+        See Also:
+            VFS.require_permission: the check that ``cd`` makes.
         """
         resolved = resolve_path(path, cwd=self._cwd)
         # The directory form aligns with grants, which store directory-style path prefixes.
@@ -71,9 +107,13 @@ class Session:
     # --- VFS proxies — each resolves path args through cwd before delegating ---
 
     async def require_permission(self, path: str, *, operation: str) -> None:
-        """Return when the session's principal may perform ``operation`` on ``path`` (resolved through cwd).
+        """Return when the principal may perform ``operation`` on ``path``, resolved through the working directory.
 
-        Raises the error the action itself would raise otherwise.
+        Otherwise raise the error that the operation itself would raise.  The check covers
+        the single resolved path.
+
+        See Also:
+            VFS.require_permission: the check, its errors, and the accepted operations.
         """
         await self._vfs.require_permission(
             resolve_path(path, cwd=self._cwd),
@@ -83,19 +123,38 @@ class Session:
         )
 
     async def stat(self, path: str) -> FileStat:
-        """Return the file record and current size for ``path``."""
+        """Return the file record and current size for ``path``, resolved through the working directory.
+
+        See Also:
+            VFS.stat: the contract and the errors.
+        """
         return await self._vfs.stat(
             resolve_path(path, cwd=self._cwd), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
 
     async def lookup(self, path: str) -> FileStat | DirectoryEntry | None:
-        """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``."""
+        """Return what is at ``path``, resolved through the working directory.
+
+        The result is a file's ``FileStat``, a ``DirectoryEntry``, or ``None`` when nothing is there.
+        A trailing ``/`` on ``path`` is kept, and it limits the result to a directory.
+
+        See Also:
+            VFS.lookup: the contract, including which of a file and a directory wins.
+        """
         return await self._vfs.lookup(
             resolve_path(path, cwd=self._cwd), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
 
     async def stat_many(self, paths: list[str]) -> dict[str, FileStat]:
-        """Return ``stat`` of each readable path, keyed by the path resolved through cwd."""
+        """Return the ``FileStat`` of each readable path in ``paths``, keyed by the resolved path.
+
+        Each key is the absolute path that results from resolving the entry through the working
+        directory, not the entry as given.  A missing path, and a path the principal may not
+        read, are absent from the result.
+
+        See Also:
+            VFS.stat_many: the contract, the limit on the number of paths, and the cost.
+        """
         resolved = [resolve_path(path, cwd=self._cwd) for path in paths]
         return await self._vfs.stat_many(resolved, namespace_id=self._namespace_id, principal_id=self._principal_id)
 
@@ -107,7 +166,15 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta]:
-        """Return one page of files under ``directory``."""
+        """Return one page of the files under ``directory``, resolved through the working directory.
+
+        ``directory`` is relative to the working directory when it does not start with ``/``.
+        ``limit`` and ``cursor`` work as in the :class:`VFS` method.
+
+        See Also:
+            VFS.list: the contract, the order, and the errors.
+            iter_list: read every page.
+        """
         return await self._vfs.list(
             resolve_path(directory, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -124,7 +191,14 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[FileMeta | DirectoryEntry]:
-        """Return one page of the direct files and child directories of ``directory``."""
+        """Return one page of the direct files and child directories of ``directory``.
+
+        ``directory`` is resolved through the working directory.
+
+        See Also:
+            VFS.list_children: the contract, the order, and the errors.
+            iter_children: read every page.
+        """
         return await self._vfs.list_children(
             resolve_path(directory, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -134,7 +208,13 @@ class Session:
         )
 
     async def read(self, path: str, *, version_number: int | None = None) -> bytes:
-        """Read content of ``path``."""
+        """Return the content of ``path``, resolved through the working directory.
+
+        ``version_number`` selects an earlier version; ``None`` reads the current one.
+
+        See Also:
+            VFS.read: the contract and the errors.
+        """
         return await self._vfs.read(
             resolve_path(path, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -149,7 +229,13 @@ class Session:
         data: bytes,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Write ``data`` to ``path``."""
+        """Write ``data`` to ``path``, resolved through the working directory, and return the new version.
+
+        ``expected_version`` is passed to the :class:`VFS` method unchanged.
+
+        See Also:
+            VFS.write: the contract, the version check, and the errors.
+        """
         return await self._vfs.write(
             resolve_path(path, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -159,7 +245,11 @@ class Session:
         )
 
     async def delete(self, path: str) -> VersionMeta:
-        """Tombstone ``path``."""
+        """Delete ``path``, resolved through the working directory, and return the version that records it.
+
+        See Also:
+            VFS.delete: the contract and the errors.
+        """
         return await self._vfs.delete(
             resolve_path(path, cwd=self._cwd), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
@@ -171,7 +261,11 @@ class Session:
         dst: str,
         expected_version: int | None = None,
     ) -> VersionMeta:
-        """Copy ``src`` to ``dst``."""
+        """Copy ``src`` to ``dst``, each resolved through the working directory, and return the new version.
+
+        See Also:
+            VFS.copy: the contract, ``expected_version``, and the errors.
+        """
         return await self._vfs.copy(
             namespace_id=self._namespace_id,
             src=resolve_path(src, cwd=self._cwd),
@@ -181,7 +275,11 @@ class Session:
         )
 
     async def move(self, *, src: str, dst: str, replace: bool = False) -> VersionMeta:
-        """Move ``src`` to ``dst``."""
+        """Move ``src`` to ``dst``, each resolved through the working directory, and return the new version.
+
+        See Also:
+            VFS.move: the contract, ``replace``, and the errors.
+        """
         return await self._vfs.move(
             namespace_id=self._namespace_id,
             src=resolve_path(src, cwd=self._cwd),
@@ -197,7 +295,14 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[VersionMeta]:
-        """Return one page of the version history of ``path``, newest first."""
+        """Return one page of the version history of ``path``, newest first.
+
+        ``path`` is resolved through the working directory.
+
+        See Also:
+            VFS.versions: the contract and the errors.
+            iter_versions: read every page.
+        """
         return await self._vfs.versions(
             resolve_path(path, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -207,7 +312,11 @@ class Session:
         )
 
     async def rollback(self, path: str, *, target_version: int) -> VersionMeta:
-        """Roll ``path`` back to ``target_version``."""
+        """Roll ``path``, resolved through the working directory, back to ``target_version``.
+
+        See Also:
+            VFS.rollback: the contract, the version it creates, and the errors.
+        """
         return await self._vfs.rollback(
             resolve_path(path, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -227,10 +336,17 @@ class Session:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Page[SearchResult]:
-        """Return one page of results for ``query`` in ``scope``.
+        """Return one page of results for ``query`` in ``scope``, resolved through the working directory.
 
-        ``match_mode`` applies only to ``FULLTEXT`` searches (``ALL`` = strict-AND,
-        ``ANY`` = ranked-OR) and is ignored for GLOB, FIND, and REGEX.
+        ``scope`` is relative to the working directory when it does not start with ``/``.  A
+        ``scope`` without a trailing ``/`` that names a file the principal may read raises ``ValueError``.
+        ``recursive`` defaults to ``True``.  ``match_mode`` applies only to ``FULLTEXT``: ``ALL``
+        requires every term, and ``ANY`` returns files that match at least one term, ranked by
+        relevance.  The other search types ignore it.
+
+        See Also:
+            VFS.search: the contract, the order of results, and the errors.
+            iter_search: read every page.
         """
         return await self._vfs.search(
             query,
@@ -248,7 +364,12 @@ class Session:
     # --- iterate all — each resolves path args through cwd, then delegates to the VFS iterator ---
 
     def iter_list(self, directory: str, *, recursive: bool = False) -> AsyncIterator[FileMeta]:
-        """Yield every file under ``directory``, one page at a time."""
+        """Yield every file under ``directory``, resolved through the working directory.
+
+        See Also:
+            VFS.iter_list: the contract, the paging behavior, and the errors.
+            list: read one page.
+        """
         return self._vfs.iter_list(
             resolve_path(directory, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -257,7 +378,14 @@ class Session:
         )
 
     def iter_children(self, directory: str) -> AsyncIterator[FileMeta | DirectoryEntry]:
-        """Yield every direct file and child directory of ``directory``."""
+        """Yield every direct file and child directory of ``directory``.
+
+        ``directory`` is resolved through the working directory.
+
+        See Also:
+            VFS.iter_children: the contract, the paging behavior, and the errors.
+            list_children: read one page.
+        """
         return self._vfs.iter_children(
             resolve_path(directory, cwd=self._cwd), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
@@ -272,7 +400,12 @@ class Session:
         match_mode: FullTextMatchMode = FullTextMatchMode.ALL,
         recursive: bool = True,
     ) -> AsyncIterator[SearchResult]:
-        """Yield every result for ``query`` in ``scope``."""
+        """Yield every result for ``query`` in ``scope``, resolved through the working directory.
+
+        See Also:
+            VFS.iter_search: the contract, the paging behavior, and the errors.
+            search: read one page.
+        """
         return self._vfs.iter_search(
             query,
             namespace_id=self._namespace_id,
@@ -285,7 +418,12 @@ class Session:
         )
 
     def iter_versions(self, path: str) -> AsyncIterator[VersionMeta]:
-        """Yield every version of ``path``, newest first."""
+        """Yield every version of ``path``, newest first, resolved through the working directory.
+
+        See Also:
+            VFS.iter_versions: the contract, the paging behavior, and the errors.
+            versions: read one page.
+        """
         return self._vfs.iter_versions(
             resolve_path(path, cwd=self._cwd),
             namespace_id=self._namespace_id,
@@ -300,11 +438,19 @@ class Session:
         timeout: float | None = None,
         resource_limits: ResourceLimits | None = None,
     ) -> ExecutionResult:
-        """Execute ``code`` in the sandbox bound to this session's namespace, principal, and cwd.
+        """Run ``code`` in a sandbox provider as the session's principal, with the working directory as its ``cwd``.
 
-        Delegates to :meth:`~vfs.vfs.VFS.execute` with the session's ``namespace_id``,
-        ``principal_id``, and current ``cwd``.  The ``execute`` permission check is
-        performed inside ``vfs.execute``, not here.
+        The code works in the session's namespace.  The working directory at the time of the call
+        is the code's ``cwd``, and the :class:`VFS` checks ``execute`` and ``read`` permission on it.
+
+        Raises:
+            PermissionDeniedError: the principal lacks ``execute`` or ``read`` permission on the working directory.
+            PathRefusedError: the working directory is in the trash.
+            ValueError: ``provider_name`` is unknown.
+            ImportError: the provider's optional dependency is not installed; the message names the extra.
+
+        See Also:
+            VFS.execute: the providers, the limits, and how errors in ``code`` appear in the result.
         """
         return await self._vfs.execute(
             code,

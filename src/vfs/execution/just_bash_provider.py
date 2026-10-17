@@ -1,36 +1,48 @@
-"""JustBashExecutionProvider: just-bash backed sandboxed bash over the governed VFS.
+"""Just-bash: run sandboxed Bash over the VFS.
 
-Requires the ``just-bash`` optional extra. Install with: ``pip install 'ai-vfs[just-bash]'``.
+``vfs.execute(code, ..., provider_name="just-bash")`` runs ``code`` in just-bash, a Bash
+interpreter written in Python.  The script reads and writes VFS files with the usual commands,
+redirection, and pipes.  Each file operation runs on behalf of the calling principal, with that
+principal's permissions, and a write creates a version.  The script cannot reach the host
+filesystem.  An operation with no VFS equivalent (``chmod``, ``ln``, ``readlink``, and setting
+file times) fails its command with ``Operation not supported``.
 
-Architecture
-------------
-- An :class:`_JustBashFs` adapter implements just-bash's async ``IFileSystem`` by
-  passing through to the session-backed FS-port — so every bash file operation
-  (``cat``, redirection, pipes) enforces the principal's permissions and is
-  audited, and the host filesystem is never exposed. Operations with no VFS
-  equivalent (``chmod``/``symlink``/``link``/``readlink``/``utimes``) fail their
-  command with ``Operation not supported``.
-- Every builtin runs inside :class:`_ContainedCommand`, so a denied path, a path the VFS
-  refuses (such as a write into the trash), or an unsupported operation fails only the
-  command that met it, as a missing path does,
-  even where the builtin itself catches only ``FileNotFoundError``.
-- ``grep``/``find``/``glob`` are overridden via ``commands=`` so they route to
-  the VFS search index (``session.search``, reached through the shared
-  ``FsOperations`` callables) instead of brute-force file enumeration — parity
-  with the Monty search verbs, including the operation budget and the
-  cold-index/``ReindexRequiredError`` propagation.  ``ls`` is overridden the same
-  way to list child directories in name order.  ``mv`` is overridden to rename through
-  the governed FS-port, with ``-f`` enabling replacement.  ``touch`` is overridden to
-  create a missing file and leave an existing one unchanged, because the VFS derives a
-  file's modification time from its versions and has no time to set.
-- ``ls``, ``grep``, ``find``, and ``glob`` write at most ``max_result_items`` results
-  per command, shared across all their path operands.  Past it they write one
-  truncation notice to stderr and set the run's ``output_truncated``.  They refuse
-  any option outside their table with exit status 2.
+To use this provider, install the ``just-bash`` extra: ``pip install 'ai-vfs[just-bash]'``.
 
-``commands=`` *replaces* the builtin
-registry rather than merging, so the full builtin set is rebuilt via
-``create_command_registry()`` and the search verbs are overridden on top.
+The VFS replaces or adds six commands:
+
+- ``ls``, ``grep``, ``find``, and ``glob`` (not a Bash command) use the VFS search; ``ls`` lists in
+  name order.  They accept the options ``ls -l``, ``grep -r`` and ``-R``, and
+  ``find -name PATTERN``.  ``ls -1 -a -A`` and ``grep -n -H -E`` are accepted and have no effect.
+  Any other option fails with exit status 2.  With no path operand, ``grep`` matches its standard
+  input, unless ``-r`` or ``-R`` makes it search the current directory.
+- ``mv`` renames a file, and ``-f`` lets it replace an existing destination.
+- ``touch`` creates a missing file, empty, and leaves an existing file unchanged, because the VFS
+  sets a file's modification time itself.  ``-c`` creates nothing, and ``-a`` and ``-m`` have no effect.
+
+A path the principal may not access, or that the VFS refuses (such as a write into the trash),
+fails only the command that met it, with exit status 1 and a message of the form
+``<command>: <path>: <reason>``.  The first VFS error that ends the run (for example, an exhausted
+operation budget) comes back as a failed result, and ``error_type`` names it.  A script that exits
+with a non-zero status comes back as ``error_type="nonzero_exit"``, with the script's standard
+output in ``output``; ``error_message`` holds its standard error, or ``Command exited with status N``
+when that is empty.  On success, ``output`` holds the
+standard output.
+
+``ls``, ``grep``, ``find``, and ``glob`` write at most ``ResourceLimits.max_result_items`` results
+per command, shared across the command's path operands.  Past that, the command writes one notice
+to standard error, and the result has ``output_truncated=True``.  The command can still exit 0, and
+a pipeline can hide the notice, so check ``ExecutionResult.stderr`` and ``output_truncated``.
+
+Notes:
+    The VFS enforces the operation budget and the read, write, and result-count limits.  just-bash
+    does not enforce ``ResourceLimits.max_memory_bytes``, and applies its own limits on call depth
+    and on command and loop counts.
+
+See Also:
+    VFS.execute: run code with a provider.
+    execution: sandboxed execution as a whole.
+    monty_provider: run Python over the VFS instead.
 """
 
 from __future__ import annotations
@@ -744,7 +756,11 @@ class JustBashExecutionProvider:
         cwd = getattr(fs_port, "cwd", "/")
         adapter = _JustBashFs(fs_port, diagnostics=fs_ops.diagnostics)
 
-        # commands= replaces the builtin registry, so rebuild it and override on top.
+        # commands= replaces the builtin registry rather than merging, so rebuild the full set
+        # and override on top.  ls, grep, find, and glob route to the VFS search through
+        # FsOperations, which charges the operation budget and surfaces a cold index.
+        # Every builtin runs in _ContainedCommand, so a denied or refused path fails only that
+        # command, even where the builtin catches only FileNotFoundError.
         registry = create_command_registry()
         registry["ls"] = _LsCommand(fs_ops, fs_port=fs_port, max_result_items=resource_limits.max_result_items)
         registry["grep"] = _GrepCommand(fs_ops, max_result_items=resource_limits.max_result_items)

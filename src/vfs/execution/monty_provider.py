@@ -1,44 +1,28 @@
-"""MontyExecutionProvider: pydantic-monty backed sandboxed execution.
+"""Monty: run sandboxed Python over the VFS.
 
-Requires the ``monty`` optional extra (``pydantic-monty>=0.0.18,<0.1``).
-Install with: ``pip install 'ai-vfs[monty]'``
+``vfs.execute(code, ..., provider_name="monty")`` runs ``code`` in pydantic-monty, a sandboxed
+Python interpreter.  The code reads and writes VFS files with ``open``, ``pathlib``, and ``os``,
+and can call the shell verbs (``cd``, ``pwd``, ``cat``, ``head``, ``tail``, ``ls``, ``grep``,
+``find``, ``glob``, and ``write``) as functions.  Each file operation runs on behalf of the
+calling principal, with that principal's permissions, and a write creates a version.  The code
+cannot reach the host filesystem.
 
-Architecture
-------------
-``MontyExecutionProvider.execute`` constructs a ``Monty`` runner from ``code``,
-passes the async ``FsOperations`` callables as ``external_functions``, and awaits
-``monty.run_async(...)`` on the host event loop.  pydantic-monty awaits
-coroutine-returning external functions on the host event loop natively, so no
-thread bridging is needed.
+To use this provider, install the ``monty`` extra: ``pip install 'ai-vfs[monty]'``.
 
-VFS error unwrapping
---------------------
-Monty downcasts custom exception types to their nearest known built-in.
-``VFSError`` subclasses that do not extend a known Python built-in are downcast
-to ``Exception``, losing their type identity.  To preserve them, each
-``FsOperations`` callable is wrapped by a thin sentinel that stores the first
-VFS error it raises in a closure variable.  After ``run_async`` raises
-``MontyRuntimeError``, the stored VFS error (if any) is re-raised directly,
-allowing ``vfs.execute``'s translation table to own it as designed.
+On success, ``ExecutionResult.output`` holds the value of the code's last expression.  A VFS
+error that ends the run comes back as a failed result, and ``error_type`` names it (for example
+``"permission_denied"``).  A syntax error, an uncaught Python exception, or a Monty timeout or
+memory limit comes back as ``error_type="provider_error"``, with a message that names no host path.
 
-ResourceLimits field mapping
------------------------------------------------------------------------
-+-----------------------+-------------------+
-| VFS ResourceLimits    | Monty field name  |
-+=======================+===================+
-| timeout_seconds       | max_duration_secs |
-| max_memory_bytes      | max_memory        |
-+-----------------------+-------------------+
+Notes:
+    Monty enforces ``ResourceLimits.timeout_seconds`` and ``max_memory_bytes``.  The VFS enforces
+    the operation budget and the read, write, and result-count limits, for the shell verbs and for
+    file operations through ``open``, ``pathlib``, and ``os``.
 
-Unmapped (unenforced at the provider level):
-- max_operations  → enforced by the shared OperationCounter across both the
-  FsOperations verbs and the SessionFsPort native mount
-- max_read_bytes  → enforced by the FsOperations cat/head/tail wrappers and by
-  the SessionFsPort mount's read (open()/pathlib go through the mount)
-- max_write_bytes → enforced by the FsOperations write wrapper and by the
-  SessionFsPort mount's write
-- max_result_items→ enforced by FsOperations grep/find/ls/glob wrappers and by the
-  SessionFsPort mount's directory listing
+See Also:
+    VFS.execute: run code with a provider.
+    execution: sandboxed execution as a whole.
+    just_bash_provider: run Bash over the VFS instead.
 """
 
 from __future__ import annotations
@@ -112,6 +96,11 @@ class MontyExecutionProvider:
 
         def _wrap(fn: Any) -> Any:
             """Wrap an FsOperations callable to capture the first VFS error."""
+            # Monty downcasts a custom exception to its nearest built-in, and a VFSError subclass
+            # that extends no built-in becomes a bare ``Exception``, so its type is lost.  Keep the
+            # first VFSError in ``_vfs_error`` and re-raise it after ``run_async`` fails, so
+            # ``vfs.execute`` translates the real type.  Reading the type from MontyRuntimeError
+            # alone cannot recover it.
 
             async def _wrapped(*args: Any, **kwargs: Any) -> Any:
                 try:
@@ -127,6 +116,8 @@ class MontyExecutionProvider:
         external_functions = {name: _wrap(getattr(fs_ops, name)) for name in _SHELL_FUNCTION_NAMES}
         mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_error)
 
+        # Only timeout and memory map to Monty limits.  The shared OperationCounter and the
+        # FsOperations and SessionFsPort wrappers enforce the other ResourceLimits fields.
         limits: MontyResourceLimits = {}
         if resource_limits.timeout_seconds is not None:
             limits["max_duration_secs"] = float(resource_limits.timeout_seconds)

@@ -1,4 +1,16 @@
-"""ExecutionProvider protocol and supporting data types."""
+"""Execution protocol: the contract for a sandbox that runs code over the VFS, and the types it exchanges.
+
+A provider implements :class:`ExecutionProvider`.  :meth:`VFS.execute` builds the file-system
+surface for one run, calls the provider's ``execute``, and returns the provider's
+:class:`ExecutionResult`, or one it builds from an error.  :class:`ResourceLimits` bounds the run,
+and :class:`ExecutionCapabilities` tells a caller what the provider guarantees.
+
+Start with :class:`ExecutionProvider`.
+
+See Also:
+    execution: the shipped providers and sandboxed execution as a whole.
+    protocols.fs_port: the file system a provider mounts.
+"""
 
 from __future__ import annotations
 
@@ -10,17 +22,43 @@ from vfs.paging import DEFAULT_PAGE_SIZE
 
 @dataclass(frozen=True, kw_only=True)
 class ExecutionResult:
-    """Result returned by an execution provider.
+    """What one sandboxed run returned.
 
-    ``success=True`` means the code ran to completion; ``output`` holds the value.
-    ``success=False`` means a structured failure; ``error_type`` identifies the
-    failure class and ``error_message`` carries an actionable string (no host paths
-    or raw tracebacks).
+    ``success`` is ``True`` when the code ran to completion, and ``output`` holds its value:
+    the final value of the code for Python, the standard output for Bash.  ``success`` is
+    ``False`` when the run failed.  ``error_type`` then names the failure, and ``error_message``
+    describes it with no host path or traceback.
 
-    ``stderr`` carries the run's standard error on success as well as on failure.
-    ``output_truncated`` is ``True`` when a command in the run delivered fewer results
-    than existed because of ``max_result_items`` and had no cursor to continue, so a
-    caller learns of truncation that a pipeline or a zero exit status hides.
+    ``error_type`` is one of these values:
+
+    - ``"timeout"``: the VFS's end-to-end time limit expired.  A run that exceeds its time limit
+      gets this value or ``"provider_error"``, whichever limit fires first.
+    - ``"permission_denied"``: the principal lacks a permission on a path the code used.
+    - ``"not_found"``: the code used a file that does not exist.
+    - ``"destination_exists"``: a move or copy named a destination that exists.
+    - ``"conflict"``: a write lost a race with another writer, or a transaction failed in a
+      way that a retry can fix.
+    - ``"budget_exceeded"``: the run passed ``max_operations``, or it passed ``max_read_bytes``,
+      ``max_write_bytes``, or ``max_result_items`` through the mounted file system, through
+      ``grep`` on one file, or through a refused Bash directory listing.  The injected ``cat``,
+      ``head``, ``tail``, and ``write`` verbs report an oversized read or write as a structured
+      error, and the run continues.
+    - ``"search_unavailable"``: a search could not run, because its index is cold or
+      unavailable, or because it read its allowance of files without a match.
+    - ``"unsupported"``: the code used an operation or a search type that the VFS or its store
+      does not support.
+    - ``"nonzero_exit"``: a Bash script exited with a non-zero status.  ``output`` holds its
+      standard output and ``error_message`` its standard error.
+    - ``"provider_error"``: the Python interpreter failed: a syntax error, an exception the code
+      did not handle, or a time or memory limit hit inside the Monty sandbox.
+    - ``"internal_error"``: an unexpected exception.  The message is generic.
+
+    A provider can return another value for a failure of its own.
+
+    ``stderr`` holds the run's standard error, on success as well as on failure.
+    ``output_truncated`` is ``True`` when a command in the run returned fewer results than existed
+    because of ``max_result_items`` and had no cursor to continue.  Check it, because a pipeline
+    or a zero exit status can hide the truncation.
     """
 
     success: bool
@@ -33,16 +71,17 @@ class ExecutionResult:
 
 @dataclass(frozen=True, kw_only=True)
 class ExecutionCapabilities:
-    """Description of an execution provider's declared capabilities.
+    """What an execution provider guarantees, as :meth:`ExecutionProvider.capabilities` reports it.
 
-    ``supports_async`` indicates whether the provider can await coroutines from
-    external functions on the host event loop.  ``language`` names the scripting
-    language (e.g. ``"python"``).  ``tier`` is a short identifier (e.g. ``"monty"``).
+    ``supports_async`` is ``True`` when the provider can await coroutines from external functions
+    on the host event loop.  ``language`` names the language the provider runs, such as
+    ``"python"`` or ``"bash"``.  ``tier`` is a short identifier of the provider, such as
+    ``"monty"``.
 
-    ``enforces_memory_limit`` reports whether the provider honours
-    ``ResourceLimits.max_memory_bytes`` inside the sandbox.  The other limits are
-    enforced uniformly regardless of provider, so memory is the only provider-variable
-    guarantee callers must feature-detect.
+    ``enforces_memory_limit`` is ``True`` when the provider enforces
+    ``ResourceLimits.max_memory_bytes`` inside the sandbox.  It defaults to ``False``.  A caller
+    that needs a memory bound checks it, because the VFS enforces every other limit for any
+    provider.
     """
 
     supports_async: bool
@@ -53,19 +92,38 @@ class ExecutionCapabilities:
 
 @dataclass(kw_only=True)
 class ResourceLimits:
-    """Per-execution resource limits.
+    """Limits on one sandboxed run.
 
-    ``timeout_seconds`` is the end-to-end wall-clock budget enforced by
-    ``vfs.execute``; providers may use it as an inner secondary limit too.
-    ``max_operations`` caps the number of VFS callbacks (one call to any shell
-    wrapper, or one native-mount file operation, = one operation), counted across
-    the injected verbs and the native mount together.  ``max_read_bytes``
-    caps the content returned by a single direct read (``cat``/``head``/``tail`` or
-    a native-mount read); ``max_write_bytes`` caps the bytes accepted by a single
-    write; an oversized read/write is refused rather than causing a host OOM.
-    ``max_result_items`` caps the items one call returns from the injected
-    ``ls``/``grep``/``find``/``glob`` verbs, the output of the just-bash listing
-    builtins, and a directory listing through the FS-port.  ``None`` removes the cap.
+    ``None`` removes the bound for ``max_memory_bytes``, ``max_read_bytes``, ``max_write_bytes``,
+    and ``max_result_items``.
+
+    - ``timeout_seconds`` (default 30): wall-clock time for the whole run.  :meth:`VFS.execute`
+      enforces it and fails the run with ``error_type="timeout"``; a provider can also use it as
+      an inner limit.  The ``timeout`` argument of ``VFS.execute`` overrides it for that outer
+      check.
+    - ``max_memory_bytes`` (default ``None``): memory the sandbox may use.  The provider enforces
+      it, and only when ``ExecutionCapabilities.enforces_memory_limit`` is ``True``.  Monty
+      enforces it; just-bash does not.
+    - ``max_operations`` (default 1000): calls into the VFS.  One call to a shell verb and one
+      file operation on the mounted file system each count as one operation, and the two share
+      one count.  The VFS enforces it, and a call past the limit fails the run with
+      ``error_type="budget_exceeded"``.
+    - ``max_read_bytes`` (default ``None``): size of the file one direct read may return, for
+      ``cat``, ``head``, ``tail``, ``grep`` on one file, and a read on the mounted file system.
+      The VFS refuses a larger read.  The injected verbs return a structured error; the mounted
+      file system raises ``ResourceLimitExceededError``, which ends the run with
+      ``error_type="budget_exceeded"``.
+    - ``max_write_bytes`` (default ``None``): size of the data one write may carry.  The VFS
+      refuses a larger write and stores nothing.  The injected ``write`` returns a structured
+      error; the mounted file system raises ``ResourceLimitExceededError``.
+    - ``max_result_items`` (default ``DEFAULT_PAGE_SIZE``): items one call returns from the
+      ``ls``, ``grep``, ``find``, and ``glob`` verbs, and from the matching Bash builtins.  A
+      call with more items returns a page with a cursor, or sets
+      ``ExecutionResult.output_truncated`` when it has no cursor.  A directory listing on the
+      mounted file system with more entries fails with ``error_type="budget_exceeded"``.
+
+    A call to ``VFS.execute`` without limits uses ``VFSConfig.default_timeout_seconds`` and
+    ``VFSConfig.default_max_operations``, and the defaults above for the other fields.
     """
 
     timeout_seconds: float = 30.0
@@ -78,10 +136,15 @@ class ResourceLimits:
 
 @runtime_checkable
 class ExecutionProvider(Protocol):
-    """Protocol for sandboxed code execution providers.
+    """Runs code in a sandbox over the VFS.
 
-    An ``ExecutionProvider`` is stateless across executions: each ``execute``
-    call receives a fresh ``FsOperations`` and ``ResourceLimits``.
+    :meth:`VFS.execute` creates a provider for each call, by name, and calls its ``execute`` once.
+    The provider keeps no state between calls.  The protocol is structural: a class needs no base
+    class, only the two methods, each taking its parameters by keyword.
+
+    The VFS enforces permissions, the operation budget, and the read, write, and result-count
+    limits through ``fs_ops`` and ``fs_port``, so a provider that reaches the VFS only through
+    them needs no checks of its own.
     """
 
     async def execute(
@@ -92,18 +155,20 @@ class ExecutionProvider(Protocol):
         fs_port: Any,
         resource_limits: ResourceLimits,
     ) -> ExecutionResult:
-        """Run ``code`` inside the sandbox over the governed VFS.
+        """Run ``code`` in the sandbox and return the outcome.
 
-        ``fs_ops`` is the session-bound :class:`~vfs.execution.fs_ops.FsOperations`
-        instance (the injected verbs); ``fs_port`` is the session-backed
-        :class:`~vfs.protocols.fs_port.FsPort` a provider mounts as the sandbox's
-        native filesystem. Both are constructed by ``vfs.execute``. The end-to-end
-        timeout is enforced by the caller (``asyncio.wait_for``); providers may
-        additionally use ``resource_limits.timeout_seconds`` as an inner limit.
-        Returns :class:`ExecutionResult` — never raises for execution-time errors.
+        ``fs_ops`` is a :class:`FsOperations`, the shell verbs bound to the caller's session.
+        ``fs_port`` is the :class:`FsPort` that the provider mounts as the sandbox's file
+        system.  :meth:`VFS.execute` builds both, and they share one operation count.
+
+        The method returns a failed :class:`ExecutionResult` for a failure inside the sandbox,
+        such as a syntax error.  A VFS error that reaches the provider, such as a denied path, may
+        propagate: :meth:`VFS.execute` then turns it into a failed result with a matching
+        ``error_type``.  :meth:`VFS.execute` also enforces the end-to-end timeout with
+        ``asyncio.wait_for``, so a provider needs no timeout of its own.
         """
         ...
 
     def capabilities(self) -> ExecutionCapabilities:
-        """Return a description of this provider's capabilities."""
+        """Return what this provider guarantees: its language, tier, and memory-limit enforcement."""
         ...

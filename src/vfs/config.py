@@ -21,7 +21,29 @@ _REMOVED_SETTINGS: dict[str, str] = {
 
 
 class VFSConfig(BaseSettings):
-    """Configuration for the VFS library."""
+    """The settings that configure a :class:`VFS`: its stores, blob cache, retention, garbage collection, and limits.
+
+    Every setting can come from an environment variable named ``AIFS_`` plus the setting name in
+    capitals (``AIFS_METADATA_STORE_URI``), or from a keyword argument of the same name as the
+    setting.  An argument wins over the environment, and a setting that neither gives keeps its
+    default.  A value that is out of range raises pydantic's ``ValidationError``.  A removed setting raises
+    ``ValueError``.
+
+    The settings most deployments change:
+
+    - ``metadata_store_uri``: where metadata is stored.  Default ``sqlite:///./aifs.db``.
+    - ``blob_store_uri``: where file content is stored.  Default ``file:///./aifs_blobs/``.
+
+    ``page_size`` (default 100) and ``page_max`` (default 10000) set the default and the largest
+    page of a collection call; see ``paging``.  ``default_timeout_seconds`` (30) and
+    ``default_max_operations`` (1000) set the limits of a call to ``execute`` that passes no limits.
+
+    Examples:
+        ```python
+        config = VFSConfig(metadata_store_uri="sqlite:///./app.db", blob_store_uri="file:///./blobs/")
+        vfs = VFS(config)
+        ```
+    """
 
     model_config = SettingsConfigDict(env_prefix="AIFS_")
 

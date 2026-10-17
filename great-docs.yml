@@ -4,10 +4,89 @@
 # The import package; the repo root also holds a `demo` package, which auto-detection picks.
 module: vfs
 
-# Docstrings use reST literals and :class:/:meth: roles.
-parser: sphinx
+# Docstrings use labeled sections (Raises:, Notes:, See Also:, Examples:) with reST literals and roles.
+parser: google
 
 dynamic: true
+
+# Explicit pages: every exported name, plus the modules that explain a concept.
+# A new export, or a new concept module, must be added here; the list replaces auto-discovery.
+# A module entry names its members; without a list, it pulls in every name the module imports.
+reference:
+  - title: Start here
+    contents: [VFS, Session, VFSConfig, resolve_path]
+  - title: Concepts
+    contents:
+      - name: paging
+        members: [Page]
+      - name: models
+        members:
+          - SearchType
+          - FullTextMatchMode
+          - FileMeta
+          - FileStat
+          - DirectoryEntry
+          - VersionMeta
+          - SearchResult
+          - Namespace
+          - Principal
+          - Permission
+          - AuditEvent
+          - RetentionPolicy
+          - RetentionTier
+      - protocols.search.FindPredicates
+      - name: gc
+        members: []
+      - GCResult
+  - title: Sandboxed execution
+    contents:
+      - name: execution
+        members: []
+      - name: execution.monty_provider
+        members: []
+      - name: execution.just_bash_provider
+        members: []
+      - ExecutionProvider
+      - ExecutionResult
+      - ExecutionCapabilities
+      - ResourceLimits
+      - FsOperations
+      - fs_operations_for
+      - resolve_execution_provider
+  - title: Errors
+    contents:
+      - VFSError
+      - ConflictError
+      - IndexUnavailableError
+      - NotFoundError
+      - OperationBudgetExceededError
+      - PermissionDeniedError
+      - ReadBudgetExceededError
+      - ReindexRequiredError
+      - RetryableTransactionError
+      - SearchTypeUnsupportedError
+      - VersionCollisionError
+  - title: Writing a store
+    contents:
+      - name: stores
+        members: []
+      - name: protocols
+        members: []
+      - name: protocols.metadata
+        members: [MetadataStore]
+      - name: protocols.blob
+        members: [BlobStore]
+      - name: protocols.search
+        members: [NativeTextSearch]
+      - models.SearchArtifact
+      - name: protocols.fs_port
+        members: [FsPort, FsStat]
+  - title: Operations
+    contents:
+      - name: observability
+        members: []
+      - name: migrate
+        members: []
 
 # Brand palette (aimlbling-about): xanthous gold, deep in light mode for contrast on light backgrounds.
 accent_color:

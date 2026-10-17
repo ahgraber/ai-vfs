@@ -163,9 +163,17 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 12. Verification
 
-- [ ] 12.1 Run `uv run pytest -n auto`, and the integration suite through `podman compose`; record the results.
-- [ ] 12.2 Run the hooks on the changed files and `uv run ruff check --no-fix`; record the results.
-- [ ] 12.3 Run `sdd-verify` on this change.
+- [x] 12.1 Run `uv run pytest -n auto`, and the integration suite through `podman compose`; record the results.
+  Result (2026-10-16): after the fixes that verification found, the full suite gives 2105 passed and 5 skipped, and the integration suite gives 307 passed against live PostgreSQL, MongoDB, and MinIO.
+  The 5 skips need a missing optional dependency, which this environment has installed.
+- [x] 12.2 Run the hooks on the changed files and `uv run ruff check --no-fix`; record the results.
+  Result (2026-10-16): every hook passes on the 177 files changed since the commit before this change's proposal, and `uv run ruff check --no-fix` passes.
+  The audit command in design `InternalsCheckedByReview` reports nothing.
+- [x] 12.3 Run `sdd-verify` on this change.
+  Result (2026-10-16): the report found `VFSConfig` taking the settings library's options by position, FS-port calls in the Monty adapter and two cache-store methods that no test ran, and scenario edits with no record in design.md.
+  Each is fixed: `VFSConfig` takes every argument by name, a test walks every export, new tests run the Monty and cache paths, and design.md lists the scenario edits.
+  The report also found that access-control `ReadOnlyPrincipal`, which this change did not edit, had no test; it now has one.
+  The rerun on the fixed code found no blocking finding: 2106 passed and 5 skipped, including 308 integration tests, and every line of the Monty adapter that calls the FS-port now runs in a test.
 
 ## 13. Elective (user)
 
