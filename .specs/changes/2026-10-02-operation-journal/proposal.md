@@ -184,6 +184,16 @@ It is not event sourcing: no projection is rebuilt from the journal, and reads o
 It is an operation log alongside the state, authoritative for what versions cannot say (operations as units, path history, invocation grouping).
 The rejected alternative, making state self-describing (a path-history table plus a copy-source field on versions), needs no separate log but cannot group a subtree move or an `execute` invocation as one unit, which stories 1 and 2 require.
 
+### Prior art
+
+`docs/research/rollback-and-undo-prior-art.md` surveys how versioned stores restore, delete, and undo.
+It supports this design's choices: restore by appending a version (Git revert, S3 copy-restore, Azure Blob, MediaWiki), a linear history with undo as a compensating entry and redo as an undo of an undo (Emacs, CRDT undo in Stewen and Kleppmann 2024), a refusal when a file changed after the entry (Prakash and Knister 1994; the compensating-transaction pattern warns that restoring an original state overwrites concurrent changes), an explicit error when retention removed the content an entry needs, and asking before undoing another principal's work.
+It adds two points to carry into design:
+
+- Returning a file to a deleted state is, in every surveyed system, a new delete authorized as a delete.
+  The boundary-and-correctness-fixes change makes a rollback to a tombstone version publish a new tombstone and require `delete` as well as `write`, so the inverse that restores a prior tombstone needs `delete` on the path, not only "write for a restored version".
+- A multi-file compensation should be atomic, or resumable and idempotent, so an interrupted undo never leaves a run half reversed.
+
 ## Decisions
 
 Resolved with the product owner on 2026-10-02.
