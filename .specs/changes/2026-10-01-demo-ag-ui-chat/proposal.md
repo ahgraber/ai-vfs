@@ -15,6 +15,10 @@ It carries chat, shared state (snapshots and JSON Patch deltas), human-in-the-lo
 Moving the demo to AG-UI aligns it with a protocol that other agent frameworks and frontends speak.
 It also lets the demo show three things that VFS versioning makes possible: a live shared view of the workspace, approval of file changes, and an inline diff of each change with undo.
 
+The demo has no way for a person to work in the VFS the way the agent does.
+The inspector reads as the `admin` principal, so it shows every file, while the agent acts as the `agent` principal with its own grants.
+A terminal that runs Bash commands as the agent principal lets a person try the agent's shell and see the workspace as the agent sees it.
+
 ## User Stories
 
 ### Story: protocol-aligned-chat
@@ -41,6 +45,12 @@ As a user chatting with the agent, I want each file change to show as a diff in 
 
 Ladders to `NORTH-STAR.md` principle 2 (trust: every change is reversible through versions and rollback).
 
+### Story: agent-terminal
+
+As a builder evaluating ai-vfs, I want a terminal in the demo where I run Bash commands as the agent, so that I can try the shell the agent uses and see which files its grants show and hide.
+
+Ladders to `NORTH-STAR.md` principle 3 (a filesystem interface driven by shell verbs) and principle 2 (trust: contained by path permissions with invisible pruning).
+
 ## Scope
 
 In scope (provisional):
@@ -50,8 +60,10 @@ In scope (provisional):
   State or custom events emitted from VFS mutating tools.
   An approval path for file changes (see Open Questions).
   A diff payload for file changes, built from VFS versions.
+  A terminal route that runs one command line through `VFS.execute` with the `just-bash` provider, as the agent principal, with the agent's resource limits.
 - **demo frontend**: an AG-UI client, with a shared-state view, an approval UI, and a diff renderer in the chat.
-- **demo tests**: route, state events, approval round trip, and diff payload.
+  A terminal, as a pane next to the chat or as a separate page (see Open Questions).
+- **demo tests**: route, state events, approval round trip, diff payload, and terminal commands (output, exit status, working directory, and a path the agent may not read).
 
 Out of scope:
 
@@ -100,3 +112,18 @@ Research with source citations: `._scratch/ag-ui-copilotkit-research.md` (2026-1
    It is not verified that `ctx.emit(...)` from a tool called inside `run_code` reaches the AG-UI stream.
 5. **Keep or remove the Vercel route.**
    Replace `/api/chat`, or keep both transports during the move.
+6. **Terminal: pane or page.**
+   A pane next to the chat shows the agent's work and the person's commands at the same time, but the layout already has the chat and the inspector.
+   A separate page is simpler to lay out, and it does not show the chat while the person types.
+7. **Terminal: whose name the commands carry.**
+   Running as the agent principal shows exactly the agent's view, but the audit log then attributes the person's writes to the agent.
+   A separate principal with a copy of the agent's grants keeps the audit log accurate, but the two grant sets can drift apart.
+   A read-only terminal avoids the question for writes, but the person cannot try a write.
+8. **Terminal: state between commands.**
+   Each `VFS.execute` call is a new run, so shell variables, functions, and `cd` do not carry over to the next command.
+   The route can keep the working directory per terminal and pass it as `cwd`.
+   Other shell state would need the backend to replay or keep it, which `VFS.execute` does not offer.
+   The terminal is not a PTY, so interactive programs (an editor, a pager) do not run.
+9. **Terminal: does it belong in this change.**
+   The terminal does not need AG-UI.
+   It could ship as a separate, smaller demo change before or after this one.
