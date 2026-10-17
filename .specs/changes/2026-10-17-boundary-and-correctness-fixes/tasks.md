@@ -1,0 +1,88 @@
+# Tasks: Boundary and correctness fixes
+
+Each fix starts with a failing test; run the full suite (`uv run pytest -n auto`) after each group.
+Store tests run on SQLite always and on PostgreSQL and MongoDB in the integration suite.
+
+## 1. Storage: UTC timestamps
+
+- [ ] 1.1 Write failing tests: a model built with a naive datetime raises `ValueError` (`NaiveTimestampRefused`); a datetime at +02:00 is stored and read back as UTC on each store (`OffsetTimestampStoredAsUtc`); every timestamp on a file's metadata, versions, grants, and audit events read back through each store has offset zero (`ReturnedTimestampsAreUtc`).
+- [ ] 1.2 Add the annotated UTC datetime type in `vfs.models` (reject naive, convert aware to UTC) and use it on every datetime field of the public models.
+- [ ] 1.3 Add one helper that parses stored datetime text, reading offset-less text as UTC, and use it in every SQL and MongoDB row mapper and in the GC cursor decoder.
+- [ ] 1.4 Add a test that a row whose stored datetime text has no offset reads back as UTC on SQLite.
+
+## 2. Storage: metadata store contract
+
+- [ ] 2.1 Write a failing test that concurrent artifact updates for two provider keys on one version keep both, on each store (`ConcurrentArtifactUpdatesKeepBothKeys`).
+- [ ] 2.2 Replace the SQL read-modify-write in `update_search_artifact` with one `UPDATE` using `json_set` (SQLite) and `jsonb_set` (PostgreSQL); keep `ArtifactUpdateKeepsOtherProviderKeys` passing.
+- [ ] 2.3 Write failing tests: a second file record at an owned path raises `DestinationExistsError` (`PathOwnedByOneFile`); two concurrent creates of one path give one success and one `DestinationExistsError` on each store (`ConcurrentCreatesOfOnePathRefused`).
+- [ ] 2.4 Translate the MongoDB duplicate-key error on the `(namespace_id, path)` index into `DestinationExistsError` in `put_file`.
+- [ ] 2.5 Write a failing test that a file record with an existing identity and a new path raises `ConflictError` and changes nothing, on each store (`FileRecordCannotChangePath`).
+- [ ] 2.6 Make `put_file` raise `ConflictError` for an existing identity at another path: translate the SQL identity-key violation by constraint name, and make the MongoDB upsert collide on the identity index.
+- [ ] 2.7 Write failing tests: a grant write reusing another grant's identity under a different key raises `ConflictError` and stores nothing (`GrantIdentityNotReused`); a regrant on the same key replaces the grant (`RegrantReplacesGrant`); on each store.
+- [ ] 2.8 Translate the grant-identity violation into `ConflictError` in both stores' `set_permission`.
+- [ ] 2.9 Update the `MetadataStore` protocol docstrings for `put_file`, `set_permission`, and `update_search_artifact` to state the new errors and the concurrency rule.
+
+## 3. Storage: blob put
+
+- [ ] 3.1 Write a failing test that a local-store put interrupted after a partial write leaves no blob that `exists` reports, and that a second put stores the whole blob (`InterruptedPutLeavesNoBlob`); keep `DuplicatePutNoop` passing with the keyword call form.
+- [ ] 3.2 Make `LocalFSBlobStore.put` write to a temporary file in the target directory and `os.replace` it onto the content-hash path.
+- [ ] 3.3 Write a test that the cache layer stores nothing in its cache when the wrapped store's put raises.
+
+## 4. Versioning: rollback to a tombstone
+
+- [ ] 4.1 Write failing tests: a rollback to a tombstone publishes a tombstone with `parent_version_id` set to the target, a read raises `NotFoundError`, and `versions` lists every version (`RollbackToTombstoneDeletes`); a principal without `delete` gets `PermissionDeniedError` and the file is unchanged (`RollbackToTombstoneNeedsDelete`); a rollback to a tombstone of a deleted file, including to its current tombstone, raises `NotFoundError` and creates no version (`RollbackToTombstoneOfDeletedFileRefused`).
+- [ ] 4.2 Write a test that a rollback to a content version revives a deleted file (`RollbackRevivesDeletedFile`).
+- [ ] 4.3 Implement the tombstone branch of `VFS.rollback`: after the target loads, refuse a deleted file with `NotFoundError`, check `delete`, and publish the tombstone shape without blob registration or search-artifact propagation.
+- [ ] 4.4 Write a test that the tombstone rollback's retry path (a lost conditional publish) publishes one tombstone, and refuses with `NotFoundError` when a concurrent delete won.
+- [ ] 4.5 Write a test that a rollback to a tombstone creates no blob-registry row for the empty content hash.
+
+## 5. Versioning: tier retention
+
+- [ ] 5.1 Write failing tests: with tiers set, `max_recent_versions=2` reclaims nothing that the tiers keep (`CountRuleIgnoredWithTiers`); non-ascending `max_age` and a zero `keep_every` raise `ValueError` at config load (`InvalidTiersRefused`); a non-current version dated after the GC's `now` is retained (`FutureDatedVersionKept`).
+- [ ] 5.2 Add the `keep_every` validator to `RetentionTier` and the ascending-`max_age` validator to `VFSConfig.retention_tiers`.
+- [ ] 5.3 Build the tier policy without `max_recent_versions` in `GarbageCollector.run`, and clamp a version's age at zero in the tier evaluator.
+
+## 6. Versioning: reindex
+
+- [ ] 6.1 Write failing tests: scope `/src` indexes `/src/a.py` and leaves `/src2/b.py` (`ReindexScopeMatchesWholeSegments`); an interrupted reindex with scope `/src/` resumes under scope `/src` (`ReindexScopeSlashFormsShareProgress`).
+- [ ] 6.2 Normalize the reindex scope with `dir_prefix` before the store query and the resume-cursor key.
+- [ ] 6.3 Write failing tests: a file whose serving-profile artifact is `unsupported` is not updated and its blob is not read (`ReindexSkipsUnsupportedContent`); a `failed` artifact is derived again and becomes `ready` (`ReindexRetriesFailedArtifact`).
+- [ ] 6.4 Change the reindex freshness check to treat an `unsupported` artifact for the current content as done and a `failed` one as stale.
+- [ ] 6.5 Write a test that a rollback to a tombstone publishes a version with empty `search_meta`, and that a later search over its scope raises no `ReindexRequiredError`.
+
+## 7. Access control: grant operations
+
+- [ ] 7.1 Write a failing test that `grant` with `read` and `erase` raises `ValueError` naming `erase` and stores no permission (`UnknownOperationRefused`).
+- [ ] 7.2 Validate `grant`'s operations against the operation set before the admin check.
+
+## 8. Search: FIND time bounds
+
+- [ ] 8.1 Write failing tests: a naive `mtime_after` raises `ValueError` and returns no result (`NaiveTimeBoundRefused`); a bound at +02:00 is compared as the same UTC instant (`OffsetTimeBoundCompared`).
+- [ ] 8.2 Validate and normalize the time bounds in the `FindPredicates` constructor with the UTC datetime rule.
+
+## 9. File operations
+
+- [ ] 9.1 Write failing tests: a recursive list of `/src` and of `/src/` returns `/src/a.py` and `/src/sub/b.py` and never `/src2/c.py`, on each store (`RecursiveListMatchesWholeSegments`); a non-recursive list of both forms returns only `/src/a.py` (`NonRecursiveListSlashFormsEqual`); a recursive list of `/.trash` returns the trash entry and not `/.trashed/x.md` (`RecursiveTrashListExcludesLookalikeDirectory`).
+- [ ] 9.2 Normalize the directory in `VFS.list` with `dir_prefix` before the store call, and make the stores' trash rule read the normalized value.
+- [ ] 9.3 Document in the `MetadataStore` docstrings that the recursive listing, `list_files_for_reindex`, and `rename_dir` take a directory in directory form.
+- [ ] 9.4 Write one parametrized test over every operation that takes a directory (`list`, `list_children`, `lookup`, `search` scope and `parent_dir`, `reindex`, `require_permission`, a directory `move`, `Session.cd`, and the sandbox `ls`, `grep`, `find`, and `glob`) that `/src` and `/src/` select the same files and never `/src2/`.
+- [ ] 9.5 Write a failing test that deleting a deleted file raises `NotFoundError` and leaves the current version (`DeleteOfDeletedFileRefused`).
+- [ ] 9.6 Refuse `delete` of a file whose current version is a tombstone with `NotFoundError`, before the publish.
+- [ ] 9.7 Write a test that two concurrent deletes of one live file produce one tombstone and one `NotFoundError` (the publish retry path).
+
+## 10. Observability
+
+- [ ] 10.1 Write failing tests: a rollback to a tombstone writes one rollback audit event whose detail records the target and sets the deletion flag (`RollbackToTombstoneAuditedAsDeletion`); a rollback to a content version has no deletion flag (`RollbackToContentNotMarkedAsDeletion`).
+- [ ] 10.2 Add the deletion flag to the rollback audit event's detail.
+
+## 11. Documentation
+
+- [ ] 11.1 Update the docstrings of `VFS.rollback`, `VFS.delete`, `VFS.grant`, `VFS.list`, `VFS.reindex`, `FindPredicates`, `RetentionTier`, and `VFSConfig.retention_tiers` to state the new behavior.
+- [ ] 11.2 Add CHANGELOG `[Unreleased]` entries, with "Breaking" entries for the new errors on `delete`, `grant`, naive datetimes, and the store obligations, and a note that an in-progress reindex with an unslashed scope restarts.
+- [ ] 11.3 Add this change to `.specs/changes/ORDER.md` after sqlite-transaction-isolation and before operation-telemetry.
+
+## 12. Verification
+
+- [ ] 12.1 Run the full suite and the integration suite (PostgreSQL, MongoDB, MinIO), and record the counts.
+- [ ] 12.2 Run hooks on the changed files and `uv run ty check`.
+- [ ] 12.3 Run a review subagent over the change and resolve its findings.
