@@ -690,7 +690,7 @@ Listing entries (`list`, `list_children`) are file records without `size`; a cal
 
 ### Requirement: BatchedStat
 
-`VFS.stat_many(namespace_id, paths, *, principal_id)` and `Session.stat_many(paths)` SHALL return a mapping from path to `FileStat` that holds, for each requested path, exactly what `stat` returns for that path (`StatReportsCurrentSize`).
+`VFS.stat_many` and `Session.stat_many` SHALL return a mapping from path to `FileStat` that holds, for each requested path, exactly what `stat` returns for that path (`StatReportsCurrentSize`).
 A requested path for which `stat` would raise `NotFoundError` or `PermissionDeniedError` SHALL be absent from the mapping and SHALL NOT make the call fail, so the result reveals nothing about a path the principal cannot read (access-control `InvisiblePruning`).
 `Session.stat_many` SHALL resolve each path through `cwd`, and its mapping SHALL be keyed by the resolved paths.
 A call with more paths than the configured maximum page size (`VFSConfig.page_max`) SHALL be refused with `ValueError` before any storage access.
@@ -753,7 +753,7 @@ The VFS SHALL retry a move on `RetryableTransactionError` only, and SHALL decide
 
 ### Requirement: PathLookup
 
-`VFS.lookup(namespace_id, path, *, principal_id)` and `Session.lookup(path)` SHALL report what is at `path` for the principal, without raising for absence: a `FileStat` when a live file is there, a `DirectoryEntry` when a directory is there, and `None` when nothing the principal may see is there, except where `stat`'s permission denial applies (below).
+`VFS.lookup` and `Session.lookup` SHALL report what is at `path` for the principal, without raising for absence: a `FileStat` when a live file is there, a `DirectoryEntry` when a directory is there, and `None` when nothing the principal may see is there, except where `stat`'s permission denial applies (below).
 A directory is at `path` when a live file's path lies beneath `path` in directory form; directories have no records of their own.
 A path without a trailing `/` SHALL report the file when a live file holds that path, and otherwise the directory when one is there; a path with a trailing `/` SHALL report only a directory.
 A file result SHALL follow `stat`: the same `FileStat`, and `PermissionDeniedError` where `stat` raises it; where `stat` raises `NotFoundError`, including a trash path the principal may not use, `lookup` SHALL return `None`.
@@ -837,10 +837,45 @@ A non-canonical path SHALL raise `ValueError` before any permission check or sto
 
 ### Requirement: KeywordOnlyArguments
 
-Every optional argument of a public `VFS` or `Session` method SHALL be keyword-only, so a caller names each option it sets.
+A function or method of the public surface of the `vfs` package SHALL accept at most one argument by position, for its first parameter; every other parameter SHALL be keyword-only, so a caller names every value after the first.
+The public surface is every function, method, and class constructor that the `vfs` package exports, and every method of the protocols that third-party stores and providers implement: `MetadataStore`, `BlobStore`, and `NativeTextSearch` (storage `MetadataStoreProtocol`, `BlobStoreProtocol`; search `NativeTextSearchCapability`), `ExecutionProvider` (execution `ExecutionProtocol`), and the FS-port (execution `FsPortContract`).
+A `VFS` method that a `Session` method mirrors (session `SessionProxiesVFS`) SHALL take by position the same parameter as the `Session` method, if any, and SHALL take `namespace_id` and `principal_id` by keyword, so the two calls have the same form.
+`copy` and `move` on `VFS` and `Session` SHALL take both `src` and `dst` by keyword.
+Every method of a protocol that stores and providers implement SHALL take every parameter by keyword.
+The injected verbs that sandboxed code calls (execution `ShellOperationsLayer`) are outside this rule: each keeps the positional arguments of the shell command it replicates.
+
+#### Scenario: LeadingArgumentByPosition
+
+- **GIVEN** a `Session` whose principal may write `/a.md`
+- **WHEN** the principal calls `session.write("/a.md", data=b"text")`
+- **THEN** the call writes a new version of `/a.md`
 
 #### Scenario: PositionalOptionalArgumentRefused
 
-- **GIVEN** a VFS and a principal with read permission on `/a.md`, which has two versions
-- **WHEN** the principal calls `vfs.read(namespace_id, "/a.md", 1, principal_id=principal_id)` with the optional `version_number` passed positionally
+- **GIVEN** a `Session` whose principal may read `/a.md`, which has two versions
+- **WHEN** the principal calls `session.read("/a.md", 1)` with the optional `version_number` passed positionally
 - **THEN** the call raises `TypeError` and reads nothing
+
+#### Scenario: SecondArgumentRefusedByPosition
+
+- **GIVEN** a VFS and a principal with read and write permission on `/`, and a file `/a.md`
+- **WHEN** the principal calls `vfs.move("/a.md", "/b.md", namespace_id=namespace_id, principal_id=principal_id)` with the destination positional
+- **THEN** the call raises `TypeError`, `/a.md` is unchanged, nothing is at `/b.md`, and no audit event is recorded
+
+#### Scenario: VfsAndSessionShareLeadingArgument
+
+- **GIVEN** a `Session` over a VFS, and a file `/a.md` that the session's principal may read
+- **WHEN** the principal calls `vfs.read("/a.md", namespace_id=namespace_id, principal_id=principal_id)` and `session.read("/a.md")`
+- **THEN** both calls return the same content
+
+#### Scenario: NamespaceRefusedByPosition
+
+- **GIVEN** a VFS and a principal with read permission on `/a.md`
+- **WHEN** the principal calls `vfs.read(namespace_id, "/a.md", principal_id=principal_id)` with the namespace first and positional
+- **THEN** the call raises `TypeError` and reads nothing
+
+#### Scenario: ConstructorArgumentsByName
+
+- **GIVEN** a VFS, a namespace, and a principal
+- **WHEN** `Session(vfs, namespace_id, principal_id)` is called with three positional arguments, and then `Session(vfs, namespace_id=namespace_id, principal_id=principal_id)` is called
+- **THEN** the first call raises `TypeError`, and the second returns a session whose `cwd` is `/`

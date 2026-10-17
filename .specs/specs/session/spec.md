@@ -144,7 +144,7 @@ The collection operations (`list`, `list_children`, `search`, `versions`) SHALL 
 #### Scenario: CopyBothPathsResolved
 
 - **GIVEN** `cwd` is `"/workspace/"` and a readable file `"/workspace/a.py"`
-- **WHEN** a principal calls `session.copy("a.py", "../archive/a.py")`
+- **WHEN** a principal calls `session.copy(src="a.py", dst="../archive/a.py")`
 - **THEN** `"/archive/a.py"` holds the content of `"/workspace/a.py"`, and `"/workspace/a.py"` is unchanged
 
 #### Scenario: SessionRequirePermissionResolved

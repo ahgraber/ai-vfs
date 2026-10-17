@@ -180,7 +180,7 @@ It SHALL read only files the principal may read within the search scope.
 
 The metadata store MAY expose an optional `NativeTextSearch` capability (obtained via `native_text_search()`, returning the capability or `None`) with `index_text`, a REGEX candidate query, a FULLTEXT candidate query, a visible-occurrence query, a straggler count, an accepted-profile query (`accepted_params_hashes`), and `delete_text_artifacts` operations.
 These operations SHALL belong to the capability only; the mandatory MetadataStore protocol SHALL NOT require them (storage `MetadataStoreProtocol`).
-Only the leading identity argument of a capability operation SHALL be positional (the version for `index_text`, the namespace for the candidate and occurrence queries); every other argument SHALL be keyword-only, so that two arguments of the same type cannot be exchanged without an error.
+Every capability operation SHALL take its arguments as file-operations `KeywordOnlyArguments` states.
 The capability SHALL store searchable text keyed by `(provider_key, params_hash, content_hash)` — content is the searchable document; a file version is an occurrence of that content at a path.
 The capability SHALL match content using the representation appropriate to the search type — **trigram** for REGEX, **word tokens** for FULLTEXT (see `FulltextWordRepresentation`) — and, for FULLTEXT, according to the `match_mode` of the search (see `FulltextMatchMode`).
 The candidate queries SHALL return only content that has at least one visible, current occurrence in the search's scope, a bounded batch or page at a time (storage `NativeTextSearchStorage`).

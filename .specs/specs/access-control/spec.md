@@ -171,7 +171,7 @@ All other operation types (`read`, `write`, `delete`, `admin`) are unchanged.
 #### Scenario: ExecutePermissionEnforced
 
 - **GIVEN** a principal with `{read, write}` but not `{execute}` on `/workspace/`
-- **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty", cwd="/workspace/")` is called
+- **WHEN** `vfs.execute(code, namespace_id=namespace_id, principal_id=principal_id, provider_name="monty", cwd="/workspace/")` is called
 - **THEN** `PermissionDeniedError` is raised, no code runs, and no file is touched
 
 #### Scenario: ExecutePermissionStorable
@@ -224,7 +224,7 @@ The system SHALL provide a one-time bootstrap mechanism to create the initial ad
 ### Requirement: HumanFriendlyNames
 
 The system SHALL maintain a names table mapping entity identifiers (UUID4 or ULID, depending on the entity type's privacy classification) to human-friendly display names for namespaces, principals, and other entities.
-The VFS API SHALL expose a `resolve_name(entity_type, display_name)` helper that returns the underlying identifier (or `None`) for a given display name.
+The VFS API SHALL expose a `resolve_name` helper that returns the underlying identifier (or `None`) for a given entity type and display name.
 Callers are responsible for translating display names to identifiers at their own boundary before invoking other VFS operations.
 The names table stores identifiers as opaque text regardless of format.
 
@@ -246,7 +246,7 @@ The names table stores identifiers as opaque text regardless of format.
 
 ### Requirement: PermissionCheck
 
-`VFS.require_permission(namespace_id, path, *, principal_id, operation)` SHALL return `None` when the principal may perform `operation` on `path`.
+`VFS.require_permission` SHALL return `None` when the principal may perform `operation` on `path`.
 Otherwise it SHALL raise the error that a VFS operation of that type raises for that principal and path: `PermissionDeniedError`, or `NotFoundError` for a trash path that the principal may not use or that no file holds (`InvisiblePruning`).
 For a path in the trash prefix, `operation="write"` SHALL raise the `ValueError` that writing into the trash raises, `operation="execute"` SHALL raise the `ValueError` that running code there raises (file-operations `TrashPrefix`), and `operation="admin"` SHALL raise the `ValueError` that granting on that path raises (`PermissionGranting`), each with the same message.
 These three refusals depend only on the path and SHALL be raised before any storage access.
@@ -261,7 +261,7 @@ Each call SHALL be one VFS operation (observability `OTelSpansOnAllOperations`).
 #### Scenario: PermittedCheckReturns
 
 - **GIVEN** a principal with read on `/workspace/`
-- **WHEN** `require_permission(namespace_id, "/workspace/", principal_id=principal_id, operation="read")` is called
+- **WHEN** `require_permission("/workspace/", namespace_id=namespace_id, principal_id=principal_id, operation="read")` is called
 - **THEN** it returns `None`
 
 #### Scenario: CheckMatchesOperationDecision

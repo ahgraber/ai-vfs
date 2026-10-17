@@ -161,8 +161,8 @@ Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-Non
 > default policy uses only `max_recent_versions`. A backend that implements only the simple
 > retention path is conformant; tier evaluation is additive.
 
-The MetadataStore protocol SHALL expose `iter_versions_for_gc(namespace_id, file_id, *, after=None) -> AsyncIterator[VersionMeta]`, a coarse enumerator yielding a file's non-tombstone versions after `after` in deterministic order (`created_at`, then `version_number`).
-`list_reclaimable_versions(policy, *, namespace_id=None, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
+The MetadataStore protocol SHALL expose `iter_versions_for_gc(*, namespace_id, file_id, after=None) -> AsyncIterator[VersionMeta]`, a coarse enumerator yielding a file's non-tombstone versions after `after` in deterministic order (`created_at`, then `version_number`).
+`list_reclaimable_versions(*, policy, namespace_id=None, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
 
 > **Cross-adapter conformance (conditional).** The pure tier evaluator is the single source
 > of truth; an adapter is conformant when, given the same version set, it yields the

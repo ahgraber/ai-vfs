@@ -10,7 +10,7 @@ This capability covers the execution provider protocol, the FS-port and shell ve
 ### Requirement: ExecutionProtocol
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
-`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
+`execute(*, code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
 (`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
 `capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
@@ -78,18 +78,25 @@ A provider adapter SHALL refuse a filesystem operation with no VFS equivalent, a
 - **WHEN** the timeout fires
 - **THEN** the result reports the VFS error's `error_type` (`"budget_exceeded"`), not `"timeout"`
 
+#### Scenario: ProviderReceivesArgumentsByName
+
+- **GIVEN** a registered third-party provider whose `execute` declares every parameter keyword-only
+- **WHEN** `vfs.execute` runs code on that provider
+- **THEN** the provider receives each value under its name, and the run returns the provider's `ExecutionResult`
+
 ### Requirement: FsPortContract
 
 The system SHALL define an **FS-port**: an async, path-based filesystem interface, backed by a `Session`, exposing whole-file `read`, `write`, `list`, `stat`, `exists`, `delete`, and `move`, plus `mkdir`, which creates nothing because directories are implicit.
-`mkdir(path)` SHALL check that the principal may write `path`, deciding as access-control `PermissionCheck` does, and SHALL raise `PermissionDeniedError` where the principal may not write.
-`list(path)` SHALL return the immediate children of `path` that the principal may see — the files directly under it and its child directory prefixes (file-operations `ListDirectoryChildren`) — in the same name order.
+`mkdir` SHALL check that the principal may write the given `path`, deciding as access-control `PermissionCheck` does, and SHALL raise `PermissionDeniedError` where the principal may not write.
+`list` SHALL return the immediate children of the given `path` that the principal may see — the files directly under it and its child directory prefixes (file-operations `ListDirectoryChildren`) — in the same name order.
 When constructed with a `ResourceLimits` whose `max_result_items` is set, the FS-port SHALL refuse a `list` whose directory holds more children than `max_result_items` with `ResourceLimitExceededError` naming the limit, rather than return part of the directory.
-`move(src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
+`move(*, src, dst, replace=False)` SHALL have the `vfs.move` contract (file-operations `MoveFile`): identity and history follow the file, an occupied destination is refused unless `replace` is set, and a directory-style source moves the subtree.
 Every FS-port operation SHALL route through the bound `Session`, so the principal's permissions are enforced and state-changing operations are audited exactly as for direct VFS calls.
 The FS-port SHALL reach the metadata store and the blob store only through `Session` operations, so every store call it makes is permission-checked and made inside a VFS operation span.
 Asking what is at a missing path SHALL NOT be a failed VFS operation (`FsPortProbeMissIsNotAnError`), and reading a missing file SHALL raise `NotFoundError`.
 The FS-port SHALL NOT expose the host operating system's filesystem.
-A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed; the FS-port declares `symlink`, `readlink`, `chmod`, and `utime` for these.
+Every FS-port method SHALL take its arguments as file-operations `KeywordOnlyArguments` states.
+A filesystem operation that has no VFS equivalent — symbolic links, permission-mode changes, modification-time changes — SHALL raise an unsupported-operation error rather than silently succeed; the FS-port declares `symlink`, `readlink`, `chmod`, and `utime` for these, each taking `path` by keyword.
 When constructed with a `ResourceLimits` and a shared operation counter (as `vfs.execute` does for a sandboxed run), the FS-port SHALL charge each operation against the counter and SHALL refuse a read whose target exceeds `max_read_bytes` before any of its content is fetched, or a write whose payload exceeds `max_write_bytes`, raising `ResourceLimitExceededError` — so a sandbox using the native mount is governed identically to the injected verbs.
 
 #### Scenario: FsPortReadWriteRouteThroughSession
@@ -115,13 +122,13 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 #### Scenario: FsPortMkdirRequiresWrite
 
 - **GIVEN** an FS-port with an operation budget of 2 whose principal may read but not write `/ro/`
-- **WHEN** `mkdir("/ro/d")` is called, then `mkdir` of a writable path twice
+- **WHEN** `mkdir(path="/ro/d")` is called, then `mkdir` of a writable path twice
 - **THEN** the first raises `PermissionDeniedError`, the second succeeds, and the third raises `OperationBudgetExceededError`, and in just-bash `mkdir /ro/d; echo after` writes `mkdir: cannot create directory '/ro/d': Permission denied`, exits 1, and prints `after`
 
 #### Scenario: FsPortProbeMissIsNotAnError
 
 - **GIVEN** OTel is configured and an FS-port whose principal may read `/`
-- **WHEN** `exists("/missing.txt")` is called
+- **WHEN** `exists(path="/missing.txt")` is called
 - **THEN** it returns false, and no VFS operation span recorded for the call has error status
 
 #### Scenario: FsPortDeletedFileDoesNotExist
@@ -145,19 +152,19 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 #### Scenario: FsPortMoveKeepsHistory
 
 - **GIVEN** an FS-port whose principal has read, delete, and write permission, and a file at `/a.md` with three versions
-- **WHEN** `move("/a.md", "/b.md")` is called
+- **WHEN** `move(src="/a.md", dst="/b.md")` is called
 - **THEN** `/b.md` has the same identity and three versions, `/a.md` is absent, the operation is charged against the shared budget, and one move audit event is recorded
 
 #### Scenario: FsPortMoveRefusesOccupiedDestination
 
 - **GIVEN** an FS-port and live files at `/a.md` and `/b.md`
-- **WHEN** `move("/a.md", "/b.md")` is called without `replace`
+- **WHEN** `move(src="/a.md", dst="/b.md")` is called without `replace`
 - **THEN** `DestinationExistsError` is raised and both files are unchanged
 
 #### Scenario: FsPortListIncludesChildDirectories
 
 - **GIVEN** files `/p/b.txt`, `/p/a/x.txt`, and `/p/c/d/y.txt`
-- **WHEN** `list("/p")` is called on an FS-port
+- **WHEN** `list(path="/p")` is called on an FS-port
 - **THEN** it returns `/p/a/`, `/p/b.txt`, and `/p/c/` in that order
 
 #### Scenario: FsPortListOverCeilingRefused
@@ -172,11 +179,17 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 - **WHEN** `stat` is called for that file
 - **THEN** it returns size 1,234 and the file's current version number, and every metadata store call it makes is made while a VFS operation span is open
 
+#### Scenario: FsPortMoveDestinationByName
+
+- **GIVEN** an FS-port bound to a principal with read and write permission on `/`, and a file `/a.md`
+- **WHEN** `move("/a.md", "/b.md")` is called with the destination positional
+- **THEN** the call raises `TypeError` and `/a.md` stays in place
+
 ### Requirement: FsOperationsFactory
 
 The system SHALL provide an `FsOperations` dataclass whose callable fields are exactly the ten shell wrappers (`cd`, `pwd`, `cat`, `head`, `tail`, `ls`, `grep`, `find`, `glob`, `write`).
 Whole-file `read`, `stat`, and `delete` for sandboxed code SHALL go through the FS-port, which shares the operation budget and the read size limit with the injected verbs (`ExecutionProtocol`).
-The system SHALL provide a `fs_operations_for(session, resource_limits)` factory that returns an `FsOperations` instance whose wrappers are bound to the session and share one operation budget.
+The system SHALL provide a `fs_operations_for(session, *, resource_limits)` factory that returns an `FsOperations` instance whose wrappers are bound to the session and share one operation budget.
 All shell wrappers except `pwd` and `cd` SHALL resolve relative paths against the session's current directory.
 
 Each invocation of any shell wrapper SHALL be charged one operation against the shared operation budget.
@@ -344,7 +357,7 @@ Their internal blob I/O is governed exclusively by the search layer's own read b
 
 ### Requirement: VfsExecutePermission
 
-The system SHALL provide `vfs.execute(code, namespace_id, *, principal_id, provider_name, timeout=None, resource_limits=None, cwd="/")`; every argument after `namespace_id` SHALL be keyword-only.
+The system SHALL provide `vfs.execute(code, *, namespace_id, principal_id, provider_name, timeout=None, resource_limits=None, cwd="/")`; every argument after `code` SHALL be keyword-only (file-operations `KeywordOnlyArguments`).
 `cwd` must be a canonical path and defaults to `"/"`.
 `vfs.execute` uses a two-tier error contract:
 
@@ -363,7 +376,7 @@ The `execute` permission gates entry at a scope; per-operation permissions gate 
 #### Scenario: ExecuteRequiresPermission
 
 - **GIVEN** a principal with no `execute` permission on the namespace
-- **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty")` is called
+- **WHEN** `vfs.execute(code, namespace_id=namespace_id, principal_id=principal_id, provider_name="monty")` is called
 - **THEN** `PermissionDeniedError` is raised, no provider is resolved, no code runs, and no file is touched
 
 #### Scenario: ExecuteGrantedAllows
@@ -377,13 +390,13 @@ The `execute` permission gates entry at a scope; per-operation permissions gate 
 #### Scenario: ExecuteCwdDenied
 
 - **GIVEN** a principal with `execute` permission on `/workspace/` only
-- **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty", cwd="/")` is called (cwd not covered by the grant)
+- **WHEN** `vfs.execute(code, namespace_id=namespace_id, principal_id=principal_id, provider_name="monty", cwd="/")` is called (cwd not covered by the grant)
 - **THEN** `PermissionDeniedError` is raised before any code runs or any file is touched
 
 #### Scenario: ExecuteArgumentsKeywordOnly
 
 - **GIVEN** a principal with `execute` permission on `/`
-- **WHEN** `vfs.execute(code, namespace_id, principal_id, "monty")` is called with the principal and provider name as positional arguments
+- **WHEN** `vfs.execute(code, namespace_id, principal_id=principal_id, provider_name="monty")` is called with the namespace as a positional argument
 - **THEN** `TypeError` is raised and no provider is resolved
 
 ### Requirement: VfsExecuteErrorTranslation
