@@ -3,6 +3,18 @@
 Revision ID: 0003_file_identity
 Revises: 0002_search_text_artifacts
 Create Date: 2026-09-19
+
+Gives each file a stable ``id`` and keys ``versions`` by ``file_id`` instead of ``(namespace_id, file_path)``.
+The upgrade adds ``files.id``, ``files.parent_path``, ``files.former_path``, and ``versions.file_id``,
+assigns every existing file a new ULID, and fills ``parent_path`` from the path.
+It then rebuilds ``files`` (primary key ``id``, unique ``(namespace_id, path)``) and ``versions`` (unique
+``(file_id, version_number)``), drops ``versions.file_path``, and creates the new indexes.
+
+Operator caveats: the upgrade copies every row of both tables into new tables and issues two UPDATE
+statements per file, so it takes time proportional to table size.
+It drops and replaces both tables, and holds an exclusive lock on both until it finishes.
+The downgrade rebuilds the old layout and discards ``parent_path``, ``former_path``, and the file ids.
+It also drops any ``versions`` row that has no matching ``files`` row, because it joins the two tables.
 """
 
 from __future__ import annotations

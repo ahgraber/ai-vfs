@@ -74,7 +74,7 @@ class PdfExtractor:
     """Adapter: extract a PDF's embedded text layer via liteparse (OCR disabled)."""
 
     def suffixes(self) -> tuple[str, ...]:
-        """Return the extensions this adapter handles."""
+        """Implement ``ContentExtractor.suffixes``."""
         return (".pdf",)
 
     async def extract(self, content: bytes) -> list[ExtractedFile]:
@@ -123,7 +123,7 @@ class OfficeTextExtractor:
     """
 
     def suffixes(self) -> tuple[str, ...]:
-        """Return the extensions this adapter handles."""
+        """Implement ``ContentExtractor.suffixes``."""
         return (".docx", ".pptx")
 
     async def extract(self, content: bytes) -> list[ExtractedFile]:
@@ -163,7 +163,7 @@ class XlsxExtractor:
     """
 
     def suffixes(self) -> tuple[str, ...]:
-        """Return the extensions this adapter handles."""
+        """Implement ``ContentExtractor.suffixes``."""
         return (".xlsx", ".xlsm")
 
     async def extract(self, content: bytes) -> list[ExtractedFile]:
@@ -210,8 +210,8 @@ _EXTRACTORS: dict[str, tuple[str | None, str, str]] = {
 def resolve_extractor(suffix: str) -> ContentExtractor | None:
     """Return an extractor for `suffix`, or None when no type is registered for it.
 
-    Raises ImportError with an install hint when a type is registered but its
-    backing dependency is absent — matching the core provider registries.
+    Raises:
+        ImportError: the type is registered but its backing dependency is absent; the message gives an install hint.
     """
     spec = _EXTRACTORS.get(suffix.lower())
     if spec is None:

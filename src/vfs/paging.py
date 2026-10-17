@@ -80,9 +80,10 @@ def encode_cursor(op: str, *, bind: dict[str, Any], key: list[Any]) -> str:
 def decode_cursor(token: str, *, op: str, bind: dict[str, Any]) -> list[Any]:
     """Return the keyset position a cursor holds.
 
-    Raises ``ValueError`` when the token is not a cursor of the current version, or when it
-    was minted by another operation or with other arguments; the second message names the
-    operation and arguments the cursor was minted for.
+    Raises:
+        ValueError: ``token`` is not a cursor of the current version (message ``invalid cursor``), or another
+            operation or other arguments minted it.  The second message names the operation and arguments
+            that minted the cursor.
     """
     if not isinstance(token, str):
         raise ValueError("invalid cursor")  # noqa: TRY004 — every malformed cursor is a ValueError

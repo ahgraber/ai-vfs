@@ -85,7 +85,10 @@ class RetentionTier(BaseModel):
 
 
 def _default_tiers() -> list[RetentionTier]:
-    """Default Time Machine-style retention tiers."""
+    """Return the default retention tiers.
+
+    They keep every version under 24 hours old, one per hour to 7 days, one per day to 30 days, and one per week beyond.
+    """
     return [
         RetentionTier(max_age=timedelta(hours=24), keep_every=None),
         RetentionTier(max_age=timedelta(days=7), keep_every=timedelta(hours=1)),

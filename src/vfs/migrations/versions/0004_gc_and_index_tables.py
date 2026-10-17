@@ -3,6 +3,16 @@
 Revision ID: 0004_gc_and_index_tables
 Revises: 0003_file_identity
 Create Date: 2026-09-19
+
+Adds the tables for garbage collection and index profiles: ``blobs``, ``gc_leases``, ``gc_progress``,
+``reindex_progress``, and ``index_profiles``.
+The upgrade also fills ``blobs`` with one row per distinct non-empty ``content_hash`` in ``versions``,
+and seeds ``index_profiles`` with one row for ``vfs.sqlite_fts5`` and one for ``vfs.postgres_fts``.
+Each seeded row has no accepted hashes.
+Its ``serving_params_hash`` is the value the SQLite or PostgreSQL store computed when this migration was
+written (``_FTS5_PARAMS_HASH`` and ``_PG_PARAMS_HASH``), as a fixed snapshot.
+
+The ``blobs`` backfill scans all of ``versions``, so it takes time proportional to that table.
 """
 
 from __future__ import annotations

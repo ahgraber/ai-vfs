@@ -1,4 +1,8 @@
-"""Audit log helpers with OTel trace ID correlation."""
+"""Audit log helpers: build an ``AuditEvent`` for an operation and append it to the metadata store.
+
+``audit`` stamps each event with the trace ID of the current OTel span.  Every helper takes
+``audit_log_enabled`` and appends nothing when it is false.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +24,7 @@ def _current_trace_id() -> str | None:
 
 
 async def audit(meta_store, *, event: AuditEvent, audit_log_enabled: bool) -> None:
-    """Persist an audit event if auditing is enabled."""
+    """Append ``event`` with ``trace_id`` set to the current span's trace ID; do nothing when auditing is off."""
     if not audit_log_enabled:
         return
     event = event.model_copy(update={"trace_id": _current_trace_id()})
@@ -112,7 +116,7 @@ async def audit_copy(
     version_id: str,
     audit_log_enabled: bool,
 ) -> None:
-    """Record a copy operation to the audit log."""
+    """Record a copy.  The event path is ``dst_path``; ``src_path`` is in ``detail``."""
     event = AuditEvent(
         event_id=str(ULID()),
         timestamp=_now(),
@@ -138,6 +142,9 @@ async def audit_move(
     partial: bool = False,
 ) -> None:
     """Record one move event containing every renamed and displaced file.
+
+    The event path is the single destination, or the common parent directory of the destinations
+    with a trailing ``/``.  When nothing moved, the destinations are the displaced files' former paths.
 
     ``partial`` marks a move that failed on a store without multi-document transactions
     after some of its writes persisted; the event then lists only what completed and its
@@ -180,10 +187,9 @@ async def audit_execute(
 ) -> None:
     """Record a sandboxed execute invocation as a single audit event.
 
-    Distinct from — and in addition to — the per-operation audit events of any
-    state-changing file operations the executed code performs. ``path`` is the
-    invocation cwd; ``detail`` carries the provider and the outcome (plus the
-    ``error_type`` on failure).
+    The events of the file operations that the executed code performs are separate.  ``path`` is
+    the invocation's working directory.  ``detail`` holds the provider and the outcome, and
+    ``error_type`` when the run failed and one is given.
     """
     detail: dict = {"provider": provider, "outcome": "success" if success else "failure"}
     if not success and error_type is not None:
@@ -210,7 +216,7 @@ async def audit_permission_change(
     operations: set[str],
     audit_log_enabled: bool,
 ) -> None:
-    """Record a permission grant or modification to the audit log."""
+    """Record a permission grant or change.  The event's principal is the grantor; the grantee is in ``detail``."""
     event = AuditEvent(
         event_id=str(ULID()),
         timestamp=_now(),
@@ -254,7 +260,11 @@ async def audit_gc_run(
     blobs_reclaimed: int,
     audit_log_enabled: bool,
 ) -> None:
-    """Record a garbage collection run to the audit log."""
+    """Record a garbage collection run.
+
+    The event's principal is always ``"__system__"``.  Its namespace is ``namespace_id``, or
+    ``"__system__"`` when that is ``None``.
+    """
     event = AuditEvent(
         event_id=str(ULID()),
         timestamp=_now(),

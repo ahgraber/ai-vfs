@@ -153,11 +153,11 @@ def _posix_file_errors(
     """Wrap a file-system call so a missing, denied, or trash path fails only the command that used it.
 
     - A missing path becomes ``FileNotFoundError``.
-    - A denied path becomes :class:`_SandboxDeniedError`.
+    - A denied path becomes ``_SandboxDeniedError``.
     - A ``PathRefusedError`` (for these calls, a write or ``mkdir`` into the trash) becomes
-      :class:`_SandboxRefusedError` carrying the VFS's message.
+      ``_SandboxRefusedError`` carrying the VFS's message.
 
-    A builtin that does not catch these leaves them to :class:`_ContainedCommand`.  Any other
+    A builtin that does not catch these leaves them to ``_ContainedCommand``.  Any other
     error passes through: a VFS error ends the run (``_ends_run_on_vfs_error``), and so does
     any other exception.  Apply it beneath ``_ends_run_on_vfs_error``, which would otherwise
     end the run on these errors first.
@@ -402,7 +402,10 @@ _OperandPage = tuple[list[str], str | None]
 
 
 class _FetchPage(Protocol):
-    """Return one page of ``operand``'s lines and the cursor to its next page, or an ``ExecResult`` when it fails."""
+    """Fetch one page of an operand's result lines.
+
+    Returns the page, or an ``ExecResult`` when the operand fails.
+    """
 
     def __call__(
         self, operand: str, *, limit: int | None, cursor: str | None
@@ -420,17 +423,20 @@ async def _paged_operands(
 ) -> ExecResult:
     """Return one builtin run over ``operands``, in operand order, under one ``max_result_items`` ceiling.
 
-    Each operand is read page by page, following its cursor, until it ends or the
-    ceiling is filled.  The command writes at most ``ceiling`` results and at most one
-    truncation notice.  Once the ceiling is filled, each later operand is still fetched
-    with a limit of one: its error is reported, and a result it has counts as truncation
-    without being written.  ``fetch(operand, limit=..., cursor=...)`` returns one page of the
-    operand's lines and the cursor to its next page, or an ``ExecResult`` when the
-    operand fails, whose stderr is kept.  The exit status is the highest failed
-    operand's status; with no failure it is 0 when any operand had a result and
-    ``empty_exit`` otherwise.  A ``ceiling`` of ``None`` means no limit.  When a fetch raises or the run is cancelled, a truncation already found is
-    recorded on the run's diagnostics before the error propagates, so the failed run still
-    reports it.
+    ``fetch(operand, limit=..., cursor=...)`` returns one page of the operand's lines and the
+    cursor to its next page, or an ``ExecResult`` when the operand fails.  The command keeps
+    that result's stderr.  A ``ceiling`` of ``None`` means no limit.
+
+    Each operand is read page by page, following its cursor, until it ends or the ceiling is
+    filled.  The command writes at most ``ceiling`` results and at most one truncation notice.
+    Once the ceiling is filled, each later operand is still fetched with a limit of one: its
+    error is reported, and a result it has counts as truncation without being written.
+
+    The exit status is the highest failed operand's status.  With no failure, it is 0 when any
+    operand had a result and ``empty_exit`` otherwise.
+
+    When a fetch raises or the run is cancelled, a truncation already found is recorded on the
+    run's diagnostics before the error propagates, so the failed run still reports it.
     """
     shown: list[str] = []
     errors: list[str] = []
@@ -488,10 +494,11 @@ class _ContainedCommand:
 
 
 class _TouchCommand:
-    """Replaces bash ``touch``: create each missing file empty and leave an existing file unchanged.
+    """Replace bash ``touch``: create each missing file empty and leave an existing file unchanged.
 
-    The VFS derives a file's modification time from its versions, so there is no time to
-    set: ``-d``, ``-t``, and ``-r`` are refused, and ``-a``/``-m`` are accepted as no-ops.
+    The VFS derives a file's modification time from its versions, so there is no time to set.
+    ``-c`` skips a missing file, and ``-a`` and ``-m`` are accepted as no-ops.  Any other option,
+    such as ``-d``, ``-t``, or ``-r``, exits 2.
     """
 
     def __init__(self, fs_port: FsPort, *, diagnostics: RunDiagnostics) -> None:
@@ -523,7 +530,13 @@ class _TouchCommand:
 
 
 class _LsCommand:
-    """Replaces bash ``ls`` with the injected ``ls`` verb: files, dot-named files, and child directories by name."""
+    """Replace bash ``ls`` with the ``ls`` verb of ``FsOperations``.
+
+    ``-l`` is supported, and ``-1``, ``-a``, and ``-A`` are accepted as no-ops.  Any other option
+    exits 2.  It always lists dot-named files.  With no operand, it lists the current directory.
+    A path the principal may not read is reported as missing.  The listing is paged under the
+    ``max_result_items`` ceiling.
+    """
 
     def __init__(self, fs_ops: FsOperations, *, fs_port: FsPort, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
@@ -568,10 +581,14 @@ class _LsCommand:
 
 
 class _GrepCommand:
-    """Overrides bash ``grep`` to route to the VFS search index via ``FsOperations``.
+    """Replace bash ``grep`` with the ``grep`` verb of ``FsOperations``, which searches the VFS index.
 
-    Like GNU ``grep``, with no path operand it matches the lines of its standard input
-    (none when nothing was piped), and ``-r``/``-R`` make it search the current directory.
+    ``-r`` and ``-R`` are supported, and ``-n``, ``-H``, and ``-E`` are accepted as no-ops.  Any
+    other option exits 2.  Output lines carry the path and, when known, the line number.
+
+    With no path operand and without ``-r`` or ``-R``, it matches the lines of its standard input (none when
+    nothing was piped) and never reaches the FS-port; the ``max_result_items`` ceiling still
+    applies.  With ``-r`` or ``-R`` and no path operand, it searches the current directory.
     """
 
     def __init__(self, fs_ops: FsOperations, *, max_result_items: int | None) -> None:
@@ -625,7 +642,11 @@ class _GrepCommand:
 
 
 class _FindCommand:
-    """Overrides bash ``find`` to route to the VFS search index via ``FsOperations``."""
+    """Replace bash ``find`` with the ``find`` verb of ``FsOperations``.
+
+    Only ``-name PATTERN`` is supported.  Any other option exits 2.  With no operand, it searches
+    the current directory.
+    """
 
     def __init__(self, fs_ops: FsOperations, *, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
@@ -656,7 +677,11 @@ class _FindCommand:
 
 
 class _GlobCommand:
-    """Adds a ``glob`` command routing to the VFS search index (parity with Monty)."""
+    """Add a ``glob`` command, which bash does not have, over the ``glob`` verb of ``FsOperations``.
+
+    It takes one pattern and matches it under the current directory.  It ignores operands after
+    the first and accepts no options.
+    """
 
     def __init__(self, fs_ops: FsOperations, *, max_result_items: int | None) -> None:
         self._fs_ops = fs_ops
@@ -687,11 +712,12 @@ class _GlobCommand:
 
 
 class _MvCommand:
-    """Rename through the governed FS-port, with ``-f`` enabling replacement.
+    """Replace bash ``mv`` with ``FsPort.move``.
 
-    Relative operands resolve against the shell's current directory (``cd`` included). A
-    refused move (missing source, occupied or reserved destination, lost race, permission
-    denial) is a non-zero exit with a message, as in POSIX ``mv``.
+    Relative operands resolve against the shell's current directory.  ``-f`` permits replacing an existing
+    destination.  Any other option exits 2, and so does an argument count other than two.  A refused move
+    (missing source, occupied or reserved destination, lost race, permission denial) exits 1 with a message,
+    as in POSIX ``mv``.
     """
 
     def __init__(self, fs_port: FsPort, *, diagnostics: RunDiagnostics) -> None:
@@ -723,11 +749,10 @@ class _MvCommand:
 
 
 class JustBashExecutionProvider:
-    """Execution provider backed by just-bash, over the governed VFS.
+    """Execution provider that runs bash through just-bash over the governed VFS.
 
-    Stateless per-execution: each ``execute`` builds a fresh ``Bash`` bound to the
-    FS-port adapter and the search-routed command overrides; ``capabilities()``
-    declares a bash tier.
+    Each ``execute`` builds a new ``Bash`` that mounts the FS-port adapter and the command
+    overrides, so the provider keeps no state between calls.
     """
 
     async def execute(
@@ -738,20 +763,23 @@ class JustBashExecutionProvider:
         fs_port: Any,
         resource_limits: ResourceLimits,
     ) -> ExecutionResult:
-        """Run bash ``code`` over the VFS; route search builtins to the index.
+        """Implement ``ExecutionProvider.execute`` for bash.
 
-        VFS ``ResourceLimits`` (operation budget, ``max_read_bytes``,
-        ``max_write_bytes``) are enforced by the ``fs_port``/``fs_ops`` pair that
-        ``vfs.execute`` constructs from ``resource_limits`` — every bash file
-        operation routes through them — so this provider does not re-enforce them.
-        It reads ``max_result_items`` to share one ceiling across the operands of ``ls``,
-        ``grep``, and ``find``, and to cap ``grep`` over piped input, which never reaches
-        the FS-port.  just-bash's own ``ExecutionLimits`` (call depth, command/loop counts) apply
-        with their library defaults as an independent guard against runaway scripts.
-        Raises the first VFS error that ended the run, with ``RunDiagnostics.stderr`` set to
-        the stderr the run wrote before it; a denied input redirect raises
-        ``PermissionDeniedError``, with ``RunDiagnostics.stderr`` holding only the denial and the
-        truncation notices.
+        The working directory starts at ``fs_port.cwd``, or ``/`` when the port has none.
+        ``ls``, ``grep``, ``find``, ``glob``, ``mv``, and ``touch`` are replaced by commands over
+        ``fs_ops`` and ``fs_port``; every other builtin reads and writes through the FS-port adapter.
+        The provider does not re-enforce the operation budget or the read and write limits, which
+        ``fs_ops`` and ``fs_port`` enforce.  It reads ``max_result_items`` to share one ceiling
+        across the operands of ``ls``, ``grep``, and ``find``.  just-bash's own ``ExecutionLimits``
+        (call depth, command and loop counts) apply with their library defaults.
+
+        A script that exits non-zero returns a failed result with ``error_type="nonzero_exit"``.
+
+        Raises:
+            VFSError: The first VFS error that ended the run.  ``RunDiagnostics.stderr`` holds the
+                stderr the run wrote before it, and any truncation notices.
+            PermissionDeniedError: An input redirect (``< file``) names a denied path.
+                ``RunDiagnostics.stderr`` holds only the denial and the truncation notices.
         """
         cwd = getattr(fs_port, "cwd", "/")
         adapter = _JustBashFs(fs_port, diagnostics=fs_ops.diagnostics)
@@ -801,7 +829,7 @@ class JustBashExecutionProvider:
         )
 
     def capabilities(self) -> ExecutionCapabilities:
-        """Return just-bash provider capabilities (async, bash, tier ``just-bash``)."""
+        """Implement ``ExecutionProvider.capabilities``: async bash, tier ``just-bash``, no memory limit."""
         return ExecutionCapabilities(
             supports_async=True, language="bash", tier="just-bash", enforces_memory_limit=False
         )

@@ -36,7 +36,14 @@ class Tracing:
 
 
 async def start_tracing(tmp_dir: str, *, host: str, port: int, experiment: str) -> Tracing:
-    """Launch `mlflow server`, wait until it answers, and wire OTel to its OTLP endpoint."""
+    """Launch `mlflow server` under `tmp_dir`, wait until it answers, and send OTel spans to it.
+
+    Sets two `OTEL_EXPORTER_OTLP_TRACES_*` environment variables and the global tracer provider.
+    Build agents after this call so they use that provider.
+
+    Raises:
+        RuntimeError: the server exits early, or does not answer within 30 seconds.
+    """
     proc = subprocess.Popen(  # noqa: S603 — fixed argv, no shell, no untrusted input
         [
             "mlflow",

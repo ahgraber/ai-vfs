@@ -58,18 +58,17 @@ def _serving_first(source: Any, *, serving: str) -> sa.ColumnElement:
 
 
 class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
-    """NativeTextSearch capability backed by two SQLite FTS5 indexes.
+    """NativeTextSearch for SQLite, over two FTS5 tables that mirror ``search_text_artifacts.raw_text``.
 
-    REGEX prunes candidates via the ``trigram`` table (``search_fts``); FULLTEXT matches
-    whole-word tokens via the ``unicode61`` table (``search_fts_words``).  Both derive from
-    the same content-addressed ``raw_text``.
+    REGEX candidates come from the trigram table ``search_fts``.  FULLTEXT candidates come from the
+    ``unicode61`` word table ``search_fts_words``.  ``index_text`` and ``delete_text_artifacts`` change
+    ``search_text_artifacts`` and both FTS5 tables together.
 
-    CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content; see
-    :class:`~vfs.protocols.search.NativeTextSearch`.
+    Each protocol method joins the caller's open ``transaction()``, so its changes commit or roll back
+    with that transaction.  With no transaction open, each call runs in its own.
 
-    All methods re-use the store's ``_operation()`` context so they compose correctly
-    inside a ``transaction()`` block (the task-bound connection makes ``_operation()``
-    a no-op when a transaction is already held, avoiding re-lock / re-commit).
+    Notes:
+        ``search_text_artifacts`` and both FTS5 tables store decoded file content.
     """
 
     provider_key: str = _FTS5_PROVIDER_KEY
@@ -90,7 +89,10 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         params_hash: str,
         text: str,
     ) -> SearchArtifact:
-        """Upsert the content-addressed text record; see ``NativeTextSearch.index_text``."""
+        """Implement ``NativeTextSearch.index_text``, and replace the content's row in both FTS5 tables.
+
+        FTS5 tables have no unique constraint, so the method deletes the row for the key and inserts a new one.
+        """
         now = datetime.now(timezone.utc).isoformat()
         async with self._store._operation():
             # Upsert into the canonical text store (raw_text is the verification substrate).
@@ -131,10 +133,10 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         start_at: str | None = None,
         limit: int,
     ) -> list[tuple[str, str]]:
-        """Return REGEX candidates admitted by the trigram index, in ``content_hash`` order.
+        """Implement ``NativeTextSearch.regex_candidates`` with a ``MATCH`` phrase query on ``search_fts``.
 
-        A literal the trigram phrase query cannot express (shorter than three characters,
-        or holding ``"``) admits every content, read from ``search_text_artifacts``.
+        A literal the phrase query cannot express admits every visible content, read from
+        ``search_text_artifacts``.  Such a literal is shorter than ``MIN_LITERAL_LENGTH`` or holds ``"``.
         """
         serving, accepted = await self._profiles()
         if literal is not None and len(literal) >= MIN_LITERAL_LENGTH and '"' not in literal:
@@ -181,10 +183,10 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         start_at: tuple[float, str] | None = None,
         limit: int,
     ) -> list[tuple[str, float]]:
-        """Return FULLTEXT candidates ranked by FTS5 BM25 over the ``unicode61`` word index.
+        """Implement ``NativeTextSearch.fulltext_candidates`` with FTS5 BM25 over ``search_fts_words``.
 
-        The score is ``-rank`` (higher is better).  User input never acts as an FTS5
-        operator: ``c++`` raises no syntax error and ``OR`` is a word, not an operator.
+        The score is ``-rank``, so a higher score is a better match.  The method quotes each word as an
+        FTS5 phrase, so ``c++`` raises no syntax error and ``OR`` is a word, not an operator.
         """
         tokens = query.split()
         if not tokens:
@@ -235,7 +237,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:
-        """Delete text artifacts for orphaned content hashes or retired params profiles."""
+        """Implement ``NativeTextSearch.delete_text_artifacts``, and delete the rows from both FTS5 tables."""
         # The raw-text store and both derived FTS5 indexes are pruned together to stay consistent.
         async with self._store._operation():
             if content_hashes:
@@ -260,19 +262,15 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
 
 
 class SQLiteMetadataStore(BaseSqlMetadataStore):
-    """MetadataStore implementation backed by SQLite via SQLAlchemy Core + aiosqlite.
+    """MetadataStore on SQLite through aiosqlite.
 
-    A thin dialect adapter over :class:`BaseSqlMetadataStore`: it supplies the aiosqlite
-    engine (including the ``:memory:`` ``StaticPool`` handling), the SQLite ``insert``
-    construct for ``ON CONFLICT`` upserts, and a post-connect step enabling WAL mode.
-    All file/version/permission/audit CRUD and CAS live in the shared base.
+    This class supplies the aiosqlite engine, the SQLite ``insert`` for ``ON CONFLICT`` upserts, and
+    WAL mode.  The shared SQL store provides everything else.  A ``:memory:`` database is a named
+    shared-cache database behind a pool of one connection, so every checkout sees the same data.
 
-    After base initialization this store also attempts to create two FTS5 virtual tables —
-    ``search_fts`` (``tokenize='trigram'``, requires SQLite ≥ 3.34) for REGEX and
-    ``search_fts_words`` (``tokenize='unicode61'``) for FULLTEXT — and backfill the word
-    table from stored ``raw_text``.  When the trigram tokenizer is available,
-    :meth:`native_text_search` returns a live :class:`_SQLiteNativeTextSearch` capability;
-    otherwise it returns ``None`` and regex falls back to the brute-force search.
+    ``initialize`` creates the schema with ``create_all``, then tries to create the FTS5 tables.
+    ``search_fts`` uses the trigram tokenizer, which needs SQLite 3.34 or later.  ``search_fts_words``
+    uses ``unicode61``.  When setup fails, ``native_text_search`` returns ``None``.
     """
 
     def __init__(self, db_path: str, *, pool_size: int = 1) -> None:
@@ -303,27 +301,22 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         return sqlite_insert
 
     async def _post_connect(self, conn: AsyncConnection) -> None:
-        """Enable write-ahead logging for better concurrency on file-backed databases."""
+        """Enable write-ahead logging; the setting persists in a file-backed database."""
         await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
 
     async def initialize(self) -> None:
-        """Initialize the base schema, then attempt to set up the FTS5 derived indexes.
+        """Implement ``MetadataStore.initialize``, then set up the FTS5 tables.
 
-        If setup fails, a warning is logged and :meth:`native_text_search` returns ``None``.
+        A failure of the FTS5 setup logs a warning and does not raise.
         """
         await super().initialize()
         await self._setup_fts5()
 
     async def _setup_fts5(self) -> None:
-        """Create the FTS5 derived tables; set ``_nts`` on success, log and skip on failure.
+        """Create the FTS5 tables and backfill the word table; set ``_nts`` on success, log and skip on failure.
 
-        Two derived representations are built over the same ``raw_text``: ``search_fts``
-        (``tokenize='trigram'``) backs REGEX substring pruning, and ``search_fts_words``
-        (``tokenize='unicode61'``) backs whole-word FULLTEXT.  ``unicode61`` is the default
-        FTS5 tokenizer (available wherever FTS5 is), has no minimum token length, and
-        case-folds — so sub-trigram terms such as ``s3`` are first-class word tokens.
-        After the tables exist, :meth:`_backfill_word_index` rebuilds the word table from
-        ``raw_text`` for any content whose word-index row is missing.
+        ``unicode61`` has no minimum token length, so a term shorter than a trigram, such as ``s3``,
+        is a word token.
         """
         try:
             async with self._operation():
@@ -361,23 +354,15 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
             )
 
     async def _backfill_word_index(self) -> None:
-        """Rebuild the ``unicode61`` word index from stored ``raw_text`` (idempotent, resumable).
+        """Insert into ``search_fts_words`` each of this provider's text rows that the table lacks.
 
-        On every init, insert into ``search_fts_words`` each ``search_text_artifacts`` row
-        for the active provider that is absent from the word table, matched on the full
-        identity ``(provider_key, params_hash, content_hash)``.  This anti-join inserts only
-        the missing rows, so a re-run after an interrupted build completes it without
-        duplicating rows — FTS5 has no unique constraint on the identity, so a "run once if
-        empty" guard would double-insert and produce duplicate ``SearchResult``s.
+        The method is idempotent and resumable.  It reads no blob and decodes nothing; its source is
+        ``search_text_artifacts``.
 
-        Reads only the content-addressed text already resident in the metadata store: no blob
-        reads, no content re-decode, and ``params_hash`` is unchanged (it keys the
-        tokenizer-independent ``raw_text`` and is shared with the trigram representation).
-        Keying on the full identity — not ``content_hash`` alone — is required so an old or
-        partial row under a different key cannot mask a missing current row.
-
-        Runs inside the ``_setup_fts5`` operation on the live connection; commits so an interrupted
-        init self-heals on the next initialization.
+        Rows match on the full key ``(provider_key, params_hash, content_hash)``.  A "run once if
+        empty" guard would be a wrong fix: FTS5 has no unique constraint, so a re-run after an
+        interrupted build would insert duplicate rows.  Matching on ``content_hash`` alone would also be
+        wrong: a row under another key would hide a missing current row.
         """
         async with self._operation():
             await self._db.exec_driver_sql(
@@ -397,5 +382,5 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
             )
 
     def native_text_search(self) -> _SQLiteNativeTextSearch | None:
-        """Return the FTS5-backed NativeTextSearch capability, or None if unavailable."""
+        """Implement ``MetadataStore.native_text_search``; ``None`` when the FTS5 setup failed."""
         return self._nts

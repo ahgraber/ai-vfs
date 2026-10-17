@@ -29,10 +29,10 @@ def decode_for_index(
 ) -> tuple[str | None, SearchArtifact | None]:
     """Decode ``content`` as UTF-8 for the native text index.
 
-    Returns ``(text, None)``.  Content that is not valid UTF-8 is a content-level failure,
-    not an error: a warning is logged and ``(None, artifact)`` is returned, where ``artifact``
-    is the ``unsupported`` artifact to record under ``params_hash``.  Indexing the text and
-    storing the artifact stay with the caller, inside the caller's transaction.
+    Returns ``(text, None)`` for valid UTF-8.  Content that is not valid UTF-8 is not an error:
+    the call logs a warning and returns ``(None, artifact)``, where ``artifact`` is the
+    ``unsupported`` artifact to record under ``params_hash``.  The caller indexes the text and
+    stores the artifact, inside the caller's transaction.
     """
     try:
         return content.decode("utf-8"), None
@@ -81,12 +81,14 @@ class IndexMaintenance:
         return nts.params_hash if profile is None else profile[0]
 
     async def propagate_search_meta(self, source: VersionMeta, *, new_version_id: str, path: str) -> dict:
-        """Copy an accepted manifest or derive the native artifact under the serving profile.
+        """Return the ``search_meta`` for a new version that has ``source``'s content.
 
-        Without the capability the manifest is empty: an artifact the source kept from when
-        the store had the capability is not copied, since nothing can serve it.  ``path`` is
-        where the new version publishes; it names the file in the warning for content that is
-        not valid UTF-8.
+        When ``source`` holds a native artifact for its current content under an accepted params
+        hash, the call returns ``source.search_meta`` unchanged.  Otherwise it indexes the content
+        under the serving profile and adds the resulting artifact.  Without the capability the
+        result is empty: an artifact that ``source`` kept from when the store had the capability
+        is not copied, since nothing can serve it.  ``path`` is where the new version publishes;
+        it names the file in the warning for content that is not valid UTF-8.
         """
         nts = self._meta.native_text_search()
         if nts is None:
@@ -191,7 +193,12 @@ class IndexMaintenance:
         )
 
     async def retire_profile(self, provider_key: str, *, params_hash: str) -> None:
-        """Retire a non-serving profile and sweep its derived text artifacts."""
+        """Retire a non-serving profile and delete its derived text artifacts.
+
+        Raises:
+            ValueError: ``params_hash`` is the serving profile, or the store has no native capability
+                for ``provider_key``.
+        """
         nts, serving, accepted = await self._require_profile(provider_key)
         if params_hash == serving:
             raise ValueError("cannot retire the serving index profile")
@@ -203,7 +210,8 @@ class IndexMaintenance:
     async def _require_profile(self, provider_key: str) -> tuple[NativeTextSearch, str, set[str]]:
         """Return the native capability with its serving and accepted params hashes.
 
-        Raises ``ValueError`` when the store has no native capability for ``provider_key``.
+        Raises:
+            ValueError: The store has no native capability for ``provider_key``.
         """
         nts = self._meta.native_text_search()
         if nts is None or nts.provider_key != provider_key:

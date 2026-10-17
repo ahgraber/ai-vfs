@@ -39,7 +39,7 @@ def _read_rules_with_shadowing_denies(
 def _sql_prefix(path_column: Any, *, prefix: str) -> Any:
     """Compile ``prefix_matches(prefix, path=path)`` to SQL for ``path_column``.
 
-    Mirrors the evaluator's two arms exactly: the path equals the prefix, or the path is
+    Mirrors the evaluator's two arms: the path equals the prefix, or the path is
     under the prefix at a segment boundary.  ``path_startswith`` matches the prefix literally, so a ``_``,
     ``%``, ``*`` or ``?`` in a granted prefix is not a wildcard.
     """

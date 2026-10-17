@@ -77,7 +77,11 @@ class VFSConfig(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def _refuse_removed_settings(cls, data: Any) -> Any:
-        """Raise ``ValueError`` naming a removed setting that is passed or set in the environment."""
+        """Refuse a removed setting, whether passed as an argument or set in the environment.
+
+        Raises:
+            ValueError: A removed setting is present.  The message names the setting.
+        """
         variables = {name.upper() for name in os.environ}
         for name, reason in _REMOVED_SETTINGS.items():
             variable = f"{cls.model_config['env_prefix']}{name.upper()}"

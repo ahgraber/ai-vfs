@@ -1,6 +1,6 @@
 """Shared SQLAlchemy Core schema for the SQL metadata adapters.
 
-A single :class:`~sqlalchemy.MetaData` and table set is shared by the SQLite
+A single ``sqlalchemy.MetaData`` and table set is shared by the SQLite
 (``aiosqlite``) and PostgreSQL (``asyncpg``) adapters so both backends use one
 schema definition and one CAS implementation.  This module declares tables only
 (SQLAlchemy Core) — no ORM session, declarative base, or relationships.

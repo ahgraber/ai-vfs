@@ -1,4 +1,9 @@
-"""VFS orchestrator — the main entry point for file system operations."""
+"""The ``VFS`` class: the entry point that every file operation passes through.
+
+``VFS`` checks the principal's grants, then coordinates the metadata store, the blob store, the search
+pipeline, the execution providers, and the audit log.  The module also holds the private helpers that the
+operations share: the trash-prefix rules, the publish and retry logic, and the move planning.
+"""
 
 from __future__ import annotations
 
@@ -305,7 +310,7 @@ def _apply_run_diagnostics(
     A failed run with no stderr of its own gets the stderr it wrote before the failure, or the
     truncation notices it recorded when its timeout cancelled it.
 
-    A bash command can catch the FS-port's listing refusal (``du`` does) and still exit 0,
+    A bash command can catch the FS-port's listing refusal (``du`` does) and still exit 0 or non-zero,
     which would turn a refused listing into a partial result that looks complete.  A
     Python run keeps the ordinary contract: code that catches the error handled it.
     """
@@ -541,11 +546,15 @@ class VFS:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
 
         A trash entry is governed by the path it held before displacement, so a rule on the
-        trash prefix never exposes a displaced file. Deciding
-        that needs the entry itself, so a trash path the principal may not use and one that
-        does not exist both raise the same ``NotFoundError``; a different error would reveal
-        which entries exist. The trash root itself is readable by every principal; listing it
-        shows only the entries the principal may read.
+        trash prefix never exposes a displaced file.  Deciding that needs the entry itself, so a
+        trash path the principal may not use and one that does not exist both raise the same
+        ``NotFoundError``; a different error would reveal which entries exist.  The trash root is
+        readable by every principal; listing it shows only the entries the principal may read.
+
+        Raises:
+            PermissionDeniedError: the principal lacks ``operation`` on a path outside the trash.
+            NotFoundError: a trash path does not exist or the principal may not use it, or a trash
+                directory holds no entry the principal may read.
         """
         if operation == "read" and dir_prefix(path) == TRASH_PREFIX:
             return
@@ -632,7 +641,7 @@ class VFS:
         version number: a mismatch means another version became current first, or the file is
         gone, and it raises ``VersionCollisionError`` so the caller's retry loop re-reads the
         path.  A stale publish therefore never replaces a newer current version, even when GC
-        has reclaimed the version number it reuses.  ``RetryableTransactionError`` from the
+        has reclaimed the row of the version number the stale write would duplicate.  ``RetryableTransactionError`` from the
         store reaches the caller unchanged: it reports a failed transaction, not a version race.
         """
         if expected_version is not None:
@@ -703,7 +712,8 @@ class VFS:
         GC may have reclaimed the hash after the caller read the version that references it;
         the touch then re-registers the hash without bytes. The fresh touch keeps GC from
         claiming the hash again within the grace window, so a byte check made after it holds
-        until the new version publishes.
+        until the new version publishes, provided the publish finishes within
+        ``gc_blob_grace_seconds``.
         """
         await self._touch_within_fence_wait_budget(content_hash)
         if not await self._blob.exists(content_hash=content_hash):
@@ -1752,10 +1762,13 @@ class VFS:
         return Page(items=items, next_cursor=next_cursor)
 
     async def _refuse_readable_file_scope(self, path: str, *, namespace_id: str, principal_id: str) -> None:
-        """Raise ``ValueError`` when ``path``, a scope given without a trailing slash, names a readable file.
+        """Refuse ``path``, a search scope given without a trailing slash, when it names a readable file.
 
         A file the principal may not read is not refused, so the search answers as it would
         for a path that holds nothing (``InvisiblePruning``).
+
+        Raises:
+            PathRefusedError: ``path`` names a live file the principal may read.
         """
         file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
         if file_meta is None or file_meta.is_deleted:
@@ -1773,8 +1786,10 @@ class VFS:
         """Return the store's native text search for ``search_type``, refusing a search this VFS cannot serve.
 
         Returns ``None`` for GLOB and FIND, and for REGEX when the store lacks the capability.
-        Raises ``ValueError`` for an unsupported search type or a FULLTEXT query with too
-        many terms, and ``SearchTypeUnsupportedError`` for FULLTEXT without the capability.
+
+        Raises:
+            ValueError: the search type is unsupported, or a FULLTEXT query has too many terms.
+            SearchTypeUnsupportedError: the search type is FULLTEXT and the store lacks the capability.
         """
         if search_type not in _SEARCH_TYPES:
             raise ValueError(

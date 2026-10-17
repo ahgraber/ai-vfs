@@ -45,7 +45,10 @@ async def diff(
     older: int | None = None,
     newer: int | None = None,
 ) -> dict:
-    """Unified diff between two versions of `path` (defaults to the two newest)."""
+    """Return a unified diff between two versions of `path`; `older` and `newer` default to the two newest.
+
+    A path with fewer than two versions returns an empty diff and a `note`, whatever `older` and `newer` say.
+    """
     session = Session(vfs, namespace_id=namespace_id, principal_id=principal_id)
     history = (await session.versions(path, limit=2)).items  # the two newest
     if len(history) < 2:

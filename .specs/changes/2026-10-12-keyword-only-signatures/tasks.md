@@ -177,4 +177,7 @@ A test that pins a signature shape changes with the signature, because this chan
 
 ## 13. Elective (user)
 
-- [ ] 13.1 Docstring audit: review the docstrings of the whole codebase for slop, then elicit and follow the user's guidance on quality.
+- [x] 13.1 Docstring audit: review the docstrings of the whole codebase for slop, then elicit and follow the user's guidance on quality.
+  Result (2026-10-17): the docstrings that render on the docs site were rewritten as reference pages, and the docs site parses them as labeled sections.
+  The docstrings that do not render (`src/vfs` and the demo backend, except agent tools and route handlers) were reviewed for a maintainer reader: protocol implementations name the protocol method and state only what differs, and private docstrings keep only what the body does not show.
+  Only docstrings and comments changed; 2106 passed and 5 skipped.

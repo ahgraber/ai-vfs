@@ -1,17 +1,14 @@
 """Best-effort discovery of a model's context window from the inference endpoint.
 
-The demo's local `omlx` server exposes each model's context window on the OpenAI-shape
-`GET /v1/models` list as a non-standard `max_model_len` field. This probe reads it so the
-history compactor's budget tracks the real window instead of a hand-set guess.
+The demo's local `omlx` server lists each model's context window in the non-standard
+`max_model_len` field of the OpenAI-shape `GET /v1/models` response. This probe reads it
+so the history compactor's budget follows the real window.
 
-It is best-effort and degrades to the configured fallback on any failure: endpoint down,
-model not listed, the window field absent or null, or an endpoint that doesn't serve the
-field at all. The probe is therefore tightly coupled to the assumption that inference is
-`omlx`: `omlx` keys the window as `max_model_len`, and the model-metadata layer is
-OpenAI-shaped (there is no Anthropic-style models endpoint even though the same server
-speaks the Anthropic *messages* API). The candidate key list also covers Anthropic's
-`max_input_tokens` and other local servers' spellings, but a stock OpenAI endpoint that
-omits the field always falls back to `AIVFS_CONTEXT_TOKENS`.
+The probe returns the configured fallback on any failure: endpoint down, model not
+listed, or the window field absent or null. It assumes the server is `omlx`, which
+serves only the OpenAI-shape models list. The candidate keys also include Anthropic's
+`max_input_tokens` and other local servers' spellings. A stock OpenAI endpoint omits the
+field, so it always uses the fallback `AIVFS_CONTEXT_TOKENS`.
 """
 
 from __future__ import annotations

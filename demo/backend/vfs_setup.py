@@ -1,10 +1,8 @@
-"""Ephemeral VFS lifecycle for the demo — built on a temp dir, torn down on exit.
+"""Ephemeral VFS lifecycle for the demo: built in a temp directory, deleted on exit.
 
-The point: your real files are never exposed. The
-store is a throwaway SQLite + local-blob VFS under a temp directory, seeded with
-this repo's own contract specs so the agent has real material to explore and edit.
-Nothing persists across restarts — this is a "works on my machine" demo, not a
-deployable service.
+The store is a SQLite metadata store and a local blob store under the temp directory.
+It is seeded with a copy of this repo's specs, so the agent never reaches the real files.
+Nothing persists across restarts.
 """
 
 from __future__ import annotations
@@ -29,7 +27,10 @@ class DemoWorld:
 
 
 async def build_world(repo_root: pathlib.Path) -> DemoWorld:
-    """Construct the ephemeral VFS, provision principals, and seed the repo's specs."""
+    """Build the ephemeral VFS with an admin and an agent principal, and seed it with the repo's specs.
+
+    The agent principal has every operation the admin has except `admin`.
+    """
     tmp_dir = tempfile.mkdtemp(prefix="vfs-demo-")
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_dir}/demo.db",
@@ -67,7 +68,10 @@ async def build_world(repo_root: pathlib.Path) -> DemoWorld:
 
 
 async def _seed_specs(vfs: VFS, *, namespace_id: str, principal_id: str, repo_root: pathlib.Path) -> list[str]:
-    """Write the baseline specs into the VFS; return the VFS paths created."""
+    """Write `NORTH-STAR.md` and each `specs/*/spec.md` into the VFS; return the VFS paths written.
+
+    Skips a missing source file.
+    """
     session = Session(vfs, namespace_id=namespace_id, principal_id=principal_id)
     sources: list[tuple[pathlib.Path, str]] = [(repo_root / ".specs" / "NORTH-STAR.md", "/NORTH-STAR.md")]
     for spec in sorted((repo_root / ".specs" / "specs").glob("*/spec.md")):
@@ -83,6 +87,6 @@ async def _seed_specs(vfs: VFS, *, namespace_id: str, principal_id: str, repo_ro
 
 
 async def teardown_world(world: DemoWorld) -> None:
-    """Close the VFS and delete the temp store — the counterpart to `build_world`."""
+    """Close the VFS and delete the temp directory that `build_world` created."""
     await world.vfs.close()
     shutil.rmtree(world.tmp_dir, ignore_errors=True)

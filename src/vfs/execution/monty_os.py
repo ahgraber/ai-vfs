@@ -1,23 +1,17 @@
-"""MontyVfsOS — mount the FS-port as Monty's native filesystem.
+"""Monty's filesystem, backed by the FS-port: sandboxed ``open``, ``pathlib``, and ``os`` calls run through the VFS.
 
-This is an **interpreter-level virtual filesystem**: a proxy into the governed
-VFS, not an OS/FUSE mount. The host operating-system filesystem is never
-attached or exposed to the sandbox. Sandboxed code's ``open``/``pathlib``/``os``
-path operations are intercepted by Monty and routed here, where each call drives
-the asynchronous FS-port — and therefore the VFS's permission and audit
-enforcement.
+The sandbox never sees the host filesystem.  Monty intercepts the script's file operations and
+calls ``MontyVfsOS``, which passes each one to the async FS-port, so the VFS permission and audit
+checks apply.
 
-Monty dispatches these filesystem callbacks **off** the host event-loop thread
-(``same_thread = False``). Each synchronous callback bridges to
-the async FS-port via ``asyncio.run_coroutine_threadsafe(coro, host_loop).result()``,
-which blocks only the calling worker thread while the coroutine runs on the host
-loop — no re-entrancy and no loop starvation.
+Monty calls these methods from a worker thread, not the host event-loop thread.  Each method
+submits its coroutine to the host loop with ``asyncio.run_coroutine_threadsafe`` and blocks the
+worker thread on the result.
 
-A VFS error raised inside a bridged callback (``PermissionDeniedError``,
-``NotFoundError``, …) is captured in a shared sentinel so the provider can
-re-raise it after Monty's exception downcast, letting ``vfs.execute``'s
-translation table map it to its real ``error_type`` rather than a generic
-provider/internal error.
+A VFS error raised in a bridged call is stored in a shared list, and the script receives the
+``sandbox_view`` of it.  Monty converts exceptions to built-in types, which loses the VFS error
+type.  The provider re-raises the stored error after the run, so ``VFS.execute`` reports the
+real ``error_type``.
 """
 
 from __future__ import annotations
@@ -37,7 +31,11 @@ if TYPE_CHECKING:
 
 
 class MontyVfsOS(AbstractOS):
-    """Adapter mapping Monty's ``Path.*``/``Open``/``os`` operations onto the FS-port."""
+    """Monty's ``AbstractOS`` over an ``FsPort``.
+
+    ``error_sink`` receives the first VFS error raised in a bridged call.
+    ``loop`` is the host event loop that runs the FS-port coroutines.
+    """
 
     def __init__(
         self,
@@ -53,11 +51,11 @@ class MontyVfsOS(AbstractOS):
     # --- sync→async bridge -----------------------------------------------------
 
     def _await(self, coro: Any) -> Any:
-        """Drive an async FS-port coroutine to completion from a worker thread.
+        """Run ``coro`` on the host loop and block the calling worker thread until it finishes.
 
-        Captures the first VFS error so the provider can re-raise it with its
-        identity intact after Monty downcasts the exception; the script sees its
-        :func:`sandbox_view`.
+        Raises:
+            VFSError: the ``sandbox_view`` of the error ``coro`` raised.  The first such error is also
+                appended to ``error_sink``.
         """
         try:
             return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
@@ -127,9 +125,9 @@ class MontyVfsOS(AbstractOS):
     def path_append_text(self, path: PurePosixPath | MontyFileHandle, data: str) -> int:  # noqa: PLR0917
         """Append UTF-8 ``data`` to ``path``; return the character count.
 
-        Monty routes writes to an ``open(path, 'w'|'a')`` handle through append
-        (the open-time effect truncated/created the file). The whole-file FS-port
-        has no append primitive, so this reads the current bytes and rewrites.
+        Monty routes every write to a file opened with ``open(path, 'w')`` or ``'a'`` through
+        append, after ``path_open`` has truncated or created the file.  The FS-port has no append
+        operation, so this reads the whole file and writes it back with ``data`` added.
         """
         self._append(self._path(path), data=data.encode("utf-8"))
         return len(data)
@@ -147,10 +145,15 @@ class MontyVfsOS(AbstractOS):
         self._await(self._fs.write(path=path, data=existing + data))
 
     def path_open(self, path: PurePosixPath, mode: str) -> MontyFileHandle:  # noqa: PLR0917
-        """Perform the ``open(path, mode)`` open-time effect against the VFS.
+        """Apply the open-time effect of ``open(path, mode)`` and return the handle.
 
-        ``r`` verifies the file exists; ``w`` truncates/creates; ``a`` creates if
-        missing. Permission and not-found errors propagate through the bridge.
+        Mode ``r`` checks that the file exists.  Mode ``w`` truncates the file, or creates it empty.
+        Mode ``a`` creates the file empty when it is missing.
+
+        Raises:
+            FileNotFoundError: mode is ``r`` and no file exists at ``path``.
+            PermissionDeniedError: the principal lacks the grant a mode needs.  Mode ``r`` needs ``read``.
+                Mode ``w`` needs ``write``.  Mode ``a`` needs ``read``, and ``write`` when it creates the file.
         """
         handle = MontyFileHandle(str(path), mode)
         action = handle.mode[0]
@@ -168,14 +171,18 @@ class MontyVfsOS(AbstractOS):
     # --- mutating directory / namespace ops -----------------------------------
 
     def path_mkdir(self, path: PurePosixPath, parents: bool, exist_ok: bool) -> None:  # noqa: ARG002, PLR0917
-        """Create nothing at ``path`` (directories are implicit prefixes); refused where the principal may not write."""
+        """Create nothing, because a directory exists only as the prefix of a file.
+
+        Raises:
+            PermissionDeniedError: the principal has no ``write`` grant on ``path``.
+        """
         self._await(self._fs.mkdir(path=str(path)))
 
     def path_rmdir(self, path: PurePosixPath) -> None:  # noqa: ARG002 — directories are implicit
         """No-op: directories are implicit prefixes; removing one removes nothing."""
 
     def path_unlink(self, path: PurePosixPath) -> None:
-        """Tombstone the file at ``path``."""
+        """Delete the file at ``path`` by adding a tombstone version."""
         self._await(self._fs.delete(path=str(path)))
 
     def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:  # noqa: PLR0917

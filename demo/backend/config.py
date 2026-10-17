@@ -1,9 +1,9 @@
 """Runtime configuration for the demo backend.
 
-Every knob is an environment variable with a sane default so the same app drives
-LM Studio, Ollama, or an mlx server without edits. Validation happens here, at the
-process boundary: a bad port or a missing repo root fails loudly at startup rather
-than mid-request.
+Every setting is an environment variable with a default, so the same app drives
+LM Studio, Ollama, or an mlx server without edits. A bad ``AIVFS_API_STYLE``,
+``AIVFS_COMPACT_FRACTION``, or ``AIVFS_CONTEXT_TOKENS`` fails at startup, and so does a
+missing repo root (``Settings.resolve_repo_root``).
 """
 
 from __future__ import annotations
@@ -57,12 +57,15 @@ class Settings(BaseSettings):
 
     @property
     def enabled_sets(self) -> set[str]:
-        """Normalize AIVFS_TOOLS to a set of tool-surface flags.
+        """Return `AIVFS_TOOLS` as a set of tool-surface flags.
 
         Flags: `files` (native file tools), `codemode` (`run_code`), `bash` (`run_bash`),
         `python` (deprecated `run_python`). `all` expands to `{codemode, bash}` and may be
-        combined (e.g. `all,python`). `files` + `codemode` together is allowed but the file
-        tools are exposed only through `run_code` (see `build_agent`).
+        combined (e.g. `all,python`). With `files` and `codemode` both set, `build_agent`
+        exposes the file tools only through `run_code`.
+
+        Raises:
+            ValueError: an entry is not one of the flags or `all`.
         """
         valid = {"files", "codemode", "bash", "python"}
         sets = {s.strip() for s in self.tool_sets.split(",") if s.strip()}
@@ -74,7 +77,11 @@ class Settings(BaseSettings):
         return base | rest
 
     def resolve_repo_root(self) -> pathlib.Path:
-        """Locate the repo root that holds `.specs/` — explicit override, else search upward."""
+        """Return `repo_root`, or the nearest directory at or above the working directory that holds `.specs/`.
+
+        Raises:
+            RuntimeError: no directory holding `.specs/` is found, or `repo_root` has no `.specs/`.
+        """
         if self.repo_root is not None:
             root = self.repo_root
         else:

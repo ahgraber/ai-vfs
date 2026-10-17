@@ -1,13 +1,9 @@
-"""SessionFsPort — the session-backed FS-port implementation.
+"""``SessionFsPort``: the ``FsPort`` implementation backed by a ``Session``.
 
-Every operation routes through the bound :class:`~vfs.session.Session`, so the
-principal's permissions are enforced and state-changing operations are audited
-exactly as for direct VFS calls. The host operating system's filesystem is never
-touched. Operations with no VFS equivalent raise
-:class:`~vfs.errors.UnsupportedOperationError`.
-
-This is the single boundary both sandbox adapters (Monty ``AbstractOS``,
-just-bash ``IFileSystem``) build on.
+Every call goes through the bound ``Session``, so the VFS checks the principal's grants and records
+audit events as for a direct VFS call.
+The host filesystem is never touched.
+Both sandbox adapters (Monty ``AbstractOS``, just-bash ``IFileSystem``) build on this class.
 """
 
 from __future__ import annotations
@@ -28,21 +24,18 @@ if TYPE_CHECKING:
 
 
 class SessionFsPort:
-    """FS-port backed by a VFS :class:`~vfs.session.Session`.
+    """``FsPort`` over a ``Session``.
 
-    Relative paths are resolved through the session's ``cwd`` before delegating,
-    consistent with the shell wrappers in :mod:`vfs.execution.fs_ops`.
+    The class resolves a relative path against the session's working directory, as the shell verbs in
+    ``fs_ops`` do.
 
-    Resource governance
-    -------------------
-    This is the surface a sandbox mounts as its native filesystem (Monty
-    ``AbstractOS``, just-bash ``IFileSystem``), so it — not just the injected
-    ``FsOperations`` verbs — must enforce ``ResourceLimits``.  Each operation is
-    charged against the shared ``max_operations`` budget, reads are refused
-    before the blob is fetched when the target exceeds ``max_read_bytes``, and
-    writes are refused when the payload exceeds ``max_write_bytes``.  ``resource_limits`` /
-    ``counter`` default to ``None`` (no enforcement) for direct/trusted
-    construction; ``vfs.execute`` always supplies both for sandboxed runs.
+    The class enforces ``ResourceLimits`` itself, because a sandbox mounts it as its filesystem and
+    never calls the ``FsOperations`` verbs.
+    Each call uses one operation from the ``counter`` budget.
+    ``read`` checks the file size before it fetches the blob.
+    ``resource_limits`` and ``counter`` default to ``None``, which disables enforcement.
+    ``VFS.execute`` supplies both for a sandboxed run.
+    ``diagnostics`` receives the flag set when ``list`` refuses a listing.
     """
 
     def __init__(
@@ -60,21 +53,22 @@ class SessionFsPort:
 
     @property
     def cwd(self) -> str:
-        """The bound session's current working directory (for sandbox cwd alignment)."""
+        """Return the session's working directory, so a sandbox can start in the same directory."""
         return self._session.pwd()
 
     def _resolve(self, path: str) -> str:
         return resolve_path(path, cwd=self._session.pwd())
 
     def _account(self) -> None:
-        """Charge one operation against the shared budget (raises when exhausted)."""
+        """Use one operation from the budget, and raise ``OperationBudgetExceededError`` when none is left."""
         if self._counter is not None:
             self._counter.check_and_increment()
 
     async def _enforce_read_size(self, resolved: str) -> None:
-        """Raise if the file at ``resolved`` exceeds ``max_read_bytes``.
+        """Raise ``ResourceLimitExceededError`` if the file at ``resolved`` is larger than ``max_read_bytes``.
 
-        Raises as ``Session.stat`` does for a missing or unreadable path; never fetches the blob.
+        The check reads the file's metadata and never fetches the blob.
+        A missing or unreadable path raises what ``Session.stat`` raises.
         """
         if self._limits is None or self._limits.max_read_bytes is None:
             return
@@ -82,7 +76,7 @@ class SessionFsPort:
             raise ResourceLimitExceededError(_oversized_message(self._limits.max_read_bytes))
 
     def _enforce_write_size(self, data: bytes) -> None:
-        """Raise if ``data`` exceeds ``max_write_bytes``."""
+        """Raise ``ResourceLimitExceededError`` if ``data`` is larger than ``max_write_bytes``."""
         if self._limits is None or self._limits.max_write_bytes is None:
             return
         if len(data) > self._limits.max_write_bytes:
@@ -91,28 +85,23 @@ class SessionFsPort:
             )
 
     async def read(self, *, path: str) -> bytes:
-        """Return the current content of ``path`` (refused when over ``max_read_bytes``)."""
+        """Implement ``FsPort.read``; the size check runs before the blob is fetched."""
         self._account()
         resolved = self._resolve(path)
         await self._enforce_read_size(resolved)
         return await self._session.read(resolved)
 
     async def write(self, *, path: str, data: bytes) -> int:
-        """Write ``data`` (last-writer-wins) and return the new version number.
-
-        Refused when ``data`` exceeds ``max_write_bytes``.
-        """
+        """Implement ``FsPort.write``; the size check runs before the write."""
         self._account()
         self._enforce_write_size(data)
         version_meta = await self._session.write(self._resolve(path), data=data)
         return version_meta.version_number
 
     async def list(self, *, path: str) -> list[str]:
-        """Return the paths of the files and child directories directly under ``path``, in name order.
+        """Implement ``FsPort.list``.
 
-        A child directory's path ends in ``/``.  With ``max_result_items`` set, a directory
-        holding more children is refused with ``ResourceLimitExceededError`` (and the
-        refusal is recorded on the run's diagnostics) rather than listed in part.
+        A refusal over ``max_result_items`` also sets ``listing_refused`` on the run's diagnostics.
         """
         self._account()
         resolved = self._resolve(path)
@@ -130,7 +119,7 @@ class SessionFsPort:
         return [child.path for child in page.items]
 
     async def stat(self, *, path: str) -> FsStat:
-        """Return an :class:`FsStat` for a file, or a synthesized directory prefix."""
+        """Implement ``FsPort.stat``."""
         self._account()
         return await self._stat(self._resolve(path))
 
@@ -143,17 +132,17 @@ class SessionFsPort:
         return FsStat(size=entry.size, is_dir=False, version_number=entry.current_version_number)
 
     async def exists(self, *, path: str) -> bool:
-        """Return True if ``path`` is an existing file or a non-empty directory prefix."""
+        """Implement ``FsPort.exists``."""
         self._account()
         return await self._session.lookup(self._resolve(path)) is not None
 
     async def delete(self, *, path: str) -> None:
-        """Tombstone the file at ``path``."""
+        """Implement ``FsPort.delete``."""
         self._account()
         await self._session.delete(self._resolve(path))
 
     async def move(self, *, src: str, dst: str, replace: bool = False) -> int:
-        """Rename a file, charging one operation against the shared budget."""
+        """Implement ``FsPort.move``."""
         self._account()
         version = await self._session.move(
             src=self._resolve(src),
@@ -163,30 +152,26 @@ class SessionFsPort:
         return version.version_number
 
     async def mkdir(self, *, path: str) -> None:
-        """Check the write grant on ``path`` and create nothing (directories are implicit prefixes).
-
-        Raises ``PermissionDeniedError`` where the principal may not write; the call is
-        charged against the budget either way.
-        """
+        """Implement ``FsPort.mkdir``."""
         self._account()
         await self._session.require_permission(dir_prefix(self._resolve(path)), operation="write")
 
     # --- Operations above the floor (no VFS equivalent) -----------------------
 
     def symlink(self, *, path: str) -> NoReturn:
-        """Symbolic links have no VFS equivalent; charged, then refused."""
+        """Implement ``FsPort.symlink``; the call uses one operation from the budget before it raises."""
         self._unsupported("symlink")
 
     def readlink(self, *, path: str) -> NoReturn:
-        """Symbolic links have no VFS equivalent; charged, then refused."""
+        """Implement ``FsPort.readlink``; the call uses one operation from the budget before it raises."""
         self._unsupported("readlink")
 
     def chmod(self, *, path: str) -> NoReturn:
-        """Permission modes have no VFS equivalent; charged, then refused."""
+        """Implement ``FsPort.chmod``; the call uses one operation from the budget before it raises."""
         self._unsupported("chmod")
 
     def utime(self, *, path: str) -> NoReturn:
-        """Modification-time changes have no VFS equivalent; charged, then refused."""
+        """Implement ``FsPort.utime``; the call uses one operation from the budget before it raises."""
         self._unsupported("utime")
 
     def _unsupported(self, op: str) -> NoReturn:

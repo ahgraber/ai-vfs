@@ -4,11 +4,10 @@ Revision ID: 0001_initial_schema
 Revises:
 Create Date: 2026-05-22
 
-Creates the metadata schema (files, versions, permissions, audit, names,
-namespaces, principals) shared by the SQLite and PostgreSQL adapters. JSON columns use
-the portable variant from ``vfs.stores.schema`` so they render as JSONB on PostgreSQL
-and TEXT-backed JSON on SQLite. Booleans are stored as integer flags and timestamps as
-ISO-8601 text, identically across both dialects.
+Creates the metadata tables (files, versions, permissions, audit_events, names, namespaces, principals)
+and their indexes, with the same layout on SQLite and PostgreSQL.
+JSON columns use the portable variant: JSONB on PostgreSQL, TEXT-backed JSON on SQLite.
+Booleans are ``Boolean`` columns without a CHECK constraint, and timestamps are ISO-8601 text.
 """
 
 from __future__ import annotations

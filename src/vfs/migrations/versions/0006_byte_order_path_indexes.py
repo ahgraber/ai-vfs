@@ -6,10 +6,16 @@ Create Date: 2026-09-25
 
 Path order and path keysets compare with ``COLLATE "C"`` so paging is byte order whatever
 the database's locale.  An index on the default collation cannot serve those comparisons,
-so these indexes keep ordered listing and keyset seeks index-served.
+so ordered listing and keyset seeks need indexes on the "C" collation.
 
-A ``COLLATE "C"`` btree also serves ``LIKE 'prefix%'`` as an index range, so the
-``text_pattern_ops`` index from ``0005`` is redundant and is dropped.
+On PostgreSQL, the upgrade adds ``idx_files_ns_path_c`` on ``(namespace_id, path COLLATE "C")`` and
+``idx_files_ns_parent_path_c`` on ``(namespace_id, parent_path, path COLLATE "C")``.
+A ``COLLATE "C"`` btree also serves ``LIKE 'prefix%'`` as an index range, so the upgrade drops the
+``text_pattern_ops`` index ``idx_files_ns_path_pattern`` from ``0005``.
+On SQLite, the migration does nothing.
+
+The index builds are plain ``CREATE INDEX``, which blocks writes to ``files`` until each build finishes.
+On a large database, run the upgrade in a maintenance window.
 """
 
 from __future__ import annotations

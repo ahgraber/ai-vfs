@@ -4,22 +4,24 @@ Revision ID: 0002_search_text_artifacts
 Revises: 0001_initial_schema
 Create Date: 2026-06-09
 
-Adds the content-addressed text-index table used by the NativeTextSearch capability on
-SQLite (FTS5) and PostgreSQL (tsvector + pg_trgm).
+Adds the content-addressed ``search_text_artifacts`` table, which holds the decoded text that native text
+search indexes.
 
-CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content, making the
-metadata database content-bearing at blob-store sensitivity.  Protect accordingly.
+``search_text_artifacts`` stores decoded file content, so the metadata database holds content at the
+sensitivity of the blob store.
+Protect it accordingly.
 
-Dialect-specific derived indexes:
+On PostgreSQL, the upgrade runs ``CREATE EXTENSION IF NOT EXISTS pg_trgm``, so the migrating role must be
+allowed to create extensions.
+It then builds a GIN index with ``gin_trgm_ops`` on ``raw_text`` for the ``LIKE '%literal%'`` prefilter of
+regex queries.
+The table is new, so the index build does not block writes.
+Full-text ranking computes ``to_tsvector()`` at query time; the table has no stored tsvector column.
 
-* **PostgreSQL**: a GIN index using ``gin_trgm_ops`` on ``raw_text`` (created here via
-  ``pg_trgm`` extension) accelerates the ``LIKE '%literal%'`` prefilter of regex queries.  The ``tsvector``
-  used for fulltext ranking is computed inline at query time (``to_tsvector()``) rather
-  than stored, to keep the schema cross-dialect.
-* **SQLite**: the FTS5 virtual table ``search_fts`` is a *derived* index created by
-  ``SQLiteMetadataStore.initialize()`` — not here — because ``CREATE VIRTUAL TABLE`` with
-  ``tokenize='trigram'`` requires SQLite ≥ 3.34 and would break older environments that
-  only use this migration for schema setup.
+On SQLite, the migration creates no full-text index.
+``SQLiteMetadataStore.initialize()`` creates the FTS5 virtual tables, because ``tokenize='trigram'`` needs
+SQLite 3.34 or later and creating them here would break older environments that use the migration only for
+schema setup.
 """
 
 from __future__ import annotations

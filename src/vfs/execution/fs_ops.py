@@ -1,18 +1,13 @@
-"""FsOperations dataclass and fs_operations_for factory.
+"""``FsOperations``, the shell verbs a sandbox calls, and ``fs_operations_for``, which binds them to a session.
 
-``FsOperations`` is the session-bound bridge between a sandboxed execution
-provider and the VFS.  Every callable in the dataclass is wrapped by a shared
-``OperationCounter`` that raises ``OperationBudgetExceededError`` once the
-``max_operations`` budget is exhausted.
+Every verb uses one operation from a shared ``OperationCounter``.
+The counter raises ``OperationBudgetExceededError`` once the ``max_operations`` budget is spent.
 
-Behavior
---------
-- ``ls``, ``grep``, ``find``, and ``glob`` are thin views over one page of the
-  session operation (``list_children`` or ``search``).  Each returns a page dict
-  ``{"items", "next_cursor", "truncated_by"}``; the page holds at most
-  ``min(limit, max_result_items)`` items, and a ``next_cursor`` passed back to the
-  same verb continues the listing.
-- ``ls(long=True)`` costs one batched stat per page.
+``ls``, ``grep``, ``find``, and ``glob`` each return one page of a session operation (``list_children`` or
+``search``) as ``{"items", "next_cursor", "truncated_by"}``.
+The page holds at most ``min(limit, max_result_items)`` items.
+A ``next_cursor`` passed back to the same verb continues the listing.
+``ls(long=True)`` costs one batched stat per page.
 """
 
 from __future__ import annotations
@@ -44,10 +39,11 @@ _log = logging.getLogger(__name__)
 
 
 class OperationCounter:
-    """Shared counter that raises ``OperationBudgetExceededError`` at the limit.
+    """The count of operations a run has used, against a budget of ``max_operations``.
 
-    The counter is incremented BEFORE the underlying operation is invoked;
-    when the limit is reached the operation is blocked and the error is raised.
+    The verbs and the ``SessionFsPort`` of one run share one counter.
+    A call counts before its operation runs, so a call that then fails still uses one operation.
+    The call that finds the budget spent raises and does not count.
     """
 
     def __init__(self, max_operations: int) -> None:
@@ -55,28 +51,28 @@ class OperationCounter:
         self._count = 0
 
     def check_and_increment(self) -> None:
-        """Increment counter; raise ``OperationBudgetExceededError`` if limit reached."""
+        """Use one operation, or raise ``OperationBudgetExceededError`` when the budget is spent."""
         if self._count >= self._max:
             raise OperationBudgetExceededError(f"Operation budget exhausted ({self._max} operations).")
         self._count += 1
 
     @property
     def count(self) -> int:
-        """Current operation count."""
+        """Return the number of operations used so far."""
         return self._count
 
 
 @dataclass(kw_only=True)
 class RunDiagnostics:
-    """Per-run flags the sandbox surfaces set and ``vfs.execute`` reads after the run.
+    """Per-run flags that the sandbox surfaces set and ``VFS.execute`` reads after the run.
 
     ``output_truncated`` is set when a listing builtin wrote fewer results than existed
     because of ``max_result_items``, and ``notices`` holds the stderr notices it wrote.
     ``listing_refused`` is set when the FS-port refused a directory listing for exceeding
-    ``max_result_items``; ``vfs.execute`` fails a just-bash run that set it even if a
+    ``max_result_items``; ``VFS.execute`` fails a just-bash run that set it even if a
     command caught the refusal.
     ``failure`` holds the first VFS error that ended a just-bash run, and ``stderr`` what the
-    run had written to standard error by then; ``vfs.execute`` reports the failure with that
+    run had written to standard error by then; ``VFS.execute`` reports the failure with that
     ``stderr``.
     """
 
@@ -135,7 +131,6 @@ class FsOperations:
 
 
 def _error_response(code: str, *, message: str) -> dict:
-    """Return a structured read-error dict with empty lines."""
     return {"lines": [], "error": {"code": code, "message": message}}
 
 
@@ -159,7 +154,6 @@ def _decode_raw(raw: bytes, *, max_read_bytes: int | None, path: str) -> str | d
 
 
 def _oversized_message(max_read_bytes: int) -> str:
-    """Return the error message for a read refused by ``max_read_bytes``."""
     return f"File exceeds max_read_bytes limit ({max_read_bytes} bytes)"
 
 
@@ -177,12 +171,9 @@ async def _check_size_before_read(
     session: Session,
     resource_limits: ResourceLimits,
 ) -> dict | None:
-    """Pre-read size guard: return an oversized error dict before reading if stat shows too large.
+    """Return an ``oversized_read`` error dict when the file is larger than ``max_read_bytes``, else ``None``.
 
-    Returns ``None`` when no size limit is set or the file is within bounds.
-    Returns a structured error dict when ``resource_limits.max_read_bytes`` is set and
-    ``FileStat.size`` exceeds it, so the caller can return the error immediately
-    without ever fetching the blob content.
+    The check uses the file's metadata, so the caller can return the error without fetching the blob.
     """
     if resource_limits.max_read_bytes is None:
         return None
@@ -255,13 +246,11 @@ def _match_item(result: Any) -> dict:
 
 
 async def _op_cd(path: str, *, session: Session, counter: OperationCounter) -> None:
-    """cd: change cwd with budget enforcement."""
     counter.check_and_increment()
     await session.cd(path)
 
 
 async def _op_pwd(*, session: Session, counter: OperationCounter) -> str:
-    """pwd: return cwd with budget enforcement."""
     counter.check_and_increment()
     return session.pwd()
 
@@ -273,15 +262,10 @@ async def _op_cat(
     counter: OperationCounter,
     resource_limits: ResourceLimits,
 ) -> dict:
-    r"""cat: read a file as strict UTF-8.
+    r"""Read a file as strict UTF-8 and return ``{"lines", "error"}``.
 
-    Returns a dict with keys:
-
-    - ``lines``: list of str (split on ``\n`` only; ``\r`` kept in content)
-    - ``error``: None on success, or a dict with ``code`` and ``message`` on failure.
-
-    A file over ``max_read_bytes`` is refused with an error dict before its content
-    is fetched.
+    ``lines`` splits the text on ``\n`` only, and keeps any ``\r`` in the line.
+    ``error`` is ``None``, or a dict with ``code`` and ``message`` for an oversized or binary file.
     """
     decoded = await _read_text(path, session=session, counter=counter, resource_limits=resource_limits)
     if isinstance(decoded, dict):
@@ -333,7 +317,7 @@ async def _op_ls(
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    """ls: one page of the files and child directories directly under ``path``, in name order.
+    """Return one page of the files and child directories directly under ``path``, in name order.
 
     Each item has ``name``, ``path``, ``is_dir``, ``version_number``, and ``updated_at``
     (``None`` for a directory, which has no version).  ``long=True`` adds the current
@@ -382,11 +366,19 @@ async def _op_grep(
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    """grep: one page of REGEX matches for ``pattern`` under ``path``, or in the file ``path`` names.
+    """Return one page of regex matches for ``pattern`` under ``path``, or in the file ``path`` names.
 
-    ``recursive=False`` matches only the files directly under ``path``.  Re-raises
-    ``ReadBudgetExceededError``, ``ReindexRequiredError``, and ``IndexUnavailableError``
-    unchanged; they propagate to the sandbox.
+    ``recursive=False`` matches only the files directly under ``path``.
+
+    Raises:
+        ResourceLimitExceededError: ``path`` names a readable file larger than ``max_read_bytes``.
+        ValueError: ``cursor`` is invalid.  The error is not wrapped.
+        ReadBudgetExceededError: ``path`` is a directory, and the content-read budget (``MAX_CONTENT_READS``)
+            ran out before the page held any match.
+        ReindexRequiredError: ``path`` is a directory on a store with a native text index, and a file in
+            scope lacks a current index entry.
+        IndexUnavailableError: ``path`` is a directory on a store with a native text index, and the index
+            store failed.
     """
     counter.check_and_increment()
     resolved = resolve_path(path, cwd=session.pwd())
@@ -422,11 +414,11 @@ async def _grep_file(
     clamped: bool,
     cursor: str | None,
 ) -> dict:
-    """Grep of one file: its matching lines after the cursor's line number, read directly.
+    """Return one page of the file's matching lines that follow the cursor's line number.
 
-    A search scope is a directory, so it cannot select exactly one file; the file is
-    read after the same ``max_read_bytes`` check as ``cat``.  The cursor holds the last
-    line number returned and is bound to the pattern and path.
+    A search scope is a directory and cannot select one file, so the function reads the file
+    after the same ``max_read_bytes`` check as ``cat``.  The cursor holds the last line number
+    returned and is bound to the pattern and path.
     """
     size = session._vfs._page_limit(page_limit)
     path = file_stat.path
@@ -475,11 +467,10 @@ async def _op_find(
     cursor: str | None = None,
     **predicates: Any,
 ) -> dict:
-    """find: one page of files under ``path`` matching ``predicates`` (FIND).
+    """Return one page of files under ``path`` that match ``predicates``.
 
-    Accepted keyword args map to :class:`~vfs.protocols.search.FindPredicates`
-    fields: ``name``, ``size_min``, ``size_max``, ``mtime_after``,
-    ``mtime_before``, ``type``.
+    ``predicates`` are the fields of ``FindPredicates``: ``name``, ``size_min``, ``size_max``,
+    ``mtime_after``, ``mtime_before``, and ``type``.
     """
     counter.check_and_increment()
     resolved = resolve_path(path, cwd=session.pwd())
@@ -530,7 +521,7 @@ async def _op_glob(
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict:
-    """glob: one page of files matching ``pattern`` (GLOB) under ``path``, or under the cwd without one."""
+    """Return one page of files that match the glob ``pattern`` under ``path``, or under the working directory."""
     counter.check_and_increment()
     scope = resolve_path(path, cwd=session.pwd()) if path is not None else session.pwd()
     scope = dir_prefix(scope)
@@ -551,18 +542,12 @@ async def _op_write(
     resource_limits: ResourceLimits,
     data: bytes,
 ) -> Any:
-    """write: write ``data`` to ``path``.
+    """Write ``data`` to ``path`` and return ``{"version_number", "size", "error"}``.
 
-    Returns a plain marshalable dict ``{"version_number": int, "size": int,
-    "error": None}`` rather than the raw ``VersionMeta`` pydantic model.  Returning
-    the model directly causes Monty to raise ``TypeError: Cannot convert VersionMeta
-    to Monty value`` even when the sandbox discards the return value — and the write
-    side-effect has already committed at that point.
-
-    Refuses with a structured ``oversized_write`` error (``version_number`` ``None``,
-    nothing written) when ``data`` exceeds ``resource_limits.max_write_bytes`` —
-    the injected-verb counterpart of the native-mount write cap, so sandboxed code
-    cannot bypass ``max_write_bytes`` by calling the injected ``write``.
+    When ``data`` is larger than ``max_write_bytes``, the function writes nothing and returns
+    ``version_number`` ``None``, ``size`` 0, and an ``error`` with code ``"oversized_write"``.
+    The cap matches the one ``SessionFsPort`` applies, so sandboxed code cannot bypass it through
+    this verb.
     """
     counter.check_and_increment()
     if resource_limits.max_write_bytes is not None and len(data) > resource_limits.max_write_bytes:
@@ -577,6 +562,9 @@ async def _op_write(
         }
     resolved = resolve_path(path, cwd=session.pwd())
     version_meta = await session.write(resolved, data=data)
+    # Return a plain dict, not the ``VersionMeta`` model.  Monty raises ``TypeError: Cannot convert
+    # VersionMeta to Monty value`` for the model even when the sandbox discards it, and the write has
+    # already committed by then.
     return {"version_number": version_meta.version_number, "size": version_meta.size, "error": None}
 
 

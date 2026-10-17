@@ -35,8 +35,8 @@ class RetryableTransactionError(ConflictError):
 class DestinationExistsError(VFSError):
     """A path is already owned by another file.
 
-    Raised for a move destination, and for a ``write`` or ``copy`` with ``expected_version``
-    when another writer created the path first.
+    Raised when a live file holds a move destination and ``replace`` is false.  Also raised for a
+    ``write`` or ``copy`` with ``expected_version`` when another writer created the path first.
     """
 
 
@@ -116,34 +116,33 @@ class OperationBudgetExceededError(VFSError):
 
 
 class ResourceLimitExceededError(VFSError):
-    """A single content read or write, or a whole-directory listing, exceeded its ``ResourceLimits`` cap.
+    """A read, write, or directory listing in the sandbox exceeded its ``ResourceLimits`` cap.
 
-    Raised by ``SessionFsPort`` when a native-mount read exceeds
-    ``ResourceLimits.max_read_bytes``, a write exceeds ``max_write_bytes``, or a
-    directory listing would hold more than ``max_result_items`` entries.
-    Unlike the injected ``cat``/``head``/``tail`` verbs — which return a
-    structured ``oversized_read`` result — the whole-file FS-port read/write
-    surface must raise, since its contract returns raw ``bytes``/version numbers.
-    The size check for reads is performed via ``stat`` before the blob is
-    fetched, so an oversized file never lands in host memory.
+    ``SessionFsPort`` raises it when a read is larger than ``max_read_bytes``, a write is larger than
+    ``max_write_bytes``, or a listing holds more than ``max_result_items`` entries.
+    The injected ``cat``, ``head``, and ``tail`` verbs return an ``oversized_read`` result instead,
+    because the FS-port methods return raw ``bytes`` or a version number and cannot carry one.
+    The injected ``grep`` verb raises this error for a file larger than ``max_read_bytes``.
+    A read checks the file size from its metadata before it fetches the blob.
     """
 
 
 class PathRefusedError(ValueError):
-    """The VFS refusing an operation on well-formed paths for where they lie or what they name.
+    """The VFS refused an operation on well-formed paths because of where they lie or what they name.
 
     Examples are a write into the trash, a move of a directory into itself, and a search scope
-    that names a file; a malformed path or argument raises a plain ``ValueError``.  Callers see
-    a ``ValueError``; the sandbox matches this subtype so that a refusal fails only its command,
-    while any other ``ValueError``, such as one a store raises, ends the run.  It is not a
-    ``VFSError``, because callers catch refusals as ``ValueError``.
+    that names a file.  A malformed path or argument raises a plain ``ValueError``.
+
+    This class subclasses ``ValueError`` and not ``VFSError``, so callers catch a refusal as a
+    ``ValueError``.  The sandbox matches this subtype: a refusal fails only its command, and any
+    other ``ValueError``, such as one a store raises, ends the run.
     """
 
 
 class UnsupportedOperationError(VFSError):
     """A filesystem operation with no VFS equivalent was requested.
 
-    The VFS has no symbolic links, permission modes, or modification-time
-    metadata, so the FS-port raises this rather than silently succeeding when a
-    sandbox requests ``symlink``/``readlink``/``chmod``/``utime`` and similar.
+    The VFS has no symbolic links, permission modes, or modification-time changes.
+    The FS-port raises this error for ``symlink``, ``readlink``, ``chmod``, and ``utime``
+    instead of succeeding without effect.
     """

@@ -1,37 +1,36 @@
 """MongoDB-backed metadata store, implemented with Motor's async client.
 
-Importable only when the ``mongo`` extra (``motor``) is installed; the URI resolver guards
-the import and raises an actionable error otherwise. ``motor`` is imported at module scope,
-so this module must not be imported unless the driver is present.
+Importable only when the ``mongo`` extra (``motor``) is installed.  ``motor`` is imported at
+module scope, so import this module only after the URI resolver has checked that the driver is
+present.
 
-Mirrors the observable behavior of :class:`~vfs.stores.sql_metadata.BaseSqlMetadataStore`
+The store matches the observable behavior of ``BaseSqlMetadataStore`` in ``vfs.stores.sql_metadata``,
 so files and versions round-trip identically across adapters:
 
 * ``datetime`` fields (``created_at``, ``updated_at``, ``timestamp``) are stored as ISO-8601
-  strings via :meth:`datetime.isoformat` and parsed back with
-  :meth:`datetime.fromisoformat`. Native BSON datetimes are deliberately *not* used because
-  they lose sub-millisecond precision and tz fidelity, which would break exact equality with
-  the Pydantic models and diverge from the SQL adapters.
+  strings through ``datetime.isoformat`` and parsed back with ``datetime.fromisoformat``.
+  Native BSON datetimes are not used: they lose sub-millisecond precision and time-zone
+  information, which would break exact equality with the Pydantic models and diverge from the
+  SQL adapters.
 * ``search_meta`` (versions) and ``detail`` (audit events) are stored as native subdocuments
   (plain dicts).
 * ``Permission.operations`` (a set) is stored as a sorted list and read back as a ``set``.
 
-Connection model: Motor's ``AsyncIOMotorClient`` is concurrency-safe and owns its own
-connection pool, so the store has no transaction ContextVar — concurrent coroutines issue
-operations directly against the client. The client is created lazily in :meth:`initialize`
-(not in ``__init__``), so constructing the store opens no connection.
+Connection model: Motor's ``AsyncIOMotorClient`` is concurrency-safe and owns its connection
+pool, so the store has no per-task transaction state.  Concurrent coroutines issue operations
+directly against the client.  ``initialize`` creates the client, not ``__init__``, so
+constructing the store opens no connection.
 
-Transactions: :meth:`transaction` is a documented best-effort no-op on every MongoDB deployment
-(see :meth:`transaction`). Multi-document callers must order writes so partial failure is
-non-destructive; this store does not thread a session through operations or use
-replica-set transactions.
+Transactions: ``transaction`` yields and opens no session, on every MongoDB deployment.  The
+store runs no multi-document transaction, so the VFS orders its writes to make a partial
+failure non-destructive.
 
-Compare-and-swap: :meth:`put_version` inserts the version document, then advances the
-file's pointer with an update filtered on ``current_version_number``; an update that matches
-nothing is the conflict, and the inserted version document is deleted.
+Compare-and-swap: ``put_version`` inserts the version document, then advances the file's
+pointer with an update filtered on ``current_version_number``.  An update that matches nothing
+is the conflict, and ``put_version`` deletes the inserted version document.
 
-Path prefixes: a prefix becomes an anchored ``$regex`` after :func:`re.escape`, so it
-matches literally.
+Path prefixes: a prefix becomes an anchored ``$regex`` after ``re.escape``, so it matches
+literally.
 """
 
 from __future__ import annotations
@@ -137,18 +136,18 @@ def _visible_files(read_rules: list[Permission]) -> dict[str, Any]:
 
 
 class MongoMetadataStore:
-    """MetadataStore implementation backed by MongoDB via Motor.
+    """``MetadataStore`` on MongoDB through Motor.
 
-    See the module docstring for the connection model, datetime/subdocument storage rules,
-    and the best-effort ``transaction()`` contract.
+    Call ``initialize()`` before reading or writing records, and ``close()`` when done.  The module
+    docstring states the connection model, the storage rules for datetimes and subdocuments, and
+    the transaction behavior.
     """
 
     def __init__(self, uri: str) -> None:
-        """Store the URI; open no connection.
+        """Store the URI and open no connection.
 
-        The resolver passes the full URI (e.g. ``mongodb://host/db``). The client and the
-        resolved database are created in :meth:`initialize`, not here. The database name is
-        the URI path, defaulting to ``"aifs"`` when the path is empty.
+        ``uri`` is the full URI, for example ``mongodb://host/db``.  The database name is the URI path,
+        and ``"aifs"`` when the path is empty.  ``initialize`` creates the client and resolves the database.
         """
         self._uri = uri
         self._client: AsyncIOMotorClient | None = None
@@ -200,10 +199,14 @@ class MongoMetadataStore:
     # --- File operations ---
 
     async def put_file(self, *, file: FileMeta) -> None:
-        """Insert or update a file record; ``DestinationExistsError`` when another file owns the path.
+        """Insert or update the file record, as ``MetadataStore.put_file`` requires.
 
-        On update only the mutable pointer/state fields are overwritten, so re-putting an
-        existing path keeps its original ``created_at``.
+        An update also rewrites ``namespace_id``, ``path``, and ``parent_path``, and keeps ``created_at``.
+
+        Notes:
+            The owner check and the upsert are two calls.  A concurrent insert at the same path can pass
+            the check; the unique ``(namespace_id, path)`` index then raises ``DuplicateKeyError``, which
+            this method does not translate.
         """
         owner = await self._db.files.find_one(
             {"namespace_id": file.namespace_id, "path": file.path},
@@ -245,7 +248,7 @@ class MongoMetadataStore:
         return None if doc is None else self._doc_to_file(doc)
 
     async def lock_files_for_update(self, *, file_ids: list[str]) -> list[FileMeta]:
-        """Return files in identity order; Mongo uses document-level atomic CAS on writes."""
+        """Return the records in id order and lock nothing, as ``MetadataStore.lock_files_for_update`` allows."""
         cursor = self._db.files.find({"id": {"$in": file_ids}}).sort("id", 1)
         return [self._doc_to_file(doc) async for doc in cursor]
 
@@ -262,7 +265,11 @@ class MongoMetadataStore:
             raise ConflictError(f"rename source changed for file {file_id}")
 
     async def rename_dir(self, *, namespace_id: str, src: str, dst: str) -> list[tuple[str, str, str]]:
-        """Rename live prefix members in destination order on the best-effort store."""
+        """Check every destination, then rename the live files below ``src`` one at a time, in destination order.
+
+        The files move without a transaction.  A destination taken after the check, or a file moved by
+        another writer, raises the error of ``rename_file`` and leaves the earlier renames in place.
+        """
         cursor = self._db.files.find(
             {
                 "namespace_id": namespace_id,
@@ -311,10 +318,11 @@ class MongoMetadataStore:
         return self._doc_to_file(updated)
 
     async def restore_from_trash(self, *, file_id: str, src: str, dst: str) -> None:
-        """Restore a displaced file from its observed trash path and clear its former path.
+        """Restore the file with one update filtered on ``(id, src)``, and clear ``former_path``.
 
-        One conditional update on ``(id, src)``, so a concurrent move of the entry
-        raises ``ConflictError`` instead of being overridden.
+        Raises:
+            ConflictError: the file is not at ``src``, or no file has the id.
+            DestinationExistsError: another file owns ``dst``.
         """
         try:
             result = await self._db.files.update_one(
@@ -457,16 +465,10 @@ class MongoMetadataStore:
     # --- Version operations ---
 
     async def put_version(self, *, version: VersionMeta, expected_version: int | None = None) -> None:
-        """Persist a new version and advance the file's current-version pointer.
+        """Insert the version, then advance the file's pointer, as ``MetadataStore.put_version`` requires.
 
-        With ``expected_version`` set, the pointer advances only while the file's current
-        version number equals it; otherwise :class:`~vfs.errors.ConflictError` is raised and
-        no orphan version is left behind.  A version number the file already has raises
-        :class:`~vfs.errors.VersionCollisionError`.
-
-        This store runs no multi-document transaction, so a concurrent latest-version
-        read may briefly observe the new version before the pointer reaches it (or, on
-        conflict, before it is removed).
+        This store has no multi-document transaction.  A concurrent read of the latest version can see
+        the new version before the pointer moves, and, on a conflict, before the insert is removed.
         """
         version_doc = self._version_to_doc(version)
         pointer = {
@@ -565,7 +567,11 @@ class MongoMetadataStore:
         return [self._doc_to_permission(doc) async for doc in cursor]
 
     async def set_permission(self, *, permission: Permission) -> None:
-        """Insert or replace the permission entry for the (principal, namespace, path_prefix) scope."""
+        """Insert or replace the grant for ``(principal_id, namespace_id, path_prefix)``.
+
+        Raises:
+            ValueError: ``permission.path_prefix`` is not absolute and canonical.
+        """
         require_canonical(permission.path_prefix, name="path_prefix")
         await self._db.permissions.update_one(
             {
@@ -587,7 +593,7 @@ class MongoMetadataStore:
         )
 
     async def has_any_admin(self, *, namespace_id: str) -> bool:
-        """Return True if any permission in the namespace lists `admin` among its operations."""
+        """Return True if any permission in the namespace lists ``admin`` among its operations."""
         doc = await self._db.permissions.find_one({"namespace_id": namespace_id, "operations": "admin"})
         return doc is not None
 
@@ -612,11 +618,7 @@ class MongoMetadataStore:
     # --- Search metadata ---
 
     def native_text_search(self):
-        """Return ``None``: MongoDB provides no native text index through this adapter.
-
-        REGEX falls back to the guarded brute-force reader, and FULLTEXT raises
-        ``SearchTypeUnsupportedError``.
-        """
+        """Return ``None``: this store has no native text index."""
         return None
 
     async def update_search_artifact(self, *, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
@@ -630,10 +632,10 @@ class MongoMetadataStore:
     # --- Name resolution ---
 
     async def set_name(self, *, entity_type: str, entity_id: str, display_name: str) -> None:
-        """Register or replace the display name for an entity.
+        """Register or replace the display name of an entity.
 
-        Registering or renaming the same entity updates its display name; a name held by
-        another entity of the same ``entity_type`` raises :class:`~vfs.errors.ConflictError`.
+        Raises:
+            ConflictError: another entity of the same ``entity_type`` holds ``display_name``.
         """
         try:
             await self._db.names.update_one(
@@ -783,10 +785,11 @@ class MongoMetadataStore:
         return doc is not None
 
     async def touch_blob(self, *, content_hash: str) -> bool:
-        """Register or refresh a blob unless a live reclaim claim owns it.
+        """Register or refresh the blob unless a live reclaim fence owns it.
 
-        Returns ``False`` on a race with a concurrent writer or an expiring fence; the
-        caller retries.
+        The method runs two statements, because MongoDB rejects ``$expr`` in an upsert filter.  It
+        returns ``False`` when a live fence owns the row, or when a concurrent writer registered the
+        hash between the two statements.
         """
         # MongoDB rejects $expr in an upsert's filter, so the server-clock fence check and the
         # registration are two statements: refresh the row if no live fence holds it, else
@@ -816,7 +819,10 @@ class MongoMetadataStore:
         return await self._refresh_unfenced_blob(content_hash)
 
     async def _refresh_unfenced_blob(self, content_hash: str) -> bool:
-        """Refresh an existing blob row and clear an expired fence; false if a live fence holds it."""
+        """Refresh an existing blob row and clear an expired fence.
+
+        Return ``False`` when the row does not exist or a live fence holds it.
+        """
         result = await self._db.blobs.update_one(
             {"content_hash": content_hash, "$or": _fence_released()},
             [
@@ -1041,13 +1047,10 @@ class MongoMetadataStore:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        """Best-effort no-op transaction on every MongoDB deployment.
+        """Yield at once, as ``MetadataStore.transaction`` allows for a store without transactions.
 
-        This yields without opening a session, so multi-document writes are not rolled back
-        as a unit, even on a replica set that could support a transaction. Callers performing
-        multi-document mutations MUST NOT rely on rollback for non-destructiveness; they MUST
-        order writes so partial failure is non-destructive. No session is threaded through
-        operations.
+        The store opens no session, even on a replica set, so no multi-document write rolls back as a
+        unit.  A caller must order its writes so that a partial failure destroys nothing.
         """
         yield
 

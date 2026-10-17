@@ -1,9 +1,8 @@
 """Entrypoint: build the ephemeral world + agent, then serve until interrupted.
 
-The VFS and the HTTP server share one event loop on purpose — the store's async
-connections are bound to the loop that serves requests, so we construct the world
-inside `server.serve()` rather than on a throwaway loop. On shutdown the temp
-store is deleted; nothing is left behind.
+The VFS and the HTTP server share one event loop. The store's async connections
+belong to the loop that serves requests, so `serve` builds the world on that loop,
+not on a separate one. On shutdown the temp store is deleted.
 
 Run with:  uv run python -m demo.backend
 """

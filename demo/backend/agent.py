@@ -103,12 +103,11 @@ def _fmt_exec(result) -> str:
 def _render_lines(text: str, *, start: int | None, end: int | None) -> str:
     """Render a file for reading: a numbered span, or a capped default window.
 
-    With `start`/`end` (1-based, inclusive) the selected lines are prefixed with their line
-    numbers (``cat -n`` style), clamped to the file's extent, so the model can request
-    follow-up spans by number. With neither bound the read defaults to the first
-    ``READ_DEFAULT_LINES`` lines: a file within that many lines is returned unchanged; a
-    longer file is truncated to the window, numbered, and followed by a footer giving the
-    total line count and how to page on. Lines and the whole result are cut to the output limits.
+    With ``start`` or ``end`` (1-based, inclusive), return those lines clamped to the file's extent,
+    each prefixed with its line number so the model can request the next span by number. With
+    neither, return the first ``READ_DEFAULT_LINES`` lines. A file of that length or shorter comes
+    back unnumbered; a longer file comes back numbered, with a footer giving the total line count.
+    Every line and the whole result are cut to the output limits.
     """
     lines = text.splitlines()
     capped = [_cap_line(line) for line in lines]
@@ -298,7 +297,7 @@ def build_agent(
     context_window_tokens: int = 32_768,
     compact_fraction: float = 0.6,
 ) -> Agent[AgentDeps, str]:
-    """Register only the tool sets `enabled_sets` selected on a fresh agent.
+    """Build an agent that registers only the tool sets named in ``enabled_sets``.
 
     The `Instrumentation` capability emits an OpenTelemetry span per agent run,
     model call, and tool call. It uses the global tracer provider, so if tracing

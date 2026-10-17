@@ -69,6 +69,8 @@ def evaluate_tier_retention(
     ``versions`` may arrive in any order.  ``now`` is the reference time for each version's age.
     ``current_version_id`` names the version that ``policy.keep_current_version`` keeps.  With no
     tiers in ``policy``, every version that an always-keep rule does not keep is reclaimable.
+    When ``policy.keep_first_version`` is set, the version with the smallest ``(created_at, version_number)``
+    is kept.
 
     See Also:
         RetentionPolicy: the tier and always-keep rules.
@@ -82,8 +84,11 @@ class _TierWindows:
     """Decide tier reclamation one version at a time, in ascending (created_at, version_number).
 
     In that order a version's age never grows, so each ``keep_every`` window is visited as
-    one run and its survivor, the oldest version in it, is the first one seen. The state is
+    one run and its survivor, the oldest version in it, is the first one seen.  The state is
     one window key, which bounds memory whatever the length of the history.
+
+    With ``keep_first`` and ``policy.keep_first_version``, the first version passed to
+    ``reclaimable`` is kept.  A caller that resumes mid-history passes ``keep_first=False``.
     """
 
     def __init__(
@@ -124,7 +129,10 @@ class _TierWindows:
 
 
 class GarbageCollector:
-    """Two-phase garbage collector: version GC then blob GC."""
+    """Two-phase garbage collector: version GC, then blob GC.
+
+    Construct it with a metadata store, a blob store, and a ``VFSConfig``.  Call ``run`` to sweep.
+    """
 
     def __init__(self, meta_store, *, blob_store, config: VFSConfig) -> None:
         self._meta = meta_store
@@ -135,21 +143,19 @@ class GarbageCollector:
         self._lease_renewed_at = 0.0
 
     async def run(self, namespace_id: str | None = None) -> GCResult:
-        """Run version GC then blob GC; return counts of reclaimed items.
+        """Run one GC sweep: reclaim old versions, then unreferenced blobs, and return the counts.
 
-        The version GC path is selected based on ``VFSConfig.retention_tiers``:
+        The sweep holds the global GC lease for its whole run.  When another sweep holds it, the call
+        returns at once with ``skipped=True`` and ``reason="lease held"``.
 
-        * **Simple path** (default, ``retention_tiers`` is ``None``): calls
-          ``_version_gc``, which applies ``max_recent_versions`` via
-          ``list_reclaimable_versions``.
-        * **Tier path** (``retention_tiers`` is a non-empty list of tier dicts):
-          calls ``_tier_version_gc`` with a ``RetentionPolicy`` built from both
-          ``retention_tiers`` and ``retention_max_recent``.  Tier GC never reclaims
-          tombstone versions; for deleted files the last content version is treated
-          as current (over-retention, never loss).
+        ``namespace_id`` limits the version phase to one namespace; ``None`` sweeps every namespace.
+        The blob phase always covers the whole store.
 
-        ``Namespace.retention_policy`` is ignored; the config-level policy applies to
-        every namespace.
+        ``VFSConfig.retention_tiers`` selects the version policy.  Without tiers, each file keeps its
+        ``retention_max_recent`` newest versions.  With tiers, each file keeps the versions the tier
+        windows select.  Tier GC never reclaims a tombstone, and for a deleted file it treats the last
+        content version as current.  The policy applies to every namespace; ``Namespace.retention_policy``
+        is not read.
         """
         setproctitle.setproctitle("ai-vfs: gc")
 
@@ -225,15 +231,14 @@ class GarbageCollector:
         policy: RetentionPolicy,
         now: datetime | None = None,
     ) -> int:
-        """Run tier-based version GC and return the count of versions deleted.
+        """Delete the versions that tier ``policy`` makes reclaimable, and return how many.
 
-        Files come from :meth:`~vfs.protocols.metadata.MetadataStore.list_files_for_gc` and
-        each file's history from :meth:`~vfs.protocols.metadata.MetadataStore.iter_versions_for_gc`,
-        evaluated as a stream with the injected *now*. A unit reads at most ``gc_batch_size``
-        versions, deletes the reclaimable ones among them, and records its position, so the
-        work per unit is bounded even inside one long history, and an interrupted sweep
-        resumes inside the file it stopped in. A resumed file starts a fresh window, which
-        can only keep more versions, never fewer.
+        Files come from ``MetadataStore.list_files_for_gc`` and each file's history from
+        ``MetadataStore.iter_versions_for_gc``.  ``now`` defaults to the current UTC time.  A unit
+        reads at most ``gc_batch_size`` versions, deletes the reclaimable ones among them, and
+        records its position, so the work per unit is bounded even inside one long history, and an
+        interrupted sweep resumes inside the file it stopped in.  A resumed file starts a fresh
+        window, which can only keep more versions, never fewer.
         """
         if now is None:
             now = datetime.now(timezone.utc)
@@ -316,10 +321,13 @@ class GarbageCollector:
             after = page[-1].version_number
 
     async def _renew_lease_or_stop(self, phase: str) -> None:
-        """Renew the sweep lease after a batch; stop the sweep if another replica may hold it.
+        """Renew the sweep lease after a batch.
 
-        A no-op when no sweep lease is held, which is the case when a phase is driven
-        directly rather than through :meth:`run`.
+        Does nothing when no sweep lease is held, which is the case when a phase is driven
+        directly rather than through ``run``.
+
+        Raises:
+            RuntimeError: the renewal fails, so another replica may hold the lease.
         """
         if self._lease is None:
             return
@@ -340,7 +348,16 @@ class GarbageCollector:
             await self._renew_lease_or_stop(phase)
 
     async def _blob_gc(self, owner: str) -> int:
-        """Sweep registry-selected orphaned blobs under durable reclaim fences."""
+        """Delete unreferenced blobs older than ``gc_blob_grace_seconds``, and return how many were deleted.
+
+        ``owner`` is the sweep's lease owner; it also owns each candidate's reclaim claim.  A
+        candidate is skipped when its claim fails, when it has a version reference after the claim
+        (the claim is then cleared), when the claim cannot be renewed, or when the byte delete exceeds
+        ``gc_blob_delete_timeout_seconds``.  When the metadata store has native text search, the
+        sweep renews the claim again and deletes the text artifacts; if that renewal fails, the bytes
+        are already deleted and the blob row stays for a later sweep.  A blob counts only when
+        ``delete_blob_row_if_owner`` returns true.
+        """
         nts = self._meta.native_text_search()
         count = 0
         cursor_name = f"{_GC_LEASE_NAME}:blobs"

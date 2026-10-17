@@ -1,18 +1,11 @@
-"""Execution provider registry with lazy optional-extra loading.
+"""Find and load an execution provider by name.
 
-Mirrors the pattern used for metadata and blob store adapters in ``vfs.vfs``:
-providers that require optional extras are loaded lazily so that a missing
-dependency produces a clear, actionable error rather than an opaque
-``ModuleNotFoundError``.
+A provider needs an optional extra, so its adapter module is imported only when
+``resolve_execution_provider`` asks for it.  A missing extra then raises an error that names the
+extra to install, not a bare ``ModuleNotFoundError``.
 
-Registry shape
---------------
-``_EXECUTION_PROVIDERS`` maps provider name → ``(extra_name, driver_module,
-adapter_module, class_name)``.  ``resolve_execution_provider`` looks up the
-name, imports the driver guard module, then imports the adapter class.
-
-Adding a new provider requires only inserting a row in
-``_EXECUTION_PROVIDERS`` — no changes to this function.
+``_EXECUTION_PROVIDERS`` maps each provider name to the extra, the driver module that the extra
+installs, the adapter module, and the adapter class.  To add a provider, add a row.
 """
 
 from __future__ import annotations
@@ -45,7 +38,7 @@ _EXECUTION_PROVIDERS: dict[str, tuple[str, str, str, str]] = {
 def resolve_execution_provider(name: str) -> ExecutionProvider:
     """Return a new execution provider for ``name``: ``"monty"`` or ``"just-bash"``.
 
-    :meth:`VFS.execute` calls this with its ``provider_name``.  A missing extra fails here, not at
+    ``VFS.execute`` calls this with its ``provider_name``.  A missing extra fails here, not at
     import time.
 
     Raises:

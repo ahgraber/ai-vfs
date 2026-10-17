@@ -60,7 +60,8 @@ def validated_search_start(
     unless ``scope`` is in it.  A page fetches the cursor's path on its own to resume
     inside it, so this check keeps a forged key inside the caller's query.
 
-    Raises ``ValueError("invalid cursor")`` for any other key.
+    Raises:
+        ValueError: the key has another shape, or its path is outside the minting query.
     """
     if search_type == SearchType.FULLTEXT:
         shape: tuple[str, ...] = ("score", "content_hash", "path")
@@ -192,7 +193,7 @@ def search_bind(
 
 
 class SearchPipeline:
-    """Fill a :class:`SearchRun` from the metadata store, the blob store, and the built-in search.
+    """Fill a ``SearchRun`` from the metadata store, the blob store, and the built-in search.
 
     Cheap to build; a caller builds one per search.
     """
@@ -268,6 +269,9 @@ class SearchPipeline:
         it: on a budget stop after at least one result, the last file read; when the
         look-ahead result lies in a later file than the page's last result, the file read
         just before the look-ahead's file.
+
+        Raises:
+            ReadBudgetExceededError: The budget runs out before the page holds any result.
         """
         try:
             compiled = compile_line_regex(run.query)
@@ -428,7 +432,13 @@ class SearchPipeline:
             start_at = (candidates[-1][1], candidates[-1][0])
 
     async def _index_query(self, run: SearchRun, *, query: Awaitable[Any]) -> Any:
-        """Await a native candidate query, reporting an infrastructure failure as an index outage."""
+        """Await a native candidate query and return its candidates.
+
+        Raises:
+            ReindexRequiredError: the query raised it; it is not wrapped.
+            ValueError: the query raised it; it is not wrapped.
+            IndexUnavailableError: the query failed with any other exception.
+        """
         try:
             return await query
         except (ReindexRequiredError, ValueError):
@@ -485,20 +495,28 @@ class SearchPipeline:
         results_for: _OccurrenceResults,
         path: str,
     ) -> None:
-        """Add the results after the cursor in the occurrence at ``path``, which yields several results."""
+        """Add the results of the occurrence at ``path`` that follow the cursor.
+
+        ``_emit_occurrences`` resumes after ``path``, so this call finishes the cursor's own
+        occurrence, which can yield several results.  It adds nothing when ``path`` no longer
+        holds ``content_hash`` or its version is a decided non-match.
+        """
         resumed = await self._search_file_at(run, path=path)
         if resumed is not None and resumed[1].content_hash == content_hash and not run.decided_non_match(resumed[1]):
             for key, result in results_for(path=path, version=resumed[1]):
                 run.add(key, result=result)
 
     async def _require_fresh_index(self, nts: NativeTextSearch, *, run: SearchRun) -> None:
-        """Fail loud when a file this page covers lacks an identity-current index artifact.
+        """Check that every file this page covers has an identity-current index artifact.
 
         A fresh native index is authoritative; a stale one is repaired by ``vfs.reindex()``
         over the search scope, never verified or approximated at query time.  The check is
         one aggregate query over the visible scope (only its direct files when the search
         is not recursive) and runs on every page, so a straggler that appears between
         pages fails the next one.
+
+        Raises:
+            ReindexRequiredError: One or more files in scope lack a fresh artifact.
         """
         straggler_count = await nts.count_search_stragglers(
             namespace_id=run.namespace_id,

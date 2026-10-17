@@ -1,8 +1,8 @@
 """The VFS errors a sandbox script sees: the same types, with messages that name no principal or namespace.
 
-The VFS error messages carry the namespace ID and, for a denial, the principal ID, for library
-callers and operator logs.  A sandbox script already knows the path it used, so the providers
-show it these fixed messages instead and keep the original error for ``vfs.execute``.
+VFS error messages carry the namespace ID and, for a denial, the principal ID.  Library callers
+and operator logs need them.  A sandbox script already knows its path, so the providers show it
+the fixed messages in ``_SANDBOX_MESSAGES`` and keep the original error for ``VFS.execute``.
 """
 
 from __future__ import annotations

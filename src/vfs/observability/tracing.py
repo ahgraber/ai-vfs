@@ -1,4 +1,4 @@
-"""OTel tracing and metrics helpers for VFS operations."""
+"""OTel tracing and metrics helpers: the operation span, child spans on store calls, and metric recorders."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _child_spans: ContextVar[bool] = ContextVar("vfs_child_spans", default=False)
 
 @contextmanager
 def vfs_span(operation: str, *, attrs: dict[str, Any], otel_enabled: bool, child_spans: bool = True):
-    """Context manager that creates an OTel span when enabled.
+    """Open the span ``vfs.<operation>`` with ``attrs`` and yield it; yield ``None`` when ``otel_enabled`` is false.
 
     Store and native text search calls made inside the span get child spans unless ``child_spans``
     is false; maintenance runs pass false so a long run stays one span.
@@ -42,7 +42,7 @@ def vfs_span(operation: str, *, attrs: dict[str, Any], otel_enabled: bool, child
 def instrument_calls(obj: Any, *, prefix: str, protocol: type) -> None:
     """Make each coroutine method ``protocol`` declares open a ``<prefix>.<method>`` span on ``obj``.
 
-    A call gets a span only inside a :func:`vfs_span` that allows child spans, so calls
+    A call gets a span only inside a ``vfs_span`` that allows child spans, so calls
     outside an operation never start a trace of their own.  The wrappers are instance
     attributes, so ``obj`` keeps its type.  Each call looks the method up on ``type(obj)``,
     so a patch of the class method still takes effect.  A call that does not return an

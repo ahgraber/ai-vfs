@@ -64,17 +64,15 @@ def _fulltext_tsquery(query: str, *, match_mode: FullTextMatchMode) -> sa.Column
 
 
 class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
-    """NativeTextSearch capability backed by PostgreSQL ``pg_trgm`` (regex) and ``to_tsvector`` / ``ts_rank`` (fulltext).
+    """NativeTextSearch for PostgreSQL, over ``search_text_artifacts`` with no separate index table.
 
-    CONFIDENTIALITY: ``search_text_artifacts`` stores decoded file content; see
-    :class:`~vfs.protocols.search.NativeTextSearch`.
+    REGEX candidates come from ``raw_text LIKE '%literal%'``, which the ``gin_trgm_ops`` GIN index
+    (``pg_trgm``) on ``raw_text`` serves.  FULLTEXT candidates match ``plainto_tsquery`` against
+    ``to_tsvector('simple', raw_text)``, which a GIN expression index serves, and rank by ``ts_rank``.
+    The table has no tsvector column.  The query computes the tsvector, which the expression index serves.
 
-    Regex candidates: ``raw_text LIKE '%literal%'`` on the regex's mandatory literal, served
-    by the ``gin_trgm_ops`` GIN index on ``raw_text``; the VFS verifies each candidate line
-    by line with RE2.  A pattern with no literal admits every content in scope.
-
-    Fulltext candidates: ``plainto_tsquery`` matched against ``to_tsvector('simple', raw_text)``
-    and ranked by ``ts_rank``; see :func:`_fulltext_tsquery`.
+    Notes:
+        ``search_text_artifacts`` stores decoded file content.
     """
 
     provider_key: str = _PG_PROVIDER_KEY
@@ -93,7 +91,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         params_hash: str,
         text: str,
     ) -> SearchArtifact:
-        """Upsert the content-addressed text record; see ``NativeTextSearch.index_text``."""
+        """Implement ``NativeTextSearch.index_text`` with one ``INSERT ... ON CONFLICT DO UPDATE``."""
         now = datetime.now(timezone.utc).isoformat()
         async with self._store._operation():
             await self._store._db.execute(
@@ -121,7 +119,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         read_rules: list[Permission] | None,
         accepted: list[str],
     ) -> list[Any]:
-        """Return the profile and visible-scope predicates every candidate query applies."""
+        """Return the predicates both candidate queries share: provider, accepted profiles, and visible contents."""
         return [
             search_text_artifacts.c.provider_key == self.provider_key,
             search_text_artifacts.c.params_hash.in_(accepted),
@@ -143,9 +141,9 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         start_at: str | None = None,
         limit: int,
     ) -> list[tuple[str, str]]:
-        """Return REGEX candidates in ``content_hash`` order, pruned by ``raw_text LIKE '%literal%'``.
+        """Implement ``NativeTextSearch.regex_candidates`` with ``raw_text LIKE '%literal%'``.
 
-        The prune never drops a content whose match sits on a later line.
+        With ``literal=None`` the query adds no text predicate.
         """
         serving, accepted = await self._profiles()
         sta = search_text_artifacts
@@ -183,11 +181,10 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         start_at: tuple[float, str] | None = None,
         limit: int,
     ) -> list[tuple[str, float]]:
-        """Return FULLTEXT candidates ranked by ``ts_rank`` over the ``'simple'`` config.
+        """Implement ``NativeTextSearch.fulltext_candidates`` with ``ts_rank`` over the ``'simple'`` config.
 
-        The tsquery comes from :func:`_fulltext_tsquery`.  The score is cast to double
-        precision, so a ``start_at`` score read from one page compares equal to the same
-        score on the next.
+        The query comes from ``_fulltext_tsquery``.  The score is cast to double precision, so a
+        ``start_at`` score taken from one page compares equal to the same score on the next page.
         """
         tsquery = _fulltext_tsquery(query, match_mode=match_mode)
         if tsquery is None:
@@ -232,7 +229,7 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
         content_hashes: list[str],
         retired_params_hashes: list[str],
     ) -> None:
-        """Delete text artifacts for orphaned content hashes or retired params profiles."""
+        """Implement ``NativeTextSearch.delete_text_artifacts``."""
         async with self._store._operation():
             if content_hashes:
                 await self._store._db.execute(
@@ -254,36 +251,31 @@ class _PostgresNativeTextSearch(BaseSqlNativeTextSearch):
 
 
 class PostgresMetadataStore(BaseSqlMetadataStore):
-    """MetadataStore implementation backed by PostgreSQL via SQLAlchemy Core + asyncpg.
+    """MetadataStore on PostgreSQL through asyncpg.
 
-    A thin dialect adapter over :class:`BaseSqlMetadataStore`: it supplies the asyncpg
-    engine and the PostgreSQL ``insert`` construct for ``ON CONFLICT`` upserts. All
-    file/version/permission/audit CRUD, the ``WHERE current_version_number = ?``
-    compare-and-swap, and the ``BEGIN``/``COMMIT``/``ROLLBACK`` ``transaction()`` are
-    inherited unchanged from the shared base, so SQLite and PostgreSQL share one schema
-    and one concurrency-control path. The shared schema renders the ``search_meta`` and
-    ``detail`` columns as native ``JSONB`` on PostgreSQL, so those fields round-trip as
-    structured JSON automatically.
+    This class supplies the asyncpg engine, the PostgreSQL ``insert`` for ``ON CONFLICT`` upserts, and
+    the retry rule.  The shared SQL store provides everything else.  The schema renders the
+    ``search_meta`` and ``detail`` columns as ``JSONB``.
 
-    Each operation, or each :meth:`transaction` block, checks out one connection from a pool
-    of ``pool_size`` connections plus as many overflow connections.
-    :meth:`initialize` creates the pool but no schema: it refuses to start unless the schema
-    is at ``REQUIRED_SCHEMA_REVISION``, since schema changes belong to the Alembic migrations.
+    Each operation, or each ``transaction()`` block, checks out one connection from a pool of
+    ``pool_size`` connections plus as many overflow connections.
 
-    :meth:`native_text_search` always returns the :class:`_PostgresNativeTextSearch`
-    capability (``pg_trgm`` GIN + ``to_tsvector`` fulltext).
+    ``initialize`` creates the pool but no schema.  Alembic migrations own the schema, and the store
+    refuses to start unless the schema is at ``REQUIRED_SCHEMA_REVISION``.
+
+    A serialization failure or deadlock becomes ``RetryableTransactionError``.
+
+    ``native_text_search`` always returns a capability.
     """
 
     def __init__(self, uri: str, *, pool_size: int = 10) -> None:
-        """Store the connection URI, translating it to the asyncpg driver for SQLAlchemy.
+        """Store the connection URI with its driver name changed to ``postgresql+asyncpg``.
 
-        The resolver passes the full URI (e.g. ``postgresql://user:pass@host:5432/db``);
-        SQLAlchemy needs the ``postgresql+asyncpg`` driver name. No connection is opened
-        here — that happens in :meth:`initialize`. ``pool_size`` sizes the connection pool.
+        ``initialize`` opens the connections.  ``pool_size`` sizes the connection pool.
 
-        TLS note: SQLAlchemy's asyncpg dialect expects ``ssl=`` (not libpq's ``sslmode=``)
-        in the URL query string, so a ``?sslmode=...`` copied from a psycopg DSN will not
-        take effect here.
+        Notes:
+            The asyncpg dialect reads ``ssl=`` from the URL query string, not libpq's ``sslmode=``.
+            A ``?sslmode=...`` copied from a psycopg DSN has no effect.
         """
         super().__init__()
         self._url = make_url(uri).set(drivername="postgresql+asyncpg")
@@ -306,11 +298,13 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
         return getattr(exc.orig, "sqlstate", None) in _RETRYABLE_SQLSTATES
 
     async def initialize(self) -> None:
-        """Create the pool and fail closed unless the schema is at ``REQUIRED_SCHEMA_REVISION``.
+        """Implement ``MetadataStore.initialize``: create the pool and check the schema revision.
 
-        Startup creates and alters nothing: schema changes are Alembic's.  A database that was
-        never migrated (no ``alembic_version`` table) is refused the same way as one at an
-        older revision.
+        The method creates and alters no table.  A database with no ``alembic_version`` table is
+        refused in the same way as one at another revision.
+
+        Raises:
+            RuntimeError: The schema is not at ``REQUIRED_SCHEMA_REVISION``.
         """
         self._engine = self._create_engine()
         try:
@@ -334,5 +328,5 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
             )
 
     def native_text_search(self) -> _PostgresNativeTextSearch:
-        """Return the PostgreSQL NativeTextSearch capability (always available)."""
+        """Implement ``MetadataStore.native_text_search``; the capability is always present."""
         return self._nts

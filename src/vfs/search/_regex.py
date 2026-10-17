@@ -10,7 +10,7 @@ which cancellation can take effect) — a denial-of-service vector.
 
 RE2 evaluates in guaranteed linear time with no backtracking, closing that
 vector at the source. Patterns using features RE2 does not implement
-(backreferences, lookaround) raise :class:`RegexCompileError` rather than
+(backreferences, lookaround) raise ``RegexCompileError`` rather than
 silently falling back to the vulnerable engine.
 
 Line-oriented use
@@ -33,7 +33,7 @@ _OPTIONS.log_errors = False
 
 
 class RegexCompileError(ValueError):
-    """Raised when a pattern is invalid or uses features RE2 does not support."""
+    """A pattern is invalid or uses features RE2 does not support."""
 
 
 class CompiledLineRegex(Protocol):
@@ -47,8 +47,9 @@ class CompiledLineRegex(Protocol):
 def compile_line_regex(pattern: str) -> CompiledLineRegex:
     """Compile ``pattern`` with the linear-time RE2 engine.
 
-    Raises :class:`RegexCompileError` for invalid or unsupported syntax so
-    callers can treat an unusable pattern as "no matches" uniformly.
+    Raises:
+        RegexCompileError: The pattern is invalid or uses syntax RE2 does not support.
+            Callers treat this as "no matches".
     """
     try:
         return re2.compile(pattern, options=_OPTIONS)

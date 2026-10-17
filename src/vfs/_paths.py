@@ -6,10 +6,13 @@ import posixpath
 
 
 def require_canonical(path: str, *, name: str = "path") -> None:
-    """Reject a path that is not absolute or not canonical: no ``.`` or ``..`` segments, no repeated slashes.
+    """Check that ``path`` is absolute and canonical.
 
-    One trailing ``/`` is allowed (directory form), and the root ``/`` is canonical.
-    Raises ``ValueError`` whose message names the argument as ``name``.
+    A canonical path has no ``.`` or ``..`` segments and no repeated slashes.
+    One trailing ``/`` (directory form) is allowed, and the root ``/`` is canonical.
+
+    Raises:
+        ValueError: ``path`` is not absolute or not canonical.  The message names the argument as ``name``.
     """
     if not path.startswith("/"):
         raise ValueError(f"{name} must be absolute, got {path!r}")

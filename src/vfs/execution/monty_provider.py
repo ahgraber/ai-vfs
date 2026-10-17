@@ -58,11 +58,9 @@ _SHELL_FUNCTION_NAMES = (
 
 
 class MontyExecutionProvider:
-    """Execution provider backed by pydantic-monty.
+    """Implement ``ExecutionProvider`` with pydantic-monty.
 
-    Stateless per-execution: each ``execute`` call receives a fresh
-    ``FsOperations`` and constructs a new ``Monty`` runner; ``capabilities()``
-    declares async Python support at tier ``"monty"``.
+    The provider holds no state: each ``execute`` call builds its own ``Monty`` runner.
     """
 
     async def execute(
@@ -73,18 +71,19 @@ class MontyExecutionProvider:
         fs_port: Any,
         resource_limits: ResourceLimits,
     ) -> ExecutionResult:
-        """Execute ``code`` in the Monty sandbox with both surfaces wired.
+        """Implement ``ExecutionProvider.execute``.
 
-        The async ``fs_ops`` callables are passed as ``external_functions`` (the
-        injected verbs), and ``fs_port`` is mounted as the
-        sandbox's native filesystem via :class:`~vfs.execution.monty_os.MontyVfsOS`.
+        The ``fs_ops`` callables are the sandbox's shell-verb functions, and ``fs_port`` is its
+        filesystem (``MontyVfsOS``).
 
-        VFS errors raised inside either surface are preserved through Monty's
-        exception downcast via a shared sentinel and re-raised after ``run_async``
-        returns, so ``vfs.execute``'s translation table handles them.
+        Raises:
+            VFSError: a VFS error from either surface ended the run.  The original error is
+                re-raised, so ``VFS.execute`` can map it to its ``error_type``.  A VFS error that
+                the script caught, followed by an unrelated failure, does not raise.
 
-        Monty-internal errors (syntax, runtime, timeout, memory) are converted
-        to ``ExecutionResult(success=False, error_type="provider_error", ...)``.
+        Notes:
+            Syntax errors, uncaught exceptions, and Monty timeout and memory limits return
+            ``ExecutionResult(success=False, error_type="provider_error")``.
         """
         from vfs.execution.monty_os import MontyVfsOS
         from vfs.execution.sandbox_errors import sandbox_view
@@ -171,7 +170,7 @@ class MontyExecutionProvider:
         return ExecutionResult(success=True, output=output)
 
     def capabilities(self) -> ExecutionCapabilities:
-        """Return Monty provider capabilities."""
+        """Implement ``ExecutionProvider.capabilities``."""
         from vfs.protocols.execution import ExecutionCapabilities
 
         return ExecutionCapabilities(supports_async=True, language="python", tier="monty", enforces_memory_limit=True)
@@ -190,14 +189,12 @@ _HOST_PATH_RE = re.compile(r"(?<!\w)(?:[A-Za-z]:\\|~/|/)[\w.\-][\w./\\-]*")
 
 
 def _safe_error_message(exc: MontyError, *, inner: Exception | None) -> str:
-    """Build a safe, host-path-free error message from a MontyError.
+    """Return the message of a Monty error, with host paths and VFS module paths removed.
 
-    Uses ``str(exc)`` (which Monty formats as ``"ExcType: message"``) but:
-    1. Replaces anything that looks like an absolute host path (POSIX, ``~/``, or
-       Windows drive path) with ``<path>``, wherever it appears in the string.
-    2. Replaces dotted internal module paths (``vfs.models.VersionMeta``) with
-       the bare class name only (``VersionMeta``), so adapter-internal names do
-       not leak into the sandbox-visible error message.
+    The message is ``ExcType: message`` from ``inner`` when given, else ``str(exc)``.  Each
+    absolute path (POSIX, ``~/``, or Windows drive) becomes ``<path>``, and each dotted ``vfs.``
+    module path becomes its last component.  Whitespace runs collapse to one space.  An empty
+    result becomes ``"Sandbox execution error"``.
     """
     raw = str(exc) if inner is None else f"{type(inner).__name__}: {inner}"
     msg = _HOST_PATH_RE.sub("<path>", raw)

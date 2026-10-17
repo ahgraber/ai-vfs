@@ -38,7 +38,7 @@ def _end_of_character_class(pattern: str, *, start: int) -> int:
 
 
 def mandatory_literal(pattern: str) -> str | None:
-    r"""Extract the longest literal substring (>= 3 chars) every match must contain.
+    r"""Return the longest literal substring (at least ``MIN_LITERAL_LENGTH`` characters) every match contains.
 
     Returns ``None`` — meaning "do not prune, scan the full candidate set" — when:
 
@@ -54,12 +54,11 @@ def mandatory_literal(pattern: str) -> str | None:
     - The pattern contains an escape spelled with more than one character after the
       backslash (``\x61``, ``\141``, ``\pL``, ``\Q...\E``, a backreference): its pattern
       text is not the text it matches, and it is not decoded here.
-    - No literal run of >= 3 chars exists (e.g. ``[0-9]+``).
+    - No literal run of ``MIN_LITERAL_LENGTH`` characters or more exists (e.g. ``[0-9]+``).
 
-    The conservative invariant: prune only when the extracted literal is mandatory for
-    EVERY possible match of the pattern.  Patterns that are a plain concatenation of
-    literals and always->=1 constructs (``+``, ``{n}``, ``{n,m}`` with n>=1) with no ``|``
-    outside a character class are safe to prune.
+    The invariant: the returned literal appears in every possible match of the pattern.
+    Patterns made of literals and constructs that match at least once (``+``, ``{n}``,
+    ``{n,m}`` with n >= 1), with no ``|`` outside a character class, are safe to prune.
 
     Character classes (``[...]``) are skipped in their entirety so characters inside the
     class are never mistaken for literals (e.g. ``0-9`` inside ``[0-9]+`` must not produce

@@ -4,11 +4,11 @@ Importable only when the ``s3`` extra (``aiobotocore``) is installed; the URI re
 guards the import and raises an actionable error otherwise. ``aiobotocore`` is imported
 at module scope, so this module must not be imported unless the driver is present.
 
-Mirrors the observable behavior of :class:`~vfs.stores.local_blob.LocalFSBlobStore`.
+It meets the same ``BlobStore`` contract as ``LocalFSBlobStore``, except that ``list_hashes``
+skips keys outside the sharded layout.
 
-Connection model: an :class:`aiobotocore.session.AioSession` client is **lazily** opened
-on first use and held for the store's lifetime, released by :meth:`close`. Construction
-opens no connection.
+Construction opens no connection.  The first call opens an ``aiobotocore`` client, which the
+store holds until ``close()``.
 
 Credentials, region, and endpoint URL come from the standard botocore environment
 (``AWS_ACCESS_KEY_ID``, ``AWS_SECRET_ACCESS_KEY``, ``AWS_REGION``,
@@ -35,24 +35,25 @@ _NOT_FOUND_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 
 
 def _is_not_found(exc: ClientError) -> bool:
-    """Return True when a ClientError represents a missing object."""
+    """Return ``True`` when the error code means the object is absent."""
     code = exc.response.get("Error", {}).get("Code")
     return code in _NOT_FOUND_CODES
 
 
 class S3BlobStore:
-    """BlobStore implementation backed by S3 (or any S3-compatible service) via aiobotocore.
+    """Blob store backed by S3, or an S3-compatible service, through aiobotocore.
 
-    See the module docstring for the connection model and the credential / endpoint
-    configuration contract.
+    Keys are ``{prefix}/{hash[0:2]}/{hash[2:4]}/{hash}``.  See the module docstring for the connection
+    model and the credential and endpoint settings.
     """
 
     def __init__(self, uri: str) -> None:
         """Parse the ``s3://bucket[/prefix]`` URI; open no connection.
 
-        Accepts ``s3://bucket``, ``s3://bucket/prefix``, or
-        ``s3://bucket/sub/prefix``. The prefix may be empty; a missing bucket raises
-        ``ValueError``.
+        The prefix may be empty or contain slashes.
+
+        Raises:
+            ValueError: the URI has no bucket.
         """
         parts = urlsplit(uri)
         if not parts.netloc:
@@ -76,7 +77,7 @@ class S3BlobStore:
     # --- Key layout ---
 
     def _key(self, content_hash: str) -> str:
-        """Return the sharded key ``{prefix}/{hash[0:2]}/{hash[2:4]}/{hash}`` (no prefix segment when empty)."""
+        """Return the object key, without the prefix segment when the prefix is empty."""
         sharded = f"{content_hash[0:2]}/{content_hash[2:4]}/{content_hash}"
         return f"{self._prefix}/{sharded}" if self._prefix else sharded
 
@@ -98,7 +99,7 @@ class S3BlobStore:
         return self._client
 
     async def close(self) -> None:
-        """Release the aiobotocore client; safe to call when never opened."""
+        """Release the aiobotocore client; do nothing when the store never opened one."""
         if self._exit_stack is not None:
             await self._exit_stack.aclose()
             self._exit_stack = None
@@ -107,7 +108,10 @@ class S3BlobStore:
     # --- BlobStore protocol ---
 
     async def put(self, *, content_hash: str, data: bytes) -> None:
-        """Upload ``data`` under the content-hash key; no-op if it already exists."""
+        """Upload ``data``, unless a ``head_object`` call finds the key present.
+
+        The check and the upload are separate calls.  Two concurrent puts of one hash can both upload.
+        """
         client = await self._ensure_client()
         key = self._key(content_hash)
         try:
@@ -120,7 +124,11 @@ class S3BlobStore:
         await client.put_object(Bucket=self._bucket, Key=key, Body=data)
 
     async def get(self, *, content_hash: str) -> bytes:
-        """Return the blob bytes; raise :class:`NotFoundError` when the key is absent."""
+        """Return the object bytes.
+
+        Raises:
+            NotFoundError: the key is absent.
+        """
         client = await self._ensure_client()
         key = self._key(content_hash)
         try:
@@ -133,7 +141,7 @@ class S3BlobStore:
             return await body.read()
 
     async def delete(self, *, content_hash: str) -> None:
-        """Delete the object; no-op when the key is absent."""
+        """Delete the object; do nothing when the key is absent."""
         client = await self._ensure_client()
         key = self._key(content_hash)
         try:
@@ -144,7 +152,7 @@ class S3BlobStore:
                 raise
 
     async def exists(self, *, content_hash: str) -> bool:
-        """Return True when ``head_object`` succeeds; False on 404/NoSuchKey."""
+        """Return ``True`` when ``head_object`` succeeds, ``False`` on a not-found error."""
         client = await self._ensure_client()
         key = self._key(content_hash)
         try:
@@ -165,11 +173,10 @@ class S3BlobStore:
         yield b""  # make this an async generator  # pragma: no cover
 
     async def list_hashes(self) -> AsyncIterator[str]:
-        """Enumerate stored content hashes via the ``list_objects_v2`` paginator.
+        """Yield the hash of each object under the prefix, using the ``list_objects_v2`` paginator.
 
-        Each returned key has the form ``{prefix}/{ab}/{cd}/{hash}``; the final
-        ``/``-separated segment is the content hash. Keys that don't match the sharded
-        layout (e.g. stray top-level objects under the prefix) are skipped defensively.
+        The method skips a key unless its last three ``/``-separated segments are two 2-character names
+        and a hash that starts with those two names joined.
         """
         client = await self._ensure_client()
         paginator = client.get_paginator("list_objects_v2")

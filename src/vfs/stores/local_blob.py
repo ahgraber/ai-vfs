@@ -23,7 +23,7 @@ class LocalFSBlobStore:
         return self._base / content_hash[0:2] / content_hash[2:4] / content_hash
 
     async def put(self, *, content_hash: str, data: bytes) -> None:
-        """Write data to disk; no-op if the blob already exists."""
+        """Write the blob file, creating its prefix directories; do nothing when the file exists."""
         p = self._path(content_hash)
         if p.exists():
             return
@@ -32,7 +32,11 @@ class LocalFSBlobStore:
             await f.write(data)
 
     async def get(self, *, content_hash: str) -> bytes:
-        """Return the full blob content. Raises NotFoundError if absent."""
+        """Return the content of the blob file.
+
+        Raises:
+            NotFoundError: no file exists for ``content_hash``.
+        """
         p = self._path(content_hash)
         if not p.exists():
             raise NotFoundError(f"blob {content_hash!r} not found")
@@ -57,7 +61,11 @@ class LocalFSBlobStore:
         yield b""  # make this an async generator  # pragma: no cover
 
     async def list_hashes(self) -> AsyncIterator[str]:
-        """Enumerate all stored content hashes."""
+        """Yield the name of each file two directory levels below the base path, in sorted order.
+
+        Yield nothing when the base path does not exist.  The method does not check that a file name
+        matches its prefix directories.
+        """
         if not self._base.exists():
             return
         for prefix1 in sorted(self._base.iterdir()):

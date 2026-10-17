@@ -57,7 +57,11 @@ class _MigrateError(Exception):
 
 
 def _database_url(store_uri: str) -> URL:
-    """Translate a metadata store URI into the async driver URL the store itself would use."""
+    """Translate a metadata store URI into the async driver URL the store itself would use.
+
+    Raises:
+        _MigrateError: the URI names the MongoDB backend, which has no migrations, or an unsupported backend.
+    """
     if store_uri.startswith("sqlite:///"):
         return make_url(f"sqlite+aiosqlite:///{store_uri[len('sqlite:///') :]}")
     if store_uri.startswith("postgresql://"):
@@ -83,8 +87,9 @@ async def _unversioned_tables(url: URL) -> set[str]:
 def _upgrade(store_uri: str) -> None:
     """Upgrade the database behind ``store_uri`` to the packaged head revision.
 
-    Raises :class:`_MigrateError`, without changing the schema, when the backend has no
-    migrations or the database holds store tables but no Alembic version record.
+    Raises:
+        _MigrateError: the backend has no migrations, or the database holds store tables but no Alembic version
+            record.  The schema is unchanged.
     """
     url = _database_url(store_uri)
     if asyncio.run(_unversioned_tables(url)):

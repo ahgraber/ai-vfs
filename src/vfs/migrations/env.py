@@ -1,15 +1,18 @@
 """Alembic environment for the ai-vfs SQL metadata schema.
 
-Targets both SQLite (aiosqlite at runtime; pysqlite for migrations) and PostgreSQL.
-The shared Core schema in :mod:`vfs.stores.schema` is the autogenerate target, so the
-JSON columns carry their JSONB-on-PostgreSQL variant into generated migrations.
+Targets SQLite and PostgreSQL.
+The Core schema in ``vfs.stores.schema`` is the autogenerate target.
+Its JSON columns carry their JSONB variant for PostgreSQL into generated migrations.
 
-The scripts ship inside the package (``vfs:migrations``).  Operators run ``ai-vfs-migrate``
-(:mod:`vfs.migrate`), which passes the database URL as the ``database_url`` config attribute.
-Developers running ``alembic`` from a checkout set the URL via the ``ALEMBIC_DB_URL``
-environment variable or ``sqlalchemy.url`` in ``alembic.ini``.  A synchronous driver URL runs on a synchronous engine; an async driver
-URL (``postgresql+asyncpg://``, the only PostgreSQL driver the ``postgres`` extra installs, or
-``sqlite+aiosqlite://``) runs on an async engine, so no extra sync driver is needed to migrate.
+The scripts ship inside the package (``vfs:migrations``).
+Operators run ``ai-vfs-migrate`` (``vfs.migrate``), which passes the database URL as the ``database_url``
+config attribute.
+Developers who run ``alembic`` from a checkout set the URL with the ``ALEMBIC_DB_URL`` environment variable
+or ``sqlalchemy.url`` in ``alembic.ini``.
+
+A URL with a synchronous driver runs on a synchronous engine.
+A URL with an async driver (``postgresql+asyncpg://``, the only PostgreSQL driver the ``postgres`` extra
+installs, or ``sqlite+aiosqlite://``) runs on an async engine, so migrating needs no extra synchronous driver.
 """
 
 from __future__ import annotations
