@@ -114,3 +114,6 @@ The specs change first, then a failing test for each case, then the code.
 
 - 2026-10-17 Leading `//`, the deleted-file FIND filter, and `Namespace.retention_policy` stay out of this change.
   Decided with the user.
+
+- 2026-10-19 Retention tiers: every `max_age` must be positive; the tier rules live on `RetentionTier` and `RetentionPolicy`, so a policy built in code is refused as the configuration is.
+  Decided with the user.

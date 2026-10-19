@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from vfs.models import RetentionPolicy, RetentionTier
 from vfs.paging import DEFAULT_PAGE_SIZE
 
 #: Removed settings, each mapped to the reason it was removed.  Passing one, or
@@ -37,6 +38,10 @@ class VFSConfig(BaseSettings):
     ``page_size`` (default 100) and ``page_max`` (default 10000) set the default and the largest
     page of a collection call; see ``paging``.  ``default_timeout_seconds`` (30) and
     ``default_max_operations`` (1000) set the limits of a call to ``execute`` that passes no limits.
+
+    ``retention_tiers`` (default ``None``) switches garbage collection from the count rule of
+    ``retention_max_recent`` to tiers, given as :class:`RetentionTier` fields in ascending
+    ``max_age`` order; tiers that :class:`RetentionPolicy` would refuse fail construction.
 
     Examples:
         ```python
@@ -73,6 +78,19 @@ class VFSConfig(BaseSettings):
         by position; this one passes them through by name only.
         """
         super().__init__(**values)
+
+    @field_validator("retention_tiers")
+    @classmethod
+    def _tiers_form_a_policy(cls, tiers: list[dict] | None) -> list[dict] | None:
+        """Refuse tiers that garbage collection could not apply.
+
+        Raises:
+            ValueError: a tier's ``max_age`` is not greater than the previous tier's, or a
+                ``keep_every`` is zero or negative.
+        """
+        if tiers:
+            RetentionPolicy(tiers=[RetentionTier.model_validate(tier) for tier in tiers])
+        return tiers
 
     @model_validator(mode="before")
     @classmethod

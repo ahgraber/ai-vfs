@@ -39,9 +39,9 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 5. Versioning: tier retention
 
-- [ ] 5.1 Write failing tests: with tiers set, `max_recent_versions=2` reclaims nothing that the tiers keep (`CountRuleIgnoredWithTiers`); non-ascending `max_age` and a zero `keep_every` raise `ValueError` at config load (`InvalidTiersRefused`); a non-current version dated after the GC's `now` is retained (`FutureDatedVersionKept`).
-- [ ] 5.2 Add the `keep_every` validator to `RetentionTier` and the ascending-`max_age` validator to `VFSConfig.retention_tiers`.
-- [ ] 5.3 Build the tier policy without `max_recent_versions` in `GarbageCollector.run`, and clamp a version's age at zero in the tier evaluator.
+- [x] 5.1 Write failing tests: with tiers set, `max_recent_versions=2` reclaims nothing that the tiers keep (`CountRuleIgnoredWithTiers`); non-ascending `max_age` and a zero `keep_every` raise `ValueError` at config load (`InvalidTiersRefused`); a non-current version dated after the GC's `now` is retained (`FutureDatedVersionKept`).
+- [x] 5.2 Add the `keep_every` validator to `RetentionTier` and the ascending-`max_age` validator to `VFSConfig.retention_tiers`.
+- [x] 5.3 Build the tier policy without `max_recent_versions` in `GarbageCollector.run`, and clamp a version's age at zero in the tier evaluator.
 
 ## 6. Versioning: reindex
 

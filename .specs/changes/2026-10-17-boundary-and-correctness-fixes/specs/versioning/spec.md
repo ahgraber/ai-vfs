@@ -62,7 +62,7 @@ Reclamation SHALL always preserve the first and current versions when `keep_firs
 
 Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-None, non-empty list of tier dicts); when `retention_tiers` is `None` (the default), GC falls back to the simple `max_recent_versions` path.
 When tier GC is active, `max_recent_versions` SHALL NOT change which versions are kept or reclaimed.
-Configuration SHALL refuse tiers with `ValueError` when it loads unless each tier's `max_age` is greater than the previous tier's and every `keep_every` is positive or `None`.
+Configuration SHALL refuse tiers with `ValueError` when it loads unless every `max_age` is positive, each tier's `max_age` is greater than the previous tier's, and every `keep_every` is positive or `None`.
 A version whose `created_at` is later than the GC's `now` SHALL be evaluated as age zero, so the newest tier governs it.
 
 Serves: history-survives-faults
@@ -125,7 +125,7 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(*, namespace_id, f
 
 #### Scenario: InvalidTiersRefused
 
-- **GIVEN** `retention_tiers` of `[(7d, 1h), (24h, None)]`, whose `max_age` does not ascend, or of `[(24h, 0)]`, whose `keep_every` is zero
+- **GIVEN** `retention_tiers` of `[(7d, 1h), (24h, None)]`, whose `max_age` does not ascend, of `[(0, None)]`, whose `max_age` is zero, or of `[(24h, 0)]`, whose `keep_every` is zero
 - **WHEN** the configuration loads
 - **THEN** `ValueError` is raised
 

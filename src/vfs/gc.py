@@ -113,7 +113,8 @@ class _TierWindows:
             keep = True
         if not self._policy.tiers:
             return not keep
-        age = self._now - version.created_at
+        # A version dated after the sweep (a writer clock ahead of this one) counts as age zero.
+        age = max(self._now - version.created_at, timedelta(0))
         previous_max_age = timedelta(0)
         for index, tier in enumerate(self._policy.tiers):
             if previous_max_age <= age < tier.max_age:
@@ -175,10 +176,7 @@ class GarbageCollector:
         self._lease_renewed_at = time.monotonic()
         try:
             if self._config.retention_tiers:
-                policy = RetentionPolicy(
-                    max_recent_versions=self._config.retention_max_recent,
-                    tiers=[RetentionTier.model_validate(d) for d in self._config.retention_tiers],
-                )
+                policy = RetentionPolicy(tiers=[RetentionTier.model_validate(d) for d in self._config.retention_tiers])
                 versions_reclaimed = await self._tier_version_gc(namespace_id, policy=policy)
             else:
                 versions_reclaimed = await self._version_gc(namespace_id)

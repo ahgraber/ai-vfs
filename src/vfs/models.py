@@ -32,6 +32,7 @@ import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
+import itertools
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
@@ -72,21 +73,38 @@ class FullTextMatchMode(Enum):
 class RetentionTier(BaseModel):
     """One age band of a :class:`RetentionPolicy`, and which versions in it the policy keeps.
 
-    A version's age is the time between its ``created_at`` and the time of the sweep.  The
-    band starts at the previous tier's ``max_age`` (at age 0 for the first tier).  It ends
-    just before this tier's ``max_age``, so a version whose age equals ``max_age`` belongs to
-    the next tier.  List tiers in ascending ``max_age`` order.  :class:`RetentionPolicy`
-    describes how the bands combine.
+    A version's age is the time between its ``created_at`` and the time of the sweep; a version
+    dated after the sweep has age 0.  The band starts at the previous tier's ``max_age`` (at age
+    0 for the first tier).  It ends just before this tier's ``max_age``, so a version whose age
+    equals ``max_age`` belongs to the next tier.  :class:`RetentionPolicy` takes tiers in
+    ascending ``max_age`` order and describes how the bands combine.
 
     ``max_age`` is the age at which the band ends.  ``keep_every`` is the width of the windows
     that divide the band.  ``None`` keeps every version in the band.  A duration keeps the
     oldest version in each window of that width.  Windows are counted from the sweep time, so
     the first window of a band is partial when ``max_age`` of the previous tier is not a
     multiple of ``keep_every``.
+
+    Raises:
+        ValueError: ``max_age`` is zero or negative, or ``keep_every`` is zero or negative.
     """
 
     max_age: timedelta
     keep_every: timedelta | None
+
+    @field_validator("max_age")
+    @classmethod
+    def _max_age_positive(cls, value: timedelta) -> timedelta:
+        if value <= timedelta(0):
+            raise ValueError(f"tier max_age must be positive, not {value}")
+        return value
+
+    @field_validator("keep_every")
+    @classmethod
+    def _keep_every_positive(cls, value: timedelta | None) -> timedelta | None:
+        if value is not None and value <= timedelta(0):
+            raise ValueError(f"tier keep_every must be positive or None, not {value}")
+        return value
 
 
 def _default_tiers() -> list[RetentionTier]:
@@ -135,6 +153,9 @@ class RetentionPolicy(BaseModel):
         A window is counted back from the time of the sweep, so the version kept for a window
         can change between sweeps as versions age.
 
+    Raises:
+        ValueError: a tier's ``max_age`` is not greater than the previous tier's.
+
     See Also:
         VFSConfig: the settings that choose the retention policy garbage collection applies.
     """
@@ -143,6 +164,14 @@ class RetentionPolicy(BaseModel):
     tiers: list[RetentionTier] = Field(default_factory=_default_tiers)
     keep_first_version: bool = True
     keep_current_version: bool = True
+
+    @field_validator("tiers")
+    @classmethod
+    def _tiers_ascend(cls, tiers: list[RetentionTier]) -> list[RetentionTier]:
+        for previous, tier in itertools.pairwise(tiers):
+            if tier.max_age <= previous.max_age:
+                raise ValueError(f"tier max_age values must ascend: {tier.max_age} follows {previous.max_age}")
+        return tiers
 
 
 class FileMeta(BaseModel):

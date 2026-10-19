@@ -122,8 +122,12 @@ The retry path is the second write-site of this rule: two concurrent deletes mus
 
 ### Decision: TierConfigValidatedAtLoad
 
-**Chosen:** `RetentionTier` refuses a `keep_every` that is zero or negative; `VFSConfig` refuses `retention_tiers` whose `max_age` values do not strictly ascend.
-Both raise `ValueError` (pydantic's `ValidationError` is a `ValueError`) when the configuration loads.
+**Chosen:** the rules live on the models, and the configuration applies them by building the policy.
+`RetentionTier` refuses a `max_age` or a `keep_every` that is zero or negative; `RetentionPolicy` refuses tiers whose `max_age` values do not strictly ascend; `VFSConfig` builds a `RetentionPolicy` from `retention_tiers`, so a bad tier list fails when the configuration loads.
+Each raises `ValueError` (pydantic's `ValidationError` is a `ValueError`).
+A positive `max_age` was decided with the user on 2026-10-19: a `max_age` of zero or less makes an empty band, so every version past it is reclaimed except the first and current.
+Putting the rules on the models was decided with the user on 2026-10-19: a policy built in code is refused as the configuration is, which goes beyond the requirement's "when it loads".
+Nothing reads `Namespace.retention_policy` back today; when a reader is added, a stored policy that breaks these rules will fail to load.
 GC builds the tier policy without `max_recent_versions`.
 The tier evaluator computes a version's age as `max(now - created_at, 0)`.
 

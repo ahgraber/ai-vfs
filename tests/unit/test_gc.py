@@ -75,7 +75,9 @@ class TestGarbageCollector:
         meta, blob = await make_stores()
         config = VFSConfig(
             retention_max_recent=1,
-            retention_tiers=[{"max_age": 0, "keep_every": None}] if tiered else None,
+            # A one-microsecond band holds no version by the time GC runs, so every version but
+            # the first and current is reclaimable, as under ``retention_max_recent=1``.
+            retention_tiers=[{"max_age": timedelta(microseconds=1), "keep_every": None}] if tiered else None,
             gc_batch_size=1,
             audit_log_enabled=False,
         )
