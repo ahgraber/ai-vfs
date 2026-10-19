@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 from typing import Any, Callable
 
@@ -299,6 +300,11 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
     @property
     def _dialect_insert(self) -> Callable[..., Any]:
         return sqlite_insert
+
+    def _search_meta_with_key(self, *, provider_key: str, value: dict[str, Any]) -> sa.ColumnElement:
+        return sa.func.json_set(
+            versions.c.search_meta, f'$."{provider_key}"', sa.func.json(sa.literal(json.dumps(value), sa.Text))
+        )
 
     async def _post_connect(self, conn: AsyncConnection) -> None:
         """Enable write-ahead logging; the setting persists in a file-backed database."""

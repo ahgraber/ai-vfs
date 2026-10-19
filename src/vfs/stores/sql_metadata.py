@@ -267,6 +267,13 @@ class BaseSqlMetadataStore(abc.ABC):
         ``sqlalchemy.dialects.postgresql.insert``.
         """
 
+    @abc.abstractmethod
+    def _search_meta_with_key(self, *, provider_key: str, value: dict[str, Any]) -> sa.ColumnElement:
+        """Return the dialect expression for ``search_meta`` with ``provider_key`` set to ``value``.
+
+        The expression reads the column's current value in the same statement that writes it.
+        """
+
     async def _post_connect(self, conn: AsyncConnection) -> None:  # noqa: B027 — intentional no-op default
         """Run dialect-specific setup on a freshly opened connection (default: no-op)."""
 
@@ -375,7 +382,9 @@ class BaseSqlMetadataStore(abc.ABC):
 
         The update runs only when the conflicting row is this same file.  A concurrent creator
         that read the path as free updates no row, so the method raises ``DestinationExistsError``
-        instead of overwriting the winner's row.
+        instead of overwriting the winner's row.  The ``ON CONFLICT`` clause absorbs every path
+        conflict, so the only integrity error left is the identity key: the file exists at
+        another path, which raises ``ConflictError``.
         """
         statement = self._dialect_insert(files).values(
             id=file.id,
@@ -404,7 +413,10 @@ class BaseSqlMetadataStore(abc.ABC):
             where=files.c.id == statement.excluded.id,
         )
         async with self._operation():
-            result = await self._db.execute(statement)
+            try:
+                result = await self._db.execute(statement)
+            except sa.exc.IntegrityError as exc:
+                raise ConflictError(f"file {file.id} exists at another path; rename it instead") from exc
         if result.rowcount == 0:
             raise DestinationExistsError(f"path is owned by another file: {file.namespace_id}:{file.path}")
 
@@ -898,24 +910,30 @@ class BaseSqlMetadataStore(abc.ABC):
         ]
 
     async def set_permission(self, *, permission: Permission) -> None:
-        """Implement ``MetadataStore.set_permission``."""
+        """Implement ``MetadataStore.set_permission`` with an upsert on the grant's key.
+
+        The upsert absorbs a conflict on the key, so the only integrity error left is the
+        identity key: another grant holds ``permission.id``, which raises ``ConflictError``.
+        """
         require_canonical(permission.path_prefix, name="path_prefix")
+        statement = self._upsert(
+            permissions,
+            values={
+                "id": permission.id,
+                "principal_id": permission.principal_id,
+                "namespace_id": permission.namespace_id,
+                "path_prefix": permission.path_prefix,
+                "operations": sorted(permission.operations),
+                "created_at": permission.created_at.isoformat(),
+            },
+            index_elements=["principal_id", "namespace_id", "path_prefix"],
+            set_=["id", "operations", "created_at"],
+        )
         async with self._operation():
-            await self._db.execute(
-                self._upsert(
-                    permissions,
-                    values={
-                        "id": permission.id,
-                        "principal_id": permission.principal_id,
-                        "namespace_id": permission.namespace_id,
-                        "path_prefix": permission.path_prefix,
-                        "operations": sorted(permission.operations),
-                        "created_at": permission.created_at.isoformat(),
-                    },
-                    index_elements=["principal_id", "namespace_id", "path_prefix"],
-                    set_=["id", "operations", "created_at"],
-                )
-            )
+            try:
+                await self._db.execute(statement)
+            except sa.exc.IntegrityError as exc:
+                raise ConflictError(f"grant id {permission.id} belongs to another grant") from exc
 
     async def has_any_admin(self, *, namespace_id: str) -> bool:
         """Implement ``MetadataStore.has_any_admin``.
@@ -956,18 +974,14 @@ class BaseSqlMetadataStore(abc.ABC):
         return None
 
     async def update_search_artifact(self, *, version_id: str, provider_key: str, artifact: SearchArtifact) -> None:
-        """Implement ``MetadataStore.update_search_artifact`` as a read-modify-write of the ``search_meta`` column.
+        """Implement ``MetadataStore.update_search_artifact`` with one ``UPDATE`` that sets one key of ``search_meta``.
 
-        The read takes no row lock, so concurrent calls on one version can lose an update.
+        The statement reads and writes the column in one row update, so concurrent calls for
+        different provider keys keep each other's artifacts.
         """
+        new_meta = self._search_meta_with_key(provider_key=provider_key, value=artifact.to_dict())
         async with self._operation():
-            row = (await self._db.execute(select(versions.c.search_meta).where(versions.c.id == version_id))).first()
-            if row is None:
-                return
-            current: dict = row.search_meta if row.search_meta else {}
-            current = dict(current)
-            current[provider_key] = artifact.to_dict()
-            await self._db.execute(update(versions).where(versions.c.id == version_id).values(search_meta=current))
+            await self._db.execute(update(versions).where(versions.c.id == version_id).values(search_meta=new_meta))
 
     # --- Name resolution ---
 

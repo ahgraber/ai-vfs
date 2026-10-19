@@ -202,39 +202,33 @@ class MongoMetadataStore:
     async def put_file(self, *, file: FileMeta) -> None:
         """Insert or update the file record, as ``MetadataStore.put_file`` requires.
 
-        An update also rewrites ``namespace_id``, ``path``, and ``parent_path``, and keeps ``created_at``.
-
-        Notes:
-            The owner check and the upsert are two calls.  A concurrent insert at the same path can pass
-            the check; the unique ``(namespace_id, path)`` index then raises ``DuplicateKeyError``, which
-            this method does not translate.
+        One upsert matches the file's identity together with its namespace and path, and keeps
+        ``created_at``.  A record that matches nothing is inserted, so a unique index decides any
+        conflict: when the file's identity is stored, at another path, the call raises
+        ``ConflictError``; otherwise another file owns the path, also when it was created
+        concurrently, and the call raises ``DestinationExistsError``.
         """
-        owner = await self._db.files.find_one(
-            {"namespace_id": file.namespace_id, "path": file.path},
-            {"id": 1},
-        )
-        if owner is not None and owner["id"] != file.id:
-            raise DestinationExistsError(f"path is owned by another file: {file.namespace_id}:{file.path}")
-        await self._db.files.update_one(
-            {"id": file.id},
-            {
-                "$set": {
-                    "namespace_id": file.namespace_id,
-                    "path": file.path,
-                    "parent_path": posixpath.dirname(file.path),
-                    "former_path": file.former_path,
-                    "current_version_id": file.current_version_id,
-                    "current_version_number": file.current_version_number,
-                    "updated_at": file.updated_at.isoformat(),
-                    "is_deleted": file.is_deleted,
+        try:
+            await self._db.files.update_one(
+                {"id": file.id, "namespace_id": file.namespace_id, "path": file.path},
+                {
+                    "$set": {
+                        "parent_path": posixpath.dirname(file.path),
+                        "former_path": file.former_path,
+                        "current_version_id": file.current_version_id,
+                        "current_version_number": file.current_version_number,
+                        "updated_at": file.updated_at.isoformat(),
+                        "is_deleted": file.is_deleted,
+                    },
+                    "$setOnInsert": {"created_at": file.created_at.isoformat()},
                 },
-                "$setOnInsert": {
-                    "id": file.id,
-                    "created_at": file.created_at.isoformat(),
-                },
-            },
-            upsert=True,
-        )
+                upsert=True,
+            )
+        except DuplicateKeyError as exc:
+            # Not every server names the violated index, so read the identity to tell the two apart.
+            if await self._db.files.find_one({"id": file.id}, {"id": 1}) is not None:
+                raise ConflictError(f"file {file.id} exists at another path; rename it instead") from exc
+            raise DestinationExistsError(f"path is owned by another file: {file.namespace_id}:{file.path}") from exc
 
     async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
         """Return the file record for namespace_id/path, or None if absent."""
@@ -572,26 +566,34 @@ class MongoMetadataStore:
 
         Raises:
             ValueError: ``permission.path_prefix`` is not absolute and canonical.
+            ConflictError: another grant holds ``permission.id``.
         """
         require_canonical(permission.path_prefix, name="path_prefix")
-        await self._db.permissions.update_one(
-            {
-                "principal_id": permission.principal_id,
-                "namespace_id": permission.namespace_id,
-                "path_prefix": permission.path_prefix,
-            },
-            {
-                "$set": {
-                    "id": permission.id,
-                    "principal_id": permission.principal_id,
-                    "namespace_id": permission.namespace_id,
-                    "path_prefix": permission.path_prefix,
-                    "operations": sorted(permission.operations),
-                    "created_at": permission.created_at.isoformat(),
-                }
-            },
-            upsert=True,
-        )
+        key = {
+            "principal_id": permission.principal_id,
+            "namespace_id": permission.namespace_id,
+            "path_prefix": permission.path_prefix,
+        }
+        values = {
+            "id": permission.id,
+            "operations": sorted(permission.operations),
+            "created_at": permission.created_at.isoformat(),
+        }
+        for attempt in range(2):
+            try:
+                await self._db.permissions.update_one(key, {"$set": {**key, **values}}, upsert=True)
+            except DuplicateKeyError as exc:
+                # Not every server names the violated index, so read the identity to tell the two apart.
+                holder = await self._db.permissions.find_one(
+                    {"id": permission.id}, {"_id": 0, **dict.fromkeys(key, 1)}
+                )
+                if holder is not None and holder != key:
+                    raise ConflictError(f"grant id {permission.id} belongs to another grant") from exc
+                # A concurrent writer inserted the same key first; the retry updates its grant.
+                if attempt == 1:
+                    raise
+            else:
+                return
 
     async def has_any_admin(self, *, namespace_id: str) -> bool:
         """Return True if any permission in the namespace lists ``admin`` among its operations."""

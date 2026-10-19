@@ -87,12 +87,15 @@ class MetadataStore(Protocol):
         """Insert the record of file ``file.id``, or update it when the id exists.
 
         An update replaces the current-version pointer (``current_version_id`` and ``current_version_number``),
-        ``updated_at``, ``is_deleted``, and ``former_path``.  It keeps the stored ``created_at``.  The caller does not
-        change ``file.path`` for an existing id; to move a file, it uses :meth:`rename_file`.  The call stores no
-        version; :meth:`put_version` does.
+        ``updated_at``, ``is_deleted``, and ``former_path``.  It keeps the stored ``created_at``.  The call never
+        changes the path of an existing file; :meth:`rename_file` does.  The call stores no version;
+        :meth:`put_version` does.  Of two calls that create one path at the same time, one succeeds and the
+        other raises ``DestinationExistsError``.  A refused call changes nothing.  A call that breaks
+        both rules may raise either error.
 
         Raises:
             DestinationExistsError: another file owns ``(file.namespace_id, file.path)``.
+            ConflictError: file ``file.id`` exists at a path other than ``file.path``.
         """
         ...
 
@@ -352,10 +355,12 @@ class MetadataStore(Protocol):
         A grant is identified by ``(principal_id, namespace_id, path_prefix)``.  When one
         exists, the call replaces its ``id``, ``operations``, and ``created_at``.  Otherwise
         it inserts the grant.  ``permission.operations`` replaces the earlier set; it is not
-        merged with it.
+        merged with it.  ``permission.id`` belongs to one grant: a call that gives it to a grant
+        on another key changes nothing.
 
         Raises:
             ValueError: ``permission.path_prefix`` is not absolute and canonical.
+            ConflictError: a grant on another principal, namespace, or prefix holds ``permission.id``.
         """
         ...
 
@@ -381,8 +386,9 @@ class MetadataStore(Protocol):
         """Store ``artifact`` under ``provider_key`` in the ``search_meta`` of version ``version_id``.
 
         The call sets ``search_meta[provider_key]`` to ``artifact.to_dict()``.  It keeps the
-        entries of other provider keys and replaces an earlier entry of the same key.  When no
-        version has the id, the call does nothing and raises no error.
+        entries of other provider keys and replaces an earlier entry of the same key, also when
+        calls for other keys on the same version run at the same time.  When no version has the
+        id, the call does nothing and raises no error.
         """
         ...
 

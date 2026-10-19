@@ -8,10 +8,12 @@ assertions.  ``check_sql_*`` checks apply to the SQLite and Postgres families on
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from unittest.mock import AsyncMock
 
+from pyleak import no_task_leaks
 import pytest
 from tests.store_builders import create_file, make_version, utc_now
 from tests.store_probes import stored_audit_timestamps, write_stored_timestamp_text
@@ -351,6 +353,130 @@ async def check_artifact_update_keeps_other_provider_keys(store: Any) -> None:
 
     stored = await store.get_version(file_id=file_meta.id)
     assert stored.search_meta == {"A": new_a.to_dict(), "B": artifact_b}
+
+
+async def check_concurrent_artifact_updates_keep_every_key(store: Any) -> None:
+    """ConcurrentArtifactUpdatesKeepBothKeys: updates for different provider keys at the same time all land.
+
+    Twenty keys widen the window in which two read-modify-write updates would overlap.  Only
+    Postgres runs the updates on separate connections: SQLite's single connection and MongoDB's
+    one-document update serialize them, so there the check passes on any implementation.
+    """
+    file_meta = await create_file(store, ns=NS, path="/art-race.txt")
+    keys = [f"k{i:02}" for i in range(20)]
+    version = make_version(
+        NS,
+        file_id=file_meta.id,
+        num=1,
+        content_hash="h-race",
+        size=1,
+        search_meta={key: {"status": "failed"} for key in keys},
+    )
+    await store.put_version(version=version)
+
+    def artifact(key: str) -> SearchArtifact:
+        return SearchArtifact(
+            status="ready",
+            schema_version=1,
+            provider_key=key,
+            provider_version="1",
+            params_hash=f"p-{key}",
+            content_hash="h-race",
+            created_at=utc_now(),
+            storage="external",
+        )
+
+    updates = {key: artifact(key) for key in keys}
+    async with no_task_leaks(action="raise"):
+        await asyncio.gather(
+            *(
+                store.update_search_artifact(version_id=version.id, provider_key=key, artifact=a)
+                for key, a in updates.items()
+            )
+        )
+
+    stored = await store.get_version(file_id=file_meta.id)
+    assert stored.search_meta == {key: a.to_dict() for key, a in updates.items()}
+
+
+def _new_file(path: str) -> FileMeta:
+    now = utc_now()
+    return FileMeta(
+        namespace_id=NS, path=path, current_version_id="", current_version_number=0, created_at=now, updated_at=now
+    )
+
+
+async def check_path_owned_by_one_file(store: Any) -> None:
+    """PathOwnedByOneFile: a second file record at a tombstoned owner's path raises DestinationExistsError."""
+    owner = await put_file(store, path="/x.md", tombstone=True)
+    intruder = _new_file("/x.md")
+
+    with pytest.raises(DestinationExistsError):
+        await store.put_file(file=intruder)
+
+    assert (await store.get_file(namespace_id=NS, path="/x.md")).id == owner.id
+    assert await store.get_file_by_id(file_id=intruder.id) is None
+
+
+async def check_concurrent_creates_of_one_path_refused(store: Any) -> None:
+    """ConcurrentCreatesOfOnePathRefused: of ten creators of one path, one wins and every other gets DestinationExistsError.
+
+    SQLite's single connection runs the creators one after another, so only Postgres and MongoDB
+    exercise a race.
+    """
+    creators = [_new_file("/x.md") for _ in range(10)]
+
+    async with no_task_leaks(action="raise"):
+        outcomes = await asyncio.gather(*(store.put_file(file=f) for f in creators), return_exceptions=True)
+
+    assert sorted(type(outcome).__name__ for outcome in outcomes) == ["DestinationExistsError"] * 9 + ["NoneType"]
+    winner = creators[outcomes.index(None)]
+    assert (await store.get_file(namespace_id=NS, path="/x.md")).id == winner.id
+
+
+async def check_file_record_cannot_change_path(store: Any) -> None:
+    """FileRecordCannotChangePath: a file record with an existing identity and a new path raises ConflictError."""
+    file_meta = await put_file(store, path="/a.md")
+    moved = file_meta.model_copy(update={"path": "/b.md"})
+
+    with pytest.raises(ConflictError):
+        await store.put_file(file=moved)
+
+    assert (await store.get_file_by_id(file_id=file_meta.id)).path == "/a.md"
+    assert await store.get_file(namespace_id=NS, path="/b.md") is None
+
+
+def _grant(*, grant_id: str, prefix: str, operations: set[str]) -> Permission:
+    return Permission(
+        id=grant_id,
+        principal_id="p1",
+        namespace_id=NS,
+        path_prefix=prefix,
+        operations=operations,
+        created_at=utc_now(),
+    )
+
+
+async def check_grant_identity_not_reused(store: Any) -> None:
+    """GrantIdentityNotReused: a grant write that reuses another grant's identity raises ConflictError."""
+    stored = _grant(grant_id="g1", prefix="/a/", operations={"read"})
+    await store.set_permission(permission=stored)
+
+    with pytest.raises(ConflictError):
+        await store.set_permission(permission=_grant(grant_id="g1", prefix="/b/", operations={"read"}))
+
+    grants = await store.get_permissions(principal_id="p1", namespace_id=NS)
+    assert [(g.id, g.path_prefix, g.operations) for g in grants] == [("g1", "/a/", {"read"})]
+
+
+async def check_regrant_replaces_grant(store: Any) -> None:
+    """RegrantReplacesGrant: a grant with a new identity on the same key replaces the stored grant."""
+    await store.set_permission(permission=_grant(grant_id="g1", prefix="/a/", operations={"read"}))
+
+    await store.set_permission(permission=_grant(grant_id="g2", prefix="/a/", operations={"read", "write"}))
+
+    grants = await store.get_permissions(principal_id="p1", namespace_id=NS)
+    assert [(g.id, g.path_prefix, g.operations) for g in grants] == [("g2", "/a/", {"read", "write"})]
 
 
 async def check_get_current_versions(store: Any) -> None:

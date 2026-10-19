@@ -12,7 +12,7 @@ import hashlib
 from typing import Any, Callable
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert as postgresql_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -292,6 +292,11 @@ class PostgresMetadataStore(BaseSqlMetadataStore):
     @property
     def _dialect_insert(self) -> Callable[..., Any]:
         return postgresql_insert
+
+    def _search_meta_with_key(self, *, provider_key: str, value: dict[str, Any]) -> sa.ColumnElement:
+        return sa.func.jsonb_set(
+            versions.c.search_meta, sa.literal([provider_key], ARRAY(sa.Text)), sa.literal(value, JSONB), sa.true()
+        )
 
     def _is_retryable(self, exc: sa.exc.DBAPIError) -> bool:
         """Return whether ``exc`` is a serialization failure (SQLSTATE 40001) or a deadlock (40P01)."""

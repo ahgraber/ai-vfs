@@ -38,7 +38,7 @@ It needs no row lock, which SQLite cannot take, and does not depend on the trans
 On the unique `(namespace_id, path)` key, a file write raises `DestinationExistsError`.
 On the file identity key, a file write whose identity exists at a different path raises `ConflictError`.
 On the grant identity key, a grant write raises `ConflictError`.
-The SQL store tells the constraints apart by constraint name; the MongoDB store by the index named in the duplicate-key error.
+In the SQL store each write is one upsert whose `ON CONFLICT` clause absorbs the conflict on its own key, so the only constraint left to violate is the identity key, and the store translates that one error; the MongoDB store tells the indexes apart by the key pattern, or the index name, in the duplicate-key error.
 
 **Rationale:** the store is the only layer that sees the driver error, and the VFS already treats these error classes (storage `MetadataStoreProtocol`).
 Translating by constraint keeps an unrelated integrity error from turning into a misleading one.
@@ -190,3 +190,5 @@ GC ────── tiers validated at config load; age = max(now - created_at
   A row written outside ai-vfs without an offset, or a row a direct store caller wrote at another offset before this change, can sort out of time order; on MongoDB a resume position never equals offset-less text, so a sweep that resumes at that instant skips that row until the next sweep.
   Mitigation: every timestamp ai-vfs writes after this change is `+00:00` text; the VFS itself always wrote UTC, so only direct store callers or other tools could have written such rows.
   No migration rewrites existing rows.
+- **A refused write inside a caller's PostgreSQL transaction ends that transaction**: when `put_file` or `set_permission` raises `ConflictError` or `DestinationExistsError` inside `transaction()`, PostgreSQL has aborted the transaction, so the next statement in the block fails, where SQLite continues; `set_name` already behaves this way.
+  Mitigation: no VFS operation catches these errors and continues inside a transaction; the error ends the operation and the block rolls back.

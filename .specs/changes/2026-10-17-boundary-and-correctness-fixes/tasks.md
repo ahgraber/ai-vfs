@@ -12,15 +12,15 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 2. Storage: metadata store contract
 
-- [ ] 2.1 Write a failing test that concurrent artifact updates for two provider keys on one version keep both, on each store (`ConcurrentArtifactUpdatesKeepBothKeys`).
-- [ ] 2.2 Replace the SQL read-modify-write in `update_search_artifact` with one `UPDATE` using `json_set` (SQLite) and `jsonb_set` (PostgreSQL); keep `ArtifactUpdateKeepsOtherProviderKeys` passing.
-- [ ] 2.3 Write failing tests: a second file record at an owned path raises `DestinationExistsError` (`PathOwnedByOneFile`); two concurrent creates of one path give one success and one `DestinationExistsError` on each store (`ConcurrentCreatesOfOnePathRefused`).
-- [ ] 2.4 Translate the MongoDB duplicate-key error on the `(namespace_id, path)` index into `DestinationExistsError` in `put_file`.
-- [ ] 2.5 Write a failing test that a file record with an existing identity and a new path raises `ConflictError` and changes nothing, on each store (`FileRecordCannotChangePath`).
-- [ ] 2.6 Make `put_file` raise `ConflictError` for an existing identity at another path: translate the SQL identity-key violation by constraint name, and make the MongoDB upsert collide on the identity index.
-- [ ] 2.7 Write failing tests: a grant write reusing another grant's identity under a different key raises `ConflictError` and stores nothing (`GrantIdentityNotReused`); a regrant on the same key replaces the grant (`RegrantReplacesGrant`); on each store.
-- [ ] 2.8 Translate the grant-identity violation into `ConflictError` in both stores' `set_permission`.
-- [ ] 2.9 Update the `MetadataStore` protocol docstrings for `put_file`, `set_permission`, and `update_search_artifact` to state the new errors and the concurrency rule.
+- [x] 2.1 Write a failing test that concurrent artifact updates for two provider keys on one version keep both, on each store (`ConcurrentArtifactUpdatesKeepBothKeys`).
+- [x] 2.2 Replace the SQL read-modify-write in `update_search_artifact` with one `UPDATE` using `json_set` (SQLite) and `jsonb_set` (PostgreSQL); keep `ArtifactUpdateKeepsOtherProviderKeys` passing.
+- [x] 2.3 Write failing tests: a second file record at an owned path raises `DestinationExistsError` (`PathOwnedByOneFile`); two concurrent creates of one path give one success and one `DestinationExistsError` on each store (`ConcurrentCreatesOfOnePathRefused`).
+- [x] 2.4 Translate the MongoDB duplicate-key error on the `(namespace_id, path)` index into `DestinationExistsError` in `put_file`.
+- [x] 2.5 Write a failing test that a file record with an existing identity and a new path raises `ConflictError` and changes nothing, on each store (`FileRecordCannotChangePath`).
+- [x] 2.6 Make `put_file` raise `ConflictError` for an existing identity at another path: translate the SQL identity-key violation, the only one the upsert leaves, and make the MongoDB upsert collide on the identity index.
+- [x] 2.7 Write failing tests: a grant write reusing another grant's identity under a different key raises `ConflictError` and stores nothing (`GrantIdentityNotReused`); a regrant on the same key replaces the grant (`RegrantReplacesGrant`); on each store.
+- [x] 2.8 Translate the grant-identity violation into `ConflictError` in both stores' `set_permission`.
+- [x] 2.9 Update the `MetadataStore` protocol docstrings for `put_file`, `set_permission`, and `update_search_artifact` to state the new errors and the concurrency rule.
 
 ## 3. Storage: blob put
 

@@ -1749,3 +1749,33 @@ async def test_stored_timestamp_without_offset_reads_as_utc(pg_store):
 @pytest.mark.asyncio
 async def test_gc_position_timestamp_held_to_utc(pg_store):
     await store_collection_contract.check_gc_position_timestamp_held_to_utc(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_artifact_updates_keep_every_key(pg_store):
+    await store_collection_contract.check_concurrent_artifact_updates_keep_every_key(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_path_owned_by_one_file(pg_store):
+    await store_collection_contract.check_path_owned_by_one_file(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_concurrent_creates_of_one_path_refused(pg_store):
+    await store_collection_contract.check_concurrent_creates_of_one_path_refused(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_file_record_cannot_change_path(pg_store):
+    await store_collection_contract.check_file_record_cannot_change_path(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_grant_identity_not_reused(pg_store):
+    await store_collection_contract.check_grant_identity_not_reused(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_regrant_replaces_grant(pg_store):
+    await store_collection_contract.check_regrant_replaces_grant(pg_store)
