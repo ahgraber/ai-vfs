@@ -160,6 +160,15 @@ class IndexMaintenance:
             accepted_params_hashes={serving},
         ):
             return False
+        # Content that could not be decoded as text stays undecodable while it is unchanged; a
+        # ``failed`` artifact may come from a passing error, so it is derived again.
+        if (
+            artifact is not None
+            and artifact.status == "unsupported"
+            and artifact.content_hash == version.content_hash
+            and artifact.params_hash == serving
+        ):
+            return False
         content = await self._blob.get(content_hash=version.content_hash)
         text, unsupported = decode_for_index(
             content,

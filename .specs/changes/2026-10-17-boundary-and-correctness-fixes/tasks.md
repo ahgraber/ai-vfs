@@ -45,11 +45,11 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 6. Versioning: reindex
 
-- [ ] 6.1 Write failing tests: scope `/src` indexes `/src/a.py` and leaves `/src2/b.py` (`ReindexScopeMatchesWholeSegments`); an interrupted reindex with scope `/src/` resumes under scope `/src` (`ReindexScopeSlashFormsShareProgress`).
-- [ ] 6.2 Normalize the reindex scope with `dir_prefix` before the store query and the resume-cursor key.
-- [ ] 6.3 Write failing tests: a file whose serving-profile artifact is `unsupported` is not updated and its blob is not read (`ReindexSkipsUnsupportedContent`); a `failed` artifact is derived again and becomes `ready` (`ReindexRetriesFailedArtifact`).
-- [ ] 6.4 Change the reindex freshness check to treat an `unsupported` artifact for the current content as done and a `failed` one as stale.
-- [ ] 6.5 Write a test that a rollback to a tombstone publishes a version with empty `search_meta`, and that a later search over its scope raises no `ReindexRequiredError`.
+- [x] 6.1 Write failing tests: scope `/src` indexes `/src/a.py` and leaves `/src2/b.py` (`ReindexScopeMatchesWholeSegments`); an interrupted reindex with scope `/src/` resumes under scope `/src` (`ReindexScopeSlashFormsShareProgress`).
+- [x] 6.2 Normalize the reindex scope with `dir_prefix` before the store query and the resume-cursor key.
+- [x] 6.3 Write failing tests: a file whose serving-profile artifact is `unsupported` is not updated and its blob is not read (`ReindexSkipsUnsupportedContent`); a `failed` artifact is derived again and becomes `ready` (`ReindexRetriesFailedArtifact`).
+- [x] 6.4 Change the reindex freshness check to treat an `unsupported` artifact for the current content as done and a `failed` one as stale.
+- [x] 6.5 Write a test that a rollback to a tombstone publishes a version with empty `search_meta`, and that a later search over its scope raises no `ReindexRequiredError`.
 
 ## 7. Access control: grant operations
 

@@ -2187,15 +2187,19 @@ class VFS:
         """Bring the search index of the files under ``scope`` up to date; return the number of versions updated.
 
         An operator calls this after a search raises ``ReindexRequiredError``, and after an index
-        profile migration, so that every file has an entry under the serving profile.  The call checks
-        the current version of each file under ``scope``.  A deleted file is skipped.  So is a file whose
-        entry is fresh: ready, matching the current content, and under the serving profile.  An entry
-        under an older accepted profile is rewritten and counted.  A file that is not UTF-8 text gets an
-        ``unsupported`` entry, which is never fresh, so every call counts that file again.  Files in the
-        trash are skipped unless ``scope`` is in the trash.  The call checks no principal's grants.
+        profile migration, so that every file has an entry under the serving profile.  ``scope`` is a
+        directory, with or without its trailing slash, and selects the files beneath it by whole path
+        segments: ``/src`` covers ``/src/a.py`` and not ``/src2/b.py``.  The call checks the current
+        version of each file under ``scope``.  A deleted file is skipped.  So is a file whose entry is
+        fresh: ready, matching the current content, and under the serving profile.  A file that is not
+        UTF-8 text gets an ``unsupported`` entry, and is skipped while its content and the serving
+        profile are unchanged.  An entry under an older accepted profile, or one whose indexing
+        ``failed``, is derived again and counted.  Files in the trash are skipped unless ``scope`` is
+        in the trash.  The call checks no principal's grants.
 
-        An interrupted run resumes after the last page it finished, if the serving index profile is
-        unchanged.  A store without a native text index has nothing to update, and the count is 0.
+        An interrupted run resumes after the last page it finished, under either slash form of
+        ``scope``, if the serving index profile is unchanged.  A store without a native text index has
+        nothing to update, and the count is 0.
 
         Raises:
             ValueError: ``scope`` is not canonical.
@@ -2210,7 +2214,7 @@ class VFS:
         """
         require_canonical(scope)
         with self._op("reindex", attrs={"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
-            count = await self._indexing.reindex(scope, namespace_id=namespace_id)
+            count = await self._indexing.reindex(dir_prefix(scope), namespace_id=namespace_id)
         return count
 
     async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:
