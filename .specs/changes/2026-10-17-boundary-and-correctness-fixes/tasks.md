@@ -58,8 +58,8 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 8. Search: FIND time bounds
 
-- [ ] 8.1 Write failing tests: a naive `mtime_after` raises `ValueError` and returns no result (`NaiveTimeBoundRefused`); a bound at +02:00 is compared as the same UTC instant (`OffsetTimeBoundCompared`).
-- [ ] 8.2 Validate and normalize the time bounds in the `FindPredicates` constructor with the UTC datetime rule.
+- [x] 8.1 Write failing tests: a naive `mtime_after` raises `ValueError` and returns no result (`NaiveTimeBoundRefused`); a bound at +02:00 is compared as the same UTC instant (`OffsetTimeBoundCompared`).
+- [x] 8.2 Validate and normalize the time bounds in the `FindPredicates` constructor with the UTC datetime rule.
 
 ## 9. File operations
 

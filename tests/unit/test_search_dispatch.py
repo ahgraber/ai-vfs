@@ -22,7 +22,7 @@ built-in brute-force search (succeeds within its read budget).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import functools
 import hashlib
 import inspect
@@ -426,6 +426,33 @@ class TestFindBySizeRange:
 
 
 class TestFindByModifiedTime:
+    @pytest.mark.parametrize("bound", ["mtime_after", "mtime_before"])
+    def test_naive_time_bound_refused(self, bound):
+        """NaiveTimeBoundRefused: a bound with no timezone raises ValueError before any search runs."""
+        with pytest.raises(ValueError, match="timezone"):
+            FindPredicates(**{bound: datetime(2026, 10, 17, 10, 0)})
+
+    @pytest.mark.asyncio
+    async def test_offset_time_bound_compared(self, vfs_no_audit):
+        """OffsetTimeBoundCompared: a bound at +02:00 is the same instant in UTC."""
+        ns, _admin, agent = await admin_and_agent(vfs_no_audit, operations={"read", "write"})
+        await vfs_no_audit.write("/src/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
+        written = (await vfs_no_audit.stat("/src/a.txt", namespace_id=ns.id, principal_id=agent.id)).updated_at
+        bound = (written - timedelta(minutes=30)).astimezone(timezone(timedelta(hours=2)))
+
+        predicates = FindPredicates(mtime_after=bound)
+        page = await vfs_no_audit.search(
+            "*",
+            namespace_id=ns.id,
+            scope="/src/",
+            search_type=SearchType.FIND,
+            find_predicates=predicates,
+            principal_id=agent.id,
+        )
+
+        assert predicates.mtime_after.utcoffset() == timedelta(0)
+        assert [hit.path for hit in page.items] == ["/src/a.txt"]
+
     def test_mtime_after_filters_old_entries(self):
         """FindByModifiedTime: mtime_after returns only entries modified after the threshold."""
         now = utc_now()

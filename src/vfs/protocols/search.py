@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from vfs._timestamps import require_utc
 from vfs.models import FileMeta, FullTextMatchMode, Permission, SearchArtifact, VersionMeta
 
 
@@ -41,9 +42,12 @@ class FindPredicates:
 
     ``name`` is a glob (``fnmatch``) on the file name, the last path component.
     ``size_min`` and ``size_max`` are inclusive bounds on the size in bytes.
-    ``mtime_after`` and ``mtime_before`` are exclusive bounds on the time the file was last updated;
-    pass timezone-aware datetimes, because a naive datetime raises ``TypeError``.
+    ``mtime_after`` and ``mtime_before`` are exclusive bounds on the time the file was last updated.
+    A bound in any timezone is held as the same instant in UTC.
     ``type`` is ``"file"`` for live files, ``"tombstone"`` for deleted files, or ``None`` for either.
+
+    Raises:
+        ValueError: ``mtime_after`` or ``mtime_before`` has no timezone.
 
     Notes:
         ``VFS.search`` lists only live files, so ``type="tombstone"`` returns no results.
@@ -59,6 +63,12 @@ class FindPredicates:
     mtime_after: datetime | None = None
     mtime_before: datetime | None = None
     type: str | None = None
+
+    def __post_init__(self) -> None:
+        for bound in ("mtime_after", "mtime_before"):
+            value = getattr(self, bound)
+            if value is not None:
+                object.__setattr__(self, bound, require_utc(value))
 
 
 @runtime_checkable
