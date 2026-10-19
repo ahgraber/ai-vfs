@@ -6,6 +6,7 @@ from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
 from tests.armed_race_store import PATH, racing_world
+from tests.store_probes import record_audit_events
 
 from vfs.errors import ConflictError, NotFoundError, PermissionDeniedError
 from vfs.vfs import VFS
@@ -151,6 +152,34 @@ async def test_deleted_file_checked_before_the_delete_grant(world):
 
     with pytest.raises(NotFoundError):
         await vfs.rollback(PATH, namespace_id=ns, principal_id=writer.id, target_version=2)
+
+
+@pytest.mark.asyncio
+async def test_rollback_to_tombstone_audited_as_deletion(world, monkeypatch):
+    """RollbackToTombstoneAuditedAsDeletion: one rollback event, naming the target, marked as a deletion."""
+    vfs, ns, agent, _admin = world
+    await _history(vfs, ns=ns, principal=agent, steps=["one", "delete", "three"])
+    target = (await vfs.versions(PATH, namespace_id=ns, principal_id=agent)).items[1]
+    events = record_audit_events(vfs, monkeypatch=monkeypatch)
+
+    restored = await vfs.rollback(PATH, namespace_id=ns, principal_id=agent, target_version=2)
+
+    assert [(event.operation, event.version_id) for event in events] == [("rollback", restored.id)]
+    assert events[0].detail == {"target_version_id": target.id, "deletion": True}
+
+
+@pytest.mark.asyncio
+async def test_rollback_to_content_not_marked_as_deletion(world, monkeypatch):
+    """RollbackToContentNotMarkedAsDeletion: a rollback that restores content is not marked as a deletion."""
+    vfs, ns, agent, _admin = world
+    await _history(vfs, ns=ns, principal=agent, steps=["one", "two"])
+    target = (await vfs.versions(PATH, namespace_id=ns, principal_id=agent)).items[-1]
+    events = record_audit_events(vfs, monkeypatch=monkeypatch)
+
+    await vfs.rollback(PATH, namespace_id=ns, principal_id=agent, target_version=1)
+
+    assert [event.operation for event in events] == ["rollback"]
+    assert events[0].detail == {"target_version_id": target.id, "deletion": False}
 
 
 @pytest.mark.asyncio

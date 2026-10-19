@@ -1624,6 +1624,7 @@ class VFS:
                     path=path,
                     version_id=new_version.id,
                     target_version_id=target.id,
+                    deletion=True,
                     audit_log_enabled=self._config.audit_log_enabled,
                 )
                 return new_version
@@ -1674,6 +1675,7 @@ class VFS:
                 path=path,
                 version_id=new_version.id,
                 target_version_id=target.id,
+                deletion=False,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
             return new_version

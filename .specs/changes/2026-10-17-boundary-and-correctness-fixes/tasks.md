@@ -74,8 +74,8 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 10. Observability
 
-- [ ] 10.1 Write failing tests: a rollback to a tombstone writes one rollback audit event whose detail records the target and sets the deletion flag (`RollbackToTombstoneAuditedAsDeletion`); a rollback to a content version has no deletion flag (`RollbackToContentNotMarkedAsDeletion`).
-- [ ] 10.2 Add the deletion flag to the rollback audit event's detail.
+- [x] 10.1 Write failing tests: a rollback to a tombstone writes one rollback audit event whose detail records the target and sets the deletion flag (`RollbackToTombstoneAuditedAsDeletion`); a rollback to a content version has no deletion flag (`RollbackToContentNotMarkedAsDeletion`).
+- [x] 10.2 Add the deletion flag to the rollback audit event's detail.
 
 ## 11. Documentation
 

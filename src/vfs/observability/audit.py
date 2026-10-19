@@ -90,9 +90,13 @@ async def audit_rollback(
     path: str,
     version_id: str,
     target_version_id: str,
+    deletion: bool,
     audit_log_enabled: bool,
 ) -> None:
-    """Record a rollback operation to the audit log."""
+    """Record a rollback operation to the audit log.
+
+    ``deletion`` is true when the rollback restored a tombstone, so it deleted the file.
+    """
     event = AuditEvent(
         event_id=str(ULID()),
         timestamp=_now(),
@@ -101,7 +105,7 @@ async def audit_rollback(
         operation="rollback",
         path=path,
         version_id=version_id,
-        detail={"target_version_id": target_version_id},
+        detail={"target_version_id": target_version_id, "deletion": deletion},
     )
     await audit(meta_store, event=event, audit_log_enabled=audit_log_enabled)
 
