@@ -249,13 +249,15 @@ async def find_files(ctx: RunContext[AgentDeps], pattern: str, kind: str = "name
 
 
 async def undo(ctx: RunContext[AgentDeps], path: str) -> str:  # noqa: PLR0917
-    """Undo the last change to a file, restoring the content of its previous version. This appends a new version rather than erasing history, so calling `undo` again returns the file to where it started (undo/redo toggle). Also brings back a file that was just deleted."""
+    """Undo the last change to a file, restoring the content of its previous version. This appends a new version rather than erasing history, so calling `undo` again returns the file to where it started (undo/redo toggle). Also brings back a file that was just deleted, and deletes it again when the previous version was its deletion (that needs delete permission)."""
     session = _session(ctx.deps)
     history = (await session.versions(path, limit=2)).items
     if len(history) < 2:
         return f"nothing to undo for {path} (only one version)"
     target = history[1].version_number
     version = await session.rollback(path, target_version=target)
+    if version.is_tombstone:
+        return f"undid {path} -> v{target} was its deletion, so it is deleted again as v{version.version_number}"
     return f"undid {path} -> restored v{target}'s content as v{version.version_number} ({version.size} bytes)"
 
 

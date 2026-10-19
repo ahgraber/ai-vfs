@@ -220,6 +220,22 @@ def _governing_path(path: str, *, meta: FileMeta) -> str:
     return (meta.former_path or path) if in_trash(path) else path
 
 
+def _next_tombstone(file_meta: FileMeta, *, principal_id: str, parent_version_id: str | None = None) -> VersionMeta:
+    """Return the tombstone that follows ``file_meta``'s current version: no content, size 0."""
+    return VersionMeta(
+        id=str(ULID()),
+        file_id=file_meta.id,
+        namespace_id=file_meta.namespace_id,
+        version_number=file_meta.current_version_number + 1,
+        content_hash="",
+        size=0,
+        created_at=datetime.now(timezone.utc),
+        created_by=principal_id,
+        is_tombstone=True,
+        parent_version_id=parent_version_id,
+    )
+
+
 def _require_writable(path: str) -> None:
     """Reject a write to a path in the trash prefix, which holds only displaced files."""
     if in_trash(path):
@@ -1166,17 +1182,7 @@ class VFS:
                 existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
                 if existing is None:
                     raise NotFoundError(f"File not found: {namespace_id}:{path}")
-                tombstone = VersionMeta(
-                    id=str(ULID()),
-                    file_id=existing.id,
-                    namespace_id=namespace_id,
-                    version_number=existing.current_version_number + 1,
-                    content_hash="",
-                    size=0,
-                    created_at=datetime.now(timezone.utc),
-                    created_by=principal_id,
-                    is_tombstone=True,
-                )
+                tombstone = _next_tombstone(existing, principal_id=principal_id)
                 try:
                     await self._publish(tombstone, observed=existing)
                     break
@@ -1561,13 +1567,18 @@ class VFS:
         """Create a new version with the content of version ``target_version``, and return it.
 
         Earlier versions are not changed.  The new version records the restored version as its
-        parent.  A race with another writer is retried.
+        parent.  A rollback to a content version of a deleted file makes the file readable again.
+        A rollback to a tombstone deletes the file as :meth:`delete` would: the new version is a
+        tombstone, and the call needs ``delete`` as well as ``write``.  A race with another writer
+        is retried.
 
         Raises:
             ValueError: ``path`` is not canonical, or lies in the trash prefix.
-            PermissionDeniedError: the principal has no ``write`` grant on ``path``.
-            NotFoundError: no file holds ``path``, the version does not exist, or the version's
-                content was reclaimed.
+            PermissionDeniedError: the principal has no ``write`` grant on ``path``, or the version
+                is a tombstone and the principal has no ``delete`` grant on ``path``.
+            NotFoundError: no file holds ``path``, the version does not exist, the version's
+                content was reclaimed, or the version is a tombstone and the file is already
+                deleted.
             ConflictError: the path came to hold a different file during the retries, or
                 garbage collection kept reclaiming the content on every attempt.
             VersionCollisionError: another writer took the version number on every attempt.
@@ -1590,6 +1601,20 @@ class VFS:
             )
             if target is None:
                 raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
+            if target.is_tombstone:
+                new_version = await self._rollback_to_tombstone(
+                    target, file_meta=existing, path=path, namespace_id=namespace_id, principal_id=principal_id
+                )
+                await audit_rollback(
+                    self._meta,
+                    namespace_id=namespace_id,
+                    principal_id=principal_id,
+                    path=path,
+                    version_id=new_version.id,
+                    target_version_id=target.id,
+                    audit_log_enabled=self._config.audit_log_enabled,
+                )
+                return new_version
             await self._touch_and_verify_existing_blob(target.content_hash)
 
             # Each retry re-reads the file, so a version number taken by a racing writer is
@@ -1640,6 +1665,35 @@ class VFS:
                 audit_log_enabled=self._config.audit_log_enabled,
             )
             return new_version
+
+    async def _rollback_to_tombstone(
+        self, target: VersionMeta, *, file_meta: FileMeta, path: str, namespace_id: str, principal_id: str
+    ) -> VersionMeta:
+        """Delete the file with a tombstone whose parent is ``target``, as :meth:`delete` would delete it.
+
+        A tombstone has no content, so no blob is registered and no search artifact is carried.
+        """
+        if file_meta.is_deleted:
+            raise NotFoundError(f"File not found: {namespace_id}:{path}")
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
+        # Each retry re-reads the file: another delete that published first leaves nothing to delete.
+        for attempt in range(_MAX_PUBLISH_ATTEMPTS):
+            if attempt > 0:
+                current = await self._meta.get_file(namespace_id=namespace_id, path=path)
+                if current is None or current.id != file_meta.id:
+                    raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
+                if current.is_deleted:
+                    raise NotFoundError(f"File not found: {namespace_id}:{path}")
+                file_meta = current
+            tombstone = _next_tombstone(file_meta, principal_id=principal_id, parent_version_id=target.id)
+            try:
+                await self._publish(tombstone, observed=file_meta)
+            except VersionCollisionError:
+                if attempt == _MAX_PUBLISH_ATTEMPTS - 1:
+                    raise
+            else:
+                return tombstone
+        raise AssertionError("the last attempt returns or raises")
 
     # --- search ---
 

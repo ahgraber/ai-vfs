@@ -58,6 +58,7 @@ import pytest
 import pytest_asyncio
 
 from vfs import ExecutionResult, Session
+from vfs.errors import NotFoundError
 from vfs.models import SearchResult
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -602,6 +603,22 @@ async def test_undo_restores_previous_version_then_toggles(world):
     # A second undo appends again, toggling back to the later content (redo).
     await undo(ctx, "/doc.txt")
     assert await session.read("/doc.txt") == b"v2 content"
+
+
+@pytest.mark.asyncio
+async def test_undo_of_an_undone_delete_deletes_again(world):
+    session = Session(world.vfs, namespace_id=world.namespace_id, principal_id=world.agent_id)
+    await session.write("/gone.txt", data=b"kept")
+    await session.delete("/gone.txt")
+    ctx = _ctx(world)
+
+    await undo(ctx, "/gone.txt")
+    assert await session.read("/gone.txt") == b"kept"
+
+    msg = await undo(ctx, "/gone.txt")
+    assert "deleted again as v4" in msg
+    with pytest.raises(NotFoundError):
+        await session.read("/gone.txt")
 
 
 @pytest.mark.asyncio

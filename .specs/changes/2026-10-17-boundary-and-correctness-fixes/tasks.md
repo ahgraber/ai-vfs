@@ -31,11 +31,11 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 4. Versioning: rollback to a tombstone
 
-- [ ] 4.1 Write failing tests: a rollback to a tombstone publishes a tombstone with `parent_version_id` set to the target, a read raises `NotFoundError`, and `versions` lists every version (`RollbackToTombstoneDeletes`); a principal without `delete` gets `PermissionDeniedError` and the file is unchanged (`RollbackToTombstoneNeedsDelete`); a rollback to a tombstone of a deleted file, including to its current tombstone, raises `NotFoundError` and creates no version (`RollbackToTombstoneOfDeletedFileRefused`).
-- [ ] 4.2 Write a test that a rollback to a content version revives a deleted file (`RollbackRevivesDeletedFile`).
-- [ ] 4.3 Implement the tombstone branch of `VFS.rollback`: after the target loads, refuse a deleted file with `NotFoundError`, check `delete`, and publish the tombstone shape without blob registration or search-artifact propagation.
-- [ ] 4.4 Write a test that the tombstone rollback's retry path (a lost conditional publish) publishes one tombstone, and refuses with `NotFoundError` when a concurrent delete won.
-- [ ] 4.5 Write a test that a rollback to a tombstone creates no blob-registry row for the empty content hash.
+- [x] 4.1 Write failing tests: a rollback to a tombstone publishes a tombstone with `parent_version_id` set to the target, a read raises `NotFoundError`, and `versions` lists every version (`RollbackToTombstoneDeletes`); a principal without `delete` gets `PermissionDeniedError` and the file is unchanged (`RollbackToTombstoneNeedsDelete`); a rollback to a tombstone of a deleted file, including to its current tombstone, raises `NotFoundError` and creates no version (`RollbackToTombstoneOfDeletedFileRefused`).
+- [x] 4.2 Write a test that a rollback to a content version revives a deleted file (`RollbackRevivesDeletedFile`).
+- [x] 4.3 Implement the tombstone branch of `VFS.rollback`: after the target loads, refuse a deleted file with `NotFoundError`, check `delete`, and publish the tombstone shape without blob registration or search-artifact propagation.
+- [x] 4.4 Write a test that the tombstone rollback's retry path (a lost conditional publish) publishes one tombstone, and refuses with `NotFoundError` when a concurrent delete won.
+- [x] 4.5 Write a test that a rollback to a tombstone creates no blob-registry row for the empty content hash.
 
 ## 5. Versioning: tier retention
 
