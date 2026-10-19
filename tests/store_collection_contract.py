@@ -8,11 +8,13 @@ assertions.  ``check_sql_*`` checks apply to the SQLite and Postgres families on
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from unittest.mock import AsyncMock
 
 import pytest
 from tests.store_builders import create_file, make_version, utc_now
+from tests.store_probes import stored_audit_timestamps, write_stored_timestamp_text
 from ulid import ULID
 
 from vfs.errors import ConflictError, DestinationExistsError
@@ -651,3 +653,104 @@ async def check_rename_conflict_in_transaction_not_retryable(store: Any) -> None
             await store.rename_file(file_id=moving.id, src="/r/a.md", dst="/r/b.md")
 
     assert (await store.get_file_by_id(file_id=moving.id)).path == "/r/a.md"
+
+
+def _assert_utc(value: datetime) -> None:
+    assert value.tzinfo is not None
+    assert value.utcoffset() == timedelta(0)
+
+
+async def check_offset_timestamp_stored_as_utc(store: Any) -> None:
+    """OffsetTimestampStoredAsUtc: a version created at 12:00 +02:00 reads back as 10:00 UTC."""
+    file_meta = await create_file(store, ns=NS, path="/tz.txt")
+    version = VersionMeta(
+        id=str(ULID()),
+        file_id=file_meta.id,
+        namespace_id=NS,
+        version_number=1,
+        content_hash="h-tz",
+        size=1,
+        created_at=datetime(2026, 10, 17, 12, 0, tzinfo=timezone(timedelta(hours=2))),
+        created_by="p1",
+    )
+    await store.put_version(version=version)
+
+    stored = await store.get_version(file_id=file_meta.id)
+
+    assert stored.created_at == datetime(2026, 10, 17, 10, 0, tzinfo=timezone.utc)
+    _assert_utc(stored.created_at)
+
+
+async def check_returned_timestamps_are_utc(vfs: Any) -> None:
+    """ReturnedTimestampsAreUtc: metadata, versions, grants, and audit events of a written file are UTC."""
+    principal = await vfs.create_principal("tz-admin")
+    namespace = await vfs.create_namespace("tz-ns", principal_id=principal.id)
+    await vfs.bootstrap_admin(principal_id=principal.id, namespace_id=namespace.id)
+    await vfs.grant(
+        grantor_id=principal.id,
+        grantee_id=principal.id,
+        namespace_id=namespace.id,
+        path_prefix="/",
+        operations={"read", "write", "admin"},
+    )
+    ids = {"namespace_id": namespace.id, "principal_id": principal.id}
+    await vfs.write("/tz.md", data=b"one", **ids)
+    await vfs.write("/tz.md", data=b"two", **ids)
+
+    stat = await vfs.stat("/tz.md", **ids)
+    history = (await vfs.versions("/tz.md", **ids)).items
+    grants = await vfs._meta.get_permissions(principal_id=principal.id, namespace_id=namespace.id)
+    audit_text = await stored_audit_timestamps(vfs._meta)
+
+    assert len(history) == 2
+    assert grants
+    assert audit_text
+    timestamps = [stat.created_at, stat.updated_at]
+    timestamps += [version.created_at for version in history]
+    timestamps += [grant.created_at for grant in grants]
+    timestamps += [datetime.fromisoformat(text) for text in audit_text]
+    for value in timestamps:
+        _assert_utc(value)
+
+
+async def check_stored_timestamp_without_offset_reads_as_utc(store: Any) -> None:
+    """A file, version, and grant whose stored datetime text has no offset, as another tool may write it, read as UTC."""
+    file_meta = await create_file(store, ns=NS, path="/naive.txt")
+    version = make_version(NS, file_id=file_meta.id, num=1)
+    await store.put_version(version=version)
+    grant = Permission(
+        id=str(ULID()), principal_id="p1", namespace_id=NS, path_prefix="/", operations={"read"}, created_at=utc_now()
+    )
+    await store.set_permission(permission=grant)
+    text = "2026-10-17T10:00:00"
+    await write_stored_timestamp_text(store, table="files", record_id=file_meta.id, column="updated_at", text=text)
+    await write_stored_timestamp_text(store, table="versions", record_id=version.id, column="created_at", text=text)
+    await write_stored_timestamp_text(store, table="permissions", record_id=grant.id, column="created_at", text=text)
+
+    stored_file = await store.get_file_by_id(file_id=file_meta.id)
+    stored_version = await store.get_version(file_id=file_meta.id)
+    (stored_grant,) = await store.get_permissions(principal_id="p1", namespace_id=NS)
+
+    expected = datetime(2026, 10, 17, 10, 0, tzinfo=timezone.utc)
+    assert stored_file.updated_at == expected
+    assert stored_version.created_at == expected
+    assert stored_grant.created_at == expected
+    for value in (stored_file.updated_at, stored_version.created_at, stored_grant.created_at):
+        _assert_utc(value)
+
+
+async def check_gc_position_timestamp_held_to_utc(store: Any) -> None:
+    """A GC resume position with no timezone raises ValueError; one at +02:00 resumes at the same instant."""
+    file_meta = await create_file(store, ns=NS, path="/gc-tz.txt")
+    first = make_version(NS, file_id=file_meta.id, num=1)
+    second = make_version(NS, file_id=file_meta.id, num=2)
+    for version in (first, second):
+        await store.put_version(version=version)
+
+    def resume(after: tuple[datetime, int]) -> Any:
+        return store.iter_versions_for_gc(namespace_id=NS, file_id=file_meta.id, after=after)
+
+    with pytest.raises(ValueError, match="timezone"):
+        [version async for version in resume((first.created_at.replace(tzinfo=None), 1))]
+    plus_two = first.created_at.astimezone(timezone(timedelta(hours=2)))
+    assert [version.id async for version in resume((plus_two, 1))] == [second.id]

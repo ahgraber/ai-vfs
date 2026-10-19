@@ -28,6 +28,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, parent_key, require_canonical
+from vfs._timestamps import parse_stored_utc, require_utc
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import sql_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, RetryableTransactionError, VersionCollisionError
@@ -891,7 +892,7 @@ class BaseSqlMetadataStore(abc.ABC):
                 namespace_id=row.namespace_id,
                 path_prefix=row.path_prefix,
                 operations=set(row.operations),
-                created_at=datetime.fromisoformat(row.created_at),
+                created_at=parse_stored_utc(row.created_at),
             )
             for row in rows
         ]
@@ -1126,7 +1127,7 @@ class BaseSqlMetadataStore(abc.ABC):
         ``(created_at, version_number)`` and holds no cursor between pages, so the caller can
         delete yielded versions while it iterates.
         """
-        position: tuple[str, int] | None = None if after is None else (after[0].isoformat(), after[1])
+        position: tuple[str, int] | None = None if after is None else (require_utc(after[0]).isoformat(), after[1])
         while True:
             stmt = select(versions).where(
                 versions.c.namespace_id == namespace_id,
@@ -1447,8 +1448,8 @@ class BaseSqlMetadataStore(abc.ABC):
             path=row.path,
             current_version_id=row.current_version_id,
             current_version_number=row.current_version_number,
-            created_at=datetime.fromisoformat(row.created_at),
-            updated_at=datetime.fromisoformat(row.updated_at),
+            created_at=parse_stored_utc(row.created_at),
+            updated_at=parse_stored_utc(row.updated_at),
             is_deleted=bool(row.is_deleted),
             former_path=row.former_path,
         )
@@ -1462,7 +1463,7 @@ class BaseSqlMetadataStore(abc.ABC):
             version_number=row.version_number,
             content_hash=row.content_hash,
             size=row.size,
-            created_at=datetime.fromisoformat(row.created_at),
+            created_at=parse_stored_utc(row.created_at),
             created_by=row.created_by,
             is_tombstone=bool(row.is_tombstone),
             search_meta=row.search_meta if row.search_meta else {},

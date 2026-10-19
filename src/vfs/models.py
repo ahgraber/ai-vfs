@@ -32,10 +32,15 @@ import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 from ulid import ULID
+
+from vfs._timestamps import parse_stored_utc, require_utc
+
+UtcDatetime = Annotated[datetime, AfterValidator(require_utc)]
+"""A timezone-aware timestamp held in UTC; a value with no timezone raises ``ValueError``."""
 
 
 class SearchType(Enum):
@@ -156,8 +161,8 @@ class FileMeta(BaseModel):
     path: str
     current_version_id: str
     current_version_number: int
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
     is_deleted: bool = False
     former_path: str | None = None
 
@@ -217,7 +222,7 @@ class VersionMeta(BaseModel):
     version_number: int
     content_hash: str
     size: int
-    created_at: datetime
+    created_at: UtcDatetime
     created_by: str
     is_tombstone: bool = False
     search_meta: dict = {}
@@ -239,7 +244,7 @@ class Permission(BaseModel):
     namespace_id: str
     path_prefix: str
     operations: set[str]
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class AuditEvent(BaseModel):
@@ -255,7 +260,7 @@ class AuditEvent(BaseModel):
     """
 
     event_id: str
-    timestamp: datetime
+    timestamp: UtcDatetime
     namespace_id: str
     principal_id: str
     operation: str
@@ -293,7 +298,7 @@ class Namespace(BaseModel):
 
     id: str
     display_name: str
-    created_at: datetime
+    created_at: UtcDatetime
     created_by: str
     retention_policy: RetentionPolicy | None = None
 
@@ -308,7 +313,7 @@ class Principal(BaseModel):
     id: str
     display_name: str
     principal_type: str
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class GCResult(BaseModel):
@@ -359,6 +364,11 @@ class SearchArtifact:
     error_code: str | None = None
     error_message: str | None = None
 
+    def __post_init__(self) -> None:
+        # A dataclass checks no field types, so only a datetime is held to the UTC rule.
+        if isinstance(self.created_at, datetime):
+            object.__setattr__(self, "created_at", require_utc(self.created_at))
+
     def is_usable(
         self,
         *,
@@ -397,5 +407,5 @@ class SearchArtifact:
         """
         d = dict(d)
         if isinstance(d.get("created_at"), str):
-            d["created_at"] = datetime.fromisoformat(d["created_at"])
+            d["created_at"] = parse_stored_utc(d["created_at"])
         return cls(**d)

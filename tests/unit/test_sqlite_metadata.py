@@ -1069,5 +1069,25 @@ async def test_artifact_update_keeps_other_provider_keys(sqlite_store):
 
 
 @pytest.mark.asyncio
+async def test_offset_timestamp_stored_as_utc(sqlite_store):
+    await store_collection_contract.check_offset_timestamp_stored_as_utc(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_returned_timestamps_are_utc(vfs_instance):
+    await store_collection_contract.check_returned_timestamps_are_utc(vfs_instance)
+
+
+@pytest.mark.asyncio
+async def test_stored_timestamp_without_offset_reads_as_utc(sqlite_store):
+    await store_collection_contract.check_stored_timestamp_without_offset_reads_as_utc(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_gc_position_timestamp_held_to_utc(sqlite_store):
+    await store_collection_contract.check_gc_position_timestamp_held_to_utc(sqlite_store)
+
+
+@pytest.mark.asyncio
 async def test_rename_conflict_in_transaction_not_retryable(sqlite_store):
     await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(sqlite_store)

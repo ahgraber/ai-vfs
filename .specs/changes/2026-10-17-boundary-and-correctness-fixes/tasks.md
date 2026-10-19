@@ -5,10 +5,10 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 1. Storage: UTC timestamps
 
-- [ ] 1.1 Write failing tests: a model built with a naive datetime raises `ValueError` (`NaiveTimestampRefused`); a datetime at +02:00 is stored and read back as UTC on each store (`OffsetTimestampStoredAsUtc`); every timestamp on a file's metadata, versions, grants, and audit events read back through each store has offset zero (`ReturnedTimestampsAreUtc`).
-- [ ] 1.2 Add the annotated UTC datetime type in `vfs.models` (reject naive, convert aware to UTC) and use it on every datetime field of the public models.
-- [ ] 1.3 Add one helper that parses stored datetime text, reading offset-less text as UTC, and use it in every SQL and MongoDB row mapper and in the GC cursor decoder.
-- [ ] 1.4 Add a test that a row whose stored datetime text has no offset reads back as UTC on SQLite.
+- [x] 1.1 Write failing tests: a model built with a naive datetime raises `ValueError` (`NaiveTimestampRefused`); a datetime at +02:00 is stored and read back as UTC on each store (`OffsetTimestampStoredAsUtc`); every timestamp on a file's metadata, versions, grants, and audit events read back through each store has offset zero (`ReturnedTimestampsAreUtc`).
+- [x] 1.2 Add the annotated UTC datetime type in `vfs.models` (reject naive, convert aware to UTC) and use it on every datetime field of the public models.
+- [x] 1.3 Add one helper that parses stored datetime text, reading offset-less text as UTC, and use it in every SQL and MongoDB row mapper and in the GC cursor decoder.
+- [x] 1.4 Add a test that a row whose stored datetime text has no offset reads back as UTC on SQLite.
 
 ## 2. Storage: metadata store contract
 
@@ -79,7 +79,7 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 - [ ] 11.1 Update the docstrings of `VFS.rollback`, `VFS.delete`, `VFS.grant`, `VFS.list`, `VFS.reindex`, `FindPredicates`, `RetentionTier`, and `VFSConfig.retention_tiers` to state the new behavior.
 - [ ] 11.2 Add CHANGELOG `[Unreleased]` entries, with "Breaking" entries for the new errors on `delete`, `grant`, naive datetimes, and the store obligations, and a note that an in-progress reindex with an unslashed scope restarts.
-- [ ] 11.3 Add this change to `.specs/changes/ORDER.md` after sqlite-transaction-isolation and before operation-telemetry.
+- [ ] 11.3 Add this change to `.specs/changes/ORDER.md` first, before sqlite-transaction-isolation, and note that operation-journal must copy `AuditLogStateChanges` and `MetadataStoreProtocol` again after this change syncs.
 
 ## 12. Verification
 

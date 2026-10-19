@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import datetime
 import json
 
+from vfs._timestamps import parse_stored_utc
+
 
 def _parts(cursor: str) -> list:
     if cursor.startswith("["):
@@ -78,6 +80,6 @@ def parse_tier_gc_cursor(cursor: str | None) -> tuple[str | None, tuple[datetime
         raise ValueError("invalid tier GC cursor")
     namespace_id, file_id, created_at, version_number = parts
     return format_file_gc_cursor(namespace_id=namespace_id, file_id=file_id), (
-        datetime.fromisoformat(created_at),
+        parse_stored_utc(created_at),
         int(version_number),
     )

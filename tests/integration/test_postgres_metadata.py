@@ -1567,6 +1567,16 @@ async def test_artifact_update_keeps_other_provider_keys(pg_store):
     await store_collection_contract.check_artifact_update_keeps_other_provider_keys(pg_store)
 
 
+@pytest.mark.asyncio
+async def test_offset_timestamp_stored_as_utc(pg_store):
+    await store_collection_contract.check_offset_timestamp_stored_as_utc(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_returned_timestamps_are_utc(pg_vfs):
+    await store_collection_contract.check_returned_timestamps_are_utc(pg_vfs)
+
+
 async def _cancel(*tasks) -> None:
     """Cancel ``tasks`` and wait for them, so a timed-out test leaves no open transaction behind."""
     import asyncio
@@ -1729,3 +1739,13 @@ async def test_other_driver_error_not_translated(pg_store):
 @pytest.mark.asyncio
 async def test_rename_conflict_in_transaction_not_retryable(pg_store):
     await store_collection_contract.check_rename_conflict_in_transaction_not_retryable(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_stored_timestamp_without_offset_reads_as_utc(pg_store):
+    await store_collection_contract.check_stored_timestamp_without_offset_reads_as_utc(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_gc_position_timestamp_held_to_utc(pg_store):
+    await store_collection_contract.check_gc_position_timestamp_held_to_utc(pg_store)

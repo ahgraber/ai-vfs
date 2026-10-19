@@ -7,14 +7,15 @@ import inspect
 from typing import Any, Callable
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from typing_extensions import get_protocol_members
 
 from vfs.models import AuditEvent
 from vfs.observability.tracing import _child_spans
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.metadata import MetadataStore
-from vfs.stores.schema import versions
+from vfs.stores.schema import audit_events, files, permissions, versions
+from vfs.stores.sql_metadata import BaseSqlMetadataStore
 from vfs.vfs import VFS
 
 
@@ -126,3 +127,28 @@ async def audit_operations(vfs: VFS, *, namespace_id: str, store: Any = None) ->
         "SELECT operation FROM audit_events WHERE namespace_id=?", params=(namespace_id,)
     )
     return [row[0] for row in rows]
+
+
+async def stored_audit_timestamps(store: Any) -> list[str]:
+    """Return the stored ``timestamp`` text of every audit event, which no store method reads back.
+
+    SQL stores are read through their own connection; any other store is read as MongoDB.
+    """
+    if isinstance(store, BaseSqlMetadataStore):
+        async with store._operation():
+            result = await store._db.execute(select(audit_events.c.timestamp))
+            return [row[0] for row in result.all()]
+    return [doc["timestamp"] async for doc in store._db.audit_events.find({}, {"timestamp": 1})]
+
+
+async def write_stored_timestamp_text(store: Any, *, table: str, record_id: str, column: str, text: str) -> None:
+    """Overwrite one stored timestamp with ``text``, as a tool other than ai-vfs could write it.
+
+    ``table`` is ``files``, ``versions``, or ``permissions``; ``record_id`` is the record's ``id``.
+    """
+    if isinstance(store, BaseSqlMetadataStore):
+        target = {"files": files, "versions": versions, "permissions": permissions}[table]
+        async with store._operation():
+            await store._db.execute(update(target).where(target.c.id == record_id).values({column: text}))
+        return
+    await store._db[table].update_one({"id": record_id}, {"$set": {column: text}})

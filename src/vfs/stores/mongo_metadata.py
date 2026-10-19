@@ -8,7 +8,7 @@ The store matches the observable behavior of ``BaseSqlMetadataStore`` in ``vfs.s
 so files and versions round-trip identically across adapters:
 
 * ``datetime`` fields (``created_at``, ``updated_at``, ``timestamp``) are stored as ISO-8601
-  strings through ``datetime.isoformat`` and parsed back with ``datetime.fromisoformat``.
+  strings through ``datetime.isoformat`` and parsed back as UTC; text with no offset reads as UTC.
   Native BSON datetimes are not used: they lose sub-millisecond precision and time-zone
   information, which would break exact equality with the Pydantic models and diverge from the
   SQL adapters.
@@ -46,6 +46,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, parent_key, require_canonical
+from vfs._timestamps import parse_stored_utc, require_utc
 from vfs.access.evaluate import allowed
 from vfs.access.predicate import mongo_visible_predicate
 from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
@@ -764,7 +765,7 @@ class MongoMetadataStore:
         """Yield a file's non-tombstone versions ordered by (created_at, version_number), after ``after``."""
         query: dict[str, Any] = {"namespace_id": namespace_id, "file_id": file_id, "is_tombstone": False}
         if after is not None:
-            created_at = after[0].isoformat()
+            created_at = require_utc(after[0]).isoformat()
             query["$or"] = [
                 {"created_at": {"$gt": created_at}},
                 {"created_at": created_at, "version_number": {"$gt": after[1]}},
@@ -1064,8 +1065,8 @@ class MongoMetadataStore:
             path=doc["path"],
             current_version_id=doc["current_version_id"],
             current_version_number=doc["current_version_number"],
-            created_at=datetime.fromisoformat(doc["created_at"]),
-            updated_at=datetime.fromisoformat(doc["updated_at"]),
+            created_at=parse_stored_utc(doc["created_at"]),
+            updated_at=parse_stored_utc(doc["updated_at"]),
             is_deleted=bool(doc["is_deleted"]),
             former_path=doc.get("former_path"),
         )
@@ -1095,7 +1096,7 @@ class MongoMetadataStore:
             version_number=doc["version_number"],
             content_hash=doc["content_hash"],
             size=doc["size"],
-            created_at=datetime.fromisoformat(doc["created_at"]),
+            created_at=parse_stored_utc(doc["created_at"]),
             created_by=doc["created_by"],
             is_tombstone=bool(doc["is_tombstone"]),
             search_meta=doc["search_meta"] if doc.get("search_meta") else {},
@@ -1110,5 +1111,5 @@ class MongoMetadataStore:
             namespace_id=doc["namespace_id"],
             path_prefix=doc["path_prefix"],
             operations=set(doc["operations"]),
-            created_at=datetime.fromisoformat(doc["created_at"]),
+            created_at=parse_stored_utc(doc["created_at"]),
         )

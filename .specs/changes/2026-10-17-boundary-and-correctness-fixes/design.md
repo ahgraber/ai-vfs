@@ -186,3 +186,7 @@ GC ────── tiers validated at config load; age = max(now - created_at
   Mitigation: the CHANGELOG lists them under "Breaking" for store authors.
 - **Rows written outside ai-vfs**: offset-less stored datetime text is read as UTC, which is wrong if that tool wrote local time.
   Mitigation: ai-vfs never writes such text; the read rule is stated in the store docstrings.
+- **Stored timestamps that do not end in `+00:00`**: a read converts them to UTC, but the stores order versions by the stored text, so the GC sweep's `(created_at, version_number)` keyset compares such text as a string.
+  A row written outside ai-vfs without an offset, or a row a direct store caller wrote at another offset before this change, can sort out of time order; on MongoDB a resume position never equals offset-less text, so a sweep that resumes at that instant skips that row until the next sweep.
+  Mitigation: every timestamp ai-vfs writes after this change is `+00:00` text; the VFS itself always wrote UTC, so only direct store callers or other tools could have written such rows.
+  No migration rewrites existing rows.
