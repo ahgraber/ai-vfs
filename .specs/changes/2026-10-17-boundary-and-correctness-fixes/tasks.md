@@ -53,8 +53,8 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 7. Access control: grant operations
 
-- [ ] 7.1 Write a failing test that `grant` with `read` and `erase` raises `ValueError` naming `erase` and stores no permission (`UnknownOperationRefused`).
-- [ ] 7.2 Validate `grant`'s operations against the operation set before the admin check.
+- [x] 7.1 Write a failing test that `grant` with `read` and `erase` raises `ValueError` naming `erase` and stores no permission (`UnknownOperationRefused`).
+- [x] 7.2 Validate `grant`'s operations against the operation set before the admin check.
 
 ## 8. Search: FIND time bounds
 

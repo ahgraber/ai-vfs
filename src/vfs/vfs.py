@@ -2267,18 +2267,21 @@ class VFS:
         ``grantor_id``.  The deciding grant is the longest prefix that applies, so a narrower grant
         without ``admin`` overrides a wider one with it.  The ``admin`` operation manages grants.  It
         does not read or write files.  ``operations`` holds any of ``read``, ``write``, ``delete``,
-        ``execute``, and ``admin``; the call does not check the names, and stores unknown strings.
-        A trash entry keeps the access of the path it held before the move, so a grant on a trash path
-        confers nothing and is refused.  A refused call writes no grant.  With auditing enabled, the
-        call records an audit event.
+        ``execute``, and ``admin``.  A trash entry keeps the access of the path it held before the
+        move, so a grant on a trash path confers nothing and is refused.  A refused call writes no
+        grant.  With auditing enabled, the call records an audit event.
 
         Raises:
-            ValueError: ``path_prefix`` is not canonical or is in the trash.
+            ValueError: ``operations`` names an operation outside the five, or ``path_prefix`` is not
+                canonical or is in the trash.  Every ``ValueError`` is raised before any storage access.
             PermissionDeniedError: ``grantor_id``'s deciding grant for ``path_prefix`` lacks ``admin``.
 
         See Also:
             VFS.bootstrap_admin: give the first admin of a namespace its grant.
         """
+        unknown = sorted(set(operations) - _OPERATION_TYPES)
+        if unknown:
+            raise ValueError(f"unknown operations {unknown}; operations must be among {sorted(_OPERATION_TYPES)}")
         require_canonical(path_prefix)
         _require_grantable(path_prefix)
         if not await self._meta.check_permission(

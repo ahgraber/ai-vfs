@@ -29,7 +29,7 @@ from tests.store_builders import create_file, make_version, utc_now
 
 from vfs._paths import require_canonical
 from vfs.config import VFSConfig
-from vfs.errors import ConflictError, VersionCollisionError
+from vfs.errors import ConflictError, PermissionDeniedError, VersionCollisionError
 from vfs.models import FileMeta, Permission, VersionMeta
 from vfs.session import resolve_path
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
@@ -194,6 +194,55 @@ class TestGrantRejectsNonCanonicalPrefix:
             path_prefix="/workspace/",
             operations={"read"},
         )
+
+
+class TestGrantRefusesUnknownOperations:
+    """PermissionGranting: a grant names only the five operation types."""
+
+    @pytest.mark.asyncio
+    async def test_unknown_operation_refused(self, vfs_no_audit):
+        """UnknownOperationRefused: ``erase`` is named in the error and nothing is stored."""
+        admin = await vfs_no_audit.create_principal("admin")
+        ns = await vfs_no_audit.create_namespace("ns", principal_id=admin.id)
+        await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
+        other = await vfs_no_audit.create_principal("other")
+
+        with pytest.raises(ValueError, match="erase"):
+            await vfs_no_audit.grant(
+                grantor_id=admin.id,
+                grantee_id=other.id,
+                namespace_id=ns.id,
+                path_prefix="/workspace/",
+                operations={"read", "erase"},
+            )
+
+        with pytest.raises(PermissionDeniedError):
+            await vfs_no_audit.require_permission(
+                "/workspace/a.md", namespace_id=ns.id, principal_id=other.id, operation="read"
+            )
+
+    @pytest.mark.asyncio
+    async def test_unknown_operation_refused_before_the_admin_check(self, vfs_no_audit, monkeypatch):
+        """A caller without admin gets the same ValueError, and the call reads no grant."""
+        caller = await vfs_no_audit.create_principal("caller")
+        reads = []
+
+        async def record_check(**kwargs):
+            reads.append(kwargs)
+            return False
+
+        monkeypatch.setattr(vfs_no_audit._meta, "check_permission", record_check)
+
+        with pytest.raises(ValueError, match="erase"):
+            await vfs_no_audit.grant(
+                grantor_id=caller.id,
+                grantee_id="other",
+                namespace_id="ns",
+                path_prefix="/workspace/",
+                operations={"erase"},
+            )
+
+        assert reads == []
 
 
 class TestSessionResolvePathIsCanonical:
