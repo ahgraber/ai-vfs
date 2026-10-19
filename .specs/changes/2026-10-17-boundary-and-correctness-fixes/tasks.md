@@ -79,9 +79,9 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 11. Documentation
 
-- [ ] 11.1 Update the docstrings of `VFS.rollback`, `VFS.delete`, `VFS.grant`, `VFS.list`, `VFS.reindex`, `FindPredicates`, `RetentionTier`, and `VFSConfig.retention_tiers` to state the new behavior.
-- [ ] 11.2 Add CHANGELOG `[Unreleased]` entries, with "Breaking" entries for the new errors on `delete`, `grant`, naive datetimes, and the store obligations, and a note that an in-progress reindex with an unslashed scope restarts.
-- [ ] 11.3 Add this change to `.specs/changes/ORDER.md` first, before sqlite-transaction-isolation, and note that operation-journal must copy `AuditLogStateChanges` and `MetadataStoreProtocol` again after this change syncs.
+- [x] 11.1 Update the docstrings of `VFS.rollback`, `VFS.delete`, `VFS.grant`, `VFS.list`, `VFS.reindex`, `FindPredicates`, `RetentionTier`, and `VFSConfig.retention_tiers` to state the new behavior.
+- [x] 11.2 Add CHANGELOG `[Unreleased]` entries, with "Breaking" entries for the new errors on `delete`, `grant`, naive datetimes, and the store obligations, and a note that an in-progress reindex with an unslashed scope restarts.
+- [x] 11.3 Add this change to `.specs/changes/ORDER.md` first, before sqlite-transaction-isolation, and note that operation-journal must copy `AuditLogStateChanges` and `MetadataStoreProtocol` again after this change syncs.
 
 ## 12. Verification
 

@@ -92,12 +92,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deferred / Not Pursued
 
+- **Timestamps are UTC everywhere** (breaking change): `FileMeta`, `VersionMeta`, `Permission`, `AuditEvent`, `Namespace`, `Principal`, and `SearchArtifact` raise `ValueError` for a timestamp with no timezone and hold any other timezone as the same instant in UTC; pass an aware datetime such as `datetime.now(timezone.utc)`. `FindPredicates` applies the same rule to `mtime_after` and `mtime_before`, which used to fail later with `TypeError`. A FIND cursor issued before this change with a bound outside UTC no longer resumes; start the search again. Every store reads stored timestamp text that has no offset, as another tool may write it, as UTC.
+
+- **`delete` of a deleted file raises `NotFoundError`** (breaking change): it used to add another tombstone. A delete that loses a race to another delete of the same file also raises `NotFoundError`, so two concurrent deletes leave one tombstone.
+
+- **`grant` refuses unknown operations** (breaking change): an operation outside `read`, `write`, `delete`, `execute`, and `admin` raises `ValueError` naming it, before the admin check; such a grant used to be stored and confer nothing.
+
+- **Retention tiers are checked when the configuration loads** (breaking change): `VFSConfig`, `RetentionPolicy`, and `RetentionTier` raise `ValueError` for a `max_age` or `keep_every` that is zero or negative, and for tiers whose `max_age` does not strictly ascend. Such tiers used to stop every GC sweep or keep fewer versions than configured; fix the `retention_tiers` setting.
+
+- **Metadata store obligations** (breaking change for custom stores): every store refuses a file record whose id exists at another path with `ConflictError` (MongoDB used to move the file; `rename_file` moves files), refuses a grant id already held by a grant on another principal, namespace, or prefix with `ConflictError`, raises `DestinationExistsError` for each losing writer when several create one path at once (MongoDB used to raise `DuplicateKeyError`), keeps every provider's artifact when `update_search_artifact` calls for different keys run at once, and returns UTC timestamps. A custom store must do the same.
+
+- **Directory arguments match whole path segments** (breaking change): `list` of `/src`, recursive or not, never lists `/src2/`, and `/src` and `/src/` list the same files; a recursive list of `/.trash` never lists `/.trashed/`. `reindex(scope=...)` follows the same rule, and both slash forms of a scope share one saved position, so a reindex interrupted before this change under a scope without its trailing slash starts over once. A `list` or `list_children` cursor issued before this change for a directory without its trailing slash no longer resumes; start the listing again.
+
+- **`reindex` skips content it recorded as undecodable**: a file whose entry is `unsupported` is no longer read and rewritten on every run while its content and the serving profile are unchanged; an entry whose indexing `failed` is still derived again.
+
 - **Bloom filter direction not pursued**: FTS5 trigram search answers in < 1 ms and avoids blob reads entirely on the fresh path; bloom's ~20–22% candidate pass-rate can't beat this and was superseded.
 
 - **MongoDB accelerated regex/fulltext deferred**: MongoDB stores return `None` from `native_text_search()`; the dispatch gives them brute-force regex (budget-bounded) and rejects fulltext as unsupported. Whole-scope brute-force scope management is deferred.
 
 ### Fixed
 
+- **Rollback to a deleted version**: `rollback` to a tombstone version used to fail with a backend error; it now deletes the file with a new tombstone whose parent is that version, needs `delete` as well as `write`, and raises `NotFoundError` when the file is already deleted. Its audit event's `detail` carries `deletion: true`, and every rollback event carries the `deletion` key. The demo agent's `undo` of an undone delete deletes the file again.
+- **Concurrent search index updates on PostgreSQL**: two updates for different index providers on one version no longer drop each other's artifacts.
+- **Interrupted local blob writes**: the local blob store writes to a temporary file, syncs it, and renames it onto the content hash, so an interrupted or power-lost put leaves no partial blob that later reads and puts would trust.
+- **Versions dated ahead of the GC clock**: tier GC counts a version dated after the sweep as age zero, so the newest tier keeps it instead of reclaiming it.
+- **`execute` in a working directory without its trailing slash**: with an `execute` grant on `/workspace/`, `cwd="/workspace"` was refused while `cwd="/workspace/"` ran; both now run, and `require_permission(operation="execute")` agrees.
 - **A deleted file no longer exists in the sandbox**: the sandbox asked what was at a path through `stat`, which returns a deleted file's record, so a deleted file looked like an existing empty file. Now `os.path.exists`, `test -e`, `test -f`, `ls`, and `find` report it as missing; `grep` on it fails only its own command instead of ending the run; and `touch` recreates it as an empty file.
 - **`VersionCollisionError` + bounded write/copy/move retries**: concurrent no-CAS writes that collide on the same `version_number` now raise `VersionCollisionError` (not a raw `IntegrityError` / `DuplicateKeyError`). `VFS.write`, `copy`, and `move` retry up to 5 times, re-reading the current version number on each attempt so the next try uses N+2 when N+1 was taken by a racing writer. CAS writes (`expected_version` set) propagate `ConflictError` immediately without retrying.
 - **`VFS.move()` retry stale src_file**: `src_file` is now re-read inside the retry loop so the tombstone version number is always fresh; previously all retry attempts used the same stale version number and re-collided.
