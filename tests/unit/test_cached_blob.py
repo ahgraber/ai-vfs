@@ -73,6 +73,19 @@ class TestCachedBlobStore:
         assert await cached_store.exists(content_hash="hash2") is False
         inner_store.exists.assert_awaited_once_with(content_hash="hash2")
 
+    @pytest.mark.asyncio
+    async def test_failed_inner_put_caches_nothing(self, cached_store, inner_store):
+        """A put that the wrapped store refuses leaves no copy that ``exists`` or ``get`` could answer from."""
+        inner_store.put.side_effect = OSError("disk full")
+        inner_store.exists.return_value = False
+
+        with pytest.raises(OSError, match="disk full"):
+            await cached_store.put(content_hash="hash1", data=b"data")
+
+        assert await cached_store.exists(content_hash="hash1") is False
+        await cached_store.get(content_hash="hash1")
+        inner_store.get.assert_awaited_once_with(content_hash="hash1")
+
     def test_conforms_to_protocol(self, cached_store):
         assert isinstance(cached_store, BlobStore)
 

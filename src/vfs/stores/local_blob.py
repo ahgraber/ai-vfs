@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 from pathlib import Path
 from typing import AsyncIterator
+import uuid
 
 import aiofiles
 
 from vfs.errors import NotFoundError
+
+
+def _fsync_directory(directory: Path) -> None:
+    """Sync ``directory`` so a rename into it survives a power loss."""
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 class LocalFSBlobStore:
@@ -23,13 +35,30 @@ class LocalFSBlobStore:
         return self._base / content_hash[0:2] / content_hash[2:4] / content_hash
 
     async def put(self, *, content_hash: str, data: bytes) -> None:
-        """Write the blob file, creating its prefix directories; do nothing when the file exists."""
+        """Write the blob file, creating its prefix directories; do nothing when the file exists.
+
+        The bytes go to a temporary file in the same directory, which is synced to disk and then
+        renamed onto the blob's path; the directory is synced after the rename.  A rename within
+        one directory is atomic, so the blob path holds either no file or every byte, also after
+        a power loss.  A temporary file's name starts with ``.`` and :meth:`list_hashes` skips
+        it.  A failed put removes its temporary file, except when the put is cancelled while the
+        file is still being opened.
+        """
         p = self._path(content_hash)
         if p.exists():
             return
         p.parent.mkdir(parents=True, exist_ok=True)
-        async with aiofiles.open(p, "wb") as f:
-            await f.write(data)
+        temporary = p.with_name(f".{p.name}.{uuid.uuid4().hex}")
+        try:
+            async with aiofiles.open(temporary, "wb") as f:
+                await f.write(data)
+                await f.flush()
+                await asyncio.to_thread(os.fsync, f.fileno())
+            os.replace(temporary, p)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        await asyncio.to_thread(_fsync_directory, p.parent)
 
     async def get(self, *, content_hash: str) -> bytes:
         """Return the content of the blob file.
@@ -63,8 +92,9 @@ class LocalFSBlobStore:
     async def list_hashes(self) -> AsyncIterator[str]:
         """Yield the name of each file two directory levels below the base path, in sorted order.
 
-        Yield nothing when the base path does not exist.  The method does not check that a file name
-        matches its prefix directories.
+        Yield nothing when the base path does not exist.  Skip names that start with ``.``, the
+        temporary files of puts in progress or interrupted.  The method does not check that a file
+        name matches its prefix directories.
         """
         if not self._base.exists():
             return
@@ -75,7 +105,7 @@ class LocalFSBlobStore:
                 if not prefix2.is_dir():
                     continue
                 for blob_file in sorted(prefix2.iterdir()):
-                    if blob_file.is_file():
+                    if blob_file.is_file() and not blob_file.name.startswith("."):
                         yield blob_file.name
 
     async def close(self) -> None:

@@ -24,9 +24,10 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 3. Storage: blob put
 
-- [ ] 3.1 Write a failing test that a local-store put interrupted after a partial write leaves no blob that `exists` reports, and that a second put stores the whole blob (`InterruptedPutLeavesNoBlob`); keep `DuplicatePutNoop` passing with the keyword call form.
-- [ ] 3.2 Make `LocalFSBlobStore.put` write to a temporary file in the target directory and `os.replace` it onto the content-hash path.
-- [ ] 3.3 Write a test that the cache layer stores nothing in its cache when the wrapped store's put raises.
+- [x] 3.1 Write a failing test that a local-store put interrupted after a partial write leaves no blob that `exists` reports, and that a second put stores the whole blob (`InterruptedPutLeavesNoBlob`); keep `DuplicatePutNoop` passing with the keyword call form.
+- [x] 3.2 Make `LocalFSBlobStore.put` write to a temporary file in the target directory and `os.replace` it onto the content-hash path.
+- [x] 3.3 Write a test that the cache layer stores nothing in its cache when the wrapped store's put raises.
+- [x] 3.4 Write a test that `list_hashes` skips a temporary file left by an unfinished put, so `repair_blob_registry` never reports one as an unregistered blob.
 
 ## 4. Versioning: rollback to a tombstone
 

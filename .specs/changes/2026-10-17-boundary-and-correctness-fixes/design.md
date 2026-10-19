@@ -63,12 +63,14 @@ Refusing is the behavior both families can give with one statement.
 
 ### Decision: AtomicBlobPut
 
-**Chosen:** the local blob store writes the bytes to a temporary file in the target directory and renames it onto the content-hash path with `os.replace`.
+**Chosen:** the local blob store writes the bytes to a temporary file in the target directory, syncs it to disk, renames it onto the content-hash path with `os.replace`, and then syncs the directory.
+Without the syncs, a power loss after the put returns can leave the rename on disk ahead of the bytes, and a short file at the hash path then reads as a complete blob that no later put replaces; the syncs cost one disk flush per new blob.
 S3 already stores an object only when the upload completes.
 The cache layer stores its copy only after the wrapped store's put returns.
 
 **Rationale:** a rename within one directory is atomic on POSIX file systems, so `exists` sees either no file or the whole file.
-A leftover temporary file never answers `exists` or `get`, because its name is not a content hash.
+A leftover temporary file never answers `exists` or `get`, because its name is not a content hash, and `list_hashes` skips it, because its name starts with `.`; otherwise `repair_blob_registry` would report it as an unregistered blob.
+A failed put removes its temporary file; a process that dies mid-put leaves one, which nothing reads.
 
 **Alternatives considered:**
 
