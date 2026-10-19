@@ -524,7 +524,8 @@ class VFS:
 
         ``operation`` is ``read``, ``write``, ``delete``, ``execute``, or ``admin``.  The check is
         the one the matching VFS operation makes on that single path.  For ``execute``, ``path``
-        is the working directory of the run, and the principal needs ``read`` on it as well.
+        is the working directory of the run, with or without its trailing slash, and the principal
+        needs ``read`` on it as well.
         The call changes nothing and returns ``None``.
 
         A trash path is checked against the path its file held before it moved to the trash.  A principal
@@ -551,7 +552,11 @@ class VFS:
         with self._op(
             "require_permission", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)
         ):
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation=operation)
+            # ``execute`` takes ``path`` as the run's working directory, so both slash forms check alike.
+            checked = dir_prefix(path) if operation == "execute" else path
+            await self._require_perm(
+                checked, principal_id=principal_id, namespace_id=namespace_id, operation=operation
+            )
             if operation == "execute":
                 # A run also reads its cwd: execute binds its session there with cd, which checks read.
                 await self._require_perm(
@@ -888,8 +893,10 @@ class VFS:
     ) -> Page[FileMeta]:
         """Return one page of the live files in ``directory`` that the principal may read, in byte order of path.
 
-        By default the page holds the files directly in ``directory``.  With ``recursive=True`` it
-        holds the files in every directory beneath it as well.  A deleted file (a tombstone) is not
+        ``directory`` names the same directory with or without its trailing slash, and matches whole
+        path segments: ``/src`` lists ``/src/a.py`` and never ``/src2/a.py``.  By default the page
+        holds the files directly in ``directory``.  With ``recursive=True`` it holds the files in
+        every directory beneath it as well.  A deleted file (a tombstone) is not
         listed.  A file the principal may not read is left out, and the page does not show that any
         file was left out.  A directory the principal may not read lists as empty.  The trash is
         listed only when ``directory`` is in the trash.
@@ -915,13 +922,18 @@ class VFS:
         """
         require_canonical(directory)
         page_limit = self._page_limit(limit)
-        bind = {"namespace": namespace_id, "principal": principal_id, "path": directory, "recursive": recursive}
+        bind = {
+            "namespace": namespace_id,
+            "principal": principal_id,
+            "path": dir_prefix(directory),
+            "recursive": recursive,
+        }
         after = decode_cursor(cursor, op="list", bind=bind)[0] if cursor is not None else None
         with self._op("list", attrs=_op_attrs(directory, namespace_id=namespace_id, principal_id=principal_id)):
             rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
             result, has_more = await self._meta.list_dir(
                 namespace_id=namespace_id,
-                directory=directory,
+                directory=dir_prefix(directory),
                 recursive=recursive,
                 after=after,
                 limit=page_limit,
@@ -960,7 +972,7 @@ class VFS:
         """
         require_canonical(directory)
         page_limit = self._page_limit(limit)
-        bind = {"namespace": namespace_id, "principal": principal_id, "path": directory}
+        bind = {"namespace": namespace_id, "principal": principal_id, "path": dir_prefix(directory)}
         after = tuple(decode_cursor(cursor, op="list_children", bind=bind)) if cursor is not None else None
         with self._op(
             "list_children", attrs=_op_attrs(directory, namespace_id=namespace_id, principal_id=principal_id)
@@ -1164,11 +1176,9 @@ class VFS:
         Raises:
             ValueError: ``path`` is not canonical.
             PermissionDeniedError: the principal has no ``delete`` grant on ``path``.
-            NotFoundError: no file record exists at ``path``.
+            NotFoundError: no file record exists at ``path``, or the file is already deleted,
+                also when another delete published first.
             VersionCollisionError: another writer took the version number on every attempt.
-
-        Notes:
-            Deleting an already deleted file adds another tombstone.
 
         See Also:
             rollback: restore an earlier version.
@@ -1180,7 +1190,9 @@ class VFS:
             # retry after a version-number collision re-reads the path.
             for attempt in range(_MAX_PUBLISH_ATTEMPTS):
                 existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                if existing is None:
+                # A deleted file reads as absent, so deleting it again is a delete of nothing, as
+                # ``rm`` of a missing file is; this also settles a retry that lost to another delete.
+                if existing is None or existing.is_deleted:
                     raise NotFoundError(f"File not found: {namespace_id}:{path}")
                 tombstone = _next_tombstone(existing, principal_id=principal_id)
                 try:
@@ -1993,6 +2005,8 @@ class VFS:
     ):
         """Run ``code`` with the named sandbox provider, as the principal, starting in ``cwd``.
 
+        ``cwd`` names a directory, with or without its trailing slash.
+
         Every error listed below is raised before any code runs.  After that, every failure comes back
         in the result: ``success`` is False, ``error_type`` names the kind, such as ``"timeout"``, and
         ``error_message`` is free of any traceback or host path that the VFS adds.  A Bash
@@ -2033,7 +2047,9 @@ class VFS:
         # Permission check on cwd (raises PermissionDeniedError — Tier 1).
         # Must precede provider construction so that no provider is instantiated
         # when the principal lacks execute permission.
-        await self._require_perm(cwd, principal_id=principal_id, namespace_id=namespace_id, operation="execute")
+        await self._require_perm(
+            dir_prefix(cwd), principal_id=principal_id, namespace_id=namespace_id, operation="execute"
+        )
 
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
         provider = registry.resolve_execution_provider(provider_name)

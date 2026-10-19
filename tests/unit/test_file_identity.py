@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from pyleak import no_task_leaks
 import pytest
+from tests.armed_race_store import PATH, racing_world
 from tests.vfs_world import self_admin
 from ulid import ULID
 
@@ -79,6 +81,42 @@ async def test_delete_of_a_path_with_no_file_raises_not_found(vfs_instance):
 
     with pytest.raises(NotFoundError):
         await vfs_instance.delete("/nothing.md", namespace_id=namespace.id, principal_id=principal.id)
+
+
+async def _history(vfs, *, namespace_id: str, principal_id: str) -> list[tuple[int, bool]]:
+    page = await vfs.versions("/x.md", namespace_id=namespace_id, principal_id=principal_id)
+    return [(version.version_number, version.is_tombstone) for version in page.items]
+
+
+@pytest.mark.asyncio
+async def test_delete_of_deleted_file_refused(vfs_instance):
+    """DeleteOfDeletedFileRefused: a second delete raises NotFoundError and adds no version."""
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
+    ids = {"namespace_id": namespace.id, "principal_id": principal.id}
+    await vfs_instance.write("/x.md", data=b"content", **ids)
+    await vfs_instance.delete("/x.md", **ids)
+
+    with pytest.raises(NotFoundError):
+        await vfs_instance.delete("/x.md", **ids)
+
+    assert await _history(vfs_instance, **ids) == [(2, True), (1, False)]
+
+
+@pytest.mark.asyncio
+async def test_delete_that_loses_to_a_concurrent_delete_refused(tmp_path):
+    """Of two deletes of one live file, the one whose publish loses retries, finds the file deleted, and raises NotFoundError."""
+    async with racing_world(tmp_path) as (vfs, ns, agent, _admin):
+        ids = {"namespace_id": ns, "principal_id": agent}
+        await vfs.write(PATH, data=b"content", **ids)
+        vfs._meta.competitor_is_tombstone = True
+
+        async with no_task_leaks(action="raise"):
+            with pytest.raises(NotFoundError):
+                await vfs.delete(PATH, **ids)
+
+        assert vfs._meta.lost_publishes == 1
+        history = (await vfs.versions(PATH, **ids)).items
+        assert [(version.version_number, version.is_tombstone) for version in history] == [(2, True), (1, False)]
 
 
 @pytest.mark.asyncio

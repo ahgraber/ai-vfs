@@ -1121,3 +1121,18 @@ async def test_contract_grant_identity_not_reused(sqlite_store):
 @pytest.mark.asyncio
 async def test_contract_regrant_replaces_grant(sqlite_store):
     await store_collection_contract.check_regrant_replaces_grant(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_recursive_list_matches_whole_segments(vfs_instance):
+    await store_collection_contract.check_recursive_list_matches_whole_segments(vfs_instance)
+
+
+@pytest.mark.asyncio
+async def test_contract_non_recursive_list_slash_forms_equal(vfs_instance):
+    await store_collection_contract.check_non_recursive_list_slash_forms_equal(vfs_instance)
+
+
+@pytest.mark.asyncio
+async def test_contract_recursive_trash_list_excludes_lookalike_directory(vfs_instance):
+    await store_collection_contract.check_recursive_trash_list_excludes_lookalike_directory(vfs_instance)

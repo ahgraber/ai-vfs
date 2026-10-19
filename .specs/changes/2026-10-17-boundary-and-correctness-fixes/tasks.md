@@ -63,13 +63,14 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 9. File operations
 
-- [ ] 9.1 Write failing tests: a recursive list of `/src` and of `/src/` returns `/src/a.py` and `/src/sub/b.py` and never `/src2/c.py`, on each store (`RecursiveListMatchesWholeSegments`); a non-recursive list of both forms returns only `/src/a.py` (`NonRecursiveListSlashFormsEqual`); a recursive list of `/.trash` returns the trash entry and not `/.trashed/x.md` (`RecursiveTrashListExcludesLookalikeDirectory`).
-- [ ] 9.2 Normalize the directory in `VFS.list` with `dir_prefix` before the store call, and make the stores' trash rule read the normalized value.
-- [ ] 9.3 Document in the `MetadataStore` docstrings that the recursive listing, `list_files_for_reindex`, and `rename_dir` take a directory in directory form.
-- [ ] 9.4 Write one parametrized test over every operation that takes a directory (`list`, `list_children`, `lookup`, `search` scope and `parent_dir`, `reindex`, `require_permission`, a directory `move`, `Session.cd`, and the sandbox `ls`, `grep`, `find`, and `glob`) that `/src` and `/src/` select the same files and never `/src2/`.
-- [ ] 9.5 Write a failing test that deleting a deleted file raises `NotFoundError` and leaves the current version (`DeleteOfDeletedFileRefused`).
-- [ ] 9.6 Refuse `delete` of a file whose current version is a tombstone with `NotFoundError`, before the publish.
-- [ ] 9.7 Write a test that two concurrent deletes of one live file produce one tombstone and one `NotFoundError` (the publish retry path).
+- [x] 9.1 Write failing tests: a recursive list of `/src` and of `/src/` returns `/src/a.py` and `/src/sub/b.py` and never `/src2/c.py`, on each store (`RecursiveListMatchesWholeSegments`); a non-recursive list of both forms returns only `/src/a.py` (`NonRecursiveListSlashFormsEqual`); a recursive list of `/.trash` returns the trash entry and not `/.trashed/x.md` (`RecursiveTrashListExcludesLookalikeDirectory`).
+- [x] 9.2 Normalize the directory in `VFS.list` with `dir_prefix` before the store call, and make the stores' trash rule read the normalized value.
+- [x] 9.3 Document in the `MetadataStore` docstrings that the recursive listing, `list_files_for_reindex`, and `rename_dir` take a directory in directory form.
+- [x] 9.4 Write one parametrized test over every operation that takes a directory (`list`, `list_children`, `lookup`, `search` scope and `parent_dir`, `reindex`, `require_permission`, a directory `move`, `Session.cd`, and the sandbox `ls`, `grep`, `find`, and `glob`) that `/src` and `/src/` select the same files and never `/src2/`.
+- [x] 9.5 Write a failing test that deleting a deleted file raises `NotFoundError` and leaves the current version (`DeleteOfDeletedFileRefused`).
+- [x] 9.6 Refuse `delete` of a file whose current version is a tombstone with `NotFoundError`, before the publish.
+- [x] 9.7 Write a test that two concurrent deletes of one live file produce one tombstone and one `NotFoundError` (the publish retry path).
+- [x] 9.8 Check the `execute` grant against the directory form of the working directory in `VFS.execute` and in `require_permission` with `execute`, and test that a grant on `/workspace/` lets a run start in `/workspace` or `/workspace/`.
 
 ## 10. Observability
 

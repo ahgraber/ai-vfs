@@ -256,8 +256,9 @@ class TestExecuteCwdDenied:
         await assert_nothing_ran(vfs, namespace_id=ns.id, provider=provider, principal_id=agent.id)
 
     @pytest.mark.asyncio
-    async def test_execute_on_granted_cwd_succeeds(self, env):
-        """Positive control: with execute on /workspace/ and cwd=/workspace/ the call proceeds."""
+    @pytest.mark.parametrize("cwd", ["/workspace/", "/workspace"])
+    async def test_execute_on_granted_cwd_succeeds(self, env, cwd):
+        """Positive control: with execute on /workspace/, a cwd of /workspace/ or /workspace proceeds."""
         vfs, ns, admin, agent = env
         await vfs.grant(
             grantor_id=admin.id,
@@ -278,7 +279,7 @@ class TestExecuteCwdDenied:
                 principal_id=agent.id,
                 provider_name="fake",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
-                cwd="/workspace/",
+                cwd=cwd,
             )
 
         assert result.success is True

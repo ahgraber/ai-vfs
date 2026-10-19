@@ -932,3 +932,18 @@ async def test_contract_grant_identity_not_reused(mongo_store):
 @pytest.mark.asyncio
 async def test_contract_regrant_replaces_grant(mongo_store):
     await store_collection_contract.check_regrant_replaces_grant(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_recursive_list_matches_whole_segments(mongo_vfs):
+    await store_collection_contract.check_recursive_list_matches_whole_segments(mongo_vfs)
+
+
+@pytest.mark.asyncio
+async def test_contract_non_recursive_list_slash_forms_equal(mongo_vfs):
+    await store_collection_contract.check_non_recursive_list_slash_forms_equal(mongo_vfs)
+
+
+@pytest.mark.asyncio
+async def test_contract_recursive_trash_list_excludes_lookalike_directory(mongo_vfs):
+    await store_collection_contract.check_recursive_trash_list_excludes_lookalike_directory(mongo_vfs)

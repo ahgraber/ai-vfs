@@ -1779,3 +1779,18 @@ async def test_contract_grant_identity_not_reused(pg_store):
 @pytest.mark.asyncio
 async def test_contract_regrant_replaces_grant(pg_store):
     await store_collection_contract.check_regrant_replaces_grant(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_recursive_list_matches_whole_segments(pg_vfs):
+    await store_collection_contract.check_recursive_list_matches_whole_segments(pg_vfs)
+
+
+@pytest.mark.asyncio
+async def test_contract_non_recursive_list_slash_forms_equal(pg_vfs):
+    await store_collection_contract.check_non_recursive_list_slash_forms_equal(pg_vfs)
+
+
+@pytest.mark.asyncio
+async def test_contract_recursive_trash_list_excludes_lookalike_directory(pg_vfs):
+    await store_collection_contract.check_recursive_trash_list_excludes_lookalike_directory(pg_vfs)

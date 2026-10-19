@@ -17,6 +17,7 @@ from pyleak import no_task_leaks
 import pytest
 from tests.store_builders import create_file, make_version, utc_now
 from tests.store_probes import stored_audit_timestamps, write_stored_timestamp_text
+from tests.vfs_world import self_admin
 from ulid import ULID
 
 from vfs.errors import ConflictError, DestinationExistsError
@@ -880,3 +881,46 @@ async def check_gc_position_timestamp_held_to_utc(store: Any) -> None:
         [version async for version in resume((first.created_at.replace(tzinfo=None), 1))]
     plus_two = first.created_at.astimezone(timezone(timedelta(hours=2)))
     assert [version.id async for version in resume((plus_two, 1))] == [second.id]
+
+
+async def _listing_world(vfs: Any, *, paths: tuple[str, ...]) -> tuple[str, str]:
+    """Write ``paths`` in a new namespace whose admin may read, write, and delete everything."""
+    namespace, admin = await self_admin(
+        vfs, operations={"admin", "read", "write", "delete"}, admin_name="lister", namespace_name="listing"
+    )
+    for path in paths:
+        await vfs.write(path, namespace_id=namespace.id, data=b"x", principal_id=admin.id)
+    return namespace.id, admin.id
+
+
+async def _listed(vfs: Any, directory: str, *, ns: str, principal: str, recursive: bool) -> list[str]:
+    page = await vfs.list(directory, namespace_id=ns, principal_id=principal, recursive=recursive)
+    return [meta.path for meta in page.items]
+
+
+async def check_recursive_list_matches_whole_segments(vfs: Any) -> None:
+    """RecursiveListMatchesWholeSegments: ``/src`` and ``/src/`` list the same files, never ``/src2/``."""
+    ns, principal = await _listing_world(vfs, paths=("/src/a.py", "/src/sub/b.py", "/src2/c.py"))
+
+    for directory in ("/src", "/src/"):
+        listed = await _listed(vfs, directory, ns=ns, principal=principal, recursive=True)
+        assert listed == ["/src/a.py", "/src/sub/b.py"], directory
+
+
+async def check_non_recursive_list_slash_forms_equal(vfs: Any) -> None:
+    """NonRecursiveListSlashFormsEqual: both slash forms list only the directory's own files."""
+    ns, principal = await _listing_world(vfs, paths=("/src/a.py", "/src2/c.py"))
+
+    for directory in ("/src", "/src/"):
+        assert await _listed(vfs, directory, ns=ns, principal=principal, recursive=False) == ["/src/a.py"], directory
+
+
+async def check_recursive_trash_list_excludes_lookalike_directory(vfs: Any) -> None:
+    """RecursiveTrashListExcludesLookalikeDirectory: listing ``/.trash`` never lists ``/.trashed/``."""
+    ns, principal = await _listing_world(vfs, paths=("/a.md", "/b.md", "/.trashed/x.md"))
+    occupant = await vfs.stat("/b.md", namespace_id=ns, principal_id=principal)
+    await vfs.move(namespace_id=ns, src="/a.md", dst="/b.md", principal_id=principal, replace=True)
+
+    listed = await _listed(vfs, "/.trash", ns=ns, principal=principal, recursive=True)
+
+    assert listed == [f"/.trash/{occupant.id}/b.md"]
