@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 import contextlib
 from pathlib import Path
 
@@ -61,7 +61,7 @@ class ArmedRaceStore(SQLiteMetadataStore):
 
 
 @contextlib.asynccontextmanager
-async def racing_world(tmp_path: Path) -> AsyncIterator[tuple[VFS, str, str, str]]:
+async def racing_world(tmp_path: Path) -> AsyncGenerator[tuple[VFS, str, str, str]]:
     """Yield a VFS over an ``ArmedRaceStore``, a namespace, a principal with read, write, and delete on ``/``, and its admin."""
     vfs = VFS(
         VFSConfig(

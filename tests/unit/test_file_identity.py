@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pyleak import no_task_leaks
 import pytest
 from tests.armed_race_store import PATH, racing_world
@@ -92,7 +94,7 @@ async def _history(vfs, *, namespace_id: str, principal_id: str) -> list[tuple[i
 async def test_delete_of_deleted_file_refused(vfs_instance):
     """DeleteOfDeletedFileRefused: a second delete raises NotFoundError and adds no version."""
     namespace, principal = await _admin_with_read_write_delete(vfs_instance)
-    ids = {"namespace_id": namespace.id, "principal_id": principal.id}
+    ids: dict[str, Any] = {"namespace_id": namespace.id, "principal_id": principal.id}
     await vfs_instance.write("/x.md", data=b"content", **ids)
     await vfs_instance.delete("/x.md", **ids)
 
@@ -106,7 +108,7 @@ async def test_delete_of_deleted_file_refused(vfs_instance):
 async def test_delete_that_loses_to_a_concurrent_delete_refused(tmp_path):
     """Of two deletes of one live file, the one whose publish loses retries, finds the file deleted, and raises NotFoundError."""
     async with racing_world(tmp_path) as (vfs, ns, agent, _admin):
-        ids = {"namespace_id": ns, "principal_id": agent}
+        ids: dict[str, Any] = {"namespace_id": ns, "principal_id": agent}
         await vfs.write(PATH, data=b"content", **ids)
         vfs._meta.competitor_is_tombstone = True
 

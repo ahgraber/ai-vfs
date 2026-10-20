@@ -425,12 +425,21 @@ class TestFindBySizeRange:
         assert {r.path for r in results} == {"/a.txt"}
 
 
+NAIVE_BOUND = datetime(2026, 10, 17, 10, 0)
+
+
 class TestFindByModifiedTime:
-    @pytest.mark.parametrize("bound", ["mtime_after", "mtime_before"])
-    def test_naive_time_bound_refused(self, bound):
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(lambda: FindPredicates(mtime_after=NAIVE_BOUND), id="mtime_after"),
+            pytest.param(lambda: FindPredicates(mtime_before=NAIVE_BOUND), id="mtime_before"),
+        ],
+    )
+    def test_naive_time_bound_refused(self, build):
         """NaiveTimeBoundRefused: a bound with no timezone raises ValueError before any search runs."""
         with pytest.raises(ValueError, match="timezone"):
-            FindPredicates(**{bound: datetime(2026, 10, 17, 10, 0)})
+            build()
 
     @pytest.mark.asyncio
     async def test_offset_time_bound_compared(self, vfs_no_audit):
@@ -450,6 +459,7 @@ class TestFindByModifiedTime:
             principal_id=agent.id,
         )
 
+        assert predicates.mtime_after is not None
         assert predicates.mtime_after.utcoffset() == timedelta(0)
         assert [hit.path for hit in page.items] == ["/src/a.txt"]
 
