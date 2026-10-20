@@ -97,11 +97,15 @@ async def test_rollback_revives_deleted_file(world):
 
 
 @pytest.mark.asyncio
-async def test_rollback_to_tombstone_retries_a_lost_publish(world):
-    """A tombstone rollback that loses its version number to another writer publishes one tombstone after it."""
+async def test_rollback_to_tombstone_retries_a_lost_publish(world, monkeypatch):
+    """A tombstone rollback that loses its version number to another writer publishes one tombstone after it.
+
+    RollbackToTombstoneAuditedAsDeletion holds across the retry: the rollback records one event.
+    """
     vfs, ns, agent, _admin = world
     await _history(vfs, ns=ns, principal=agent, steps=["one", "delete", "three"])
     vfs._meta.competitor_is_tombstone = False
+    events = record_audit_events(vfs, monkeypatch=monkeypatch)
 
     async with no_task_leaks(action="raise"):
         restored = await vfs.rollback(PATH, namespace_id=ns, principal_id=agent, target_version=2)
@@ -109,6 +113,8 @@ async def test_rollback_to_tombstone_retries_a_lost_publish(world):
     assert vfs._meta.lost_publishes == 1
     assert (restored.version_number, restored.is_tombstone) == (5, True)
     assert await _numbers(vfs, ns=ns, principal=agent) == [(1, False), (2, True), (3, False), (4, False), (5, True)]
+    assert [(event.operation, event.version_id) for event in events] == [("rollback", restored.id)]
+    assert events[0].detail["deletion"] is True
 
 
 @pytest.mark.asyncio

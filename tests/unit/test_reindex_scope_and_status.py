@@ -138,3 +138,22 @@ async def test_rollback_to_tombstone_leaves_nothing_to_reindex(vfs_nts):
         "alpha", namespace_id=ns.id, scope="/d/", search_type=SearchType.REGEX, principal_id=agent.id
     )
     assert [hit.path for hit in page.items] == ["/d/b.txt"]
+
+
+@pytest.mark.asyncio
+async def test_reindex_skips_a_file_deleted_after_it_was_listed(vfs_nts, monkeypatch):
+    """A file the listing returned while live, then deleted before reindex reads it, gains no artifact."""
+    ns, _, agent = await admin_and_agent(vfs_nts, operations={"read", "write", "delete"})
+    await vfs_nts.write("/d/a.txt", namespace_id=ns.id, data=b"text", principal_id=agent.id)
+    file = await vfs_nts._meta.get_file(namespace_id=ns.id, path="/d/a.txt")
+    await vfs_nts.delete("/d/a.txt", namespace_id=ns.id, principal_id=agent.id)
+
+    async def list_the_deleted_file(*, after, **_kwargs):
+        return [] if after else [file]
+
+    monkeypatch.setattr(vfs_nts._meta, "list_files_for_reindex", list_the_deleted_file)
+
+    assert await vfs_nts.reindex(ns.id, scope="/d/") == 0
+    tombstone = await vfs_nts._meta.get_version(file_id=file.id)
+    assert tombstone.is_tombstone
+    assert tombstone.search_meta == {}

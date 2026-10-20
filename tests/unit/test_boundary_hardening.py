@@ -173,6 +173,23 @@ class TestVFSCanonicalEnforcement:
             await self.FILE_ONLY_CALLS[call](vfs_no_audit, namespace_id="ns", principal_id="p")
 
     @pytest.mark.asyncio
+    async def test_write_to_slashed_path_stores_nothing(self, vfs_no_audit):
+        """TrailingSlashFileArgRejected: a principal with write on ``/`` writing ``/x/`` is refused, and no file exists."""
+        from tests.vfs_world import self_admin
+
+        ns, writer = await self_admin(
+            vfs_no_audit, operations={"read", "write"}, admin_name="writer", namespace_name="slash"
+        )
+        ids = {"namespace_id": ns.id, "principal_id": writer.id}
+
+        with pytest.raises(ValueError, match="trailing"):
+            await vfs_no_audit.write("/x/", data=b"data", **ids)
+
+        listing = await vfs_no_audit.list("/", recursive=True, **ids)
+        assert listing.items == []
+        assert await vfs_no_audit.lookup("/x", **ids) is None
+
+    @pytest.mark.asyncio
     async def test_list_trailing_slash_accepted(self, vfs_no_audit):
         """A directory-style path like /src/ must not be rejected."""
         # No permission is set up, but the ValueError must not be the reason for the stop.
@@ -243,6 +260,24 @@ class TestGrantRefusesUnknownOperations:
             await vfs_no_audit.require_permission(
                 "/workspace/a.md", namespace_id=ns.id, principal_id=other.id, operation="read"
             )
+
+    @pytest.mark.asyncio
+    async def test_every_unknown_operation_named(self, vfs_no_audit):
+        """UnknownOperationRefused: with two unknown operations, the error names both."""
+        admin = await vfs_no_audit.create_principal("admin")
+        ns = await vfs_no_audit.create_namespace("ns", principal_id=admin.id)
+        await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
+
+        with pytest.raises(ValueError) as refusal:
+            await vfs_no_audit.grant(
+                grantor_id=admin.id,
+                grantee_id=admin.id,
+                namespace_id=ns.id,
+                path_prefix="/",
+                operations={"read", "erase", "chmod"},
+            )
+
+        assert "erase" in str(refusal.value) and "chmod" in str(refusal.value)
 
     @pytest.mark.asyncio
     async def test_unknown_operation_refused_before_the_admin_check(self, vfs_no_audit, monkeypatch):

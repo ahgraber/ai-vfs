@@ -84,9 +84,12 @@ class TestOptionalAdapterResolution:
             ("blob_store_uri", "s3://my-bucket/aifs", "s3", "aiobotocore"),
         ],
     )
-    def test_missing_extra_raises_naming_dependency(self, tmp_path, uri_key, uri, extra, driver):
-        if importlib.util.find_spec(driver) is not None:
-            pytest.skip(f"{driver} is installed; the missing-extra path is not exercised")
+    def test_missing_extra_raises_naming_dependency(self, tmp_path, monkeypatch, uri_key, uri, extra, driver):
+        """MissingExtraRaises: the driver is hidden, so the path runs whether or not the extra is installed."""
+        real_find_spec = importlib.util.find_spec
+        monkeypatch.setattr(
+            importlib.util, "find_spec", lambda name, *args: None if name == driver else real_find_spec(name, *args)
+        )
         kwargs = {
             "metadata_store_uri": f"sqlite:///{tmp_path}/test.db",
             "blob_store_uri": f"file://{tmp_path}/blobs/",
