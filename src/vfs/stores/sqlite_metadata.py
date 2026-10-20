@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import sqlite3
 from typing import Any, Callable
 
 import sqlalchemy as sa
@@ -27,6 +28,9 @@ _log = logging.getLogger(__name__)
 
 #: Stable provider key stored in ``search_meta`` manifests and ``search_text_artifacts``.
 _FTS5_PROVIDER_KEY: str = "vfs.sqlite_fts5"
+
+#: The oldest SQLite whose JSON path syntax reads a quoted label as a JSON string, with escapes.
+_MIN_SQLITE_VERSION: tuple[int, int, int] = (3, 45, 0)
 
 #: Short hex digest of the tokenizer/index configuration — bump when config changes.
 _FTS5_PARAMS_HASH: str = hashlib.sha256(b"sqlite:fts5:tokenize=trigram:v1").hexdigest()[:16]
@@ -302,8 +306,11 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         return sqlite_insert
 
     def _search_meta_with_key(self, *, provider_key: str, value: dict[str, Any]) -> sa.ColumnElement:
+        # The key goes in as a JSON string so a quote or backslash in it is escaped, not read as path syntax.
         return sa.func.json_set(
-            versions.c.search_meta, f'$."{provider_key}"', sa.func.json(sa.literal(json.dumps(value), sa.Text))
+            versions.c.search_meta,
+            f"$.{json.dumps(provider_key)}",
+            sa.func.json(sa.literal(json.dumps(value), sa.Text)),
         )
 
     async def _post_connect(self, conn: AsyncConnection) -> None:
@@ -314,7 +321,19 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         """Implement ``MetadataStore.initialize``, then set up the FTS5 tables.
 
         A failure of the FTS5 setup logs a warning and does not raise.
+
+        Raises:
+            RuntimeError: the SQLite library is older than 3.45.  Older releases end a quoted
+                JSON path label at the first ``"`` and ignore backslash escapes, so a search
+                artifact's provider key holding either character would fail or be stored under
+                another key.
         """
+        if sqlite3.sqlite_version_info < _MIN_SQLITE_VERSION:
+            minimum = ".".join(map(str, _MIN_SQLITE_VERSION))
+            raise RuntimeError(
+                f"SQLite {sqlite3.sqlite_version} is too old: the SQLite metadata store needs SQLite {minimum} "
+                "or later; use a Python whose sqlite3 module links a newer SQLite, such as one that uv installs"
+            )
         await super().initialize()
         await self._setup_fts5()
 

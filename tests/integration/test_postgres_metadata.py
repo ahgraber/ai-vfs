@@ -1568,6 +1568,11 @@ async def test_artifact_update_keeps_other_provider_keys(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_artifact_key_kept_exactly(pg_store):
+    await store_collection_contract.check_artifact_key_kept_exactly(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_offset_timestamp_stored_as_utc(pg_store):
     await store_collection_contract.check_offset_timestamp_stored_as_utc(pg_store)
 
@@ -1769,6 +1774,11 @@ async def test_contract_concurrent_creates_of_one_path_refused(pg_store):
 @pytest.mark.asyncio
 async def test_contract_file_record_cannot_change_path(pg_store):
     await store_collection_contract.check_file_record_cannot_change_path(pg_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_file_record_cannot_take_another_files_path(pg_store):
+    await store_collection_contract.check_file_record_cannot_take_another_files_path(pg_store)
 
 
 @pytest.mark.asyncio

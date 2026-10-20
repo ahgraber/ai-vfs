@@ -13,7 +13,8 @@ so files and versions round-trip identically across adapters:
   information, which would break exact equality with the Pydantic models and diverge from the
   SQL adapters.
 * ``search_meta`` (versions) and ``detail`` (audit events) are stored as native subdocuments
-  (plain dicts).
+  (plain dicts).  A ``search_meta`` field name is its provider key in URL-safe base64
+  (``encode_provider_key``), because a key may hold a ``.`` or start with ``$``.
 * ``Permission.operations`` (a set) is stored as a sorted list and read back as a ``set``.
 
 Connection model: Motor's ``AsyncIOMotorClient`` is concurrency-safe and owns its connection
@@ -35,6 +36,7 @@ literally.
 
 from __future__ import annotations
 
+import base64
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 import posixpath
@@ -73,6 +75,33 @@ _DEFAULT_DB_NAME = "aifs"
 
 #: Matches every path in the trash prefix.
 _TRASH_REGEX = f"^{re.escape(TRASH_PREFIX)}"
+
+
+def encode_provider_key(key: str) -> str:
+    """Return the field name under which a version's ``search_meta`` stores the artifact of provider ``key``.
+
+    MongoDB reads a ``.`` in a field path as a nested field and refuses a field name that starts
+    with ``$``, and shipped provider keys such as ``vfs.sqlite_fts5`` hold a dot.  The field name
+    is the key in URL-safe base64, which holds neither character.
+
+    Examples:
+        Find the versions that have no artifact from a provider, in the MongoDB shell or a driver:
+
+        ```python
+        field = f"search_meta.{encode_provider_key('vfs.my_search')}"
+        missing = versions.find({field: {"$exists": False}})
+        ```
+    """
+    return base64.urlsafe_b64encode(key.encode()).decode()
+
+
+def decode_provider_key(field: str) -> str:
+    """Return the provider key that a ``search_meta`` field name stores; the inverse of ``encode_provider_key``.
+
+    Raises:
+        ValueError: ``field`` is not a field name that ``encode_provider_key`` returns.
+    """
+    return base64.urlsafe_b64decode(field.encode()).decode()
 
 
 def _server_utc_iso(offset: timedelta = timedelta(0)) -> dict[str, Any]:
@@ -205,30 +234,39 @@ class MongoMetadataStore:
         One upsert matches the file's identity together with its namespace and path, and keeps
         ``created_at``.  A record that matches nothing is inserted, so a unique index decides any
         conflict: when the file's identity is stored, at another path, the call raises
-        ``ConflictError``; otherwise another file owns the path, also when it was created
-        concurrently, and the call raises ``DestinationExistsError``.
+        ``ConflictError``, also when another file owns this path; when the same record was
+        inserted concurrently, the call retries once and updates it; otherwise another file owns
+        the path, also when it was created concurrently, and the call raises ``DestinationExistsError``.
         """
-        try:
-            await self._db.files.update_one(
-                {"id": file.id, "namespace_id": file.namespace_id, "path": file.path},
-                {
-                    "$set": {
-                        "parent_path": posixpath.dirname(file.path),
-                        "former_path": file.former_path,
-                        "current_version_id": file.current_version_id,
-                        "current_version_number": file.current_version_number,
-                        "updated_at": file.updated_at.isoformat(),
-                        "is_deleted": file.is_deleted,
-                    },
-                    "$setOnInsert": {"created_at": file.created_at.isoformat()},
-                },
-                upsert=True,
-            )
-        except DuplicateKeyError as exc:
-            # Not every server names the violated index, so read the identity to tell the two apart.
-            if await self._db.files.find_one({"id": file.id}, {"id": 1}) is not None:
-                raise ConflictError(f"file {file.id} exists at another path; rename it instead") from exc
-            raise DestinationExistsError(f"path is owned by another file: {file.namespace_id}:{file.path}") from exc
+        key = {"id": file.id, "namespace_id": file.namespace_id, "path": file.path}
+        update = {
+            "$set": {
+                "parent_path": posixpath.dirname(file.path),
+                "former_path": file.former_path,
+                "current_version_id": file.current_version_id,
+                "current_version_number": file.current_version_number,
+                "updated_at": file.updated_at.isoformat(),
+                "is_deleted": file.is_deleted,
+            },
+            "$setOnInsert": {"created_at": file.created_at.isoformat()},
+        }
+        for attempt in range(2):
+            try:
+                await self._db.files.update_one(key, update, upsert=True)
+            except DuplicateKeyError as exc:
+                # Not every server names the violated index, so read the identity to tell the cases apart.
+                holder = await self._db.files.find_one({"id": file.id}, {"_id": 0, **dict.fromkeys(key, 1)})
+                if holder is None:
+                    raise DestinationExistsError(
+                        f"path is owned by another file: {file.namespace_id}:{file.path}"
+                    ) from exc
+                if holder != key:
+                    raise ConflictError(f"file {file.id} exists at another path; rename it instead") from exc
+                # A concurrent writer inserted this same record first; the retry updates it.
+                if attempt == 1:
+                    raise ConflictError(f"file {file.id} kept changing during the write") from exc
+            else:
+                return
 
     async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
         """Return the file record for namespace_id/path, or None if absent."""
@@ -629,7 +667,7 @@ class MongoMetadataStore:
         # A dotted $set key overwrites only this provider's entry.
         await self._db.versions.update_one(
             {"id": version_id},
-            {"$set": {f"search_meta.{provider_key}": artifact.to_dict()}},
+            {"$set": {f"search_meta.{encode_provider_key(provider_key)}": artifact.to_dict()}},
         )
 
     # --- Name resolution ---
@@ -1085,7 +1123,7 @@ class MongoMetadataStore:
             "created_at": version.created_at.isoformat(),
             "created_by": version.created_by,
             "is_tombstone": version.is_tombstone,
-            "search_meta": version.search_meta,
+            "search_meta": {encode_provider_key(key): value for key, value in version.search_meta.items()},
             "parent_version_id": version.parent_version_id,
         }
 
@@ -1101,7 +1139,7 @@ class MongoMetadataStore:
             created_at=parse_stored_utc(doc["created_at"]),
             created_by=doc["created_by"],
             is_tombstone=bool(doc["is_tombstone"]),
-            search_meta=doc["search_meta"] if doc.get("search_meta") else {},
+            search_meta={decode_provider_key(field): value for field, value in (doc.get("search_meta") or {}).items()},
             parent_version_id=doc.get("parent_version_id"),
         )
 

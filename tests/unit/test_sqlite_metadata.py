@@ -1069,6 +1069,28 @@ async def test_artifact_update_keeps_other_provider_keys(sqlite_store):
 
 
 @pytest.mark.asyncio
+async def test_sqlite_older_than_3_45_refused(monkeypatch):
+    """The store refuses to start on a SQLite library older than 3.45, naming both versions.
+
+    Older releases end a quoted JSON path label at the first ``"`` and ignore backslash
+    escapes, so a provider key holding either character would fail or land under another key.
+    """
+    import sqlite3
+
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 40, 1))
+    monkeypatch.setattr(sqlite3, "sqlite_version", "3.40.1")
+    store = SQLiteMetadataStore(":memory:")
+
+    with pytest.raises(RuntimeError, match=r"3\.40\.1.*3\.45"):
+        await store.initialize()
+
+
+@pytest.mark.asyncio
+async def test_artifact_key_kept_exactly(sqlite_store):
+    await store_collection_contract.check_artifact_key_kept_exactly(sqlite_store)
+
+
+@pytest.mark.asyncio
 async def test_offset_timestamp_stored_as_utc(sqlite_store):
     await store_collection_contract.check_offset_timestamp_stored_as_utc(sqlite_store)
 
@@ -1111,6 +1133,11 @@ async def test_contract_concurrent_creates_of_one_path_refused(sqlite_store):
 @pytest.mark.asyncio
 async def test_contract_file_record_cannot_change_path(sqlite_store):
     await store_collection_contract.check_file_record_cannot_change_path(sqlite_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_file_record_cannot_take_another_files_path(sqlite_store):
+    await store_collection_contract.check_file_record_cannot_take_another_files_path(sqlite_store)
 
 
 @pytest.mark.asyncio

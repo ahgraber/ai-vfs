@@ -356,6 +356,39 @@ async def check_artifact_update_keeps_other_provider_keys(store: Any) -> None:
     assert stored.search_meta == {"A": new_a.to_dict(), "B": artifact_b}
 
 
+async def check_artifact_key_kept_exactly(store: Any) -> None:
+    """ArtifactKeyKeptExactly: a provider key holding a quote, a backslash, a dot, or a leading ``$`` keeps that key.
+
+    A quote and a backslash have a meaning in a SQLite JSON path, and a dot and a leading ``$``
+    in a MongoDB field path.  The keys reach the store both through a version write and through
+    an artifact update.
+    """
+    file_meta = await create_file(store, ns=NS, path="/art-keys.txt")
+    written = {"vfs.written": {"status": "failed"}, "$written": {"status": "failed"}}
+    version = make_version(NS, file_id=file_meta.id, num=1, content_hash="h-keys", size=1, search_meta=written)
+    await store.put_version(version=version)
+    keys = ['a"b', "a\\b", "vfs.a.b", "$a"]
+    artifacts = {
+        key: SearchArtifact(
+            status="ready",
+            schema_version=1,
+            provider_key=key,
+            provider_version="1",
+            params_hash="p",
+            content_hash="h-keys",
+            created_at=utc_now(),
+            storage="external",
+        )
+        for key in keys
+    }
+
+    for key, artifact in artifacts.items():
+        await store.update_search_artifact(version_id=version.id, provider_key=key, artifact=artifact)
+
+    stored = await store.get_version(file_id=file_meta.id)
+    assert stored.search_meta == written | {key: artifact.to_dict() for key, artifact in artifacts.items()}
+
+
 async def check_concurrent_artifact_updates_keep_every_key(store: Any) -> None:
     """ConcurrentArtifactUpdatesKeepBothKeys: updates for different provider keys at the same time all land.
 
@@ -445,6 +478,18 @@ async def check_file_record_cannot_change_path(store: Any) -> None:
 
     assert (await store.get_file_by_id(file_id=file_meta.id)).path == "/a.md"
     assert await store.get_file(namespace_id=NS, path="/b.md") is None
+
+
+async def check_file_record_cannot_take_another_files_path(store: Any) -> None:
+    """FileRecordCannotTakeAnotherFilesPath: giving file F the path of file G raises ConflictError and moves neither."""
+    first = await put_file(store, path="/a.md")
+    second = await put_file(store, path="/b.md")
+
+    with pytest.raises(ConflictError):
+        await store.put_file(file=first.model_copy(update={"path": "/b.md"}))
+
+    assert (await store.get_file_by_id(file_id=first.id)).path == "/a.md"
+    assert (await store.get_file(namespace_id=NS, path="/b.md")).id == second.id
 
 
 def _grant(*, grant_id: str, prefix: str, operations: set[str]) -> Permission:

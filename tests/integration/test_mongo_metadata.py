@@ -102,11 +102,14 @@ async def test_round_trip_subdocuments(mongo_store):
     await mongo_store.append_audit_event(event=event)
 
     # Read the raw documents back through the underlying collections to assert search_meta
-    # and detail are stored as native dict subdocuments, not serialized JSON strings.
+    # and detail are stored as native dict subdocuments, not serialized JSON strings.  A
+    # search_meta field name is its provider key encoded.
+    from vfs.stores.mongo_metadata import decode_provider_key
+
     version_doc = await mongo_store._db.versions.find_one({"id": version.id})
     assert version_doc is not None
     assert isinstance(version_doc["search_meta"], dict)
-    assert version_doc["search_meta"] == search_meta
+    assert {decode_provider_key(field): value for field, value in version_doc["search_meta"].items()} == search_meta
 
     detail_doc = await mongo_store._db.audit_events.find_one({"event_id": event.event_id})
     assert detail_doc is not None
@@ -800,45 +803,60 @@ async def test_get_current_versions(mongo_store):
     await store_collection_contract.check_get_current_versions(mongo_store)
 
 
-class _GrantRaceDatabase:
-    """The store's database, where the next grant upserts lose to a concurrent writer of the same grant.
+class _UpsertRaceDatabase:
+    """The store's database, where the next upserts to one collection lose to a concurrent writer.
 
-    Each lost upsert first inserts that writer's grant, as a server that does not retry an
+    Each lost upsert first lets the rival write its record, as a server that does not retry an
     upsert's duplicate-key error would leave it, then raises the duplicate-key error.
+    ``rival(filter, update)`` writes the rival's record.
     """
 
-    def __init__(self, database, *, losses: int) -> None:
+    def __init__(self, database, *, collection: str, losses: int, rival) -> None:
         self._database = database
+        self._collection = collection
+        self._rival = rival
         self.losses = losses
 
     def __getattr__(self, name):
-        return getattr(self._database, name)
-
-    @property
-    def permissions(self):
+        target = getattr(self._database, name)
+        if name != self._collection:
+            return target
         race = self
-        collection = self._database.permissions
 
-        class _Permissions:
-            def __getattr__(self, name):
-                return getattr(collection, name)
+        class _Collection:
+            def __getattr__(self, attr):
+                return getattr(target, attr)
 
             async def update_one(self, filter, update, **kwargs):  # noqa: A002 — mirrors the driver's name
                 if race.losses:
                     race.losses -= 1
-                    await collection.update_one(filter, {"$set": {**update["$set"], "id": str(ULID())}}, upsert=True)
+                    await race._rival(target, filter, update)
                     from pymongo.errors import DuplicateKeyError
 
                     raise DuplicateKeyError("E11000 duplicate key error")
-                return await collection.update_one(filter, update, **kwargs)
+                return await target.update_one(filter, update, **kwargs)
 
-        return _Permissions()
+        return _Collection()
+
+
+async def _rival_grant(collection, filter, update):  # noqa: A002 — mirrors the driver's name
+    """Insert the same grant under another identity, as a concurrent regrant would."""
+    await collection.update_one(filter, {"$set": {**update["$set"], "id": str(ULID())}}, upsert=True)
+
+
+async def _rival_same_file(collection, filter, update):  # noqa: A002 — mirrors the driver's name
+    """Insert the same file record, as a concurrent write of the same new file would."""
+    await collection.update_one(filter, update, upsert=True)
+
+
+def _grant_race(database, *, losses: int) -> _UpsertRaceDatabase:
+    return _UpsertRaceDatabase(database, collection="permissions", losses=losses, rival=_rival_grant)
 
 
 @pytest.mark.asyncio
 async def test_grant_that_loses_to_a_concurrent_regrant_retries(mongo_store):
     """A grant whose upsert loses to a concurrent write of the same grant retries and replaces it."""
-    mongo_store._database = _GrantRaceDatabase(mongo_store._database, losses=1)
+    mongo_store._database = _grant_race(mongo_store._database, losses=1)
     grant = Permission(
         id="g-mine",
         principal_id="p1",
@@ -857,7 +875,7 @@ async def test_grant_that_loses_to_a_concurrent_regrant_retries(mongo_store):
 @pytest.mark.asyncio
 async def test_grant_that_keeps_losing_raises_conflict(mongo_store):
     """A grant whose retry loses again raises ConflictError, not the driver's duplicate-key error."""
-    mongo_store._database = _GrantRaceDatabase(mongo_store._database, losses=2)
+    mongo_store._database = _grant_race(mongo_store._database, losses=2)
     grant = Permission(
         id="g-mine",
         principal_id="p1",
@@ -869,6 +887,45 @@ async def test_grant_that_keeps_losing_raises_conflict(mongo_store):
 
     with pytest.raises(ConflictError):
         await mongo_store.set_permission(permission=grant)
+
+
+def _new_file_record(path: str) -> FileMeta:
+    now = utc_now()
+    return FileMeta(
+        namespace_id="ns1",
+        path=path,
+        current_version_id="v1",
+        current_version_number=1,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_write_that_loses_to_the_same_new_file_retries(mongo_store):
+    """A write that loses to a concurrent insert of the same file record updates it, not ``ConflictError``.
+
+    The record has the same identity and path, so the write breaks neither store rule.
+    """
+    mongo_store._database = _UpsertRaceDatabase(
+        mongo_store._database, collection="files", losses=1, rival=_rival_same_file
+    )
+    file_meta = _new_file_record("/x.md")
+
+    await mongo_store.put_file(file=file_meta)
+
+    assert (await mongo_store.get_file(namespace_id="ns1", path="/x.md")).id == file_meta.id
+
+
+@pytest.mark.asyncio
+async def test_file_write_that_keeps_losing_raises_conflict(mongo_store):
+    """A file write whose retry loses again raises ConflictError, not the driver's duplicate-key error."""
+    mongo_store._database = _UpsertRaceDatabase(
+        mongo_store._database, collection="files", losses=2, rival=_rival_same_file
+    )
+
+    with pytest.raises(ConflictError):
+        await mongo_store.put_file(file=_new_file_record("/x.md"))
 
 
 @pytest_asyncio.fixture
@@ -899,6 +956,11 @@ async def test_vfs_close_closes_metadata_store(mongo_vfs):
 @pytest.mark.asyncio
 async def test_artifact_update_keeps_other_provider_keys(mongo_store):
     await store_collection_contract.check_artifact_update_keeps_other_provider_keys(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_artifact_key_kept_exactly(mongo_store):
+    await store_collection_contract.check_artifact_key_kept_exactly(mongo_store)
 
 
 @pytest.mark.asyncio
@@ -993,6 +1055,11 @@ async def test_contract_concurrent_creates_of_one_path_refused(mongo_store):
 @pytest.mark.asyncio
 async def test_contract_file_record_cannot_change_path(mongo_store):
     await store_collection_contract.check_file_record_cannot_change_path(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_contract_file_record_cannot_take_another_files_path(mongo_store):
+    await store_collection_contract.check_file_record_cannot_take_another_files_path(mongo_store)
 
 
 @pytest.mark.asyncio

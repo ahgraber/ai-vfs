@@ -90,12 +90,12 @@ class MetadataStore(Protocol):
         ``updated_at``, ``is_deleted``, and ``former_path``.  It keeps the stored ``created_at``.  The call never
         changes the path of an existing file; :meth:`rename_file` does.  The call stores no version;
         :meth:`put_version` does.  Of two calls that create one path at the same time, one succeeds and the
-        other raises ``DestinationExistsError``.  A refused call changes nothing.  A call that breaks
-        both rules may raise either error.
+        other raises ``DestinationExistsError``.  A refused call changes nothing.
 
         Raises:
             DestinationExistsError: another file owns ``(file.namespace_id, file.path)``.
-            ConflictError: file ``file.id`` exists at a path other than ``file.path``.
+            ConflictError: file ``file.id`` exists at a path other than ``file.path``, also when
+                another file owns ``file.path``.
         """
         ...
 

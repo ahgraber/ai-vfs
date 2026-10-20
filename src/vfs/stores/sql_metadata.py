@@ -380,11 +380,12 @@ class BaseSqlMetadataStore(abc.ABC):
     async def put_file(self, *, file: FileMeta) -> None:
         """Implement ``MetadataStore.put_file`` in one ``INSERT ... ON CONFLICT DO UPDATE`` statement.
 
-        The update runs only when the conflicting row is this same file.  A concurrent creator
-        that read the path as free updates no row, so the method raises ``DestinationExistsError``
-        instead of overwriting the winner's row.  The ``ON CONFLICT`` clause absorbs every path
-        conflict, so the only integrity error left is the identity key: the file exists at
-        another path, which raises ``ConflictError``.
+        The conflict target is the file's identity, the key on which this write may become an
+        update.  The update runs only when the stored row has the same namespace and path; a row
+        with this identity at another path updates nothing, and the method raises ``ConflictError``,
+        also when another file owns the new path, because both databases check the conflict target
+        before any other key.  The only integrity error left is the path key: another file owns
+        the path, also when it was created concurrently, which raises ``DestinationExistsError``.
         """
         statement = self._dialect_insert(files).values(
             id=file.id,
@@ -399,7 +400,7 @@ class BaseSqlMetadataStore(abc.ABC):
             is_deleted=file.is_deleted,
         )
         statement = statement.on_conflict_do_update(
-            index_elements=["namespace_id", "path"],
+            index_elements=["id"],
             set_={
                 column: getattr(statement.excluded, column)
                 for column in (
@@ -410,15 +411,18 @@ class BaseSqlMetadataStore(abc.ABC):
                     "former_path",
                 )
             },
-            where=files.c.id == statement.excluded.id,
+            where=(files.c.namespace_id == statement.excluded.namespace_id)
+            & (files.c.path == statement.excluded.path),
         )
         async with self._operation():
             try:
                 result = await self._db.execute(statement)
             except sa.exc.IntegrityError as exc:
-                raise ConflictError(f"file {file.id} exists at another path; rename it instead") from exc
+                raise DestinationExistsError(
+                    f"path is owned by another file: {file.namespace_id}:{file.path}"
+                ) from exc
         if result.rowcount == 0:
-            raise DestinationExistsError(f"path is owned by another file: {file.namespace_id}:{file.path}")
+            raise ConflictError(f"file {file.id} exists at another path; rename it instead")
 
     async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
         """Implement ``MetadataStore.get_file``."""
