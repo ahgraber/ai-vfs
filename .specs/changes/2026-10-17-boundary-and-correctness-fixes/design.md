@@ -233,11 +233,11 @@ The MongoDB store has no native text search, so no MongoDB database holds an art
 - file-operations `AbsolutePathsOnly`: MODIFIED to refuse a trailing slash on a file-only argument; scenario `TrailingSlashFileArgRejected` added.
   Source: decided with the user on 2026-10-20.
 - storage `MetadataStoreProtocol`: a write that breaks both the path and the identity rule raises `ConflictError`; scenarios `FileRecordCannotTakeAnotherFilesPath` and `ArtifactKeyKeptExactly` added.
-  Source: decided with the user on 2026-10-20 (the first); the existing requirement text (the other two).
+  Source: decided with the user on 2026-10-20 (the first); `ArtifactKeyKeptExactly`, with its quote and backslash keys, follows the existing requirement text and was approved by the user on 2026-10-20, after verify.
 - storage `URIBasedStoreResolution`: MODIFIED for RFC 8089 `file` URIs, plain paths, the refusal of ambiguous `file` URIs, and the `postgres`, `postgresql+asyncpg`, and `mongodb+srv` forms; scenarios `FileURINamesAbsoluteDirectory`, `PlainPathNamesLocalDirectory`, `AmbiguousFileURIRefused`, and `MigrationCommandAcceptsEveryURIForm` added.
   Source: decided with the user on 2026-10-20.
 - storage `BlobStoreProtocol` and `BlobCaching`: MODIFIED only to spell the local blob directory as a plain path.
-  Source: follows from `URIBasedStoreResolution`.
+  Source: decided with the user on 2026-10-20, with the `URIBasedStoreResolution` change, which named the respelling of these scenarios.
 - storage `MetadataStoreProtocol`: scenario `ArtifactKeyKeptExactly` covers `.` and a leading `$`.
   Source: decided with the user on 2026-10-20.
 - storage `TimestampsAreUtc`: the naive-timestamp refusal covers assignment; scenarios `NaiveTimestampAssignmentRefused` and `OffsetTimestampAssignedAsUtc` added.
