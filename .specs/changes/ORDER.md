@@ -1,54 +1,74 @@
-# Recommended order of work
+# Change Order
 
-Last reviewed: 2026-10-19 (boundary-and-correctness-fixes added first).
+Last reviewed: 2026-10-20 (rewritten to the change-order format after the review of `2026-10-17-boundary-and-correctness-fixes`)
 
-This file is temporary.
-Delete it when the backlog below is complete, or when the remaining changes can be applied in any order.
-
-This file lists the active changes in the order to apply them, and why.
-The main constraint is shared spec text.
-A change's MODIFIED requirement copies the current text of that requirement, so a change that edits a requirement must sync before the next change that copies it starts.
-Otherwise the later sync silently reverts the earlier edit.
-Name changes, never positions, when you refer to one; update this file when a change is archived, scoped, or reordered.
+This file lists the active changes whose order matters, and why.
+Refer to a change by its directory name, never by its position in a list.
+Update this file when a change is proposed, archived, or reordered.
+Delete this file when the remaining changes can apply and sync in any order.
 
 ## Sequence
 
-| Change                                      | State                                                                                                   | Starts after                           | Why it is here                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `2026-10-17-boundary-and-correctness-fixes` | Implemented; verify, sync, and archive remain                                                           | —                                      | Fixes the bugs the docstring audit found: errors raised at the VFS boundary, one store contract on every backend, and history that survives faults. The user chose to apply it before every other change. Its `MetadataStoreProtocol` and `AuditLogStateChanges` deltas are copied by operation-journal, which must copy both again after this change syncs; sqlite-transaction-isolation shares no requirement with it.                                                                                                                                                        |
-| `2026-10-14-sqlite-transaction-isolation`   | Proposed                                                                                                | boundary-and-correctness-fixes synced  | Makes each SQLite transaction include its reads and retries a stale read, so concurrent work on one SQLite file behaves as on PostgreSQL. It must sync before operation-journal, whose `undo` reads before it writes; after keyword-only-signatures, its new store code is keyword-only from the start. Its storage delta copies the `MetadataTransactions` text that spec-outcomes-not-call-paths rewords.                                                                                                                                                                     |
-| `2026-10-11-operation-telemetry`            | Proposed                                                                                                | sqlite-transaction-isolation synced    | Smaller than operation-journal (42 tasks against 49). Its coverage test then makes every new public method of operation-journal traced from the start, and its spans on `grant` and `create_namespace` give those journal entries a trace ID.                                                                                                                                                                                                                                                                                                                                   |
-| `2026-10-12-operation-access-plans`         | Draft placeholder: needs scoping                                                                        | operation-telemetry synced             | Makes each operation's permission checks one shared description, so `require_permission` answers as the action does by construction. After spec-outcomes-not-call-paths no requirement names the internal check methods, so it edits little spec text. operation-journal's `undo` composes its checks from these descriptions.                                                                                                                                                                                                                                                  |
-| `2026-10-02-operation-journal`              | Proposed; one open question on how refused operations are recorded (decided 2026-10-14 that they are)   | operation-access-plans synced          | Rebases onto the synced baseline. Its `SessionProxiesVFS` delta copies spec-outcomes-not-call-paths' text. Copy its `MetadataStoreProtocol` and `AuditLogStateChanges` deltas again first, because boundary-and-correctness-fixes rewrites both. Reconcile its `UndoOperation` permission clause, which needs only write to restore a tombstone, and its design's claim that a tombstone cannot be rolled back to, with boundary-and-correctness-fixes: a rollback to a tombstone now deletes the file and needs delete, and a delete of a deleted file raises `NotFoundError`. |
-| `2026-07-18-posix-filesystem-semantics`     | Parking lot: Decision 1 and Q1 to Q5 decided; symlinks and modes open; needs scoping into a full change | operation-journal synced               | Its directory records stop a path from being both a file and a directory, which keeps coming back. Undoing `rmdir` depends on the operation journal. It changes how `move` treats directories, which monty-v1-migration's `MoveFile` delta also edits.                                                                                                                                                                                                                                                                                                                          |
-| `2026-10-01-monty-v1-migration`             | Proposed                                                                                                | posix-filesystem-semantics synced      | Modifies six execution requirements that protocol-surface-cleanup and spec-outcomes-not-call-paths edit, and `MoveFile`, which posix-filesystem-semantics changes. Copy `ExecutionProtocol` again first, because operation-telemetry adds `exit_code`, and `MoveFile`, because sqlite-transaction-isolation rewrites its atomicity rule. It ports posix-filesystem-semantics' `mkdir` and `rmdir` in `MontyVfsOS` to pydantic-monty 1.0.                                                                                                                                        |
-| `2026-10-01-demo-ag-ui-chat`                | Draft placeholder: needs scoping                                                                        | monty-v1-migration synced and archived | Its proposal depends on the pydantic-ai and harness versions that monty-v1-migration moves the demo to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Change                                      | Starts after                                                                                                                                                                              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `2026-10-17-boundary-and-correctness-fixes` | (none)                                                                                                                                                                                    |
+| `2026-10-14-sqlite-transaction-isolation`   | `2026-10-17-boundary-and-correctness-fixes` synced                                                                                                                                        |
+| `2026-10-11-operation-telemetry`            | `2026-10-14-sqlite-transaction-isolation` synced                                                                                                                                          |
+| `2026-10-12-operation-access-plans`         | `2026-10-11-operation-telemetry` synced                                                                                                                                                   |
+| `2026-10-02-operation-journal`              | `2026-10-17-boundary-and-correctness-fixes` synced, `2026-10-14-sqlite-transaction-isolation` synced, `2026-10-11-operation-telemetry` synced, `2026-10-12-operation-access-plans` synced |
+| `2026-07-18-posix-filesystem-semantics`     | `2026-10-02-operation-journal` synced                                                                                                                                                     |
+| `2026-10-01-monty-v1-migration`             | `2026-10-11-operation-telemetry` synced, `2026-10-14-sqlite-transaction-isolation` synced, `2026-07-18-posix-filesystem-semantics` synced                                                 |
+| `2026-10-01-demo-ag-ui-chat`                | `2026-10-01-monty-v1-migration` synced                                                                                                                                                    |
 
-## Parallel work
+## Reasons
 
-No two changes in the sequence can run at the same time.
-Each one edits a requirement or a source file that the next one also edits.
+### `2026-10-14-sqlite-transaction-isolation`
+
+- **After `2026-10-17-boundary-and-correctness-fixes` (rework):** both change the SQL store's write paths, where boundary-and-correctness-fixes translates integrity errors and makes the artifact update one statement.
+  In the other order, boundary-and-correctness-fixes would rework those writes inside the new transactions; the user chose to apply it first.
+
+### `2026-10-11-operation-telemetry`
+
+- **After `2026-10-14-sqlite-transaction-isolation` (rework):** both edit the VFS operation methods in `src/vfs/vfs.py`, and the worktree has one writer at a time.
+
+### `2026-10-12-operation-access-plans`
+
+- **After `2026-10-11-operation-telemetry` (capability):** operation-telemetry's `@traced` decorator owns each operation's span and metric; this change supplies only the permission checks inside the call.
+
+### `2026-10-02-operation-journal`
+
+- **After `2026-10-17-boundary-and-correctness-fixes` (spec text):** `storage`: `MetadataStoreProtocol`; `observability`: `AuditLogStateChanges`.
+- **After `2026-10-17-boundary-and-correctness-fixes` (capability):** a rollback to a deleted version deletes the file and needs delete permission, and a delete of a deleted file raises `NotFoundError`.
+  The `UndoOperation` permission clause, which needs only write to restore a deleted version, and the design's claim that a deleted version cannot be rolled back to, must match that behavior.
+- **After `2026-10-14-sqlite-transaction-isolation` (capability):** the journal writes its entries in the same transaction as the state change on a transactional store, which sqlite-transaction-isolation defines; `undo` reads before it writes.
+- **After `2026-10-11-operation-telemetry` (rework):** in the other order, operation-telemetry must trace operation-journal's new methods afterward, and journal entries for administrative calls carry no trace ID until it lands.
+- **After `2026-10-12-operation-access-plans` (capability):** `undo` composes its permission checks from the per-operation descriptions.
+
+### `2026-07-18-posix-filesystem-semantics`
+
+- **After `2026-10-02-operation-journal` (capability):** undoing `rmdir` depends on the operation journal.
+
+### `2026-10-01-monty-v1-migration`
+
+- **After `2026-10-11-operation-telemetry` (spec text):** `execution`: `ExecutionProtocol`.
+- **After `2026-10-14-sqlite-transaction-isolation` (spec text):** `file-operations`: `MoveFile`.
+- **After `2026-07-18-posix-filesystem-semantics` (rework):** both changes edit `MoveFile` and `MontyVfsOS`.
+  In this order, monty-v1-migration ports the new `mkdir` and `rmdir` to pydantic-monty 1.0 once; in the other order, posix-filesystem-semantics rewrites code that monty-v1-migration has just moved to a new API.
+
+### `2026-10-01-demo-ag-ui-chat`
+
+- **After `2026-10-01-monty-v1-migration` (capability):** the chat depends on the pydantic-ai and `pydantic-ai-harness` versions that monty-v1-migration moves the demo to.
+
+## Shared requirements
+
+- `execution`: `ExecutionProtocol`: `2026-10-01-monty-v1-migration`, `2026-10-11-operation-telemetry`.
+- `file-operations`: `MoveFile`: `2026-10-01-monty-v1-migration`, `2026-10-14-sqlite-transaction-isolation`.
+- `observability`: `AuditLogStateChanges`: `2026-10-02-operation-journal`, `2026-10-17-boundary-and-correctness-fixes`.
+- `storage`: `MetadataStoreProtocol`: `2026-10-02-operation-journal`, `2026-10-17-boundary-and-correctness-fixes`.
 
 ## Not scheduled
 
-Each of these changes waits for a condition, not for a slot in the sequence.
-
-| Change                              | State                       | Start when                                                                                                                                                     |
-| ----------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `2026-10-05-search-work-accounting` | Parked                      | A deployment collects ai-vfs metrics, and an operator has a question this metric answers. It follows the units and `error.type` that operation-telemetry sets. |
-| `2026-06-30-anchored-editing`       | Exploration; open questions | The user settles its open questions.                                                                                                                           |
-
-## Judgment calls in this order
-
-- **keyword-only-signatures as its own change, before operation-telemetry.**
-  operation-telemetry touches every public method too, but pairing a breaking change for every caller with an observability change makes both harder to review and to migrate.
-- **operation-telemetry before operation-journal.**
-  The reverse also works, but then operation-telemetry must decorate operation-journal's new methods afterward, and journal entries for administrative calls carry no trace ID until operation-telemetry lands.
-- **operation-access-plans as its own change, between operation-telemetry and operation-journal.**
-  Folding it into operation-journal is possible, in that change's journal-emission group, but it would rewrite every publishing method twice in one change.
-  It must precede operation-journal because `undo` composes its checks from the per-operation descriptions.
-- **monty-v1-migration after spec-outcomes-not-call-paths.**
-  monty-v1-migration does not depend on spec-outcomes-not-call-paths for behavior, only for text: if it went first, spec-outcomes-not-call-paths would have to copy its execution requirements again.
-- **posix-filesystem-semantics before monty-v1-migration.**
-  Either order conflicts in `MoveFile` and in `MontyVfsOS`.
-  Going first lets monty-v1-migration port the new directory operations once, instead of posix-filesystem-semantics rewriting code that monty-v1-migration has just moved to a new API.
+| Change                              | Starts when                                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `2026-10-05-search-work-accounting` | A deployment collects ai-vfs metrics, and an operator has a question that this metric answers. |
+| `2026-06-30-anchored-editing`       | The user settles its open questions.                                                           |

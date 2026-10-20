@@ -297,6 +297,11 @@ Notes:
   The code follows the first reading: `vfs.write` stores `//x.txt` as a file distinct from `/x.txt`, `Session` resolves `//` to `///`, and a grant or rule on `/docs/` does not cover `//docs/`.
   POSIX leaves a leading `//` implementation-defined; decide whether the VFS treats it as `/` (collapse it in `Session` and reject it in the VFS) or as an ordinary path, state one rule in all three places, and plan for `//` paths already stored.
   Evidence: a write to `//x.txt` by a principal with write on `/` succeeds and a recursive listing of `/` returns it.
+- **A trailing slash on any path** (assigned here by the user on 2026-10-20, from boundary-and-correctness-fixes).
+  The boundary-and-correctness-fixes change makes `/src` and `/src/` the same directory only where an operation reads its argument as a directory (`list`, `list_children`, `reindex`, `cd`, `execute`'s working directory), and refuses a trailing slash on an argument that only ever names a file.
+  `lookup`, the `move` source and destination, the `read` permission check, the sandbox `grep` and `find`, and grant path prefixes still use the slash to choose between a file and a directory at the same path, and a search scope without a slash that names a file is refused.
+  Once a path is a file or a directory, never both, the slash no longer has to choose, so decide for each of these whether the two forms become equal.
+  POSIX requires a path ending in `/` to resolve to a directory, so decide whether a trailing slash on a file raises an `ENOTDIR`-style error.
 
 ## Resolved questions
 

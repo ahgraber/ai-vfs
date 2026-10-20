@@ -34,10 +34,12 @@ Ladders to `NORTH-STAR.md` principle 2 (trust: every change is reversible throug
 - **storage**
   - The SQL store's search-artifact update keeps every other provider's entry under concurrent updates (a bug against `MetadataStoreProtocol`).
   - A same-path race on a store raises `DestinationExistsError` (the Mongo store raises a raw driver error).
-  - `put_file` with an existing file ID and a new path raises `ConflictError` on every store; only `rename_file` changes a path.
+  - `put_file` with an existing file ID and a new path raises `ConflictError` on every store, also when another file owns that path; only `rename_file` changes a path.
   - A grant ID is unique; a store asked to reuse it under a different key raises `ConflictError`.
   - A blob store reports a blob present only after all of its bytes are stored; the local store writes to a temporary file and renames it.
-  - Every datetime that a model accepts is timezone-aware and normalized to UTC; a naive datetime raises `ValueError`.
+  - Every datetime that a model accepts, when built or when a field is assigned, is timezone-aware and normalized to UTC; a naive datetime raises `ValueError`.
+  - A search artifact's provider key is stored exactly on every store: SQLite needs 3.45 or later, and MongoDB encodes the key as its field name.
+  - A `file` blob store URI follows RFC 8089, a plain path names a local directory, and an ambiguous `file` URI is refused; `postgres`, `postgresql+asyncpg`, and `mongodb+srv` URIs resolve.
 - **versioning**
   - A rollback to a deleted version publishes a new deletion and needs `delete` permission as well as `write`.
     A rollback to a deleted version of a file that is already deleted raises `NotFoundError`.
@@ -51,7 +53,9 @@ Ladders to `NORTH-STAR.md` principle 2 (trust: every change is reversible throug
 - **search**
   - A FIND predicate with a naive datetime raises `ValueError`.
 - **file-operations**
-  - A directory argument means the same directory with or without its trailing slash, and selects only the files beneath it by whole path segments.
+  - An argument read as a directory means the same directory with or without its trailing slash, and selects only the files beneath it by whole path segments.
+    Where an argument can name a file or a directory (`lookup`, the `move` source and destination, a `read` permission check), the slash still selects which one.
+  - An argument that only ever names a file (`read`, `write`, `stat`, `stat_many`, `delete`, `versions`, `rollback`, `copy`) refuses a trailing slash with `ValueError`.
     A recursive `list` of `/src` does not return `/src2/a`, and a recursive `list` of the trash does not return `/.trashed/x`.
   - `delete` of a file that is already deleted raises `NotFoundError`.
 - **observability**
@@ -116,4 +120,24 @@ The specs change first, then a failing test for each case, then the code.
   Decided with the user.
 
 - 2026-10-19 Retention tiers: every `max_age` must be positive; the tier rules live on `RetentionTier` and `RetentionPolicy`, so a policy built in code is refused as the configuration is.
+  Decided with the user.
+
+- 2026-10-20 Datetimes: an aware datetime is converted to UTC and the caller's timezone is not stored; a model refuses a naive datetime when a field is assigned, as it does when the model is built.
+  Decided with the user.
+
+- 2026-10-20 Trailing slash: both slash forms select the same files wherever an operation reads an argument as a directory; `list`, `list_children`, `reindex`, `cd`, and `execute`'s working directory always do.
+  Where an argument can name a file or a directory (`lookup`, the `move` source and destination, a `read` permission check), the slash still selects which one, and a search scope keeps its refusal of an unslashed scope that names a file, until posix-filesystem-semantics makes a path one or the other.
+  An argument that only ever names a file refuses a trailing slash with `ValueError`.
+  Decided with the user.
+
+- 2026-10-20 A file record write that gives an existing file a path another file owns breaks both store rules; every store raises `ConflictError`.
+  Decided with the user.
+
+- 2026-10-20 The SQLite metadata store refuses to start on SQLite older than 3.45, with an error that names both versions.
+  Decided with the user.
+
+- 2026-10-20 Store URIs: a `file` URI follows RFC 8089, a blob store URI with no scheme is a directory path (the default `./aifs_blobs/`), and the earlier `file:///./x/` and `file:////x/` spellings are refused with the spelling to use; `postgres`, `postgresql+asyncpg`, and `mongodb+srv` URIs resolve too.
+  Decided with the user; added to this change's scope.
+
+- 2026-10-20 MongoDB provider keys: the store names each `search_meta` field by the key in URL-safe base64 and exports `encode_provider_key` and `decode_provider_key`.
   Decided with the user.

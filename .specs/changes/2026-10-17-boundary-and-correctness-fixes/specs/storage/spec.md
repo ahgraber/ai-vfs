@@ -21,6 +21,7 @@ Version records SHALL be keyed by the owning file's identity; the file's path is
 Within a namespace, at most one file — live or tombstoned — SHALL own a given path at a time.
 A file record write that would give a path to a second file SHALL raise `DestinationExistsError` and change nothing, also when two writers create the path at the same time.
 A file record write SHALL NOT change the path of an existing file: a write that carries an existing file's identity with a different path SHALL raise `ConflictError` and change nothing, and only a rename changes a file's path.
+A write that does both, giving an existing file a path that another file owns, SHALL raise `ConflictError`.
 Each grant SHALL have an identity that no other grant holds: a grant write that reuses the identity of a grant with a different principal, namespace, or path prefix SHALL raise `ConflictError` and change nothing.
 A write of a grant with the same principal, namespace, and path prefix as a stored grant SHALL replace that grant.
 Every collection query in the protocol — the recursive and non-recursive file listing, the immediate-children listing, the version history of a file, and the files a GLOB or FIND search selects — SHALL accept a page bound and an opaque position, SHALL return entries in a stable order from that position, and SHALL report whether more entries follow the page.
@@ -91,6 +92,12 @@ Serves: vfs-errors-at-the-boundary, one-store-contract, history-survives-faults
 - **WHEN** a file record with F's identity and path `/b.md` is written
 - **THEN** the write raises `ConflictError`, F is still at `/a.md`, and nothing is at `/b.md`
 
+#### Scenario: FileRecordCannotTakeAnotherFilesPath
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store, file F at `/a.md`, and file G at `/b.md`
+- **WHEN** a file record with F's identity and path `/b.md` is written
+- **THEN** the write raises `ConflictError`, F is still at `/a.md`, and G is still at `/b.md`
+
 #### Scenario: GrantIdentityNotReused
 
 - **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a stored grant G for principal P on `/a/`
@@ -157,6 +164,12 @@ Serves: vfs-errors-at-the-boundary, one-store-contract, history-survives-faults
 - **WHEN** the artifact under A and the artifact under B are updated at the same time
 - **THEN** the version holds both new artifacts
 
+#### Scenario: ArtifactKeyKeptExactly
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a version
+- **WHEN** artifacts are stored under the provider keys `a"b`, `a\b`, `vfs.a.b`, and `$a`
+- **THEN** the version holds each artifact under exactly the key it was given
+
 #### Scenario: EveryArgumentByName
 
 - **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a file at `/a.md` in namespace N
@@ -185,12 +198,170 @@ Serves: history-survives-faults, one-store-contract
 - **WHEN** `exists(content_hash=H)` is called, and then `put(content_hash=H, data=data)` is called again
 - **THEN** `exists` returns false, and after the second put `get(content_hash=H)` returns all of `data`
 
+### Requirement: BlobStoreProtocol
+
+> Previously: the scenarios named the local blob directory as `file:///./aifs_blobs/`, a spelling `URIBasedStoreResolution` now refuses.
+
+The system SHALL define a BlobStore protocol with put, get, delete, exists methods for whole-object operations, put_stream, get_stream methods for streaming (initially raising NotImplementedError), and a `close()` method.
+`close()` SHALL release the connections and other resources that the store holds; an adapter that holds none SHALL provide a `close()` that has no effect.
+Closing a blob store that wraps another blob store (`BlobCaching`) SHALL close the wrapped store.
+When the VFS is closed, it SHALL close its blob store.
+Every protocol method SHALL take its arguments as file-operations `KeywordOnlyArguments` states.
+The protocol SHALL be satisfied by the local FS and S3 adapters, each storing and returning blob bytes verbatim under content-hash keys.
+
+Serves: history-survives-faults
+
+#### Scenario: LocalFSAdapter
+
+- **GIVEN** blob_store_uri="./aifs_blobs/"
+- **WHEN** the VFS is initialized
+- **THEN** a LocalBlobStore is instantiated with the specified base path
+
+#### Scenario: S3AdapterRoundTrip
+
+- **GIVEN** an S3BlobStore initialized against blob_store_uri="s3://my-bucket/aifs"
+- **WHEN** `put(content_hash=content_hash, data=data)` is called and then `get(content_hash=content_hash)`
+- **THEN** the returned bytes equal `data`, and a second `put` of the same hash is a no-op
+
+#### Scenario: LocalStoreCloseHasNoEffect
+
+- **GIVEN** a VFS over blob_store_uri="./aifs_blobs/" with the cache disabled
+- **WHEN** `VFS.close()` completes
+- **THEN** no error is raised and the blobs under the base path are unchanged
+
+#### Scenario: CacheLayerClosesWrappedStore
+
+- **GIVEN** a VFS over blob_store_uri="s3://my-bucket/aifs" with the cache enabled
+- **WHEN** `VFS.close()` completes
+- **THEN** the cache layer is closed and the S3 store it wraps is closed
+
+#### Scenario: ThirdPartyBlobStoreClosed
+
+- **GIVEN** a third-party blob store that implements every method of the BlobStore protocol and no other method
+- **WHEN** a VFS over it is closed
+- **THEN** the store's `close()` ran once
+
+#### Scenario: BlobPutArgumentsByName
+
+- **GIVEN** a local FS or S3 blob store
+- **WHEN** `put(content_hash, data=data)` is called with the content hash positional
+- **THEN** the call raises `TypeError`, and no blob is stored under `content_hash`
+
+### Requirement: BlobCaching
+
+> Previously: the local FS store was named by the prefix `file:///`.
+
+The system SHALL provide an optional diskcache-backed caching layer for blob stores.
+Cache is keyed by content hash.
+When `blob_cache_enabled` is explicitly set, that value wraps (True) or bypasses (False) any blob store.
+When `None` (auto), the cache wraps remote stores (`s3://`) and is disabled for the local FS store (a `file` URI or a plain path).
+
+Serves: history-survives-faults
+
+#### Scenario: CacheHit
+
+- **GIVEN** a blob was previously read and cached
+- **WHEN** the same blob is read again
+- **THEN** the blob is served from cache without accessing the inner store
+
+#### Scenario: CacheWriteThrough
+
+- **GIVEN** caching is enabled
+- **WHEN** a blob is written via the cached store
+- **THEN** the blob is stored in both the cache and the inner store
+
+#### Scenario: CacheEviction
+
+- **GIVEN** the cache has reached its max_size_mb limit
+- **WHEN** a new blob is cached
+- **THEN** the least recently used blob is evicted
+
+#### Scenario: RemoteAutoEnable
+
+- **GIVEN** blob_store_uri="s3://my-bucket/aifs" and `blob_cache_enabled` unset (auto)
+- **WHEN** the VFS is initialized
+- **THEN** the S3 blob store is wrapped in the diskcache layer
+
+#### Scenario: LocalAutoDisable
+
+- **GIVEN** blob_store_uri="./aifs_blobs/" and `blob_cache_enabled` unset (auto)
+- **WHEN** the VFS is initialized
+- **THEN** the local FS blob store is not wrapped
+
+### Requirement: URIBasedStoreResolution
+
+> Previously: the VFS matched fixed prefixes and read `file:///x` as the relative directory `x`, so `file:///data/blobs/` wrote under the working directory instead of `/data/blobs/`; `postgres://`, `postgresql+asyncpg://`, and `mongodb+srv://` were refused.
+
+The system SHALL resolve storage adapter implementations from the URI scheme at VFS construction time: `sqlite`, `postgresql` (also written `postgres` or `postgresql+asyncpg`), and `mongodb` (also written `mongodb+srv`) for metadata, and `file` and `s3` for blobs.
+The `mongodb` scheme covers any Mongo-wire-compatible document store, including Azure Cosmos DB for MongoDB.
+A blob store URI with no scheme SHALL name a local directory: an absolute path as given, and a relative path relative to the working directory when the VFS is constructed; an empty blob store URI SHALL be refused with `ValueError`.
+A `file` URI SHALL name the directory that RFC 8089 defines: `file:///data/blobs/` and `file://localhost/data/blobs/` name the absolute directory `/data/blobs/`.
+A `file` URI whose decoded path is not absolute, holds a `.` or `..` segment, or begins with `//`, that names a host other than `localhost`, or that has a query or a fragment, SHALL be refused with `ValueError` at VFS construction, with a message that gives the plain path or the `file:///` URI to use instead.
+The migration command SHALL accept every metadata store URI form that the VFS accepts.
+Importing an adapter whose optional dependency is not installed SHALL raise a clear, actionable error naming the missing extra.
+
+Serves: history-survives-faults, vfs-errors-at-the-boundary
+
+#### Scenario: URIResolution
+
+- **GIVEN** metadata_store_uri starts with "sqlite:///"
+- **WHEN** the VFS initializes
+- **THEN** SQLiteMetadataStore is used
+
+#### Scenario: PostgresURIResolution
+
+- **GIVEN** metadata_store_uri starts with "postgresql://", "postgres://", or "postgresql+asyncpg://"
+- **WHEN** the VFS initializes
+- **THEN** PostgresMetadataStore is used
+
+#### Scenario: MongoURIResolution
+
+- **GIVEN** metadata_store_uri starts with "mongodb://" or "mongodb+srv://"
+- **WHEN** the VFS initializes
+- **THEN** MongoMetadataStore is used, with the URI as given
+
+#### Scenario: S3URIResolution
+
+- **GIVEN** blob_store_uri starts with "s3://"
+- **WHEN** the VFS initializes
+- **THEN** S3BlobStore is used
+
+#### Scenario: FileURINamesAbsoluteDirectory
+
+- **GIVEN** blob_store_uri="file:///data/blobs/"
+- **WHEN** the VFS initializes
+- **THEN** the local FS blob store keeps its blobs under `/data/blobs/`, whatever the working directory
+
+#### Scenario: PlainPathNamesLocalDirectory
+
+- **GIVEN** blob_store_uri="./aifs_blobs/" and a working directory W
+- **WHEN** the VFS initializes
+- **THEN** the local FS blob store keeps its blobs under `W/aifs_blobs/`
+
+#### Scenario: AmbiguousFileURIRefused
+
+- **GIVEN** blob_store_uri="file:///./aifs_blobs/", and separately "file:////data/blobs/", "file://otherhost/data/", "file:///a/%2E%2E/b/", and "file:///data/blobs/?mode=ro"
+- **WHEN** the VFS is constructed
+- **THEN** each construction raises `ValueError` whose message gives the spelling to use instead, and no blob directory is created
+
+#### Scenario: MigrationCommandAcceptsEveryURIForm
+
+- **GIVEN** AIFS_METADATA_STORE_URI is a `postgres://` or `postgresql+asyncpg://` URI, and separately a `mongodb+srv://` URI
+- **WHEN** the migration command runs
+- **THEN** it migrates the PostgreSQL database, and it reports that the MongoDB backend has no migrations
+
+#### Scenario: MissingExtraRaises
+
+- **GIVEN** a `postgresql://` URI but the `asyncpg` extra is not installed
+- **WHEN** the VFS initializes
+- **THEN** an error is raised naming the missing optional dependency
+
 ## ADDED Requirements
 
 ### Requirement: TimestampsAreUtc
 
 Every timestamp that the VFS or a metadata store accepts or returns SHALL be timezone-aware and expressed in UTC.
-A model or protocol argument given a timestamp with no timezone SHALL raise `ValueError` before any storage access.
+A model or protocol argument given a timestamp with no timezone SHALL raise `ValueError` before any storage access, whether the timestamp is given when the model is built or assigned to a field later.
 A timestamp given in another timezone SHALL be converted to the same instant in UTC.
 A timestamp read back from any metadata store SHALL be timezone-aware UTC.
 
@@ -201,6 +372,18 @@ Serves: vfs-errors-at-the-boundary, history-survives-faults
 - **GIVEN** a version record whose `created_at` has no timezone
 - **WHEN** the record is built
 - **THEN** `ValueError` is raised and nothing is stored
+
+#### Scenario: NaiveTimestampAssignmentRefused
+
+- **GIVEN** a valid version record
+- **WHEN** a timestamp with no timezone is assigned to its `created_at`
+- **THEN** `ValueError` is raised at the assignment, and `created_at` keeps its earlier value
+
+#### Scenario: OffsetTimestampAssignedAsUtc
+
+- **GIVEN** a valid version record
+- **WHEN** 12:00 at offset +02:00 is assigned to its `created_at`
+- **THEN** its `created_at` is 10:00 UTC
 
 #### Scenario: OffsetTimestampStoredAsUtc
 

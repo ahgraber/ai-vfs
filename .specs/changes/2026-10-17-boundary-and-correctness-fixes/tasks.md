@@ -88,3 +88,25 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 - [x] 12.1 Run the full suite and the integration suite (PostgreSQL, MongoDB, MinIO), and record the counts. 2026-10-19: full suite 2228 passed, 5 skipped, nothing excluded; integration suite with `AIVFS_INTEGRATION=reuse`, S3 included, 334 passed, none skipped; `-m isolate` selects no test.
 - [x] 12.2 Run hooks on the changed files and `uv run ty check`. 2026-10-19: hooks pass on the 41 changed files; `ty` reports no new diagnostic except two `sa.exc` possibly-missing-submodule warnings that match six existing ones in the same module.
 - [x] 12.3 Run a review subagent over the change and resolve its findings. 2026-10-19: no correctness defect; fixed the misfiled CHANGELOG entries, flagged the operation-journal conflict in ORDER.md, made a second lost MongoDB grant upsert raise `ConflictError` with tests, and aligned the design, proposal, task, and docstring text.
+
+## 13. Review fixes
+
+- [x] 13.1 Write failing tests: assigning a naive datetime to a model field raises `ValueError` and keeps the old value (`NaiveTimestampAssignmentRefused`); assigning an offset datetime stores it as UTC (`OffsetTimestampAssignedAsUtc`).
+- [x] 13.2 Make the models validate on assignment.
+- [x] 13.3 Write failing tests on every store: artifacts stored under the provider keys `a"b` and `a\b` are held under exactly those keys (`ArtifactKeyKeptExactly`).
+- [x] 13.4 Encode the provider key as a JSON string in the SQLite JSON path.
+- [x] 13.5 Write failing tests on every store: a file record that gives file F the path of file G raises `ConflictError` and moves neither (`FileRecordCannotTakeAnotherFilesPath`); on MongoDB, a write that loses a duplicate-key race to the identical record updates it, and a second loss raises `ConflictError`.
+- [x] 13.6 Make the file identity the SQL file upsert's conflict target, with the update conditioned on the stored path, and make the MongoDB store retry the file upsert once when the stored record matches the write; update the `MetadataStore.put_file` docstring.
+- [x] 13.7 Write failing tests: each file-only argument (`read`, `write`, `stat`, `stat_many`, `delete`, `versions`, `rollback`, `copy` source and destination) refuses a trailing slash with `ValueError` before any storage access (`TrailingSlashFileArgRejected`).
+- [x] 13.8 Refuse a trailing slash on the file-only arguments with one shared path helper.
+- [x] 13.9 Write tests for both slash forms of `move` with a file at `/src` and files under `/src/` (`SlashStillSelectsFileOrDirectory`, `DirectorySlashLeavesSameNamedFile`), and correct the directory-argument test docstrings that class `lookup` and the `read` check as directory arguments.
+- [x] 13.10 Add CHANGELOG entries for the trailing-slash refusal and the both-rules `ConflictError`.
+- [x] 13.11 Write a failing sandbox test: `cat`, `cp`, and a redirect given a path ending in `/` fail only their command; make the trailing-slash refusal a `PathRefusedError` so the sandbox reports it.
+- [x] 13.12 Make the file identity the SQL file upsert's conflict target, and translate the remaining integrity error to `DestinationExistsError`.
+- [x] 13.13 Write a failing test: the SQLite store refuses to start on SQLite older than 3.45; add the version check.
+- [x] 13.14 Write failing tests for store URIs (`FileURINamesAbsoluteDirectory`, `PlainPathNamesLocalDirectory`, `AmbiguousFileURIRefused`, the `postgres`, `postgresql+asyncpg`, and `mongodb+srv` forms); resolve URIs by scheme; make `./aifs_blobs/` the default; rewrite the repository's `file:///` URIs.
+- [x] 13.15 Write failing tests: provider keys with `.` and a leading `$` round-trip on every store, through a version write and an artifact update, and `encode_provider_key` and `decode_provider_key` are inverses; encode `search_meta` field names in the MongoDB store.
+- [x] 13.16 Add CHANGELOG entries for the SQLite version floor, the store URI rules, and the MongoDB key encoding.
+- [x] 13.17 Write failing tests for the review's URI findings (`ai-vfs-migrate` with every PostgreSQL and MongoDB URI form; empty, pathless, relative, percent-encoded, query, and fragment `file` URIs; `LOCALHOST`); share the scheme sets and the `file` parsing between the VFS and `ai-vfs-migrate`, and check the decoded path.
+- [x] 13.18 Run the full suite, the integration suite, hooks on the changed files, and `uv run ty check`, and record the results. 2026-10-20: integration suite with `AIVFS_INTEGRATION=reuse`, run by the user outside the sandbox, 344 passed, none skipped.
+  After the concurrent identical-write check was removed and the review's URI findings were fixed: full suite 2300 passed, 5 skipped, nothing excluded; hooks pass on the changed files; `ty` reports no diagnostic on an added line.

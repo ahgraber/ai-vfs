@@ -41,8 +41,10 @@ Serves: vfs-errors-at-the-boundary
 > Previously: a recursive list matched the directory as a raw string prefix, so `/src` also listed `/src2/a.py`, and a recursive list of the trash also listed `/.trashed/x`.
 
 The system SHALL list files under a path prefix, with optional recursion.
-A directory argument SHALL name the same directory with or without its trailing slash, and SHALL select only the files beneath it by whole path segments: `/src` selects `/src/a.py` and never `/src2/a.py`.
-The same rule SHALL hold for every operation that takes a path as a directory.
+Whenever an operation reads an argument as a directory, the argument SHALL select only the files beneath that directory by whole path segments (`/src` selects `/src/a.py` and never `/src2/a.py`), and its forms with and without a trailing slash SHALL select the same files.
+`list`, `list_children`, `reindex`, `cd`, and `execute`'s working directory and its `execute` permission check SHALL always read their path argument as a directory.
+Elsewhere, the operation's own requirement decides which reading applies: a `lookup` path, a `move` source and destination, and a `read` permission check read a path without a trailing slash as a file and with one as a directory (`PathLookup`, `MoveFile`, access-control `PermissionCheck`), and a search scope without a trailing slash that names a file the principal may read is refused (search `SearchResultPaging`).
+An argument that only ever names a file is governed by `AbsolutePathsOnly`.
 `list` SHALL page per `CollectionPaging`, returning entries in ascending path order.
 Path order SHALL compare paths by byte on every metadata store, independent of any database locale, so the same files list in the same order on every backend.
 The cursor SHALL be opaque, so it never discloses a path the principal cannot read.
@@ -98,3 +100,65 @@ Serves: one-store-contract, vfs-errors-at-the-boundary
 - **GIVEN** a file in the trash and a live file at `/.trashed/x.md`, and a principal who may read both
 - **WHEN** the principal lists `/.trash` recursively
 - **THEN** the result holds the trash entry and not `/.trashed/x.md`
+
+#### Scenario: SlashStillSelectsFileOrDirectory
+
+- **GIVEN** a file at `/src` and a file at `/src/a.py`, and a principal with read and delete on `/src` and `/src/`, and write on `/moved` and `/moved/`
+- **WHEN** the principal moves `/src` to `/moved`
+- **THEN** the file `/src` is now at `/moved`, and `/src/a.py` has not moved
+
+#### Scenario: DirectorySlashLeavesSameNamedFile
+
+- **GIVEN** a file at `/src` and a file at `/src/a.py`, and a principal with read and delete on `/src` and `/src/`, and write on `/moved` and `/moved/`
+- **WHEN** the principal moves `/src/` to `/moved/`
+- **THEN** `/src/a.py` is now at `/moved/a.py`, and the file `/src` has not moved
+
+### Requirement: AbsolutePathsOnly
+
+> Previously: a trailing slash was accepted on every path argument, so `write("/x/")` created a file whose path ends in a slash, which `lookup` then reported as a directory.
+
+The VFS SHALL reject any path argument that is not **canonical**: it must begin with `"/"` and, after stripping at most one trailing `"/"` (the root `"/"` is exempt from stripping), it must equal `posixpath.normpath(path)`.
+Any path containing `..`, `.` segments, or repeated slashes SHALL be rejected with `ValueError` immediately, before any permission check or storage access.
+
+A single trailing `"/"` is permitted on an argument that can name a directory (`ListDirectoryContents`), so that directory-style arguments forwarded by `Session` (e.g. `cd` always appends `"/"`) are accepted.
+An argument that only ever names a file (the path of `read`, `write`, `stat`, `delete`, `versions`, and `rollback`, each path of `stat_many`, and the source and destination of `copy`) SHALL reject a trailing `"/"` with `ValueError` before any permission check or storage access, so no file's path ends in a slash.
+
+Relative path resolution remains the responsibility of the caller (e.g. `Session`).
+
+Serves: vfs-errors-at-the-boundary
+
+#### Scenario: RelativePathRejected
+
+- **GIVEN** a VFS instance
+- **WHEN** any operation is called with a path that does not begin with `"/"`
+- **THEN** a `ValueError` is raised with a message indicating the path must be absolute
+
+#### Scenario: DotDotPathRejected
+
+- **GIVEN** a VFS instance
+- **WHEN** any operation is called with a path containing `..` (e.g. `/public/../secret/x`)
+- **THEN** a `ValueError` is raised before any permission check or storage access
+
+#### Scenario: DoubleSlashRejected
+
+- **GIVEN** a VFS instance
+- **WHEN** any operation is called with a path containing repeated slashes (e.g. `/foo//bar`)
+- **THEN** a `ValueError` is raised before any permission check or storage access
+
+#### Scenario: TrailingSlashDirectoryArgAccepted
+
+- **GIVEN** a VFS instance
+- **WHEN** `list` or `search` is called with a directory-style path like `/src/`
+- **THEN** the operation proceeds normally (a single trailing slash is not rejected)
+
+#### Scenario: TrailingSlashFileArgRejected
+
+- **GIVEN** a principal with write on `/`
+- **WHEN** the principal writes to `/x/`
+- **THEN** a `ValueError` is raised before any permission check or storage access, and no file exists at `/x/`
+
+#### Scenario: AbsolutePathAccepted
+
+- **GIVEN** a VFS instance
+- **WHEN** any operation is called with a clean absolute path beginning with `"/"`
+- **THEN** the operation proceeds normally (path is not rejected at the boundary)
