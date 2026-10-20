@@ -38,10 +38,12 @@ It needs no row lock, which SQLite cannot take, and does not depend on the trans
 On the unique `(namespace_id, path)` key, a file write raises `DestinationExistsError`.
 On the file identity key, a file write whose identity exists at a different path raises `ConflictError`.
 On the grant identity key, a grant write raises `ConflictError`.
-In the SQL store each write is one upsert whose `ON CONFLICT` clause absorbs the conflict on its own key, so the only constraint left to violate is the identity key, and the store translates that one error; the MongoDB store tells the indexes apart by the key pattern, or the index name, in the duplicate-key error.
+In the SQL store each write is one upsert whose `ON CONFLICT` clause absorbs the conflict on its own key, so the only constraint left to violate is the identity key, and the store translates any integrity error of that statement; this holds while the `files` and `permissions` tables carry no other unique, foreign-key, or check constraint, and a new constraint on either table must be told apart by name.
+The MongoDB store reads the record by its identity after a duplicate-key error, because not every MongoDB-wire server names the violated index: a stored identity at another key is the identity conflict, and anything else is the key conflict.
+On a grant, a key conflict means a concurrent writer inserted the same grant first, so the store retries the upsert once, which then updates that grant; a second failure raises `ConflictError`.
 
 **Rationale:** the store is the only layer that sees the driver error, and the VFS already treats these error classes (storage `MetadataStoreProtocol`).
-Translating by constraint keeps an unrelated integrity error from turning into a misleading one.
+Translating only the violation the statement can raise keeps an unrelated integrity error from turning into a misleading one; the read-back on MongoDB answers the same question on a server that omits the index name.
 
 **Alternatives considered:**
 
@@ -185,11 +187,11 @@ GC ────── tiers validated at config load; age = max(now - created_at
 ## Risks
 
 - **Breaking behavior for callers**: `delete` of a deleted file, `grant` with an unknown operation, and a naive datetime now raise where they succeeded or failed differently.
-  Mitigation: CHANGELOG "Breaking" entries with the error each call now raises.
+  Mitigation: CHANGELOG entries marked as breaking changes, with the error each call now raises.
 - **A reindex in progress loses its resume position**: a cursor stored under a scope without its trailing slash is keyed differently after normalization, so that reindex starts again from the beginning.
   Mitigation: a restart repeats work but changes no result; the CHANGELOG notes it.
 - **A custom store sees new obligations**: the protocol now requires `DestinationExistsError`, `ConflictError` for an identity at a new path and for a reused grant identity, and UTC datetimes.
-  Mitigation: the CHANGELOG lists them under "Breaking" for store authors.
+  Mitigation: a CHANGELOG entry marked as a breaking change lists them for store authors.
 - **Rows written outside ai-vfs**: offset-less stored datetime text is read as UTC, which is wrong if that tool wrote local time.
   Mitigation: ai-vfs never writes such text; the read rule is stated in the store docstrings.
 - **Stored timestamps that do not end in `+00:00`**: a read converts them to UTC, but the stores order versions by the stored text, so the GC sweep's `(created_at, version_number)` keyset compares such text as a string.

@@ -40,7 +40,7 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 ## 5. Versioning: tier retention
 
 - [x] 5.1 Write failing tests: with tiers set, `max_recent_versions=2` reclaims nothing that the tiers keep (`CountRuleIgnoredWithTiers`); non-ascending `max_age` and a zero `keep_every` raise `ValueError` at config load (`InvalidTiersRefused`); a non-current version dated after the GC's `now` is retained (`FutureDatedVersionKept`).
-- [x] 5.2 Add the `keep_every` validator to `RetentionTier` and the ascending-`max_age` validator to `VFSConfig.retention_tiers`.
+- [x] 5.2 Add the positive `max_age` and `keep_every` validators to `RetentionTier` and the ascending-`max_age` validator to `RetentionPolicy`, and make `VFSConfig.retention_tiers` build a `RetentionPolicy`.
 - [x] 5.3 Build the tier policy without `max_recent_versions` in `GarbageCollector.run`, and clamp a version's age at zero in the tier evaluator.
 
 ## 6. Versioning: reindex
@@ -85,6 +85,6 @@ Store tests run on SQLite always and on PostgreSQL and MongoDB in the integratio
 
 ## 12. Verification
 
-- [ ] 12.1 Run the full suite and the integration suite (PostgreSQL, MongoDB, MinIO), and record the counts.
-- [ ] 12.2 Run hooks on the changed files and `uv run ty check`.
-- [ ] 12.3 Run a review subagent over the change and resolve its findings.
+- [x] 12.1 Run the full suite and the integration suite (PostgreSQL, MongoDB, MinIO), and record the counts. 2026-10-19: full suite 2228 passed, 5 skipped, nothing excluded; integration suite with `AIVFS_INTEGRATION=reuse`, S3 included, 334 passed, none skipped; `-m isolate` selects no test.
+- [x] 12.2 Run hooks on the changed files and `uv run ty check`. 2026-10-19: hooks pass on the 41 changed files; `ty` reports no new diagnostic except two `sa.exc` possibly-missing-submodule warnings that match six existing ones in the same module.
+- [x] 12.3 Run a review subagent over the change and resolve its findings. 2026-10-19: no correctness defect; fixed the misfiled CHANGELOG entries, flagged the operation-journal conflict in ORDER.md, made a second lost MongoDB grant upsert raise `ConflictError` with tests, and aligned the design, proposal, task, and docstring text.

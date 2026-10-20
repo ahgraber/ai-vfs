@@ -42,7 +42,7 @@ Ladders to `NORTH-STAR.md` principle 2 (trust: every change is reversible throug
   - A rollback to a deleted version publishes a new deletion and needs `delete` permission as well as `write`.
     A rollback to a deleted version of a file that is already deleted raises `NotFoundError`.
   - With retention tiers set, the count rule (`retention_max_recent`) does not apply.
-  - Tier configuration is validated when it loads: `max_age` ascends and `keep_every` is positive.
+  - Tier configuration is validated when it loads: every `max_age` is positive and ascends, and `keep_every` is positive.
   - A version timestamped after the GC's clock is treated as age zero, so the newest tier keeps it.
   - `reindex` scope matches whole path segments, and a scope with or without its trailing slash resumes from the same position.
   - `reindex` skips a file whose current artifact is `unsupported` (a bug against the search spec) and retries a `failed` one.

@@ -85,8 +85,8 @@ class VFSConfig(BaseSettings):
         """Refuse tiers that garbage collection could not apply.
 
         Raises:
-            ValueError: a tier's ``max_age`` is not greater than the previous tier's, or a
-                ``keep_every`` is zero or negative.
+            ValueError: a ``max_age`` or ``keep_every`` is zero or negative, or a tier's ``max_age``
+                is not greater than the previous tier's.
         """
         if tiers:
             RetentionPolicy(tiers=[RetentionTier.model_validate(tier) for tier in tiers])
