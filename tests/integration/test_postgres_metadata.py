@@ -1205,7 +1205,7 @@ async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
 
     async with migrated_database("opposite_moves") as dsn:
         vfs = VFS(
-            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file://{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
         try:
@@ -1259,7 +1259,7 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
 
     async with migrated_database("straggler_fails_loud") as dsn:
         vfs = VFS(
-            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file://{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
         try:
@@ -1460,7 +1460,7 @@ async def pg_vfs(tmp_path):
 
     async with migrated_database("search_paging") as dsn:
         vfs = VFS(
-            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+            VFSConfig(metadata_store_uri=dsn, blob_store_uri=f"file://{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
         try:

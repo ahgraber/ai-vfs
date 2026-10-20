@@ -6,13 +6,18 @@ file content in a blob store.  The URI in :class:`VFSConfig` selects each store 
 ``blob_store_uri`` (``AIFS_BLOB_STORE_URI``) for the blob store.  A URI with any other scheme
 raises ``ValueError`` when you create the VFS.
 
-| Scheme            | Store                     | Kind     | Extra                |
-| ----------------- | ------------------------- | -------- | -------------------- |
-| ``sqlite:///``    | ``SQLiteMetadataStore``   | metadata | none                 |
-| ``postgresql://`` | ``PostgresMetadataStore`` | metadata | ``ai-vfs[postgres]`` |
-| ``mongodb://``    | ``MongoMetadataStore``    | metadata | ``ai-vfs[mongo]``    |
-| ``file:///``      | ``LocalFSBlobStore``      | blob     | none                 |
-| ``s3://``         | ``S3BlobStore``           | blob     | ``ai-vfs[s3]``       |
+| URI                                                        | Store                     | Kind     | Extra                |
+| ---------------------------------------------------------- | ------------------------- | -------- | -------------------- |
+| ``sqlite:///``                                             | ``SQLiteMetadataStore``   | metadata | none                 |
+| ``postgresql://``, ``postgres://``, ``postgresql+asyncpg://`` | ``PostgresMetadataStore`` | metadata | ``ai-vfs[postgres]`` |
+| ``mongodb://``, ``mongodb+srv://``                         | ``MongoMetadataStore``    | metadata | ``ai-vfs[mongo]``    |
+| a directory path, or a ``file:///`` URI                    | ``LocalFSBlobStore``      | blob     | none                 |
+| ``s3://``                                                  | ``S3BlobStore``           | blob     | ``ai-vfs[s3]``       |
+
+A ``file:`` URI names an absolute directory, as RFC 8089 defines: ``file:///data/blobs/`` is
+``/data/blobs/``.  A plain path such as ``./aifs_blobs/`` names a directory under the working
+directory.  The VFS refuses a ``file:`` URI with a ``.`` or ``..`` segment, a path that begins
+with ``//``, or a host other than ``localhost``, and its error gives the spelling to use.
 
 The SQLite and local-file stores need no extra and are the defaults.  A store that needs an
 extra loads when you create the VFS.  If the extra is missing, creating the VFS raises ``ImportError``
@@ -23,7 +28,7 @@ REGEX and FULLTEXT search use the metadata store's text index.  The PostgreSQL s
 one.  The SQLite store has one when SQLite's FTS5 extension sets it up at start; otherwise REGEX
 reads files directly and FULLTEXT is unavailable.  The MongoDB store has none.
 
-A blob store other than ``file:///`` is wrapped in a local cache by default.  Set
+A blob store other than the local directory store is wrapped in a local cache by default.  Set
 ``blob_cache_enabled`` in :class:`VFSConfig` to turn the cache on or off.
 
 To write a store, implement the protocols on the ``protocols`` page: ``MetadataStore`` for a

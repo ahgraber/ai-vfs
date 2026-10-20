@@ -51,7 +51,7 @@ async def replicas(metadata_uri, tmp_path) -> AsyncIterator[tuple[VFS, VFS]]:
     The GC replica runs with a negative grace window so any unreferenced hash is
     reclaimable immediately; the interleavings, not the clock, decide the outcome.
     """
-    blob_uri = f"file:///{tmp_path / 'blobs'}/"
+    blob_uri = f"file://{tmp_path / 'blobs'}/"
     writer = VFS(VFSConfig(metadata_store_uri=metadata_uri, blob_store_uri=blob_uri, otel_enabled=False))
     collector = VFS(
         VFSConfig(

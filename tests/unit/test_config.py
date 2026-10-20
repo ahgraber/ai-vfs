@@ -18,7 +18,7 @@ class TestVFSConfigDefaults:
         from vfs.config import VFSConfig
 
         config = VFSConfig()
-        assert config.blob_store_uri == "file:///./aifs_blobs/"
+        assert config.blob_store_uri == "./aifs_blobs/"
 
     def test_otel_enabled_default(self):
         from vfs.config import VFSConfig

@@ -23,7 +23,7 @@ class TestVFSURIResolution:
     def test_sqlite_uri_resolves(self, tmp_path):
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
         )
         vfs = VFS(config)
         assert isinstance(vfs._meta, SQLiteMetadataStore)
@@ -31,7 +31,7 @@ class TestVFSURIResolution:
     def test_file_uri_resolves(self, tmp_path):
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
         )
         vfs = VFS(config)
         assert isinstance(vfs._blob, LocalFSBlobStore)
@@ -39,7 +39,7 @@ class TestVFSURIResolution:
     def test_cache_disabled_for_local_fs(self, tmp_path):
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
             blob_cache_enabled=None,
         )
         vfs = VFS(config)
@@ -49,7 +49,7 @@ class TestVFSURIResolution:
     def test_cache_enabled_explicitly(self, tmp_path):
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
             blob_cache_enabled=True,
         )
         vfs = VFS(config)
@@ -58,7 +58,7 @@ class TestVFSURIResolution:
     def test_unknown_metadata_uri_raises(self, tmp_path):
         config = VFSConfig(
             metadata_store_uri="badscheme://whatever",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
         )
         with pytest.raises(ValueError, match="Unsupported metadata URI"):
             VFS(config)
@@ -89,7 +89,7 @@ class TestOptionalAdapterResolution:
             pytest.skip(f"{driver} is installed; the missing-extra path is not exercised")
         kwargs = {
             "metadata_store_uri": f"sqlite:///{tmp_path}/test.db",
-            "blob_store_uri": f"file:///{tmp_path}/blobs/",
+            "blob_store_uri": f"file://{tmp_path}/blobs/",
             uri_key: uri,
         }
         config = VFSConfig(**kwargs)
@@ -103,7 +103,7 @@ class TestOptionalAdapterResolution:
         """A genuinely unknown scheme is a ValueError, distinct from a missing extra."""
         config = VFSConfig(
             metadata_store_uri="redis://localhost",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
         )
         with pytest.raises(ValueError, match="Unsupported metadata URI"):
             VFS(config)
@@ -138,12 +138,84 @@ class TestOptionalAdapterResolution:
 
         config = VFSConfig(
             metadata_store_uri="postgresql://localhost/aifs",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
         )
         vfs = VFS(config)
         assert isinstance(vfs._meta, PostgresMetadataStore)
         # No connection opened at construction time.
         assert vfs._meta._engine is None
+
+    @pytest.mark.skipif(
+        importlib.util.find_spec("asyncpg") is None,
+        reason="requires the 'postgres' extra (asyncpg) to import the adapter",
+    )
+    @pytest.mark.parametrize("uri", ["postgres://localhost/aifs", "postgresql+asyncpg://localhost/aifs"])
+    def test_postgres_aliases_resolve_to_postgres_store(self, tmp_path, uri):
+        """PostgresURIResolution: the ``postgres`` alias and the ``+asyncpg`` driver form resolve too."""
+        from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+        vfs = VFS(VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file://{tmp_path}/blobs/"))
+        assert isinstance(vfs._meta, PostgresMetadataStore)
+
+    @pytest.mark.skipif(
+        importlib.util.find_spec("motor") is None,
+        reason="requires the 'mongo' extra (motor) to import the adapter",
+    )
+    def test_mongodb_srv_uri_resolves_to_mongo_store(self, tmp_path):
+        """MongoURIResolution: a ``mongodb+srv://`` URI resolves to MongoMetadataStore, with the URI as given."""
+        from vfs.stores.mongo_metadata import MongoMetadataStore
+
+        uri = "mongodb+srv://cluster.example.net/aifs"
+        vfs = VFS(VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file://{tmp_path}/blobs/"))
+        assert isinstance(vfs._meta, MongoMetadataStore)
+        assert vfs._meta._uri == uri
+
+    def test_empty_blob_uri_refused(self, tmp_path, monkeypatch):
+        """An empty blob store URI, such as an empty ``AIFS_BLOB_STORE_URI``, names no directory."""
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError, match="empty"):
+            VFS(VFSConfig(metadata_store_uri=f"sqlite:///{tmp_path}/t.db", blob_store_uri=""))
+
+    @pytest.mark.parametrize("prefix", ["file://", "file://localhost", "file://LOCALHOST", "file:"])
+    def test_file_uri_names_absolute_directory(self, tmp_path, monkeypatch, prefix):
+        """FileURINamesAbsoluteDirectory: ``file:///abs/`` names ``/abs/`` whatever the working directory."""
+        monkeypatch.chdir(tmp_path)
+        blobs = tmp_path / "elsewhere" / "blobs"
+        vfs = VFS(VFSConfig(metadata_store_uri=f"sqlite:///{tmp_path}/t.db", blob_store_uri=f"{prefix}{blobs}/"))
+        assert isinstance(vfs._blob, LocalFSBlobStore)
+        assert vfs._blob._base == blobs
+
+    def test_plain_path_names_directory_under_working_directory(self, tmp_path, monkeypatch):
+        """PlainPathNamesLocalDirectory: a relative path names a directory under the working directory."""
+        monkeypatch.chdir(tmp_path)
+        vfs = VFS(VFSConfig(metadata_store_uri=f"sqlite:///{tmp_path}/t.db", blob_store_uri="./aifs_blobs/"))
+        assert isinstance(vfs._blob, LocalFSBlobStore)
+        assert vfs._blob._base == tmp_path / "aifs_blobs"
+
+    @pytest.mark.parametrize(
+        "uri",
+        [
+            "file:///./aifs_blobs/",
+            "file:////data/blobs/",
+            "file://otherhost/data/",
+            "file:///data/../x/",
+            "file:///a/%2E%2E/b/",
+            "file:///a%2F..%2Fb/",
+            "file:///%2Fdata/",
+            "file:",
+            "file://",
+            "file://localhost",
+            "file:blobs/",
+            "file:///data/blobs/?mode=ro",
+            "file:///data/blobs/#frag",
+        ],
+    )
+    def test_ambiguous_file_uri_refused(self, tmp_path, monkeypatch, uri):
+        """AmbiguousFileURIRefused: the refusal names the spelling to use, and no directory is created."""
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(ValueError, match="instead"):
+            VFS(VFSConfig(metadata_store_uri=f"sqlite:///{tmp_path}/t.db", blob_store_uri=uri))
+        assert {p.name for p in tmp_path.iterdir()} <= {"t.db"}
 
     @pytest.mark.skipif(
         importlib.util.find_spec("motor") is None,
@@ -156,7 +228,7 @@ class TestOptionalAdapterResolution:
 
         config = VFSConfig(
             metadata_store_uri="mongodb://localhost/aifs",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
         )
         vfs = VFS(config)
         assert isinstance(vfs._meta, MongoMetadataStore)
@@ -216,7 +288,7 @@ class TestProcessIdentification:
         monkeypatch.setattr(setproctitle, "setproctitle", lambda t: captured.append(t))
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
             otel_enabled=False,
         )
         vfs = VFS(config)
@@ -234,7 +306,7 @@ class TestProcessIdentification:
         monkeypatch.setattr(setproctitle, "setproctitle", lambda t: captured.append(t))
         config = VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-            blob_store_uri=f"file:///{tmp_path}/blobs/",
+            blob_store_uri=f"file://{tmp_path}/blobs/",
             otel_enabled=False,
         )
         vfs = VFS(config)
@@ -254,7 +326,7 @@ class TestVFSCloseDispatches:
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=f"sqlite:///{tmp_path}/test.db",
-                blob_store_uri=f"file:///{tmp_path}/blobs/",
+                blob_store_uri=f"file://{tmp_path}/blobs/",
                 otel_enabled=False,
             )
         )

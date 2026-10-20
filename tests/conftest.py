@@ -16,7 +16,7 @@ async def vfs_instance(tmp_path):
     blob_path = str(tmp_path / "blobs")
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
+        blob_store_uri=f"file://{blob_path}/",
         otel_enabled=False,
         audit_log_enabled=True,
     )
@@ -45,7 +45,7 @@ async def otel_vfs_instance(tmp_path):
     blob_path = str(tmp_path / "blobs_otel")
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{db_path}",
-        blob_store_uri=f"file:///{blob_path}/",
+        blob_store_uri=f"file://{blob_path}/",
         otel_enabled=True,
         audit_log_enabled=True,
     )
@@ -60,7 +60,7 @@ async def vfs_no_audit(tmp_path):
     """SQLite + local-FS VFS with audit logging off, for tests that do not read audit rows."""
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path / 'test.db'}",
-        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+        blob_store_uri=f"file://{tmp_path / 'blobs'}/",
         otel_enabled=False,
         audit_log_enabled=False,
         blob_cache_enabled=False,
@@ -80,7 +80,7 @@ async def small_page_vfs(request, tmp_path):
     """
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
-        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+        blob_store_uri=f"file://{tmp_path / 'blobs'}/",
         otel_enabled=False,
         **getattr(request, "param", {"page_size": 2}),
     )

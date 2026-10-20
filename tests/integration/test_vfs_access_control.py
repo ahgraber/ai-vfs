@@ -345,7 +345,7 @@ async def backend_vfs(request, tmp_path):
     )
     async with provision as uri:
         vfs = VFS(
-            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file://{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
         try:

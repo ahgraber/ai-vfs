@@ -74,7 +74,7 @@ async def env(tmp_path):
     """
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path}/demo.db",
-        blob_store_uri=f"file:///{tmp_path}/blobs/",
+        blob_store_uri=f"file://{tmp_path}/blobs/",
         otel_enabled=False,
         audit_log_enabled=False,
         blob_cache_enabled=False,

@@ -45,6 +45,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from vfs._uris import MONGO_SCHEMES, POSTGRES_SCHEMES, SQLITE_PREFIX, scheme
 from vfs.stores.schema import metadata
 
 _SCRIPT_LOCATION = "vfs:migrations"
@@ -62,11 +63,11 @@ def _database_url(store_uri: str) -> URL:
     Raises:
         _MigrateError: the URI names the MongoDB backend, which has no migrations, or an unsupported backend.
     """
-    if store_uri.startswith("sqlite:///"):
-        return make_url(f"sqlite+aiosqlite:///{store_uri[len('sqlite:///') :]}")
-    if store_uri.startswith("postgresql://"):
+    if store_uri.startswith(SQLITE_PREFIX):
+        return make_url(f"sqlite+aiosqlite:///{store_uri[len(SQLITE_PREFIX) :]}")
+    if scheme(store_uri) in POSTGRES_SCHEMES:
         return make_url(store_uri).set(drivername="postgresql+asyncpg")
-    if store_uri.startswith("mongodb://"):
+    if scheme(store_uri) in MONGO_SCHEMES:
         raise _MigrateError("the mongodb metadata backend has no schema migrations; nothing to do")
     raise _MigrateError(f"{_URI_VARIABLE} names an unsupported metadata backend: {store_uri.split(':', 1)[0]!r}")
 

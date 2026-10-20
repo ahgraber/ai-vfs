@@ -543,7 +543,7 @@ async def test_subtree_move_relocates_exactly_the_files_under_the_source_prefix(
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=f"sqlite:///{Path(tmp) / 'meta.db'}",
-                blob_store_uri=f"file:///{Path(tmp) / 'blobs'}/",
+                blob_store_uri=f"file://{Path(tmp) / 'blobs'}/",
                 otel_enabled=False,
             )
         )

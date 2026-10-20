@@ -936,7 +936,7 @@ async def mongo_vfs(tmp_path):
 
     async with mongo_database("vfs") as uri:
         vfs = VFS(
-            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file://{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
         try:

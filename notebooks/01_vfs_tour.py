@@ -50,7 +50,7 @@ async def demo_setup(tmp_dir: str) -> tuple:
     """Construct VFS, namespace, and principals."""
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_dir}/demo.db",
-        blob_store_uri=f"file:///{tmp_dir}/blobs/",
+        blob_store_uri=f"file://{tmp_dir}/blobs/",
         otel_enabled=False,
         audit_log_enabled=False,
         blob_cache_enabled=False,

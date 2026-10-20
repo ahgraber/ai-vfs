@@ -33,7 +33,9 @@ class VFSConfig(BaseSettings):
     The settings most deployments change:
 
     - ``metadata_store_uri``: where metadata is stored.  Default ``sqlite:///./aifs.db``.
-    - ``blob_store_uri``: where file content is stored.  Default ``file:///./aifs_blobs/``.
+    - ``blob_store_uri``: where file content is stored.  Default ``./aifs_blobs/``, a directory under
+      the working directory.  A ``file:///data/blobs/`` URI names an absolute directory, and an
+      ``s3://bucket/prefix`` URI names an S3 location.
 
     ``page_size`` (default 100) and ``page_max`` (default 10000) set the default and the largest
     page of a collection call; see ``paging``.  ``default_timeout_seconds`` (30) and
@@ -45,7 +47,7 @@ class VFSConfig(BaseSettings):
 
     Examples:
         ```python
-        config = VFSConfig(metadata_store_uri="sqlite:///./app.db", blob_store_uri="file:///./blobs/")
+        config = VFSConfig(metadata_store_uri="sqlite:///./app.db", blob_store_uri="./blobs/")
         vfs = VFS(config)
         ```
     """
@@ -53,7 +55,7 @@ class VFSConfig(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AIFS_")
 
     metadata_store_uri: str = "sqlite:///./aifs.db"
-    blob_store_uri: str = "file:///./aifs_blobs/"
+    blob_store_uri: str = "./aifs_blobs/"
     blob_cache_enabled: bool | None = None
     blob_cache_max_size_mb: int = 1024
     blob_cache_dir: str | None = None

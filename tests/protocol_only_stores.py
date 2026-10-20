@@ -83,7 +83,7 @@ async def protocol_only_vfs(tmp_path: Path) -> VFS:
     vfs = VFS(
         VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path / 'unused.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'unused'}/",
+            blob_store_uri=f"file://{tmp_path / 'unused'}/",
             blob_cache_enabled=False,
             otel_enabled=False,
         )

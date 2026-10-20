@@ -25,6 +25,7 @@ import setproctitle
 from ulid import ULID
 
 from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical, require_file_path
+from vfs._uris import MONGO_SCHEMES, POSTGRES_SCHEMES, SQLITE_PREFIX, local_blob_dir, scheme
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -92,23 +93,17 @@ from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 _log = logging.getLogger(__name__)
 
-#: Built-in adapters with no optional dependency, mapping URI scheme to class.
-_METADATA_SCHEMES = {
-    "sqlite:///": SQLiteMetadataStore,
-}
-_BLOB_SCHEMES = {
-    "file:///": LocalFSBlobStore,
-}
-
 #: Adapters resolved lazily because they require an installable extra.
 #: scheme -> (extra_name, driver_module, adapter_module, class_name).
-#: Driver-backed adapters receive the full URI (asyncpg/motor/aiobotocore parse it themselves).
+#: Driver-backed adapters receive the full URI (SQLAlchemy/motor/aiobotocore parse it themselves).
+_POSTGRES = ("postgres", "asyncpg", "vfs.stores.postgres_metadata", "PostgresMetadataStore")
+_MONGO = ("mongo", "motor", "vfs.stores.mongo_metadata", "MongoMetadataStore")
 _METADATA_OPTIONAL = {
-    "postgresql://": ("postgres", "asyncpg", "vfs.stores.postgres_metadata", "PostgresMetadataStore"),
-    "mongodb://": ("mongo", "motor", "vfs.stores.mongo_metadata", "MongoMetadataStore"),
+    **dict.fromkeys(sorted(POSTGRES_SCHEMES), _POSTGRES),
+    **dict.fromkeys(sorted(MONGO_SCHEMES), _MONGO),
 }
 _BLOB_OPTIONAL = {
-    "s3://": ("s3", "aiobotocore", "vfs.stores.s3_blob", "S3BlobStore"),
+    "s3": ("s3", "aiobotocore", "vfs.stores.s3_blob", "S3BlobStore"),
 }
 
 
@@ -381,7 +376,7 @@ class VFS:
         async def main() -> None:
             config = VFSConfig(
                 metadata_store_uri="sqlite:///./demo.db",
-                blob_store_uri="file:///./demo_blobs/",
+                blob_store_uri="./demo_blobs/",
             )
             vfs = VFS(config)
             await vfs.initialize()
@@ -422,34 +417,33 @@ class VFS:
 
     def _resolve_metadata_store(self):
         uri = self._config.metadata_store_uri
-        for scheme, cls in _METADATA_SCHEMES.items():
-            if uri.startswith(scheme):
-                return cls(uri[len(scheme) :], pool_size=1)
-        for scheme, spec in _METADATA_OPTIONAL.items():
-            if uri.startswith(scheme):
-                adapter = _load_optional_adapter(scheme, spec=spec)
-                if scheme.startswith("postgresql"):
-                    return adapter(uri, pool_size=self._config.metadata_pool_size)
-                return adapter(uri)
-        supported = ", ".join([*_METADATA_SCHEMES, *_METADATA_OPTIONAL])
+        if uri.startswith(SQLITE_PREFIX):
+            return SQLiteMetadataStore(uri[len(SQLITE_PREFIX) :], pool_size=1)
+        spec = _METADATA_OPTIONAL.get(scheme(uri))
+        if spec is not None:
+            adapter = _load_optional_adapter(scheme(uri), spec=spec)
+            if spec is _POSTGRES:
+                return adapter(uri, pool_size=self._config.metadata_pool_size)
+            return adapter(uri)
+        supported = ", ".join([SQLITE_PREFIX, *(f"{scheme}://" for scheme in _METADATA_OPTIONAL)])
         raise ValueError(f"Unsupported metadata URI {uri!r}. Supported: {supported}")
 
     def _resolve_blob_store(self):
         uri = self._config.blob_store_uri
-        for scheme, cls in _BLOB_SCHEMES.items():
-            if uri.startswith(scheme):
-                return self._maybe_wrap_cache(cls(uri[len(scheme) :]), uri=uri)
-        for scheme, spec in _BLOB_OPTIONAL.items():
-            if uri.startswith(scheme):
-                store = _load_optional_adapter(scheme, spec=spec)(uri)
-                return self._maybe_wrap_cache(store, uri=uri)
-        supported = ", ".join([*_BLOB_SCHEMES, *_BLOB_OPTIONAL])
+        directory = local_blob_dir(uri)
+        if directory is not None:
+            return self._maybe_wrap_cache(LocalFSBlobStore(directory), local=True)
+        spec = _BLOB_OPTIONAL.get(scheme(uri))
+        if spec is not None:
+            store = _load_optional_adapter(scheme(uri), spec=spec)(uri)
+            return self._maybe_wrap_cache(store, local=False)
+        supported = ", ".join(["a directory path", "file:///", *(f"{scheme}://" for scheme in _BLOB_OPTIONAL)])
         raise ValueError(f"Unsupported blob URI {uri!r}. Supported: {supported}")
 
-    def _maybe_wrap_cache(self, store, *, uri: str):
+    def _maybe_wrap_cache(self, store, *, local: bool):
         cache_enabled = self._config.blob_cache_enabled
         if cache_enabled is None:
-            if uri.startswith("file:///"):
+            if local:
                 return store
             cache_enabled = True
         if not cache_enabled:

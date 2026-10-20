@@ -175,7 +175,7 @@ async def page_max_100_vfs(tmp_path):
     vfs = VFS(
         VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            blob_store_uri=f"file://{tmp_path / 'blobs'}/",
             otel_enabled=False,
             page_max=100,
         )

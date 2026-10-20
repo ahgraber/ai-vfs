@@ -275,7 +275,7 @@ async def brute_force_vfs(tmp_path, monkeypatch):
     vfs = VFS(
         VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            blob_store_uri=f"file://{tmp_path / 'blobs'}/",
             otel_enabled=False,
             blob_cache_enabled=False,
         )

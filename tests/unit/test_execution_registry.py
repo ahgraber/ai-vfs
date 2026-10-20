@@ -131,7 +131,7 @@ async def main(root):
     vfs = VFS(
         VFSConfig(
             metadata_store_uri=f"sqlite:///{root}/test.db",
-            blob_store_uri=f"file:///{root}/blobs/",
+            blob_store_uri=f"file://{root}/blobs/",
             otel_enabled=False,
             audit_log_enabled=False,
             blob_cache_enabled=False,

@@ -201,7 +201,7 @@ async def test_vfs_close_closes_cached_local_store_and_cache(tmp_path):
     vfs = VFS(
         VFSConfig(
             metadata_store_uri=f"sqlite:///{tmp_path / 'meta.db'}",
-            blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+            blob_store_uri=f"file://{tmp_path / 'blobs'}/",
             blob_cache_enabled=True,
             blob_cache_dir=str(tmp_path / "cache"),
             otel_enabled=False,

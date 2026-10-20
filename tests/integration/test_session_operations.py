@@ -192,7 +192,7 @@ async def test_subtree_move_partial_on_mongo_is_never_lossy(tmp_path, monkeypatc
     """
     async with mongo_database("partial_move") as uri:
         vfs = VFS(
-            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / 'blobs'}/", otel_enabled=False)
+            VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file://{tmp_path / 'blobs'}/", otel_enabled=False)
         )
         await vfs.initialize()
         try:

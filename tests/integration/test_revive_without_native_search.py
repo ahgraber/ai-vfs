@@ -18,7 +18,7 @@ from vfs.vfs import VFS
 
 @pytest_asyncio.fixture(params=["mongo", "sqlite-without-native"])
 async def vfs_without_native(request, tmp_path, monkeypatch) -> AsyncIterator[VFS]:
-    blob_uri = f"file:///{tmp_path / 'blobs'}/"
+    blob_uri = f"file://{tmp_path / 'blobs'}/"
     if request.param == "mongo":
         async with mongo_database("revive") as uri:
             vfs = VFS(VFSConfig(metadata_store_uri=uri, blob_store_uri=blob_uri, otel_enabled=False))

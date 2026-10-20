@@ -607,7 +607,7 @@ async def _racing_vfs(tmp_path, *, store_class: type[_InjectRaceStore], inject_p
     """Yield a VFS whose metadata store is ``store_class`` racing on ``inject_path``."""
     config = VFSConfig(
         metadata_store_uri=f"sqlite:///{tmp_path / 'race.db'}",
-        blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+        blob_store_uri=f"file://{tmp_path / 'blobs'}/",
         otel_enabled=False,
         audit_log_enabled=False,
     )

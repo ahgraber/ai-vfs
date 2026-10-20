@@ -83,6 +83,27 @@ def test_migrate__metadata_store_uri_unset__fails_without_creating_the_default_d
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    "uri", ["postgresql://u@h/db", "postgres://u@h/db", "postgresql+asyncpg://u@h/db"], ids=lambda u: u.split(":")[0]
+)
+def test_migrate__every_postgres_uri_form__targets_the_asyncpg_driver(uri):
+    """URIBasedStoreResolution: the command accepts every PostgreSQL URI form that the VFS accepts."""
+    from vfs.migrate import _database_url
+
+    url = _database_url(uri)
+
+    assert (url.drivername, url.host, url.database) == ("postgresql+asyncpg", "h", "db")
+
+
+@pytest.mark.parametrize("uri", ["mongodb://localhost/aifs", "mongodb+srv://cluster.example.net/aifs"])
+def test_migrate__every_mongodb_uri_form__has_nothing_to_migrate(uri):
+    """Both MongoDB URI forms name the document backend, which has no migrations."""
+    from vfs.migrate import _database_url, _MigrateError
+
+    with pytest.raises(_MigrateError, match="no schema migrations"):
+        _database_url(uri)
+
+
 def test_migrate__document_store_uri__fails_naming_the_backend(migrate, monkeypatch, capsys):
     monkeypatch.setenv("AIFS_METADATA_STORE_URI", "mongodb://localhost/aifs")
 

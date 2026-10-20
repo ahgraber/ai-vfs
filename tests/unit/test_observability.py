@@ -1218,7 +1218,7 @@ class TestWriteSpan:
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=f"sqlite:///{tmp_path / 'cached.db'}",
-                blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+                blob_store_uri=f"file://{tmp_path / 'blobs'}/",
                 blob_cache_enabled=True,
                 blob_cache_dir=str(tmp_path / "cache"),
                 otel_enabled=True,

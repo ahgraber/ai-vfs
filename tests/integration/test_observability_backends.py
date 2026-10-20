@@ -28,7 +28,7 @@ async def backend_vfs(request, tmp_path) -> AsyncIterator[VFS]:
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=uri,
-                blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+                blob_store_uri=f"file://{tmp_path / 'blobs'}/",
                 otel_enabled=True,
             )
         )
@@ -74,7 +74,7 @@ async def test_write_child_span_names_same_on_every_backend(tmp_path):
     for backend, provision in stores.items():
         async with provision as uri:
             vfs = VFS(
-                VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file:///{tmp_path / backend}/", otel_enabled=True)
+                VFSConfig(metadata_store_uri=uri, blob_store_uri=f"file://{tmp_path / backend}/", otel_enabled=True)
             )
             await vfs.initialize()
             try:

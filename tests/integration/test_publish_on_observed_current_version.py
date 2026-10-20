@@ -32,7 +32,7 @@ async def backend_vfs(request, tmp_path) -> AsyncIterator[VFS]:
         vfs = VFS(
             VFSConfig(
                 metadata_store_uri=uri,
-                blob_store_uri=f"file:///{tmp_path / 'blobs'}/",
+                blob_store_uri=f"file://{tmp_path / 'blobs'}/",
                 otel_enabled=False,
             )
         )
