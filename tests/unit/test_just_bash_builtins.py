@@ -346,6 +346,23 @@ async def test_creating_in_the_trash_fails_only_its_command(world, command, mess
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command", ["cat /p/", "cp /p/a.txt /p/new/", "echo x > /p/out/"], ids=["cat", "cp", "redirect"]
+)
+async def test_file_command_on_a_slashed_path_fails_only_its_command(world, command):
+    """TrailingSlashFileArgRejected: a file command given a path ending in ``/`` fails; the run goes on.
+
+    just-bash still writes ``echo``'s output to stdout when its redirect fails, where bash would
+    not run the command, so only the end of the output is checked.
+    """
+    result = await _run(world, code=f"{command}; echo exit=$?; echo after")
+
+    assert (result.success, result.error_type) == (True, None), result
+    assert "trailing '/'" in result.stderr
+    assert result.output.endswith("exit=1\nafter\n")
+
+
+@pytest.mark.asyncio
 async def test_refused_operation_spends_budget(world):
     """SandboxCallsChargedOnEntry: two refused ``ln -s`` calls spend a budget of 2, so the read is refused."""
     vfs, ns, _admin, reader = world

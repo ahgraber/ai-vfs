@@ -1,7 +1,10 @@
-"""File-operations ``ListDirectoryContents``: every operation that takes a directory matches whole path segments.
+"""File-operations ``ListDirectoryContents``: an argument read as a directory matches whole path segments.
 
-A directory argument names the same directory with or without its trailing slash, so ``/src``
-and ``/src/`` select the same files, and neither selects ``/src2/``.
+Wherever an operation reads its argument as a directory, ``/src`` and ``/src/`` select the same
+files, and neither selects ``/src2/``.  ``lookup`` and the sandbox ``grep`` and ``find`` read an
+unslashed path as a file when a file holds it; no file holds ``/src`` in this world, so both forms
+read as the directory.  Where a file does hold ``/src``, the slash chooses between the file and the
+directory, as the move tests at the end show.
 """
 
 from __future__ import annotations
@@ -161,11 +164,32 @@ async def test_directory_move_matches_whole_segments(world):
 
 
 @pytest.mark.asyncio
+async def test_unslashed_move_takes_the_file_not_the_directory(world):
+    """SlashStillSelectsFileOrDirectory: with a file at ``/src``, moving ``/src`` moves only that file."""
+    await world.vfs.write("/src", namespace_id=world.ns, data=b"file", principal_id=world.agent)
+
+    await world.vfs.move(namespace_id=world.ns, src="/src", dst="/moved", principal_id=world.agent)
+
+    assert await _list(world, "/", recursive=True) == {"/moved", "/src/a.py", "/src/sub/b.py", "/src2/c.py"}
+
+
+@pytest.mark.asyncio
+async def test_slashed_move_takes_the_directory_not_the_file(world):
+    """DirectorySlashLeavesSameNamedFile: with a file at ``/src``, moving ``/src/`` leaves that file in place."""
+    await world.vfs.write("/src", namespace_id=world.ns, data=b"file", principal_id=world.agent)
+
+    await world.vfs.move(namespace_id=world.ns, src="/src/", dst="/moved/", principal_id=world.agent)
+
+    assert await _list(world, "/", recursive=True) == {"/src", "/moved/a.py", "/moved/sub/b.py", "/src2/c.py"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("directory", ["/src", "/src/"])
 async def test_require_permission_matches_whole_segments(vfs_nts, directory):
     """An ``execute`` check takes a directory: a grant on ``/src/`` covers both slash forms and not ``/src2``.
 
-    ``read``, ``write``, and ``delete`` take a file path, which ``/src`` names.
+    A ``read`` check reads ``/src`` as a file and ``/src/`` as a directory; ``write`` and ``delete``
+    take a file path.
     """
     ns, _admin, reader = await admin_and_reader(vfs_nts, grants={"/src/": {"read", "execute"}}, namespace_name="perm")
     ids = {"namespace_id": ns.id, "principal_id": reader.id, "operation": "execute"}

@@ -149,6 +149,29 @@ class TestVFSCanonicalEnforcement:
         with pytest.raises(ValueError):
             await vfs_no_audit.move(namespace_id="ns", src="/a/../b", dst="/c", principal_id="p")
 
+    FILE_ONLY_CALLS = {
+        "read": lambda v, **ids: v.read("/x/", **ids),
+        "write": lambda v, **ids: v.write("/x/", data=b"data", **ids),
+        "stat": lambda v, **ids: v.stat("/x/", **ids),
+        "stat_many": lambda v, **ids: v.stat_many(["/y", "/x/"], **ids),
+        "delete": lambda v, **ids: v.delete("/x/", **ids),
+        "versions": lambda v, **ids: v.versions("/x/", **ids),
+        "rollback": lambda v, **ids: v.rollback("/x/", target_version=1, **ids),
+        "copy src": lambda v, **ids: v.copy(src="/x/", dst="/y", **ids),
+        "copy dst": lambda v, **ids: v.copy(src="/y", dst="/x/", **ids),
+    }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", FILE_ONLY_CALLS)
+    async def test_file_argument_rejects_trailing_slash(self, vfs_no_audit, call):
+        """TrailingSlashFileArgRejected: an argument that only names a file refuses a trailing slash.
+
+        The namespace and principal do not exist, so a ``ValueError`` rather than a permission
+        error shows that the check runs before any permission check or storage access.
+        """
+        with pytest.raises(ValueError, match="trailing"):
+            await self.FILE_ONLY_CALLS[call](vfs_no_audit, namespace_id="ns", principal_id="p")
+
     @pytest.mark.asyncio
     async def test_list_trailing_slash_accepted(self, vfs_no_audit):
         """A directory-style path like /src/ must not be rejected."""

@@ -24,7 +24,7 @@ import blake3
 import setproctitle
 from ulid import ULID
 
-from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical
+from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical, require_file_path
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -788,7 +788,7 @@ class VFS:
         A deleted file returns a ``FileStat`` whose ``is_deleted`` is true.
 
         Raises:
-            ValueError: ``path`` is not canonical.
+            ValueError: ``path`` is not canonical or ends in ``/``.
             PermissionDeniedError: the principal may not read ``path``.
             NotFoundError: no file holds ``path``, or its file has no current version yet.
             ConflictError: the file kept changing while it was read.
@@ -797,7 +797,7 @@ class VFS:
             lookup: probe a path, where absence is ``None``.
             stat_many: stat several paths in one operation.
         """
-        require_canonical(path)
+        require_file_path(path)
         with self._op("stat", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             return await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
 
@@ -861,7 +861,7 @@ class VFS:
         The result does not tell the two apart, as :meth:`list` does not.
 
         Raises:
-            ValueError: more than ``VFSConfig.page_max`` paths, or a path is not canonical.
+            ValueError: more than ``VFSConfig.page_max`` paths, or a path is not canonical or ends in ``/``.
             ConflictError: a file kept changing on every attempt to read its current version.
 
         Notes:
@@ -871,7 +871,7 @@ class VFS:
         if len(paths) > self._config.page_max:
             raise ValueError(f"stat_many accepts at most {self._config.page_max} paths, got {len(paths)}")
         for path in paths:
-            require_canonical(path)
+            require_file_path(path)
         common = dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
         with self._op("stat_many", attrs=_op_attrs(common, namespace_id=namespace_id, principal_id=principal_id)):
             rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
@@ -1014,7 +1014,7 @@ class VFS:
         a race with another writer is retried.
 
         Raises:
-            ValueError: ``path`` is not canonical, or lies in the trash prefix.
+            ValueError: ``path`` is not canonical or ends in ``/``, or lies in the trash prefix.
             PermissionDeniedError: the principal has no ``write`` grant on ``path``.
             ConflictError: ``expected_version`` does not match the current version number, or
                 garbage collection kept reclaiming the content on every attempt.
@@ -1031,7 +1031,7 @@ class VFS:
             copy: create a version from another file's content.
             rollback: create a version from an earlier version's content.
         """
-        require_canonical(path)
+        require_file_path(path)
         _require_writable(path)
         with self._op("write", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)) as span:
             await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
@@ -1144,7 +1144,7 @@ class VFS:
         """Return the content of the current version of ``path``, or of version ``version_number``.
 
         Raises:
-            ValueError: ``path`` is not canonical.
+            ValueError: ``path`` is not canonical or ends in ``/``.
             PermissionDeniedError: the principal has no ``read`` grant on ``path``.
             NotFoundError: no file holds ``path``, the version does not exist, or the version is
                 a deletion.
@@ -1152,7 +1152,7 @@ class VFS:
         See Also:
             versions: list the versions of a file.
         """
-        require_canonical(path)
+        require_file_path(path)
         with self._op("read", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
             file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
@@ -1174,7 +1174,7 @@ class VFS:
         writer is retried.
 
         Raises:
-            ValueError: ``path`` is not canonical.
+            ValueError: ``path`` is not canonical or ends in ``/``.
             PermissionDeniedError: the principal has no ``delete`` grant on ``path``.
             NotFoundError: no file record exists at ``path``, or the file is already deleted,
                 also when another delete published first.
@@ -1183,7 +1183,7 @@ class VFS:
         See Also:
             rollback: restore an earlier version.
         """
-        require_canonical(path)
+        require_file_path(path)
         with self._op("delete", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
             # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
@@ -1230,7 +1230,7 @@ class VFS:
         with another writer is retried.
 
         Raises:
-            ValueError: a path is not canonical, or ``dst`` lies in the trash prefix.
+            ValueError: a path is not canonical or ends in ``/``, or ``dst`` lies in the trash prefix.
             PermissionDeniedError: the principal has no ``read`` grant on ``src`` or no ``write``
                 grant on ``dst``.
             NotFoundError: ``src`` holds no live file, or its content was reclaimed.
@@ -1248,8 +1248,8 @@ class VFS:
         See Also:
             move: rename a file without creating a version.
         """
-        require_canonical(src)
-        require_canonical(dst)
+        require_file_path(src)
+        require_file_path(dst)
         _require_writable(dst)
         with self._op("copy", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
             await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
@@ -1542,7 +1542,7 @@ class VFS:
         and ``path``.
 
         Raises:
-            ValueError: ``path`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
+            ValueError: ``path`` is not canonical or ends in ``/``, ``limit`` is outside 1 to ``VFSConfig.page_max``,
                 or ``cursor`` is malformed or came from a different call.
             PermissionDeniedError: the principal has no ``read`` grant on ``path``.
             NotFoundError: no file holds ``path``.
@@ -1555,7 +1555,7 @@ class VFS:
             iter_versions: consume every page.
             paging: how pages and cursors work.
         """
-        require_canonical(path)
+        require_file_path(path)
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, op="versions", bind=bind)[0] if cursor is not None else None
@@ -1585,7 +1585,7 @@ class VFS:
         is retried.
 
         Raises:
-            ValueError: ``path`` is not canonical, or lies in the trash prefix.
+            ValueError: ``path`` is not canonical or ends in ``/``, or lies in the trash prefix.
             PermissionDeniedError: the principal has no ``write`` grant on ``path``, or the version
                 is a tombstone and the principal has no ``delete`` grant on ``path``.
             NotFoundError: no file holds ``path``, the version does not exist, the version's
@@ -1601,7 +1601,7 @@ class VFS:
         See Also:
             versions: list the versions of a file.
         """
-        require_canonical(path)
+        require_file_path(path)
         _require_writable(path)
         with self._op("rollback", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")

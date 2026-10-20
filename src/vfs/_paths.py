@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import posixpath
 
+from vfs.errors import PathRefusedError
+
 
 def require_canonical(path: str, *, name: str = "path") -> None:
     """Check that ``path`` is absolute and canonical.
@@ -19,6 +21,19 @@ def require_canonical(path: str, *, name: str = "path") -> None:
     check = path[:-1] if (path.endswith("/") and path != "/") else path
     if check != posixpath.normpath(check):
         raise ValueError(f"{name} must be canonical (no '..' or '.' segments, no repeated slashes); got {path!r}")
+
+
+def require_file_path(path: str, *, name: str = "path") -> None:
+    """Check that ``path`` is canonical and names a file: it has no trailing ``/``.
+
+    Raises:
+        ValueError: ``path`` is not absolute or not canonical.  The message names the argument as ``name``.
+        PathRefusedError: ``path`` ends in ``/``, so it names a directory.  The sandbox fails
+            only the command that passed it.
+    """
+    require_canonical(path, name=name)
+    if path.endswith("/"):
+        raise PathRefusedError(f"{name} names a file, so it cannot end in a trailing '/'; got {path!r}")
 
 
 TRASH_PREFIX = "/.trash/"
