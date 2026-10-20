@@ -98,6 +98,34 @@ def test_offset_timestamp_held_as_utc(name: str) -> None:
         assert value.utcoffset() == timedelta(0)
 
 
+MUTABLE = [name for name in BUILDERS if name != "SearchArtifact"]
+"""The records whose fields can be assigned after they are built; ``SearchArtifact`` is frozen."""
+
+UTC_NOON = datetime(2026, 10, 17, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("name", MUTABLE)
+def test_naive_timestamp_assignment_refused(name: str) -> None:
+    """NaiveTimestampAssignmentRefused: assigning a naive timestamp raises ValueError and keeps the old value."""
+    build, fields = BUILDERS[name]
+    record: Any = build(UTC_NOON)
+    for field in fields:
+        with pytest.raises(ValueError, match="timezone"):
+            setattr(record, field, NAIVE)
+        assert getattr(record, field) == UTC_NOON
+
+
+@pytest.mark.parametrize("name", MUTABLE)
+def test_offset_timestamp_assigned_as_utc(name: str) -> None:
+    """OffsetTimestampAssignedAsUtc: a timestamp at +02:00 assigned to a field becomes the same instant in UTC."""
+    build, fields = BUILDERS[name]
+    record: Any = build(UTC_NOON)
+    for field in fields:
+        setattr(record, field, PLUS_TWO)
+        assert getattr(record, field).utcoffset() == timedelta(0)
+        assert getattr(record, field) == datetime(2026, 10, 17, 10, 0, tzinfo=timezone.utc)
+
+
 def test_artifact_from_stored_text_without_offset_reads_as_utc() -> None:
     """Stored artifact text with no offset is read as UTC, not refused."""
     stored = _artifact(PLUS_TWO).to_dict() | {"created_at": "2026-10-17T10:00:00"}

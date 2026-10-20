@@ -43,6 +43,10 @@ from vfs._timestamps import parse_stored_utc, require_utc
 UtcDatetime = Annotated[datetime, AfterValidator(require_utc)]
 """A timezone-aware timestamp held in UTC; a value with no timezone raises ``ValueError``."""
 
+#: Validation on assignment, so a timestamp assigned after a model is built passes the same
+#: UTC check as one given to the constructor.
+_CHECKED_ON_ASSIGNMENT = ConfigDict(validate_assignment=True)
+
 
 class SearchType(Enum):
     """The matching strategy of a search.
@@ -185,6 +189,8 @@ class FileMeta(BaseModel):
     before.  Otherwise ``former_path`` is ``None``.
     """
 
+    model_config = _CHECKED_ON_ASSIGNMENT
+
     id: str = Field(default_factory=lambda: str(ULID()))
     namespace_id: str
     path: str
@@ -245,6 +251,8 @@ class VersionMeta(BaseModel):
     maps a search provider key to the serialized :class:`SearchArtifact` for this version.
     """
 
+    model_config = _CHECKED_ON_ASSIGNMENT
+
     id: str
     file_id: str
     namespace_id: str
@@ -268,6 +276,8 @@ class Permission(BaseModel):
     lets the principal manage grants; it does not give access to file content.
     """
 
+    model_config = _CHECKED_ON_ASSIGNMENT
+
     id: str
     principal_id: str
     namespace_id: str
@@ -287,6 +297,8 @@ class AuditEvent(BaseModel):
     digits, or ``None`` when no trace was active.  Events are recorded only when
     ``VFSConfig.audit_log_enabled`` is ``True``, which is the default.
     """
+
+    model_config = _CHECKED_ON_ASSIGNMENT
 
     event_id: str
     timestamp: UtcDatetime
@@ -325,6 +337,8 @@ class Namespace(BaseModel):
     collection does not read it; the policy in ``VFSConfig`` applies to every namespace.
     """
 
+    model_config = _CHECKED_ON_ASSIGNMENT
+
     id: str
     display_name: str
     created_at: UtcDatetime
@@ -338,6 +352,8 @@ class Principal(BaseModel):
     ``display_name`` is unique among principals.  ``principal_type`` is a free-form label,
     and :meth:`VFS.create_principal` defaults it to ``"agent"``; the VFS does not interpret it.
     """
+
+    model_config = _CHECKED_ON_ASSIGNMENT
 
     id: str
     display_name: str
