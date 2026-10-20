@@ -800,6 +800,77 @@ async def test_get_current_versions(mongo_store):
     await store_collection_contract.check_get_current_versions(mongo_store)
 
 
+class _GrantRaceDatabase:
+    """The store's database, where the next grant upserts lose to a concurrent writer of the same grant.
+
+    Each lost upsert first inserts that writer's grant, as a server that does not retry an
+    upsert's duplicate-key error would leave it, then raises the duplicate-key error.
+    """
+
+    def __init__(self, database, *, losses: int) -> None:
+        self._database = database
+        self.losses = losses
+
+    def __getattr__(self, name):
+        return getattr(self._database, name)
+
+    @property
+    def permissions(self):
+        race = self
+        collection = self._database.permissions
+
+        class _Permissions:
+            def __getattr__(self, name):
+                return getattr(collection, name)
+
+            async def update_one(self, filter, update, **kwargs):  # noqa: A002 — mirrors the driver's name
+                if race.losses:
+                    race.losses -= 1
+                    await collection.update_one(filter, {"$set": {**update["$set"], "id": str(ULID())}}, upsert=True)
+                    from pymongo.errors import DuplicateKeyError
+
+                    raise DuplicateKeyError("E11000 duplicate key error")
+                return await collection.update_one(filter, update, **kwargs)
+
+        return _Permissions()
+
+
+@pytest.mark.asyncio
+async def test_grant_that_loses_to_a_concurrent_regrant_retries(mongo_store):
+    """A grant whose upsert loses to a concurrent write of the same grant retries and replaces it."""
+    mongo_store._database = _GrantRaceDatabase(mongo_store._database, losses=1)
+    grant = Permission(
+        id="g-mine",
+        principal_id="p1",
+        namespace_id="ns1",
+        path_prefix="/a/",
+        operations={"read"},
+        created_at=utc_now(),
+    )
+
+    await mongo_store.set_permission(permission=grant)
+
+    stored = await mongo_store.get_permissions(principal_id="p1", namespace_id="ns1")
+    assert [(g.id, g.path_prefix, g.operations) for g in stored] == [("g-mine", "/a/", {"read"})]
+
+
+@pytest.mark.asyncio
+async def test_grant_that_keeps_losing_raises_conflict(mongo_store):
+    """A grant whose retry loses again raises ConflictError, not the driver's duplicate-key error."""
+    mongo_store._database = _GrantRaceDatabase(mongo_store._database, losses=2)
+    grant = Permission(
+        id="g-mine",
+        principal_id="p1",
+        namespace_id="ns1",
+        path_prefix="/a/",
+        operations={"read"},
+        created_at=utc_now(),
+    )
+
+    with pytest.raises(ConflictError):
+        await mongo_store.set_permission(permission=grant)
+
+
 @pytest_asyncio.fixture
 async def mongo_vfs(tmp_path):
     """A VFS over this xdist worker's own empty MongoDB database, closed before the database is dropped."""

@@ -591,7 +591,7 @@ class MongoMetadataStore:
                     raise ConflictError(f"grant id {permission.id} belongs to another grant") from exc
                 # A concurrent writer inserted the same key first; the retry updates its grant.
                 if attempt == 1:
-                    raise
+                    raise ConflictError(f"grant for {key} kept changing during the write") from exc
             else:
                 return
 
