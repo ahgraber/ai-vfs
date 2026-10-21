@@ -229,6 +229,9 @@ Resolved with the product owner on 2026-10-02.
 
 ## Open Questions
 
+- **Publishing on path ownership moved to sqlite-transaction-isolation** (decided with the user on 2026-10-21).
+  That change adopts `PublishConditionedOnPathOwnership` and `PathOperationsTargetPathAtPublish` without their journal clauses.
+  When this change rebases, drop both requirements and their tasks, and keep the journal clause (a journal effect records the path the operation was addressed to as the identity's path after the operation) in a journal requirement.
 - **Restoring a deleted version conflicts with the synced baseline** (from boundary-and-correctness-fixes, archived 2026-10-20).
   The baseline now says a rollback to a deleted version publishes a new deletion, needs `delete` as well as `write`, raises `NotFoundError` when the file is already deleted, and is audited as a rollback marked as a deletion (versioning `RollbackCreatesNewVersion`, observability `AuditLogStateChanges`); a delete of a deleted file raises `NotFoundError` (file-operations `DeleteCreatesTombstone`).
   This change's `UndoOperation` permission clause restores a prior deleted version with only "write for a restored version", and design.md says a deleted version "cannot be rolled back to".

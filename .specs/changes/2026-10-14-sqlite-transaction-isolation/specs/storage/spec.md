@@ -64,3 +64,86 @@ Serves: know-what-a-store-guarantees
 - **GIVEN** a transaction on a SQLite, Postgres, or MongoDB store that fails because a rename targets a path that another file owns
 - **WHEN** the transaction ends
 - **THEN** the store raises `DestinationExistsError`, not `RetryableTransactionError`
+
+### Requirement: MetadataCASSemantics
+
+> Previously: a displacement to the trash prefix carried no condition; it moved the file wherever it was and whatever its state.
+
+The MetadataStore SHALL implement compare-and-swap semantics for version mutations.
+When a call supplies an expected version, every adapter SHALL advance the file's current-version pointer only while the file's stored version number equals it, as one atomic step, and SHALL raise `ConflictError` otherwise.
+
+> **In the contract floor:** unlike multi-document transactions, **single-document CAS is part of the floor** — every adapter in both families provides it. It is the coordination primitive the VFS relies on (CAS writes plus destination-before-source ordering) precisely because multi-document atomicity is not guaranteed.
+
+When two concurrent writers both attempt to insert the same `version_number` without an `expected_version` (no-CAS write), the store SHALL translate the resulting unique-constraint violation (`IntegrityError` for SQL, `DuplicateKeyError` for MongoDB) into a `VersionCollisionError` — distinct from `ConflictError`.
+The VFS layer retries on `VersionCollisionError`; `ConflictError` from a CAS mismatch continues to propagate un-retried.
+
+A rename SHALL be a compare-and-swap on the file's path: it SHALL succeed only while the file's current path equals the source path the caller observed, and SHALL fail with `ConflictError` otherwise.
+A rename whose destination path is owned by another file SHALL fail with `DestinationExistsError`, distinct from `ConflictError`, unless the caller displaces the occupant (file-operations `MoveFile`).
+
+A displacement to the trash prefix SHALL be a compare-and-swap on the occupant: it SHALL succeed only while the file's path and its deleted-or-live state equal what the caller observed, and SHALL fail with `ConflictError` otherwise, changing nothing.
+Every adapter in both families SHALL apply this condition, so a caller that decided to displace a tombstoned occupant never displaces a file another writer revived or moved after the caller read it.
+
+Serves: know-what-a-store-guarantees
+
+#### Scenario: CASConflictDetected
+
+- **GIVEN** a file at version 5
+- **WHEN** put_version is called with expected_version=3
+- **THEN** a ConflictError is raised
+
+#### Scenario: MongoCASConflict
+
+- **GIVEN** a file at version 5 in MongoMetadataStore
+- **WHEN** put_version is called with expected_version=3
+- **THEN** a ConflictError is raised and the file stays at version 5
+
+#### Scenario: NoCASVersionCollision
+
+- **GIVEN** a file at version N
+- **WHEN** two concurrent writers both call put_version with version_number=N+1 and no expected_version
+- **THEN** the losing writer receives VersionCollisionError (not IntegrityError or DuplicateKeyError)
+
+#### Scenario: RenameCASOnSourcePath
+
+- **GIVEN** file F at `/a.md`, and a concurrent rename has already moved F to `/c.md`
+- **WHEN** a rename of F from `/a.md` to `/b.md` is attempted
+- **THEN** ConflictError is raised and F remains at `/c.md`
+
+#### Scenario: RenameOntoOwnedPathIsDistinctError
+
+- **GIVEN** file F at `/a.md` and a live file G at `/b.md`
+- **WHEN** a rename of F to `/b.md` is attempted without displacement
+- **THEN** DestinationExistsError is raised, not ConflictError, and both files are unchanged
+
+#### Scenario: DisplacementCASOnPathAndState
+
+- **GIVEN** a tombstoned file G at `/b.md`, observed by a caller at `/b.md` as tombstoned, after which another writer published a new version of G
+- **WHEN** the caller displaces G to the trash prefix, expecting `/b.md` and the tombstoned state
+- **THEN** ConflictError is raised and G stays live at `/b.md`
+
+#### Scenario: DisplacementCASOnMovedOccupant
+
+- **GIVEN** file G observed at `/b.md`, after which a rename moved G to `/c.md`
+- **WHEN** the caller displaces G to the trash prefix, expecting `/b.md`
+- **THEN** ConflictError is raised and G stays at `/c.md`
+
+## ADDED Requirements
+
+### Requirement: PublishConditionedOnPathOwnership
+
+A version publish SHALL accept the path the caller resolved and SHALL advance the file's current-version pointer only while the file still owns that path, in the same compare-and-swap as the version-number condition (`MetadataCASSemantics`).
+A path mismatch SHALL be reported as `VersionCollisionError`, so the VFS retry loop re-resolves the path; no version row SHALL be left behind.
+
+Serves: know-what-a-store-guarantees
+
+#### Scenario: PathMismatchRejectsPublish
+
+- **GIVEN** file F resolved at `/a.md` at version 2, then renamed to `/b.md`
+- **WHEN** a version is published for F with observed version 2 and observed path `/a.md`
+- **THEN** `VersionCollisionError` is raised, F stays at version 2, and no version row exists for the attempt
+
+#### Scenario: MongoPathMismatchRejectsPublish
+
+- **GIVEN** the same state in a MongoMetadataStore
+- **WHEN** the same publish is attempted
+- **THEN** `VersionCollisionError` is raised and no version document remains

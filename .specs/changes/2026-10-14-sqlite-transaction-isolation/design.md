@@ -80,14 +80,110 @@ A record that did not exist when a block read, such as a file created under a di
 
 **Chosen:** the transactions that read before they write, and what protects each, are listed here and checked by the tasks.
 
-| Transaction                                     | Reads                                                        | Protection on PostgreSQL                                                                                                      | Protection on SQLite                      |
-| ----------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `move`, single file                             | source and destination records                               | locks both, then reads them again                                                                                             | write lock from `BEGIN IMMEDIATE`         |
-| `move`, subtree                                 | the records under the source prefix, the destination records | locks them; the prefix rename acts on the rows under the prefix when it runs; the unique path key refuses a taken destination | write lock from `BEGIN IMMEDIATE`         |
-| publish (`write`, `copy`, `rollback`, `delete`) | the file's current version                                   | compare-and-swap on the current-version pointer (`MetadataCASSemantics`)                                                      | write lock, and the same compare-and-swap |
+| Transaction                                     | Reads                                                        | Protection on PostgreSQL                                                                                                | Protection on SQLite                      |
+| ----------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `move`, single file                             | source and destination records                               | locks both and decides from the locked records; locks an occupant that appears after the lock; displaces conditionally  | write lock from `BEGIN IMMEDIATE`         |
+| `move`, subtree                                 | the records under the source prefix, the destination records | locks them and decides from the locked records; the prefix rename and the unique path key handle rows that appear later | write lock from `BEGIN IMMEDIATE`         |
+| publish (`write`, `copy`, `rollback`, `delete`) | the file's current version                                   | compare-and-swap on the current-version pointer (`MetadataCASSemantics`)                                                | write lock, and the same compare-and-swap |
 
-The other `transaction()` blocks (namespace and principal creation, the GC fence) start with a write or a conditional update.
-Task 2.3 confirms the table against the code.
+The other `transaction()` blocks (namespace and principal creation, the GC fence, and text indexing) start with a write or a conditional update.
+Checking the table against the code found the races in `RaceAudit`.
+
+### Decision: RaceAudit
+
+**Chosen:** checking the table in `TransactionsThatReadBeforeTheyWrite` against the code found races beyond it; this change fixes each one except the index-profile lost update (decided with the user on 2026-10-21).
+Two reviews audited every read-before-write sequence, one from a PostgreSQL view and one from a SQLite view, reproduced the main races, and agreed the fixes below in a second round.
+
+| Race                                                                                                                                       | Stores                                         | Outcome                                                            | Fix                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------- |
+| A subtree move reads an occupant as tombstoned; another writer revives it; the move locks it and displaces the live file without `replace` | PostgreSQL, MongoDB (reproduced on PostgreSQL) | `MoveFile` rule broken; the file and its history stay in the trash | `DecideFromLockedRowsAndDisplaceConditionally` |
+| A move displaces an occupant that left the destination, or one it never locked                                                             | PostgreSQL, MongoDB                            | a file that was not at the destination goes to the trash           | `DecideFromLockedRowsAndDisplaceConditionally` |
+| A move renames a source another writer deleted, or finds no source and fails with `IndexError`                                             | PostgreSQL, MongoDB                            | wrong outcome or wrong error                                       | `DecideFromLockedRowsAndDisplaceConditionally` |
+| Tier GC reads a file's current version, a writer publishes a newer version in a window that already has a survivor, and GC deletes it      | all three (reproduced on SQLite)               | the file points at a deleted version: lost data                    | `GcKeepsCurrentAndNewestContent`               |
+| MongoDB inserts a version before its pointer compare-and-swap; GC can delete the version the pointer still names                           | MongoDB                                        | lost data                                                          | `GcKeepsCurrentAndNewestContent`               |
+| Two bootstrap calls on a namespace with no admin both pass the check                                                                       | all three                                      | two first admins                                                   | `SingleUseBootstrapClaim`                      |
+| A publish resolved a file before a concurrent move and lands on it at its new path                                                         | all three (reproduced on SQLite)               | the content lands in the trash, not at the named path              | `PublishConditionedOnPath`                     |
+| Two index-profile changes read and overwrite the profile                                                                                   | all three                                      | an accepted profile is dropped; a reindex recovers                 | not fixed; operator-only                       |
+
+`BEGIN IMMEDIATE` closes every race inside a `transaction()` block on SQLite; the GC, bootstrap, and publish races span more than one transaction, so they occur on SQLite too.
+
+### Decision: DecideFromLockedRowsAndDisplaceConditionally
+
+**Chosen:** a move takes every decision about its source and occupants from the records `lock_files_for_update` returns, and `displace_to_trash` takes the path and deleted-or-live state the move observed and applies only while the occupant still has both (decided with the user on 2026-10-21).
+A locked record whose path is no longer the destination is not an occupant.
+A single-file move that finds, after locking, an occupant it did not lock locks that occupant and reads it again.
+A subtree move whose sources have all left raises `NotFoundError`.
+
+**Rationale:**
+
+- On PostgreSQL at READ COMMITTED, `SELECT ... FOR UPDATE` returns the latest committed version of each row once the lock is held; on SQLite the write lock from `BEGIN IMMEDIATE` makes every read current.
+  Deciding from those records gives the right outcome: the move refuses with `DestinationExistsError` or proceeds.
+- MongoDB has no locks, so only a condition in the write itself stops a wrong displacement there; the compare-and-swap turns it into `ConflictError`.
+  It follows the pattern of `rename_file` and `restore_from_trash`, which already apply only while the file is at `src`.
+
+**Alternatives:**
+
+- Lock by path (a new or changed lock method): one statement instead of a re-lock, but a new protocol member; the conditional displacement already makes an unlocked occupant safe, because a conditional update waits for a concurrent writer and then checks its condition again.
+- Decide from locked records only, with no condition on the displacement: correct on SQLite and PostgreSQL, but MongoDB could still displace a revived occupant, which `MoveFile` forbids on every store.
+- PostgreSQL REPEATABLE READ or SERIALIZABLE: see `ReadCommittedStays`.
+
+### Decision: GcKeepsCurrentAndNewestContent
+
+**Chosen:** `delete_versions` never deletes a file's current version or its newest content version, checked in the delete itself; `RetentionPolicy.keep_current_version` is removed (decided with the user on 2026-10-21).
+On the SQL stores the guard is part of the one `DELETE` statement; on MongoDB it is a read of each file's pointer and newest content version followed by a filtered delete, which leaves a short window.
+
+**Rationale:**
+
+- The sweep chooses survivors from a current version it read earlier, so only a check at the delete sees a version published since.
+- Both conditions are needed: the newest content version protects the last content of a deleted file, whose current version is a tombstone; the current version protects a MongoDB version that the pointer still names while a newer version is half published.
+- No code path sets `keep_current_version` to false; GC builds its policy from configuration, which leaves the field at its default.
+  A false value lets GC delete the version a file points at.
+
+**Alternatives:**
+
+- Keep the field and document that GC ignores it: a setting that does nothing.
+- Guard only one of the two conditions: each leaves one of the cases above open.
+
+### Decision: SingleUseBootstrapClaim
+
+**Chosen:** `bootstrap_admin` first claims the namespace through the unique-name gate (`set_name` under a bootstrap entity type, the namespace id as the name, and a new id per call), then checks for an existing admin and stores the grant (decided with the user on 2026-10-21).
+Of two concurrent calls, the second claim fails on the unique name and the call raises `PermissionDeniedError`.
+
+**Rationale:** the check for an existing admin and the grant are two store calls with no record to lock, so no isolation level short of SERIALIZABLE orders them.
+The unique-name gate is the conditional write `create_namespace` and `create_principal` already use, on every store, with no schema change.
+
+**Alternatives:**
+
+- A transaction with a lock on the namespace record: SQL only; MongoDB has no lock.
+- A new bootstrap table or column: a schema change and a migration for one flag.
+
+### Decision: PublishConditionedOnPath
+
+**Chosen:** `put_version` takes the path the caller resolved and advances the current-version pointer only while the file still owns that path, in the same compare-and-swap as the version-number condition; a mismatch raises `VersionCollisionError` and leaves no version row (decided with the user on 2026-10-21).
+`write`, `copy`, `rollback`, and `delete` pass the path they resolved, so the existing retry loop resolves the path again; a `rollback` that then finds another file raises `ConflictError`, as `OptimisticConcurrency` states.
+The requirements come from operation-journal, which specified them first; this change adopts them without their journal clauses.
+
+**Rationale:** a move changes a file's path, not its version number, so the version-number condition cannot see it, and the publish resolves the path before its transaction, so `BEGIN IMMEDIATE` cannot see it either.
+One more condition in the statement that already wins or loses the row is atomic on all three stores and costs nothing.
+
+**Alternatives:**
+
+- Resolve the path again inside the publish transaction: correct on SQLite only, where the write lock holds from the first read.
+- Lock the file before the compare-and-swap: PostgreSQL only, and one more round trip.
+
+### Decision: ReadCommittedStays
+
+**Chosen:** PostgreSQL stays at READ COMMITTED and SQLite writers keep `BEGIN IMMEDIATE` (confirmed with the user on 2026-10-21, after the two reviews).
+
+**Rationale:**
+
+- The worst races (GC, publish after a move, bootstrap) span two or more transactions; no isolation level orders work in different transactions.
+- REPEATABLE READ and SERIALIZABLE abort one of two conflicting transactions, so every transaction needs a retry, where only `move` retries today.
+- Conditional writes and decisions from locked records give the same outcome on SQLite, PostgreSQL, and, for single-record writes, MongoDB.
+
+**Alternatives:**
+
+- SERIALIZABLE on PostgreSQL: catches the move and bootstrap races there only, at the cost of retries everywhere and more aborts under load.
 
 ## Architecture
 

@@ -30,17 +30,48 @@ Each group is one commit.
 - [x] 2.1 Test module `tests/transaction_contract.py`: atomicity (a block that raises leaves no write) and no lost update (a second writer on a record the block locked waits, or the block's conditional write fails, or the block raises `RetryableTransactionError`), written so a third-party store can run it.
   Run it from `tests/unit/test_sqlite_metadata.py` and `tests/integration/test_postgres_metadata.py`.
 - [x] 2.2 Test: `tests/integration/test_postgres_metadata.py::test_locked_record_makes_other_writer_wait` — evidences `LockedPostgresRecordWaits`.
-- [ ] 2.3 Check the table in design `TransactionsThatReadBeforeTheyWrite` against `src/vfs/vfs.py` and the stores; record any transaction that reads before it writes without a lock or a conditional write, and stop for the user if one exists.
+- [x] 2.3 Check the table in design `TransactionsThatReadBeforeTheyWrite` against `src/vfs/vfs.py` and the stores; record any transaction that reads before it writes without a lock or a conditional write, and stop for the user if one exists.
 - [x] 2.4 Update the MongoDB store's `transaction()` docstring to say the store is not transactional (storage `MetadataTransactions`).
 
-## 3. File operations
+## 3. GC keeps the current and newest content versions
 
-- [ ] 3.1 Test: `tests/unit/test_move.py::test_concurrent_moves_on_one_sqlite_file` — two VFS instances over one SQLite database move `/a.md` to `/b.md` and to `/c.md` at once; one succeeds with F's identity and history at its destination, and the other raises `NotFoundError`.
+- [ ] 3.1 Contract test `check_delete_versions_keeps_current_and_newest_content` in `tests/store_collection_contract.py`, run on SQLite, PostgreSQL, and MongoDB: `delete_versions` given a file's current version, its newest content version, and an older version deletes only the older one; on a deleted file it keeps the last content version.
+  Evidences `VersionGarbageCollection` (design `GcKeepsCurrentAndNewestContent`).
+- [ ] 3.2 Test (fails before 3.3): `tests/unit/test_gc.py::test_version_published_during_tier_sweep_kept` — the reviewers' reproduction: a tier sweep reads the current version, a writer publishes a newer version in a window that has a survivor, and the sweep keeps it current and readable.
+  Evidences `VersionGarbageCollection` / `VersionPublishedDuringSweepKept`.
+- [ ] 3.3 Add the guard to `delete_versions` in the SQL stores (one statement) and the MongoDB store (pointer and newest-content read, then a filtered delete); state it in the protocol docstring.
+- [ ] 3.4 Remove `RetentionPolicy.keep_current_version` and its uses in `gc.py` and the stores; update the tests that set it and the model docstring; add a changelog entry.
+
+## 4. Move decides from locked records and displaces conditionally
+
+- [ ] 4.1 Contract test `check_displacement_cas_on_path_and_state` in `tests/store_collection_contract.py`, run on all three stores: displacing an occupant that was revived or moved after the caller read it raises `ConflictError` and changes nothing.
+  Evidences `MetadataCASSemantics` / `DisplacementCASOnPathAndState`, `DisplacementCASOnMovedOccupant`.
+- [ ] 4.2 Add the expected path and deleted-or-live state to `displace_to_trash` in the protocol and the three stores; the SQL stores check the row count.
+- [ ] 4.3 Tests (fail before 4.4) on PostgreSQL with two stores and on MongoDB: `MoveFile` / `OccupantRevivedDuringMoveRefused`, `OccupantThatLeftIsNotDisplaced`, `SourceDeletedDuringMove`, `SubtreeSourceEmptiedDuringMove`.
+- [ ] 4.4 Rewrite the move transaction to decide from the records `lock_files_for_update` returns, lock an occupant that appears after the lock, pass the observed path and state to `displace_to_trash`, and raise `NotFoundError` when no source remains.
+
+## 5. Publish only onto the file that owns the path
+
+- [ ] 5.1 Contract test `check_publish_conditioned_on_path_ownership` in `tests/publish_contract.py`, run on all three stores: a publish with the observed version and a path the file no longer owns raises `VersionCollisionError`, the file keeps its version, and no version row remains.
+  Evidences `PublishConditionedOnPathOwnership` / `PathMismatchRejectsPublish`, `MongoPathMismatchRejectsPublish`.
+- [ ] 5.2 Tests (fail before 5.4) from the reviewers' reproduction: `PathOperationsTargetPathAtPublish` / `WriteAfterConcurrentMoveLandsAtNamedPath`, `WriteDoesNotFollowFileIntoTrash`, `WriteAfterMoveOntoNewOwner`, and the same race for `copy`, `rollback`, and `delete`.
+- [ ] 5.3 Add the resolved path to `put_version` in the protocol and the three stores; a MongoDB mismatch removes the version document it inserted.
+- [ ] 5.4 Pass the resolved path from `write`, `copy`, `rollback`, and `delete`.
+
+## 6. Single-use bootstrap
+
+- [ ] 6.1 Test (fails before 6.2): `tests/unit/test_access_control.py::test_concurrent_bootstrap_one_wins`, also run on PostgreSQL and MongoDB.
+  Evidences `PermissionGranting` / `ConcurrentBootstrapOneWins`.
+- [ ] 6.2 Claim the namespace through the unique-name gate before the admin check in `bootstrap_admin` (design `SingleUseBootstrapClaim`).
+
+## 7. File operations
+
+- [ ] 7.1 Test: `tests/unit/test_move.py::test_concurrent_moves_on_one_sqlite_file` — two VFS instances over one SQLite database move `/a.md` to `/b.md` and to `/c.md` at once; one succeeds with F's identity and history at its destination, and the other raises `NotFoundError`.
   Evidences `MoveFile` / `ConcurrentMovesOnOneSqliteFile`.
-- [ ] 3.2 Confirm `tests/unit/test_move.py::test_move_atomic_on_failure` and the subtree-move refusal tests still pass; they evidence `MoveFile`'s atomicity rule on a transactional store.
+- [ ] 7.2 Confirm `tests/unit/test_move.py::test_move_atomic_on_failure` and the subtree-move refusal tests still pass; they evidence `MoveFile`'s atomicity rule on a transactional store.
 
-## 4. Verification
+## 8. Verification
 
-- [ ] 4.1 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and `uv run pytest -m isolate`; record the results.
-- [ ] 4.2 Run the hooks on the changed files and `uv run ruff check --no-fix`.
-- [ ] 4.3 Run `sdd-verify` for this change.
+- [ ] 8.1 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and `uv run pytest -m isolate`; record the results.
+- [ ] 8.2 Run the hooks on the changed files and `uv run ruff check --no-fix`.
+- [ ] 8.3 Run `sdd-verify` for this change.

@@ -41,10 +41,17 @@ Capabilities, in build-dependency order:
   A conformance test shows both guarantees on SQLite and PostgreSQL; a third-party store that claims to be transactional runs the same test.
 - **file-operations** — `MoveFile`'s atomicity rule and its "on a transactional store" scenario refer to the definition.
 - **file-operations** — `MoveFile`: a scenario with two VFS instances on one SQLite file, where two concurrent moves of the same file end as if one ran after the other.
+- **storage** — `MetadataCASSemantics`: a displacement to the trash prefix is a compare-and-swap on the occupant's path and deleted-or-live state, on every store.
+- **file-operations** — `MoveFile`: a move acts on the state of its source and occupants when it changes them; an occupant revived during the move makes the move refuse, an occupant that left is not displaced, and a source deleted or moved away raises `NotFoundError`.
+- **versioning** — `VersionGarbageCollection`, `RetentionPolicy`, `TierBasedRetention`: GC never deletes a file's current version or its newest content version, including one published while a sweep runs; `RetentionPolicy.keep_current_version` is removed.
+- **access-control** — `PermissionGranting`: of concurrent bootstrap calls on one namespace, exactly one succeeds.
+- **storage** — `PublishConditionedOnPathOwnership` (added): a publish advances the current-version pointer only while the file still owns the path the caller resolved.
+- **file-operations** — `PathOperationsTargetPathAtPublish` (added): `write`, `copy`, and `delete` act on the file that owns the path when the version is published.
 
 **Out of scope:**
 
-- PostgreSQL isolation level: it stays READ COMMITTED; row locks, conditional writes, and the unique path key meet the no-lost-update guarantee (see Open Questions).
+- The lost update between two concurrent index-profile changes (`migrate_profile`, `retire_profile`): only an operator can cause it, and a reindex recovers from it; recorded in design `RaceAudit`.
+- PostgreSQL isolation level: it stays READ COMMITTED; row locks, conditional writes, and the unique path key meet the no-lost-update guarantee (see Resolved Questions).
 - MongoDB transactions: the MongoDB store does not use them on any deployment, so it is not transactional; detecting a replica set when the store connects matters only if a later change implements them.
 - A retry for transactions other than `move` (protocol-surface-cleanup, decided with the user on 2026-10-09); with writing transactions opened immediate on SQLite, a write waits instead of failing on a stale read.
 - What a SQLite writer sees after waiting past `busy_timeout`: unchanged, the driver's error, as today.
@@ -70,28 +77,53 @@ Capabilities, in build-dependency order:
 - **Fix the SQLite transactions, not only the wording** (decided with the user on 2026-10-13).
   Install the begin hooks and translate `SQLITE_BUSY_SNAPSHOT` to `RetryableTransactionError`.
   The change protocol-surface-cleanup declined to translate `SQLITE_BUSY` because one SQLite connection per process serializes its writers, and said to revisit it if a multi-process SQLite deployment is supported; this change is that case, for the distinct stale-read code only.
+
 - **A separate change, after keyword-only-signatures and before operation-journal** (decided with the user on 2026-10-14).
   The fix is a storage behavior change, outside spec-outcomes-not-call-paths, which states for now only what holds.
   It must land before operation-journal, whose `undo` reads before it writes; after keyword-only-signatures, its new store code is keyword-only from the start.
+
 - **`BEGIN IMMEDIATE` for SQLite transactions that may write** (decided with the user on 2026-10-14).
   A deferred `BEGIN` makes every contended write fail and retry, because SQLite does not wait when a read transaction must become a write transaction; an immediate one makes the second writer wait.
   Read-only store calls keep the deferred form, so readers never take the write lock.
+
 - **One definition for both guarantees** (decided with the user on 2026-10-14).
   Every declared backend meets both guarantees or neither, so one definition states them; split it only when an adapter meets one without the other.
+
 - **No queryable member in this change** (decided with the user on 2026-10-14).
   The protocol declares only methods the library calls (storage `MetadataStoreProtocol`), and nothing calls one before operation-journal, which adds it.
+
 - **One user story** (decided with the user on 2026-10-14).
   Same guarantees on SQLite and PostgreSQL follows from defining a transactional store and making both stores meet the definition.
+
 - **The no-lost-update guarantee covers the records a transaction locked or changed with a conditional write** (decided with the user on 2026-10-14).
   PostgreSQL at READ COMMITTED does not protect a record a transaction read without a lock and then wrote unconditionally, so the guarantee names the records it does protect; on SQLite a writing transaction holds the write lock from its start, which protects every record.
   On PostgreSQL at READ COMMITTED, a row that did not exist when a transaction read is not protected: a file created under `/src/` while `/src/` moves to `/dst/` stays at its path.
   That outcome equals running the create after the move, so no change is lost; a file created at a destination path the move needs makes the move fail on the unique path key, as if the create ran first.
   Carried forward: operation-journal checks that its entry order still lets `undo` work in that case, and posix-filesystem-semantics locks a directory's row when directories become rows.
+
 - **Only `move` retries** (decided with the user on 2026-10-14, keeping the 2026-10-09 decision).
+
 - **The MongoDB store is not transactional** (decided with the user on 2026-10-14).
   It does not use MongoDB transactions on any deployment.
+
+- **Fix every race the audit found, in this change** (decided with the user on 2026-10-21).
+  Checking the read-before-write table against the code found races in `move`, in tier GC, in publishing after a move, and in the first-admin bootstrap; two reviews, one from a PostgreSQL view and one from a SQLite view, confirmed them and agreed the fixes (design `RaceAudit`).
+  The user story already promises that an operation never acts on a state another writer changed, so the fixes belong here.
+
+- **`move` decides from the records it locked, and a displacement is a compare-and-swap on the occupant's path and state; no lock by path** (decided with the user on 2026-10-21).
+  The locked records give the right outcome on SQLite and PostgreSQL; the compare-and-swap is what stops a wrong displacement on MongoDB, which has no locks.
+
+- **GC never deletes a file's current version or its newest content version, and `keep_current_version` is removed** (decided with the user on 2026-10-21).
+  No code path sets the field to false, the session history records no reason to, and a false value leaves a file pointing at a deleted version.
+
+- **The first-admin bootstrap is a single-use claim** (decided with the user on 2026-10-21).
+
+- **PostgreSQL stays at READ COMMITTED** (confirmed with the user on 2026-10-21, after the two reviews).
+  The worst races span two transactions, which no isolation level protects, and a stricter level needs a retry around every transaction.
+
+- **Publishing after a move is fixed here, not in operation-journal** (decided with the user on 2026-10-21; this changes the placement the user chose on 2026-10-02).
+  A write, copy, rollback, or delete that resolved a file before a concurrent move could publish onto that file at its new path, including the trash prefix (reproduced on SQLite). operation-journal specified the fix (`PublishConditionedOnPathOwnership`, `PathOperationsTargetPathAtPublish`); this change adopts both requirements without their journal clauses, so the race closes before operation-telemetry and operation-access-plans land. operation-journal drops both requirements when it rebases.
 
 ## Open Questions
 
 None.
-The design answers the two that the draft raised: which store calls open as writers (`ImmediateBeginForWriters`, writer by default), and which transactions read before they write on PostgreSQL and what protects each (`TransactionsThatReadBeforeTheyWrite`, checked by a task).

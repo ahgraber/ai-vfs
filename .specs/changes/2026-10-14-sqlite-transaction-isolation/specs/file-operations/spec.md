@@ -4,7 +4,7 @@
 
 ### Requirement: MoveFile
 
-> Previously: the atomicity rule named the stores "providing atomic multi-document transactions" by family; it now refers to a transactional store (storage `MetadataTransactions`).
+> Previously: the atomicity rule named the stores "providing atomic multi-document transactions" by family, and a move could refuse or displace an occupant from a state that another writer changed during the move.
 
 The system SHALL move (rename) a file within the same namespace by changing the file's path.
 The file SHALL keep its identity, its version history, its version numbers, and its current version; no version record is created by a move.
@@ -20,6 +20,10 @@ A move whose destination is owned by a live file SHALL be refused with `Destinat
 With `replace`, the live occupant SHALL be displaced to the trash prefix (`TrashPrefix`): it keeps its identity, history, and live state, its path becomes its trash path, its former path is recorded on the file, and the move's audit event names it.
 A destination owned by a tombstoned file SHALL be taken without `replace`: the tombstoned occupant is displaced to the trash prefix the same way and stays tombstoned.
 A file in the trash prefix SHALL be restorable by moving it to any path outside the trash prefix, subject to the same rules as any move, one file at a time: a directory-style source in the trash prefix SHALL be rejected with `ValueError` before any permission check or storage access, because each entry is governed by its former path, which a grants-only check cannot see.
+
+A move SHALL act on the state of the source and of each occupant at the moment it changes them, not on a state another writer changed after the move read it.
+On a transactional metadata store, an occupant that another writer revived during the move SHALL make the move refuse as for a live occupant, an occupant that left the destination path SHALL NOT be displaced, and a source that another writer deleted or moved away SHALL make the move raise `NotFoundError`.
+On every store, a displacement SHALL NOT apply to an occupant whose path or deleted-or-live state changed after the move read it (storage `MetadataCASSemantics`); on a store that is not transactional, the move then raises `ConflictError`.
 
 On a transactional metadata store (storage `MetadataTransactions`; SQLite, PostgreSQL) a move — single file or subtree, with or without `replace` — SHALL be atomic: after a mid-operation failure no file has changed path and no occupant has been tombstoned.
 On a metadata store that is not transactional (MongoDB) a subtree move or a `replace` move MAY be left partially applied — some files renamed, an occupant moved to the trash prefix but the source not yet renamed — but **no version SHALL be lost**: every file involved remains reachable at its source path, its destination path, or its trash path, with its history.
@@ -128,3 +132,55 @@ Serves: know-what-a-store-guarantees
 - **GIVEN** two VFS instances over one SQLite database, and file F at /a.md
 - **WHEN** one instance moves /a.md to /b.md while the other moves /a.md to /c.md
 - **THEN** one move succeeds and F is at its destination with its identity and history, and the other move raises `NotFoundError` for /a.md, as if it ran after the first
+
+#### Scenario: OccupantRevivedDuringMoveRefused
+
+- **GIVEN** file F at /notes/b.md and a tombstoned file G at /archive/notes/b.md, and a move of /notes/ to /archive/notes/ without `replace` that has read G as tombstoned
+- **WHEN** another writer publishes a new version of G before the move changes any path
+- **THEN** the move is refused (DestinationExistsError on a transactional store, ConflictError on MongoDB), G stays live at /archive/notes/b.md with its new version, and F stays at /notes/b.md
+
+#### Scenario: OccupantThatLeftIsNotDisplaced
+
+- **GIVEN** file F at /a.md and a file G at /b.md, and a move of /a.md to /b.md with `replace` that has read G at /b.md, on a transactional store
+- **WHEN** another principal moves G to /c.md before the move changes any path
+- **THEN** F is at /b.md, G stays at /c.md outside the trash prefix, and the move's audit event names no displaced file
+
+#### Scenario: SourceDeletedDuringMove
+
+- **GIVEN** file F at /a.md, and a move of /a.md to /b.md that has read F as live, on a transactional store
+- **WHEN** another principal deletes F before the move changes any path
+- **THEN** the move raises NotFoundError for /a.md, and F stays tombstoned at /a.md
+
+#### Scenario: SubtreeSourceEmptiedDuringMove
+
+- **GIVEN** files under /notes/, and a move of /notes/ to /archive/ that has listed them, on a transactional store
+- **WHEN** another principal moves every file under /notes/ elsewhere before the move changes any path
+- **THEN** the move raises NotFoundError for /notes/, and no file has changed path because of it
+
+## ADDED Requirements
+
+### Requirement: PathOperationsTargetPathAtPublish
+
+An operation that names only a path (`write`, `copy` for its destination, `delete`) SHALL act on the file that owns that path at the moment its version is published, or create a new file when no file owns it.
+A version SHALL NOT be published onto a file that no longer owns the named path; when a concurrent move has changed the owner between resolution and publish, the operation SHALL re-resolve the path and retry under `OptimisticConcurrency`.
+An operation that names a version (`rollback`) is anchored to the file identity that holds that version, as `OptimisticConcurrency` states.
+
+Serves: know-what-a-store-guarantees
+
+#### Scenario: WriteAfterConcurrentMoveLandsAtNamedPath
+
+- **GIVEN** file F at `/a.md`, and a write to `/a.md` that resolved F before a concurrent move of F to `/b.md` published
+- **WHEN** the write publishes
+- **THEN** F at `/b.md` is unchanged, and a new file owns `/a.md` at version 1 with the written content
+
+#### Scenario: WriteDoesNotFollowFileIntoTrash
+
+- **GIVEN** file G at `/b.md`, and a write to `/b.md` that resolved G before a concurrent `replace` move displaced G to the trash prefix
+- **WHEN** the write publishes
+- **THEN** G in the trash is unchanged, and the content lands on the file that now owns `/b.md`
+
+#### Scenario: WriteAfterMoveOntoNewOwner
+
+- **GIVEN** file F at `/a.md`, and a write to `/a.md` that resolved F before a concurrent move placed file H at `/a.md` (F moved away first)
+- **WHEN** the write publishes
+- **THEN** the content is a new version of H, and F is unchanged

@@ -1,6 +1,6 @@
 # Change Order
 
-Last reviewed: 2026-10-20 (`2026-10-17-boundary-and-correctness-fixes` archived)
+Last reviewed: 2026-10-21 (`2026-10-14-sqlite-transaction-isolation` adopted the publish-on-path-ownership requirements from `2026-10-02-operation-journal`)
 
 This file lists the active changes whose order matters, and why.
 Refer to a change by its directory name, never by its position in a list.
@@ -54,6 +54,8 @@ Delete this file when the remaining changes can apply and sync in any order.
 
 - `execution`: `ExecutionProtocol`: `2026-10-01-monty-v1-migration`, `2026-10-11-operation-telemetry`.
 - `file-operations`: `MoveFile`: `2026-10-01-monty-v1-migration`, `2026-10-14-sqlite-transaction-isolation`.
+- `file-operations`: `PathOperationsTargetPathAtPublish`: `2026-10-02-operation-journal`, `2026-10-14-sqlite-transaction-isolation`.
+- `storage`: `PublishConditionedOnPathOwnership`: `2026-10-02-operation-journal`, `2026-10-14-sqlite-transaction-isolation`.
 
 ## Not scheduled
 
