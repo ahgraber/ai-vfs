@@ -27,11 +27,11 @@ Each group is one commit.
 
 ## 2. Storage: the transactional-store contract
 
-- [ ] 2.1 Test module `tests/transaction_contract.py`: atomicity (a block that raises leaves no write) and no lost update (a second writer on a record the block locked waits, or the block's conditional write fails, or the block raises `RetryableTransactionError`), written so a third-party store can run it.
+- [x] 2.1 Test module `tests/transaction_contract.py`: atomicity (a block that raises leaves no write) and no lost update (a second writer on a record the block locked waits, or the block's conditional write fails, or the block raises `RetryableTransactionError`), written so a third-party store can run it.
   Run it from `tests/unit/test_sqlite_metadata.py` and `tests/integration/test_postgres_metadata.py`.
-- [ ] 2.2 Test: `tests/integration/test_postgres_metadata.py::test_locked_record_makes_other_writer_wait` — evidences `LockedPostgresRecordWaits`.
+- [x] 2.2 Test: `tests/integration/test_postgres_metadata.py::test_locked_record_makes_other_writer_wait` — evidences `LockedPostgresRecordWaits`.
 - [ ] 2.3 Check the table in design `TransactionsThatReadBeforeTheyWrite` against `src/vfs/vfs.py` and the stores; record any transaction that reads before it writes without a lock or a conditional write, and stop for the user if one exists.
-- [ ] 2.4 Update the MongoDB store's `transaction()` docstring to say the store is not transactional (storage `MetadataTransactions`).
+- [x] 2.4 Update the MongoDB store's `transaction()` docstring to say the store is not transactional (storage `MetadataTransactions`).
 
 ## 3. File operations
 

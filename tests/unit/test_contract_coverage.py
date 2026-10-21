@@ -38,7 +38,13 @@ BACKEND_FILES = {
     ],
 }
 
-CONTRACTS = ["store_collection_contract", "native_candidate_contract", "access_search_contract", "publish_contract"]
+CONTRACTS = [
+    "store_collection_contract",
+    "native_candidate_contract",
+    "access_search_contract",
+    "publish_contract",
+    "transaction_contract",
+]
 
 # (backend, contract, check) -> why that backend does not run it.  ``"*"`` excludes every check.
 EXCLUDED = {
@@ -47,6 +53,7 @@ EXCLUDED = {
         "counts SQL statements; Mongo runs one aggregation pipeline per call"
     ),
     ("mongo", "native_candidate_contract", "*"): "Mongo offers no native text search (native_text_search() is None)",
+    ("mongo", "transaction_contract", "*"): "the MongoDB store is not transactional",
 }
 
 

@@ -1088,10 +1088,11 @@ class MongoMetadataStore:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        """Yield at once, as ``MetadataStore.transaction`` allows for a store without transactions.
+        """Yield at once: this store is not transactional.
 
-        The store opens no session, even on a replica set, so no multi-document write rolls back as a
-        unit.  A caller must order its writes so that a partial failure destroys nothing.
+        The store opens no session, even on a replica set.  No multi-document write rolls back as
+        a unit, and a write made inside the block can commit over another writer's change.  A
+        caller must order its writes so that a partial failure destroys nothing.
         """
         yield
 

@@ -15,6 +15,7 @@ server is unreachable, so the default test run stays green without a database.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
 import os
@@ -23,10 +24,10 @@ import re
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
-from tests import native_candidate_contract, store_collection_contract
+from tests import native_candidate_contract, store_collection_contract, transaction_contract
 from tests.integration._postgres import migrated_database
 from tests.native_search_harness import native_search
-from tests.store_builders import create_file, utc_now
+from tests.store_builders import create_file, make_version, utc_now
 from tests.store_probes import set_search_meta
 from ulid import ULID
 
@@ -224,35 +225,68 @@ async def test_cas_conflict_at_write_site(pg_store):
 
 @pytest.mark.asyncio
 async def test_transaction_rollback_on_error(pg_store):
-    """TransactionRollbackOnError: a write inside transaction() that then raises rolls back
-    all writes performed within the transaction."""
-    base = FileMeta(
-        namespace_id="ns1",
-        path="/base.py",
-        current_version_id="v0",
-        current_version_number=1,
-        created_at=utc_now(),
-        updated_at=utc_now(),
-    )
-    await pg_store.put_file(file=base)
+    """TransactionRollbackOnError: a write inside a block that raises is not visible afterward."""
+    await transaction_contract.check_transaction_atomicity(pg_store)
 
-    with pytest.raises(RuntimeError):
+
+@pytest_asyncio.fixture
+async def other_pg_store(worker_dsn, pg_store):
+    """A second PostgresMetadataStore over ``pg_store``'s database, as a second process would hold it."""
+    from vfs.stores.postgres_metadata import PostgresMetadataStore
+
+    store = PostgresMetadataStore(worker_dsn)
+    await store.initialize()
+    yield store
+    await store.close()
+
+
+@pytest.mark.asyncio
+async def test_contract_no_lost_update_on_locked_record(pg_store, other_pg_store):
+    await transaction_contract.check_no_lost_update_on_locked_record(pg_store, other_store=other_pg_store)
+
+
+@pytest.mark.asyncio
+async def test_locked_record_makes_other_writer_wait(pg_store, other_pg_store):
+    """LockedPostgresRecordWaits: another writer's change to a locked file waits until the transaction ends."""
+    from pyleak import no_task_leaks
+    import sqlalchemy as sa
+
+    created = await create_file(pg_store, ns="ns1", path="/locked.md")
+    await pg_store.put_version(version=make_version("ns1", file_id=created.id, num=1), expected_version=0)
+    block_has_locked = asyncio.Event()
+    release_block = asyncio.Event()
+    other_updating = asyncio.Event()
+
+    def note_update(_conn, _cursor, statement, *_args) -> None:
+        # Fires before the statement runs, so the event is set before the UPDATE waits on the row lock.
+        if statement.lstrip().upper().startswith("UPDATE FILES"):
+            other_updating.set()
+
+    sa.event.listen(other_pg_store._engine.sync_engine, "before_cursor_execute", note_update)
+
+    async def block() -> None:
         async with pg_store.transaction():
-            await pg_store.put_file(
-                file=FileMeta(
-                    namespace_id="ns1",
-                    path="/in_txn.py",
-                    current_version_id="v1",
-                    current_version_number=1,
-                    created_at=utc_now(),
-                    updated_at=utc_now(),
-                )
-            )
-            raise RuntimeError("boom")
+            await pg_store.lock_files_for_update(file_ids=[created.id])
+            block_has_locked.set()
+            await release_block.wait()
 
-    # The pre-transaction write survives; the in-transaction write was rolled back.
-    assert await pg_store.get_file(namespace_id="ns1", path="/base.py") is not None
-    assert await pg_store.get_file(namespace_id="ns1", path="/in_txn.py") is None
+    async def other_writer() -> None:
+        await block_has_locked.wait()
+        await other_pg_store.put_version(
+            version=make_version("ns1", file_id=created.id, num=2, content_hash="other"), expected_version=1
+        )
+
+    async with no_task_leaks(action="raise"):
+        block_task = asyncio.create_task(block())
+        other_task = asyncio.create_task(other_writer())
+        await asyncio.wait_for(other_updating.wait(), timeout=10)
+        await asyncio.sleep(0.2)
+        other_waited = not other_task.done()
+        release_block.set()
+        await asyncio.wait_for(asyncio.gather(block_task, other_task), timeout=10)
+
+    assert other_waited
+    assert (await pg_store.get_file_by_id(file_id=created.id)).current_version_number == 2
 
 
 @pytest.mark.asyncio

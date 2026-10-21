@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy import update
-from tests import store_collection_contract
+from tests import store_collection_contract, transaction_contract
 from tests.store_builders import create_file, make_version, utc_now
 
 from vfs.errors import ConflictError, DestinationExistsError, RetryableTransactionError
@@ -948,12 +948,13 @@ async def test_stale_snapshot_write_is_retryable(two_sqlite_stores):
 @pytest.mark.asyncio
 async def test_transaction_rollback_on_error(sqlite_store):
     """TransactionRollbackOnError: a write inside a block that raises is not visible afterward."""
-    with pytest.raises(RuntimeError, match="abort"):
-        async with sqlite_store.transaction():
-            await create_file(sqlite_store, ns="ns", path="/f.md")
-            raise RuntimeError("abort")
+    await transaction_contract.check_transaction_atomicity(sqlite_store)
 
-    assert await sqlite_store.get_file(namespace_id="ns", path="/f.md") is None
+
+@pytest.mark.asyncio
+async def test_contract_no_lost_update_on_locked_record(two_sqlite_stores):
+    first, second = two_sqlite_stores
+    await transaction_contract.check_no_lost_update_on_locked_record(first, other_store=second)
 
 
 def _skew_store_clock(skew: timedelta, *, monkeypatch) -> None:
