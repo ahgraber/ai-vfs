@@ -75,6 +75,9 @@ _ConnectionBinding = tuple[asyncio.Task[Any], "BaseSqlMetadataStore", AsyncConne
 #: at most 999 parameters in one statement.
 _ID_CHUNK = 500
 
+#: Connection execution option that ``_operation`` sets to ``True`` for a call that never writes.
+READ_ONLY_OPTION = "aivfs_read_only"
+
 
 # Context is copied into child tasks, so consumers must also compare the owning task before
 # reusing a bound connection. A child task gets its own pooled connection. The binding also
@@ -195,7 +198,7 @@ class BaseSqlNativeTextSearch(abc.ABC):
             .order_by(versions.c.content_hash, path_order(files.c.path))
             .limit(limit + 1)
         )
-        async with self._store._operation():
+        async with self._store._operation(read_only=True):
             rows = (await self._store._db.execute(statement)).fetchall()
         return [
             (self._store._row_to_file(row), self._store._prefixed_row_to_version(row)) for row in rows[:limit]
@@ -226,7 +229,7 @@ class BaseSqlNativeTextSearch(abc.ABC):
                 sa.not_(sa.func.coalesce(decided, False)),
             )
         )
-        async with self._store._operation():
+        async with self._store._operation(read_only=True):
             return int(await self._store._db.scalar(statement) or 0)
 
     async def _profiles(self) -> tuple[str, list[str]]:
@@ -274,9 +277,6 @@ class BaseSqlMetadataStore(abc.ABC):
         The expression reads the column's current value in the same statement that writes it.
         """
 
-    async def _post_connect(self, conn: AsyncConnection) -> None:  # noqa: B027 — intentional no-op default
-        """Run dialect-specific setup on a freshly opened connection (default: no-op)."""
-
     # --- Lifecycle ---
 
     async def initialize(self) -> None:
@@ -288,7 +288,6 @@ class BaseSqlMetadataStore(abc.ABC):
         """
         self._engine = self._create_engine()
         async with self._engine.begin() as conn:
-            await self._post_connect(conn)
             await conn.run_sync(metadata.create_all)
             self._last_connection = conn
 
@@ -314,12 +313,16 @@ class BaseSqlMetadataStore(abc.ABC):
     # --- Internal helpers ---
 
     @asynccontextmanager
-    async def _operation(self) -> AsyncIterator[None]:
+    async def _operation(self, *, read_only: bool = False) -> AsyncIterator[None]:
         """Bind one pooled transaction to the current operation or reuse its task transaction.
 
         Every statement and commit passes through here, so a driver error that
         ``_is_retryable`` accepts becomes ``RetryableTransactionError`` where it occurs:
-        in a statement, in a row lock, or at commit.
+        at BEGIN, in a statement, in a row lock, or at commit.
+
+        ``read_only`` marks a call that never writes.  It sets the ``READ_ONLY_OPTION`` execution
+        option on the new connection, so a dialect's begin hook can open a transaction that takes
+        no write lock.  A call that joins its task's transaction ignores the flag.
         """
         try:
             binding = _connection_binding.get()
@@ -329,13 +332,15 @@ class BaseSqlMetadataStore(abc.ABC):
                 return
             if self._engine is None:
                 raise RuntimeError(f"{type(self).__name__} is not initialized; call initialize() first")
-            async with self._engine.begin() as conn:
-                token = _connection_binding.set((current, self, conn))
-                try:
-                    yield
-                finally:
-                    self._last_connection = conn
-                    _connection_binding.reset(token)
+            async with self._engine.connect() as conn:
+                await conn.execution_options(**{READ_ONLY_OPTION: read_only})
+                async with conn.begin():
+                    token = _connection_binding.set((current, self, conn))
+                    try:
+                        yield
+                    finally:
+                        self._last_connection = conn
+                        _connection_binding.reset(token)
         except sa.exc.DBAPIError as exc:
             if not self._is_retryable(exc):
                 raise
@@ -426,7 +431,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_file(self, *, namespace_id: str, path: str) -> FileMeta | None:
         """Implement ``MetadataStore.get_file``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             row = (
                 await self._db.execute(select(files).where(files.c.namespace_id == namespace_id, files.c.path == path))
             ).first()
@@ -436,7 +441,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_file_by_id(self, *, file_id: str) -> FileMeta | None:
         """Implement ``MetadataStore.get_file_by_id``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             row = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
         return None if row is None else self._row_to_file(row)
 
@@ -565,7 +570,7 @@ class BaseSqlMetadataStore(abc.ABC):
             predicates.append(sql_visible_predicate(read_rules, path_column=_permission_path()))
         if after is not None:
             predicates.append(path_order(files.c.path) > after)
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (
                 await self._db.execute(
                     select(files).where(*predicates).order_by(path_order(files.c.path)).limit(limit + 1)
@@ -633,7 +638,7 @@ class BaseSqlMetadataStore(abc.ABC):
             .order_by(path_order(ranked.c._child_name), ranked.c._child_is_dir)
             .limit(limit + 1)
         )
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (await self._db.execute(statement)).fetchall()
         items: list[FileMeta | DirectoryEntry] = [
             DirectoryEntry(path=f"{prefix}{row._child_name}/") if row._child_is_dir else self._row_to_file(row)
@@ -667,7 +672,7 @@ class BaseSqlMetadataStore(abc.ABC):
             .order_by(path_order(files.c.path))
             .limit(limit + 1)
         )
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (await self._db.execute(statement)).fetchall()
         return [(self._row_to_file(row), self._prefixed_row_to_version(row)) for row in rows[:limit]], len(
             rows
@@ -821,7 +826,7 @@ class BaseSqlMetadataStore(abc.ABC):
             stmt = stmt.order_by(versions.c.version_number.desc()).limit(1)
         else:
             stmt = stmt.where(versions.c.version_number == version_number)
-        async with self._operation():
+        async with self._operation(read_only=True):
             row = (await self._db.execute(stmt)).first()
         if row is None:
             return None
@@ -839,7 +844,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if after is not None:
             stmt = stmt.where(versions.c.version_number < after)
         stmt = stmt.order_by(versions.c.version_number.desc()).limit(limit + 1)
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (await self._db.execute(stmt)).fetchall()
         return [self._row_to_version(row) for row in rows[:limit]], len(rows) > limit
 
@@ -852,7 +857,7 @@ class BaseSqlMetadataStore(abc.ABC):
                 .join(files, _current_version_of_file())
                 .where(files.c.namespace_id == namespace_id, files.c.id.in_(file_ids[offset : offset + _ID_CHUNK]))
             )
-            async with self._operation():
+            async with self._operation(read_only=True):
                 rows = (await self._db.execute(statement)).fetchall()
             result.update((row.file_id, self._row_to_version(row)) for row in rows)
         return result
@@ -874,7 +879,7 @@ class BaseSqlMetadataStore(abc.ABC):
         ]
         if after is not None:
             predicates.append(files.c.id > after)
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (
                 await self._db.execute(select(files).where(*predicates).order_by(files.c.id).limit(limit))
             ).fetchall()
@@ -892,7 +897,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_permissions(self, *, principal_id: str, namespace_id: str) -> list[Permission]:
         """Implement ``MetadataStore.get_permissions``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (
                 await self._db.execute(
                     select(permissions).where(
@@ -944,7 +949,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
         The test for ``admin`` runs in Python over every grant row of the namespace.
         """
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (
                 await self._db.execute(
                     select(permissions.c.operations).where(permissions.c.namespace_id == namespace_id)
@@ -1013,7 +1018,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def resolve_name(self, *, entity_type: str, display_name: str) -> str | None:
         """Implement ``MetadataStore.resolve_name``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             row = (
                 await self._db.execute(
                     select(names.c.entity_id).where(
@@ -1057,7 +1062,7 @@ class BaseSqlMetadataStore(abc.ABC):
         file_select = file_select.order_by(files.c.namespace_id, files.c.id).limit(limit + 1)
 
         reclaimable = []
-        async with self._operation():
+        async with self._operation(read_only=True):
             file_rows = (await self._db.execute(file_select)).fetchall()
             for file_row in file_rows[:limit]:
                 content = sa.and_(
@@ -1122,7 +1127,7 @@ class BaseSqlMetadataStore(abc.ABC):
         if after is not None:
             after_namespace, after_file_id = parse_file_gc_cursor(after)
             stmt = stmt.where(sa.tuple_(files.c.namespace_id, files.c.id) > (after_namespace, after_file_id))
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (await self._db.execute(stmt.order_by(files.c.namespace_id, files.c.id).limit(limit))).fetchall()
         page = [self._row_to_file(row) for row in rows]
         cursor = (
@@ -1155,7 +1160,7 @@ class BaseSqlMetadataStore(abc.ABC):
             if position is not None:
                 stmt = stmt.where(sa.tuple_(versions.c.created_at, versions.c.version_number) > position)
             stmt = stmt.order_by(versions.c.created_at, versions.c.version_number).limit(DEFAULT_PAGE_SIZE)
-            async with self._operation():
+            async with self._operation(read_only=True):
                 rows = (await self._db.execute(stmt)).fetchall()
             for row in rows:
                 yield self._row_to_version(row)
@@ -1172,7 +1177,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def has_version_references(self, *, content_hash: str) -> bool:
         """Implement ``MetadataStore.has_version_references``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             row = (
                 await self._db.execute(select(versions.c.id).where(versions.c.content_hash == content_hash).limit(1))
             ).first()
@@ -1233,7 +1238,7 @@ class BaseSqlMetadataStore(abc.ABC):
         ]
         if after is not None:
             predicates.append(blobs.c.content_hash > after)
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (
                 await self._db.execute(
                     select(blobs.c.content_hash).where(*predicates).order_by(blobs.c.content_hash).limit(limit)
@@ -1300,7 +1305,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def list_registered_blob_hashes(self) -> list[str]:
         """Implement ``MetadataStore.list_registered_blob_hashes``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             rows = (await self._db.execute(select(blobs.c.content_hash).order_by(blobs.c.content_hash))).fetchall()
         return [row.content_hash for row in rows]
 
@@ -1341,7 +1346,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_gc_cursor(self, *, key: str) -> str | None:
         """Implement ``MetadataStore.get_gc_cursor``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             return await self._db.scalar(select(gc_progress.c.cursor).where(gc_progress.c.name == key))
 
     async def set_gc_cursor(self, *, key: str, cursor: str | None) -> None:
@@ -1358,7 +1363,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_reindex_cursor(self, *, key: str) -> str | None:
         """Implement ``MetadataStore.get_reindex_cursor``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             return await self._db.scalar(select(reindex_progress.c.cursor).where(reindex_progress.c.key == key))
 
     async def set_reindex_cursor(self, *, key: str, cursor: str | None) -> None:
@@ -1380,7 +1385,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def get_index_profile(self, *, provider_key: str) -> tuple[str, set[str]] | None:
         """Implement ``MetadataStore.get_index_profile``."""
-        async with self._operation():
+        async with self._operation(read_only=True):
             row = (
                 await self._db.execute(select(index_profiles).where(index_profiles.c.provider_key == provider_key))
             ).first()

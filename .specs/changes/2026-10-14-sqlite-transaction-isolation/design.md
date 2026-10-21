@@ -21,7 +21,8 @@
 On connect, the hook sets the driver connection's `isolation_level` to `None`, so the driver sends no `BEGIN` of its own, and sets `PRAGMA busy_timeout`.
 On begin, the hook sends `BEGIN IMMEDIATE`, unless the current store call is marked read-only, in which case it sends `BEGIN` (deferred).
 `transaction()` blocks are never read-only.
-A store method marks itself read-only through a flag on `_operation`; the flag reaches the begin hook through a context variable, because the hook receives only the connection.
+A store method marks itself read-only through a flag on `_operation`; the flag reaches the begin hook as an execution option on the new connection, which the hook receives.
+The connect hook also sets WAL mode, because SQLite refuses to change the journal mode inside the transaction that the begin hook opens.
 Every store method that writes keeps the default.
 
 **Rationale:**
@@ -92,8 +93,8 @@ Task 2.3 confirms the table against the code.
 
 ```text
 store call / transaction() block
-  └─ SQLMetadataStore._operation(read_only=...)      sets the context variable
-       └─ engine.begin()
+  └─ SQLMetadataStore._operation(read_only=...)      sets the read-only execution option
+       └─ engine.connect() → execution option → conn.begin()
             └─ begin hook (SQLite only)
                  ├─ read-only call  → BEGIN             (deferred; reads a WAL snapshot)
                  └─ otherwise       → BEGIN IMMEDIATE   (write lock; waits up to busy_timeout)

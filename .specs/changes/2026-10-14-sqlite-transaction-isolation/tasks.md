@@ -10,20 +10,20 @@ Each group is one commit.
 
 ## 1. Storage: SQLite transactions
 
-- [ ] 1.1 Test (fails before 1.2): `tests/unit/test_sqlite_metadata.py::test_second_writer_waits_for_an_open_transaction` — two `SQLiteMetadataStore` instances over one database file; a `transaction()` on the first reads file F; the second store changes F while the block is open; the block then changes F from what it read.
+- [x] 1.1 Test (fails before 1.2): `tests/unit/test_sqlite_metadata.py::test_second_writer_waits_for_an_open_transaction` — two `SQLiteMetadataStore` instances over one database file; a `transaction()` on the first reads file F; the second store changes F while the block is open; the block then changes F from what it read.
   Assert the second change completes only after the block ends, and both changes are present in that order.
   Evidences `MetadataTransactions` / `SecondSqliteWriterWaits`.
-- [ ] 1.2 Install the connect and begin hooks on the SQLite store's sync engine (design `ImmediateBeginForWriters`): driver `isolation_level` `None`, `PRAGMA busy_timeout` 5000, `BEGIN IMMEDIATE` unless the call is marked read-only.
-- [ ] 1.3 Add the read-only flag to `SQLMetadataStore._operation` and mark the read-only store methods; `transaction()` blocks stay writers.
-- [ ] 1.4 Test: `tests/unit/test_sqlite_metadata.py::test_read_only_calls_do_not_wait_for_a_writer` — while another store on the same file holds the write lock in an open block, every method marked read-only completes before the block ends.
+- [x] 1.2 Install the connect and begin hooks on the SQLite store's sync engine (design `ImmediateBeginForWriters`): driver `isolation_level` `None`, `PRAGMA busy_timeout` 5000, `BEGIN IMMEDIATE` unless the call is marked read-only.
+- [x] 1.3 Add the read-only flag to `SQLMetadataStore._operation` and mark the read-only store methods; `transaction()` blocks stay writers.
+- [x] 1.4 Test: `tests/unit/test_sqlite_metadata.py::test_read_only_calls_do_not_wait_for_a_writer` — while another store on the same file holds the write lock in an open block, every method marked read-only completes before the block ends.
   Evidences the read-only write-site of design `ImmediateBeginForWriters`.
-- [ ] 1.5 Test: `tests/unit/test_sqlite_metadata.py::test_stale_snapshot_write_is_retryable` — a call marked read-only that reads F, a second connection that commits a change to F, then a write in the first call: the store raises `RetryableTransactionError` and the driver's error is its cause, not the error the caller sees.
+- [x] 1.5 Test: `tests/unit/test_sqlite_metadata.py::test_stale_snapshot_write_is_retryable` — a call marked read-only that reads F, a second connection that commits a change to F, then a write in the first call: the store raises `RetryableTransactionError` and the driver's error is its cause, not the error the caller sees.
   The test reaches the read-only path directly; no public behavior creates it.
   Evidences the stale-read clause of `MetadataTransactions`.
-- [ ] 1.6 Override `_is_retryable` in the SQLite store to accept extended code 517 only (design `StaleReadIsRetryable`).
-- [ ] 1.7 Test: `tests/unit/test_sqlite_metadata.py::test_transaction_rollback_on_error` — a write inside `transaction()` that then raises leaves no write visible.
+- [x] 1.6 Override `_is_retryable` in the SQLite store to accept extended code 517 only (design `StaleReadIsRetryable`).
+- [x] 1.7 Test: `tests/unit/test_sqlite_metadata.py::test_transaction_rollback_on_error` — a write inside `transaction()` that then raises leaves no write visible.
   Evidences `TransactionRollbackOnError` on SQLite (PostgreSQL already has `test_transaction_rollback_on_error`).
-- [ ] 1.8 Update the SQLite store's module docstring: the begin hooks, the read-only mark, `busy_timeout`, and why a busy timeout is not retryable.
+- [x] 1.8 Update the SQLite store's module docstring: the begin hooks, the read-only mark, `busy_timeout`, and why a busy timeout is not retryable.
 
 ## 2. Storage: the transactional-store contract
 

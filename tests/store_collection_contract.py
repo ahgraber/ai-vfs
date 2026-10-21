@@ -764,8 +764,8 @@ async def check_sql_read_leaves_no_open_transaction(store: Any) -> None:
 async def check_child_listing_issues_one_statement_per_page(vfs: Any, *, monkeypatch: pytest.MonkeyPatch) -> None:
     """ChildrenPaged, ChildListingDoesNotScanSubtree: 250 children in pages of 100, one SQL statement each.
 
-    Takes an initialized ``VFS`` over a SQL metadata store; counts the statements each
-    ``list_children`` store call sends to the engine.
+    Takes an initialized ``VFS`` over a SQL metadata store; counts the statements other than ``BEGIN``
+    that each ``list_children`` store call sends to the engine.
     """
     import sqlalchemy as sa
     from tests.bulk_seed import seed_files
@@ -784,8 +784,9 @@ async def check_child_listing_issues_one_statement_per_page(vfs: Any, *, monkeyp
     inside_call = False
     original = vfs._meta.list_children
 
-    def record(*_args):
-        if inside_call:
+    def record(_conn, _cursor, statement, *_args):
+        # A store may open its transaction with a SQL ``BEGIN`` (SQLite does); that reads no metadata.
+        if inside_call and not statement.lstrip().upper().startswith("BEGIN"):
             statements_per_call[-1] += 1
 
     async def spy(*args, **kwargs):

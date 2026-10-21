@@ -1,4 +1,17 @@
-"""SQLite-backed metadata store, expressed on the shared SQLAlchemy Core schema."""
+"""SQLite-backed metadata store, expressed on the shared SQLAlchemy Core schema.
+
+Transactions include their reads.  Two engine hooks take transaction control from the driver: the
+connect hook turns off the driver's own ``BEGIN`` and sets ``busy_timeout`` to 5 seconds, and the
+begin hook opens each transaction.  A store call marked read-only opens with a deferred ``BEGIN``
+and reads a WAL snapshot without waiting for writers.  Every other call, and every
+``transaction()`` block, opens with ``BEGIN IMMEDIATE``: it takes the write lock before its first
+read, so a second writer on the same database file waits for it to commit and then reads its result.
+
+A writer that waits past ``busy_timeout`` gets the driver's ``SQLITE_BUSY`` error, which is not
+retryable: a new attempt waits for the same lock again.  ``SQLITE_BUSY_SNAPSHOT``, a write in a
+deferred transaction over a snapshot that another connection changed, becomes
+``RetryableTransactionError``.
+"""
 
 from __future__ import annotations
 
@@ -11,14 +24,14 @@ from typing import Any, Callable
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from ulid import ULID
 
 from vfs.models import FullTextMatchMode, Permission, SearchArtifact
 from vfs.search._literal import MIN_LITERAL_LENGTH
 from vfs.stores.schema import search_text_artifacts, versions
-from vfs.stores.sql_metadata import BaseSqlMetadataStore, BaseSqlNativeTextSearch
+from vfs.stores.sql_metadata import READ_ONLY_OPTION, BaseSqlMetadataStore, BaseSqlNativeTextSearch
 
 _log = logging.getLogger(__name__)
 
@@ -51,6 +64,31 @@ def _fts_table(name: str) -> sa.TableClause:
 #: Trigram FTS5 table (REGEX) and word FTS5 table (FULLTEXT), both derived from ``raw_text``.
 _SEARCH_FTS = _fts_table("search_fts")
 _SEARCH_FTS_WORDS = _fts_table("search_fts_words")
+
+
+#: Milliseconds a writer waits for another connection's write lock before SQLite raises ``SQLITE_BUSY``.
+_BUSY_TIMEOUT_MS = 5000
+
+
+def _on_connect(dbapi_connection: Any, connection_record: Any) -> None:
+    """Hand transaction control to the begin hook, and set the busy timeout and write-ahead logging.
+
+    With ``isolation_level`` ``None`` the driver sends no ``BEGIN`` of its own.  WAL mode is set
+    here, outside any transaction, because SQLite refuses to change the journal mode inside one.
+    """
+    dbapi_connection.isolation_level = None
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        cursor.execute("PRAGMA journal_mode=WAL")
+    finally:
+        cursor.close()
+
+
+def _on_begin(conn: sa.Connection) -> None:
+    """Open each transaction: deferred for a read-only call, ``IMMEDIATE`` for every other call."""
+    read_only = conn.get_execution_options().get(READ_ONLY_OPTION, False)
+    conn.exec_driver_sql("BEGIN" if read_only else "BEGIN IMMEDIATE")
 
 
 def _serving_first(source: Any, *, serving: str) -> sa.ColumnElement:
@@ -172,7 +210,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             .order_by(ranked.c.content_hash)
             .limit(limit)
         )
-        async with self._store._operation():
+        async with self._store._operation(read_only=True):
             rows = (await self._store._db.execute(statement)).fetchall()
         return [(row.content_hash, row.raw_text) for row in rows]
 
@@ -232,7 +270,7 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             .order_by(ranked.c.score.desc(), ranked.c.content_hash)
             .limit(limit)
         )
-        async with self._store._operation():
+        async with self._store._operation(read_only=True):
             rows = (await self._store._db.execute(statement)).fetchall()
         return [(row.content_hash, float(row.score)) for row in rows]
 
@@ -289,17 +327,28 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
         if self._db_path == ":memory:":
             # A named shared-cache database survives pooled checkouts while the size-one pool
             # keeps SQLite's development profile serial and transaction-safe.
-            return create_async_engine(
+            engine = create_async_engine(
                 f"sqlite+aiosqlite:///file:{self._memory_name}?mode=memory&cache=shared&uri=true",
                 poolclass=AsyncAdaptedQueuePool,
                 pool_size=1,
                 max_overflow=0,
             )
-        return create_async_engine(
-            f"sqlite+aiosqlite:///{self._db_path}",
-            pool_size=self._pool_size,
-            max_overflow=0,
-        )
+        else:
+            engine = create_async_engine(
+                f"sqlite+aiosqlite:///{self._db_path}",
+                pool_size=self._pool_size,
+                max_overflow=0,
+            )
+        sa.event.listen(engine.sync_engine, "connect", _on_connect)
+        sa.event.listen(engine.sync_engine, "begin", _on_begin)
+        return engine
+
+    def _is_retryable(self, exc: sa.exc.DBAPIError) -> bool:
+        """Accept only ``SQLITE_BUSY_SNAPSHOT``: a write over a read snapshot that another connection changed.
+
+        ``SQLITE_BUSY`` after ``busy_timeout`` is not retryable: a new attempt waits for the same lock again.
+        """
+        return getattr(exc.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY_SNAPSHOT
 
     @property
     def _dialect_insert(self) -> Callable[..., Any]:
@@ -312,10 +361,6 @@ class SQLiteMetadataStore(BaseSqlMetadataStore):
             f"$.{json.dumps(provider_key)}",
             sa.func.json(sa.literal(json.dumps(value), sa.Text)),
         )
-
-    async def _post_connect(self, conn: AsyncConnection) -> None:
-        """Enable write-ahead logging; the setting persists in a file-backed database."""
-        await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
 
     async def initialize(self) -> None:
         """Implement ``MetadataStore.initialize``, then set up the FTS5 tables.

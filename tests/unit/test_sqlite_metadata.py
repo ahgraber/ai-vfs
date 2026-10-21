@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+import sqlite3
 
 from pyleak import no_task_leaks
 import pytest
+import pytest_asyncio
+import sqlalchemy as sa
 from sqlalchemy import update
 from tests import store_collection_contract
 from tests.store_builders import create_file, make_version, utc_now
 
-from vfs.errors import ConflictError, DestinationExistsError
+from vfs.errors import ConflictError, DestinationExistsError, RetryableTransactionError
 from vfs.models import (
     AuditEvent,
     FileMeta,
+    FullTextMatchMode,
     Permission,
     RetentionPolicy,
     VersionMeta,
@@ -784,6 +788,172 @@ class TestConcurrencyAndIsolation:
         await asyncio.wait_for(child_task, timeout=1)
         assert child_connection is not None
         assert child_connection is not parent_connection
+
+
+@pytest_asyncio.fixture
+async def two_sqlite_stores(tmp_path):
+    """Two initialized SQLite stores over one database file, as two VFS processes would hold them."""
+    db_path = str(tmp_path / "shared.db")
+    first, second = SQLiteMetadataStore(db_path), SQLiteMetadataStore(db_path)
+    await first.initialize()
+    await second.initialize()
+    try:
+        yield first, second
+    finally:
+        try:
+            await first.close()
+        finally:
+            await second.close()
+
+
+async def _version_hashes(store: SQLiteMetadataStore, *, file_id: str) -> list[str]:
+    """Return the content hash of each version of the file, oldest first."""
+    page, _ = await store.list_versions(file_id=file_id, limit=10)
+    return [version.content_hash for version in reversed(page)]
+
+
+@pytest.mark.asyncio
+async def test_second_writer_waits_for_an_open_transaction(two_sqlite_stores):
+    """SecondSqliteWriterWaits: a transaction that has read F holds the database against a second store's write."""
+    first, second = two_sqlite_stores
+    file_meta = await create_file(first, ns="ns", path="/f.md")
+    block_has_read = asyncio.Event()
+    release_block = asyncio.Event()
+    other_began = asyncio.Event()
+
+    def note_begin(_conn, _cursor, statement, *_args) -> None:
+        # Fires before the statement runs, so the event is set before the second writer's BEGIN waits.
+        if statement.startswith("BEGIN"):
+            other_began.set()
+
+    sa.event.listen(second._engine.sync_engine, "before_cursor_execute", note_begin)
+
+    async def write_next_version(store: SQLiteMetadataStore, *, content_hash: str) -> None:
+        current = await store.get_file(namespace_id="ns", path="/f.md")
+        number = current.current_version_number
+        await store.put_version(
+            version=_version("ns", file_id=file_meta.id, num=number + 1, content_hash=content_hash),
+            expected_version=number,
+        )
+
+    async def block() -> None:
+        async with first.transaction():
+            await first.get_file(namespace_id="ns", path="/f.md")
+            block_has_read.set()
+            await release_block.wait()
+            await write_next_version(first, content_hash="block")
+
+    async def other_writer() -> None:
+        await block_has_read.wait()
+        async with second.transaction():
+            await write_next_version(second, content_hash="other")
+
+    async with no_task_leaks(action="raise"):
+        block_task = asyncio.create_task(block())
+        other_task = asyncio.create_task(other_writer())
+        await other_began.wait()
+        await asyncio.sleep(0.2)
+        other_waited = not other_task.done()
+        release_block.set()
+        await asyncio.wait_for(asyncio.gather(block_task, other_task), timeout=5)
+
+    assert other_waited
+    assert await _version_hashes(first, file_id=file_meta.id) == ["block", "other"]
+
+
+@pytest.mark.asyncio
+async def test_read_only_calls_do_not_wait_for_a_writer(two_sqlite_stores):
+    """Every store call marked read-only completes while another store holds the write lock."""
+    first, second = two_sqlite_stores
+    file_meta = await create_file(first, ns="ns", path="/f.md")
+    await first.put_version(version=_version("ns", file_id=file_meta.id, num=1), expected_version=0)
+    search = first.native_text_search()
+    assert search is not None
+    writer_holds_lock = asyncio.Event()
+    release_writer = asyncio.Event()
+
+    async def writer() -> None:
+        async with second.transaction():
+            await create_file(second, ns="ns", path="/locked.md")
+            writer_holds_lock.set()
+            await release_writer.wait()
+
+    async def every_read_only_call() -> None:
+        await first.get_file(namespace_id="ns", path="/f.md")
+        await first.get_file_by_id(file_id=file_meta.id)
+        await first.list_dir(namespace_id="ns", directory="/", limit=10)
+        await first.list_children(namespace_id="ns", directory="/", limit=10)
+        await first.list_search_files(namespace_id="ns", scope="/", limit=10)
+        await first.get_version(file_id=file_meta.id)
+        await first.list_versions(file_id=file_meta.id, limit=10)
+        await first.get_current_versions(namespace_id="ns", file_ids=[file_meta.id])
+        await first.list_files_for_reindex(namespace_id="ns", scope="/", after=None, limit=10)
+        await first.get_permissions(principal_id="p", namespace_id="ns")
+        await first.check_permission(principal_id="p", namespace_id="ns", path="/f.md", operation="read")
+        await first.has_any_admin(namespace_id="ns")
+        await first.resolve_name(entity_type="principal", display_name="nobody")
+        await first.list_reclaimable_versions(policy=RetentionPolicy(), limit=10)
+        await first.list_files_for_gc(namespace_id="ns", after=None, limit=10)
+        async for _ in first.iter_versions_for_gc(namespace_id="ns", file_id=file_meta.id):
+            pass
+        await first.has_version_references(content_hash="hash1")
+        await first.list_reclaimable_blobs(grace=timedelta(0), after=None, limit=10)
+        await first.list_registered_blob_hashes()
+        await first.get_gc_cursor(key="gc")
+        await first.get_reindex_cursor(key="reindex")
+        await first.get_index_profile(provider_key=search.provider_key)
+        await search.accepted_params_hashes()
+        await search.regex_candidates(namespace_id="ns", scope="/", literal="text", limit=10)
+        await search.fulltext_candidates(
+            namespace_id="ns", scope="/", query="text", match_mode=FullTextMatchMode.ALL, limit=10
+        )
+        await search.visible_occurrences(namespace_id="ns", scope="/", content_hashes=["hash1"], limit=10)
+        await search.count_search_stragglers(
+            namespace_id="ns", scope="/", read_rules=[], accepted_params_hashes={search.params_hash}
+        )
+
+    async with no_task_leaks(action="raise"):
+        writer_task = asyncio.create_task(writer())
+        await writer_holds_lock.wait()
+        reads_task = asyncio.create_task(every_read_only_call())
+        done, _ = await asyncio.wait({reads_task}, timeout=2)
+        release_writer.set()
+        await asyncio.wait_for(asyncio.gather(writer_task, reads_task), timeout=10)
+
+    assert reads_task in done
+
+
+@pytest.mark.asyncio
+async def test_stale_snapshot_write_is_retryable(two_sqlite_stores):
+    """A read-only call that writes over a snapshot another connection changed raises RetryableTransactionError."""
+    first, second = two_sqlite_stores
+    file_meta = await create_file(first, ns="ns", path="/f.md")
+
+    with pytest.raises(RetryableTransactionError) as raised:
+        async with first._operation(read_only=True):
+            await first.get_file(namespace_id="ns", path="/f.md")
+            await second.put_version(
+                version=_version("ns", file_id=file_meta.id, num=1, content_hash="other"), expected_version=0
+            )
+            await first.put_version(
+                version=_version("ns", file_id=file_meta.id, num=1, content_hash="stale"), expected_version=0
+            )
+
+    cause = raised.value.__cause__
+    assert isinstance(cause, sa.exc.DBAPIError)
+    assert cause.orig.sqlite_errorcode == sqlite3.SQLITE_BUSY_SNAPSHOT
+    assert await _version_hashes(first, file_id=file_meta.id) == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_transaction_rollback_on_error(sqlite_store):
+    """TransactionRollbackOnError: a write inside a block that raises is not visible afterward."""
+    with pytest.raises(RuntimeError, match="abort"):
+        async with sqlite_store.transaction():
+            await create_file(sqlite_store, ns="ns", path="/f.md")
+            raise RuntimeError("abort")
+
+    assert await sqlite_store.get_file(namespace_id="ns", path="/f.md") is None
 
 
 def _skew_store_clock(skew: timedelta, *, monkeypatch) -> None:

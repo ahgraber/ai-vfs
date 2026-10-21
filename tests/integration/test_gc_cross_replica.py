@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import blake3
 from pyleak import no_task_leaks
@@ -146,6 +147,8 @@ async def test_publish_during_sweep_never_loses(replicas, monkeypatch):
 async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
     """ReviveDuringSweepNeverLoses: GC reclaims between the writer's put and its publish.
 
+    The writer pauses before it opens its publish transaction: on SQLite that transaction holds
+    the write lock from its start, so GC could not run while the writer paused inside it.
     The writer's in-transaction re-touch then fails, so it restarts from registration and
     re-stores the bytes instead of publishing a version over deleted content.
     """
@@ -154,18 +157,28 @@ async def test_revive_during_sweep_never_loses(replicas, monkeypatch):
     content = b"content revived while GC sweeps it"
 
     writer_paused, release_writer = asyncio.Event(), asyncio.Event()
+    original_transaction = writer._meta.transaction
     original_retouch = writer._meta.retouch_blob_in_txn
+    transactions_opened = 0
     retouch_calls = 0
 
-    async def pause_before_first_retouch(*, content_hash):
-        nonlocal retouch_calls
-        retouch_calls += 1
-        if retouch_calls == 1:
+    @asynccontextmanager
+    async def pause_before_first_transaction():
+        nonlocal transactions_opened
+        transactions_opened += 1
+        if transactions_opened == 1:
             writer_paused.set()
             await release_writer.wait()
+        async with original_transaction():
+            yield
+
+    async def count_retouch(*, content_hash):
+        nonlocal retouch_calls
+        retouch_calls += 1
         return await original_retouch(content_hash=content_hash)
 
-    monkeypatch.setattr(writer._meta, "retouch_blob_in_txn", pause_before_first_retouch)
+    monkeypatch.setattr(writer._meta, "transaction", pause_before_first_transaction)
+    monkeypatch.setattr(writer._meta, "retouch_blob_in_txn", count_retouch)
 
     async with no_task_leaks(action="raise"), asyncio.timeout(_ACT_TIMEOUT_SECONDS):
         write_task = asyncio.create_task(
