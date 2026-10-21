@@ -9,6 +9,7 @@
 The system SHALL move (rename) a file within the same namespace by changing the file's path.
 The file SHALL keep its identity, its version history, its version numbers, and its current version; no version record is created by a move.
 A directory-style source (a path ending in `/`) SHALL move every live file under that prefix to the corresponding path under the destination prefix as one operation.
+A move whose source and destination differ in whether they end in `/` SHALL be rejected with `ValueError` before any permission check or storage access, because one names a directory and the other a file.
 A directory-style move whose destination is the source itself or lies under it SHALL be rejected with `ValueError` before any permission check or storage access.
 Because grants are path prefixes, a move changes which grants govern each moved file, so a move SHALL be allowed only where the principal could copy and delete each file itself.
 A single-file move requires read and delete on the source and write on the destination.
@@ -100,7 +101,7 @@ Serves: know-what-a-store-guarantees
 
 #### Scenario: MoveAtomicOnTransactionalStore
 
-- **GIVEN** a move in progress on a store with atomic transactions (SQLite or Postgres)
+- **GIVEN** a move in progress on a transactional store (SQLite or PostgreSQL)
 - **WHEN** any failure occurs mid-operation
 - **THEN** no file has changed path and no occupant has been tombstoned
 

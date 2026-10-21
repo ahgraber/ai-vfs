@@ -102,6 +102,15 @@ store call / transaction() block
   driver error → _is_retryable? → RetryableTransactionError (517 only on SQLite)
 ```
 
+## Spec Changes
+
+- file-operations `MoveFile`: copied again from the baseline after boundary-and-correctness-fixes synced, which added the refusal of a move whose source and destination differ in trailing slash.
+  Source: recopy gate.
+  Approved by the user on 2026-10-20.
+- file-operations `MoveFile` / `MoveAtomicOnTransactionalStore`: the GIVEN names a transactional store instead of "a store with atomic transactions".
+  Source: the proposal's scope, which says the "on a transactional store" scenario refers to the definition.
+  Approved by the user on 2026-10-20.
+
 ## Risks
 
 - A store method that writes but is marked read-only fails with `RetryableTransactionError` under contention.

@@ -5,8 +5,8 @@ Each group is one commit.
 
 ## 0. Recopy after the earlier syncs
 
-- [ ] 0.1 Diff the source text of each MODIFIED block (storage `MetadataTransactions`, file-operations `MoveFile`) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and re-apply this change's edits.
-- [ ] 0.2 Run the spec format check and the MODIFIED-completeness check on this change's specs.
+- [x] 0.1 Diff the source text of each MODIFIED block (storage `MetadataTransactions`, file-operations `MoveFile`) against the requirement now in `.specs/specs/`; where the baseline differs, copy it again and re-apply this change's edits.
+- [x] 0.2 Run the spec format check and the MODIFIED-completeness check on this change's specs.
 
 ## 1. Storage: SQLite transactions
 
