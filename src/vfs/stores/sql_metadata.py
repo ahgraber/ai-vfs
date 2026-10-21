@@ -511,26 +511,17 @@ class BaseSqlMetadataStore(abc.ABC):
                 await self.rename_file(file_id=file_id, src=old_path, dst=new_path)
             return moved
 
-    async def displace_to_trash(self, *, file_id: str) -> FileMeta:
-        """Implement ``MetadataStore.displace_to_trash``.
-
-        The ``UPDATE`` matches the path read at the start of the call.  It does not check the
-        matched row count, so a move during the call raises no ``ConflictError``.
-        """
+    async def displace_to_trash(self, *, file_id: str, src: str, is_deleted: bool) -> FileMeta:
+        """Implement ``MetadataStore.displace_to_trash`` with one ``UPDATE`` that matches the id, ``src``, and state."""
+        trash_path = f"{TRASH_PREFIX}{file_id}/{posixpath.basename(src)}"
         async with self._operation():
-            row = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
-            if row is None:
-                raise ConflictError(f"file identity {file_id!r} does not exist")
-            trash_path = f"{TRASH_PREFIX}{file_id}/{posixpath.basename(row.path)}"
-            await self._db.execute(
+            result = await self._db.execute(
                 update(files)
-                .where(files.c.id == file_id, files.c.path == row.path)
-                .values(
-                    path=trash_path,
-                    parent_path=posixpath.dirname(trash_path),
-                    former_path=row.path,
-                )
+                .where(files.c.id == file_id, files.c.path == src, files.c.is_deleted == is_deleted)
+                .values(path=trash_path, parent_path=posixpath.dirname(trash_path), former_path=src)
             )
+            if result.rowcount == 0:
+                raise ConflictError(f"file {file_id} is no longer at {src} with is_deleted={is_deleted}")
             displaced = (await self._db.execute(select(files).where(files.c.id == file_id))).first()
         return self._row_to_file(displaced)
 

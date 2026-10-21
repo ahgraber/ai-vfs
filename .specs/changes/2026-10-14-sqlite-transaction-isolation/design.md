@@ -111,7 +111,11 @@ Two reviews audited every read-before-write sequence, one from a PostgreSQL view
 
 **Chosen:** a move takes every decision about its source and occupants from the records `lock_files_for_update` returns, and `displace_to_trash` takes the path and deleted-or-live state the move observed and applies only while the occupant still has both (decided with the user on 2026-10-21).
 A locked record whose path is no longer the destination is not an occupant.
-A single-file move that finds, after locking, an occupant it did not lock locks that occupant and reads it again.
+After the lock, the move reads the source path again; when another file now holds it, the move locks that file and moves it, as a move that ran after the other writer would (decided with the user on 2026-10-21).
+After the first lock, a move reads its paths again: a single-file move reads the source and destination, and a directory move lists the directory and reads every destination.
+It locks each file that holds one of those paths and that it has not locked yet, then decides from the locked records; a deleted file is not a source.
+A file that takes one of the paths after this second read is refused by the unique path key, as `NoLostUpdateOnLockedOrConditionalRecords` accepts; the move then raises `DestinationExistsError` even when that file is deleted.
+Closing that window needs locks by path, which `DecideFromLockedRowsAndDisplaceConditionally` rules out.
 A subtree move whose sources have all left raises `NotFoundError`.
 
 **Rationale:**
@@ -207,6 +211,12 @@ store call / transaction() block
 - file-operations `MoveFile` / `MoveAtomicOnTransactionalStore`: the GIVEN names a transactional store instead of "a store with atomic transactions".
   Source: the proposal's scope, which says the "on a transactional store" scenario refers to the definition.
   Approved by the user on 2026-10-20.
+- file-operations `MoveFile` / `OccupantRevivedDuringMoveRefused`: the THEN gives `DestinationExistsError` on every store, and `ConflictError` on MongoDB only when the new version lands after the move last read the occupant.
+  The approved text gave `ConflictError` for MongoDB in every case, but a MongoDB move that reads the revived occupant refuses it as live, the outcome `MoveFile` requires.
+  Source: agent choice, from the MongoDB test of this scenario.
+  Approved by the user on 2026-10-21, with the commit that carries it.
+- file-operations `MoveFile` / `SourcePathTakenDuringMove` (added): another file that takes the source path during a move is the file the move moves.
+  Source: the user's decision on 2026-10-21 that a move acts on the file that holds each path when it changes it.
 
 ## Risks
 

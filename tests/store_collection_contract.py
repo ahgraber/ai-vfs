@@ -731,7 +731,7 @@ async def check_restore_from_trash_refuses_a_source_moved_concurrently(store: An
     """The restore compares against the trash path the caller observed, so a move that ran
     in between raises ConflictError instead of being overridden."""
     occupant = await create_file(store, ns=NS, path="/b.md")
-    trashed = await store.displace_to_trash(file_id=occupant.id)
+    trashed = await store.displace_to_trash(file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted)
     await store.rename_file(file_id=occupant.id, src=trashed.path, dst="/elsewhere/b.md")
 
     with pytest.raises(ConflictError):
@@ -739,6 +739,29 @@ async def check_restore_from_trash_refuses_a_source_moved_concurrently(store: An
 
     current = await store.get_file_by_id(file_id=occupant.id)
     assert (current.path, current.former_path) == ("/elsewhere/b.md", "/b.md")
+
+
+async def check_displacement_cas_on_path_and_state(store: Any) -> None:
+    """DisplacementCASOnPathAndState, DisplacementCASOnMovedOccupant: a displacement applies only to
+    the occupant the caller observed, so a revived or moved occupant raises ConflictError and stays put."""
+    revived = (await _publish_versions(store, path="/revived.md", count=2, tombstone_last=True))[0]
+    await store.put_version(
+        version=make_version(NS, file_id=revived.file_id, num=3, content_hash="revived-3"), expected_version=2
+    )
+    with pytest.raises(ConflictError):
+        await store.displace_to_trash(file_id=revived.file_id, src="/revived.md", is_deleted=True)
+    current = await store.get_file_by_id(file_id=revived.file_id)
+    assert (current.path, current.is_deleted) == ("/revived.md", False)
+
+    moved = await create_file(store, ns=NS, path="/moved.md")
+    await store.rename_file(file_id=moved.id, src="/moved.md", dst="/elsewhere/moved.md")
+    with pytest.raises(ConflictError):
+        await store.displace_to_trash(file_id=moved.id, src="/moved.md", is_deleted=False)
+    assert (await store.get_file_by_id(file_id=moved.id)).path == "/elsewhere/moved.md"
+
+    kept = await create_file(store, ns=NS, path="/kept.md")
+    trashed = await store.displace_to_trash(file_id=kept.id, src="/kept.md", is_deleted=False)
+    assert (trashed.path, trashed.former_path) == (f"/.trash/{kept.id}/kept.md", "/kept.md")
 
 
 async def check_every_argument_by_name(store: Any) -> None:

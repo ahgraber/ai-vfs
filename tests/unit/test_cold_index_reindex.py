@@ -168,7 +168,7 @@ async def test_trash_scoped_reindex_clears_trash_stragglers(vfs_nts):
     ns, agent = await _setup_vfs(vfs_nts)
     await vfs_nts.write("/b.txt", namespace_id=ns.id, data=b"displaced content", principal_id=agent.id)
     occupant = await vfs_nts.stat("/b.txt", namespace_id=ns.id, principal_id=agent.id)
-    await vfs_nts._meta.displace_to_trash(file_id=occupant.id)
+    await vfs_nts._meta.displace_to_trash(file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted)
     trash_path = f"/.trash/{occupant.id}/b.txt"
     await _clear_search_meta(vfs_nts, namespace_id=ns.id, path=trash_path)
 

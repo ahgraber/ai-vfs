@@ -118,8 +118,10 @@ class MetadataStore(Protocol):
 
         A store with row locks holds them until the enclosing :meth:`transaction` ends, so that
         a concurrent move cannot interleave.  A store without row locks returns the records
-        and locks nothing.  An id that no file has is absent from the result, and an empty
-        ``file_ids`` gives an empty list.
+        and locks nothing.  Each record is the file's state once the lock is held, newer than
+        any read the caller made before the call, so a caller decides from these records.  An
+        id that no file has is absent from the result, and an empty ``file_ids`` gives an
+        empty list.
         """
         ...
 
@@ -155,15 +157,18 @@ class MetadataStore(Protocol):
         """
         ...
 
-    async def displace_to_trash(self, *, file_id: str) -> FileMeta:
-        """Move file ``file_id`` to its own path in the trash, and return the updated record.
+    async def displace_to_trash(self, *, file_id: str, src: str, is_deleted: bool) -> FileMeta:
+        """Move file ``file_id`` from ``src`` to its own path in the trash, and return the updated record.
 
+        The move applies only while the file is at ``src`` and its ``is_deleted`` equals the
+        value given, the state the caller observed; the check and the move are one atomic step.
         The new path is ``/.trash/<file_id>/<basename>``, which no other file can own.  The
-        record's ``former_path`` is set to the path the file left; its other fields stay.
-        The VFS calls this to free a path before it moves another file onto it.
+        record's ``former_path`` is set to ``src``; its other fields stay.  The VFS calls this to
+        free a path before it moves another file onto it.
 
         Raises:
-            ConflictError: no file has the id, or the file moved during the call (a store may check this).
+            ConflictError: no file has the id, or the file is no longer at ``src`` in that state;
+                nothing changes.
         """
         ...
 

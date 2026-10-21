@@ -595,7 +595,9 @@ async def test_displace_to_trash_and_restore(mongo_store):
     """TrashPrefix on the document family: identity-scoped trash path, former path, restore."""
     occupant = await create_file(mongo_store, ns="ns1", path="/b.md")
 
-    trashed = await mongo_store.displace_to_trash(file_id=occupant.id)
+    trashed = await mongo_store.displace_to_trash(
+        file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
+    )
     await mongo_store.restore_from_trash(file_id=occupant.id, src=trashed.path, dst="/restored/b.md")
     restored = await mongo_store.get_file_by_id(file_id=occupant.id)
 
@@ -643,7 +645,7 @@ async def test_child_listing_prunes_by_read_rules_and_hides_the_trash(mongo_stor
     await create_file(mongo_store, ns="ns1", path="/pub/a.md")
     await create_file(mongo_store, ns="ns1", path="/priv/b.md")
     displaced = await create_file(mongo_store, ns="ns1", path="/pub/d.md")
-    await mongo_store.displace_to_trash(file_id=displaced.id)
+    await mongo_store.displace_to_trash(file_id=displaced.id, src=displaced.path, is_deleted=displaced.is_deleted)
 
     children, _ = await mongo_store.list_children(
         namespace_id="ns1", directory="/", limit=100, read_rules=_read_rules("/c.md", "/pub/")
@@ -656,8 +658,8 @@ async def test_child_listing_prunes_by_read_rules_and_hides_the_trash(mongo_stor
 async def test_trash_child_listing_follows_the_former_path(mongo_store):
     readable = await create_file(mongo_store, ns="ns1", path="/pub/d.md")
     hidden = await create_file(mongo_store, ns="ns1", path="/priv/e.md")
-    await mongo_store.displace_to_trash(file_id=readable.id)
-    await mongo_store.displace_to_trash(file_id=hidden.id)
+    await mongo_store.displace_to_trash(file_id=readable.id, src=readable.path, is_deleted=readable.is_deleted)
+    await mongo_store.displace_to_trash(file_id=hidden.id, src=hidden.path, is_deleted=hidden.is_deleted)
 
     children, _ = await mongo_store.list_children(
         namespace_id="ns1", directory="/.trash/", limit=100, read_rules=_read_rules("/pub/", "/.trash/")
@@ -671,8 +673,10 @@ async def test_listing_hides_trash_outside_a_trash_scope_and_follows_the_former_
     live = await create_file(mongo_store, ns="ns1", path="/pub/a.md")
     readable = await create_file(mongo_store, ns="ns1", path="/pub/d.md")
     hidden = await create_file(mongo_store, ns="ns1", path="/priv/e.md")
-    readable_trash = await mongo_store.displace_to_trash(file_id=readable.id)
-    await mongo_store.displace_to_trash(file_id=hidden.id)
+    readable_trash = await mongo_store.displace_to_trash(
+        file_id=readable.id, src=readable.path, is_deleted=readable.is_deleted
+    )
+    await mongo_store.displace_to_trash(file_id=hidden.id, src=hidden.path, is_deleted=hidden.is_deleted)
     rules = _read_rules("/pub/", "/.trash/")
 
     at_root, _ = await mongo_store.list_dir(
@@ -690,7 +694,9 @@ async def test_listing_hides_trash_outside_a_trash_scope_and_follows_the_former_
 async def test_listing_the_bare_trash_scope_returns_visible_entries(mongo_store):
     """TrashPrefix: `/.trash` and `/.trash/` are the same trash scope, as on the SQL stores."""
     readable = await create_file(mongo_store, ns="ns1", path="/pub/d.md")
-    trashed = await mongo_store.displace_to_trash(file_id=readable.id)
+    trashed = await mongo_store.displace_to_trash(
+        file_id=readable.id, src=readable.path, is_deleted=readable.is_deleted
+    )
 
     listed, _ = await mongo_store.list_dir(
         namespace_id="ns1", directory="/.trash", recursive=True, limit=10, read_rules=_read_rules("/pub/", "/.trash/")
@@ -716,7 +722,9 @@ async def test_reindex_enumerates_trash_entries_only_for_a_trash_scope(mongo_sto
     """Reindex covers the set the straggler count checks: trash entries only in a trash scope."""
     occupant = await create_file(mongo_store, ns="ns1", path="/b.md")
     live = await create_file(mongo_store, ns="ns1", path="/c.md")
-    trashed = await mongo_store.displace_to_trash(file_id=occupant.id)
+    trashed = await mongo_store.displace_to_trash(
+        file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
+    )
 
     in_trash = await mongo_store.list_files_for_reindex(namespace_id="ns1", scope="/.trash/", after=None, limit=10)
     at_root = await mongo_store.list_files_for_reindex(namespace_id="ns1", scope="/", after=None, limit=10)
@@ -728,6 +736,11 @@ async def test_reindex_enumerates_trash_entries_only_for_a_trash_scope(mongo_sto
 @pytest.mark.asyncio
 async def test_restore_from_trash_refuses_a_source_moved_concurrently(mongo_store):
     await store_collection_contract.check_restore_from_trash_refuses_a_source_moved_concurrently(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_displacement_cas_on_path_and_state(mongo_store):
+    await store_collection_contract.check_displacement_cas_on_path_and_state(mongo_store)
 
 
 @pytest.mark.asyncio

@@ -21,8 +21,8 @@ With `replace`, the live occupant SHALL be displaced to the trash prefix (`Trash
 A destination owned by a tombstoned file SHALL be taken without `replace`: the tombstoned occupant is displaced to the trash prefix the same way and stays tombstoned.
 A file in the trash prefix SHALL be restorable by moving it to any path outside the trash prefix, subject to the same rules as any move, one file at a time: a directory-style source in the trash prefix SHALL be rejected with `ValueError` before any permission check or storage access, because each entry is governed by its former path, which a grants-only check cannot see.
 
-A move SHALL act on the state of the source and of each occupant at the moment it changes them, not on a state another writer changed after the move read it.
-On a transactional metadata store, an occupant that another writer revived during the move SHALL make the move refuse as for a live occupant, an occupant that left the destination path SHALL NOT be displaced, and a source that another writer deleted or moved away SHALL make the move raise `NotFoundError`.
+A move SHALL act on the file that holds the source path, and on the file that holds the destination path, at the moment it changes them, not on a state another writer changed after the move read it; it SHALL raise `NotFoundError` when no movable file holds the source path then.
+On a transactional metadata store, an occupant that another writer revived during the move SHALL make the move refuse as for a live occupant, and an occupant that left the destination path SHALL NOT be displaced.
 On every store, a displacement SHALL NOT apply to an occupant whose path or deleted-or-live state changed after the move read it (storage `MetadataCASSemantics`); on a store that is not transactional, the move then raises `ConflictError`.
 
 On a transactional metadata store (storage `MetadataTransactions`; SQLite, PostgreSQL) a move — single file or subtree, with or without `replace` — SHALL be atomic: after a mid-operation failure no file has changed path and no occupant has been tombstoned.
@@ -137,13 +137,19 @@ Serves: know-what-a-store-guarantees
 
 - **GIVEN** file F at /notes/b.md and a tombstoned file G at /archive/notes/b.md, and a move of /notes/ to /archive/notes/ without `replace` that has read G as tombstoned
 - **WHEN** another writer publishes a new version of G before the move changes any path
-- **THEN** the move is refused (DestinationExistsError on a transactional store, ConflictError on MongoDB), G stays live at /archive/notes/b.md with its new version, and F stays at /notes/b.md
+- **THEN** the move is refused, G stays live at /archive/notes/b.md with its new version, and F stays at /notes/b.md; the refusal is DestinationExistsError, except on MongoDB when the new version lands after the move last read G, where it is ConflictError
 
 #### Scenario: OccupantThatLeftIsNotDisplaced
 
 - **GIVEN** file F at /a.md and a file G at /b.md, and a move of /a.md to /b.md with `replace` that has read G at /b.md, on a transactional store
 - **WHEN** another principal moves G to /c.md before the move changes any path
 - **THEN** F is at /b.md, G stays at /c.md outside the trash prefix, and the move's audit event names no displaced file
+
+#### Scenario: SourcePathTakenDuringMove
+
+- **GIVEN** file F at /a.md and file H at /h.md, and a move of /a.md to /b.md that has read F, on a transactional store
+- **WHEN** another principal moves F to /c.md and then H to /a.md before the move changes any path
+- **THEN** H is at /b.md and F stays at /c.md, as if the move ran after the other principal's moves
 
 #### Scenario: SourceDeletedDuringMove
 

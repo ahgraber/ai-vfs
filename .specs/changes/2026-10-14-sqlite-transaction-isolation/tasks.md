@@ -44,11 +44,11 @@ Each group is one commit.
 
 ## 4. Move decides from locked records and displaces conditionally
 
-- [ ] 4.1 Contract test `check_displacement_cas_on_path_and_state` in `tests/store_collection_contract.py`, run on all three stores: displacing an occupant that was revived or moved after the caller read it raises `ConflictError` and changes nothing.
+- [x] 4.1 Contract test `check_displacement_cas_on_path_and_state` in `tests/store_collection_contract.py`, run on all three stores: displacing an occupant that was revived or moved after the caller read it raises `ConflictError` and changes nothing.
   Evidences `MetadataCASSemantics` / `DisplacementCASOnPathAndState`, `DisplacementCASOnMovedOccupant`.
-- [ ] 4.2 Add the expected path and deleted-or-live state to `displace_to_trash` in the protocol and the three stores; the SQL stores check the row count.
-- [ ] 4.3 Tests (fail before 4.4) on PostgreSQL with two stores and on MongoDB: `MoveFile` / `OccupantRevivedDuringMoveRefused`, `OccupantThatLeftIsNotDisplaced`, `SourceDeletedDuringMove`, `SubtreeSourceEmptiedDuringMove`.
-- [ ] 4.4 Rewrite the move transaction to decide from the records `lock_files_for_update` returns, lock an occupant that appears after the lock, pass the observed path and state to `displace_to_trash`, and raise `NotFoundError` when no source remains.
+- [x] 4.2 Add the expected path and deleted-or-live state to `displace_to_trash` in the protocol and the three stores; the SQL stores check the row count.
+- [x] 4.3 Tests (fail before 4.4) on PostgreSQL with two stores and on MongoDB: `MoveFile` / `OccupantRevivedDuringMoveRefused`, `OccupantThatLeftIsNotDisplaced`, `SourceDeletedDuringMove`, `SubtreeSourceEmptiedDuringMove`.
+- [x] 4.4 Rewrite the move transaction to decide from the records `lock_files_for_update` returns, lock an occupant that appears after the lock, pass the observed path and state to `displace_to_trash`, and raise `NotFoundError` when no source remains.
 
 ## 5. Publish only onto the file that owns the path
 

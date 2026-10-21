@@ -17,7 +17,7 @@ import logging
 import posixpath
 import tempfile
 import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Protocol, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, Protocol, TypeVar
 import uuid
 
 import blake3
@@ -257,6 +257,16 @@ def _require_grantable(path_prefix: str) -> None:
     if len(segments) >= 4 and segments[-1]:
         raise PathRefusedError(f"{segments[-1]} is in the trash. {_TRASH_GRANT_ADVICE}")
     raise PathRefusedError(_TRASH_GRANT_REFUSAL)
+
+
+#: Reads of one path a move makes before it gives up on a holder that keeps leaving the path.
+_MAX_HOLDER_READS = 3
+
+
+def _still_at(file: FileMeta, *, locked: Mapping[str, FileMeta]) -> bool:
+    """Return whether ``file`` is among the ``locked`` records and still at the path it was read at."""
+    current = locked.get(file.id)
+    return current is not None and current.path == file.path
 
 
 def _new_file_meta(path: str, *, namespace_id: str) -> FileMeta:
@@ -1302,6 +1312,58 @@ class VFS:
 
     # --- move ---
 
+    async def _lock_files(self, *, file_ids: list[str]) -> dict[str, FileMeta]:
+        """Lock the files in ``file_ids`` where the store can, and return their current records by id."""
+        return {file.id: file for file in await self._meta.lock_files_for_update(file_ids=file_ids)}
+
+    async def _locked_holder(self, path: str, *, namespace_id: str, locked: dict[str, FileMeta]) -> FileMeta | None:
+        """Return the locked record of the file that holds ``path`` now, or ``None`` when none does.
+
+        A holder whose record in ``locked`` is missing or older than the read is locked and its
+        record refreshed.  A holder that leaves ``path`` before its lock is taken makes the method
+        read ``path`` again.
+
+        Raises:
+            ConflictError: ``path`` changed holder on every one of ``_MAX_HOLDER_READS`` reads.
+        """
+        for _ in range(_MAX_HOLDER_READS):
+            holder = await self._meta.get_file(namespace_id=namespace_id, path=path)
+            if holder is None:
+                return None
+            if not _still_at(holder, locked=locked):
+                # Not locked yet, or a store without row locks returned an older record.
+                locked.update(await self._lock_files(file_ids=[holder.id]))
+            if _still_at(holder, locked=locked):
+                return locked[holder.id]
+        raise ConflictError(f"{namespace_id}:{path} changed holder during the move")
+
+    async def _directory_holders(
+        self, src: str, *, namespace_id: str, dst: str
+    ) -> tuple[list[FileMeta], list[FileMeta]]:
+        """Return the live files under the directory ``src``, and the other files that hold their destination paths."""
+        sources: list[FileMeta] = []
+        after = None
+        while True:
+            page, has_more = await self._meta.list_dir(
+                namespace_id=namespace_id,
+                directory=src,
+                recursive=True,
+                include_trash=True,
+                after=after,
+                limit=self._config.page_max,
+            )
+            sources.extend(page)
+            if not has_more:
+                break
+            after = page[-1].path
+        source_ids = {file.id for file in sources}
+        occupants = []
+        for file in sources:
+            occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst + file.path[len(src) :])
+            if occupant is not None and occupant.id not in source_ids:
+                occupants.append(occupant)
+        return sources, occupants
+
     async def _move_metadata_once(
         self,
         *,
@@ -1316,76 +1378,94 @@ class VFS:
         ``plan`` is filled with every intended rename and displacement before the first
         write, so a caller can tell afterwards which of them persisted if the attempt fails.
         """
-        moved: list[tuple[str, str, str]] = []
-        displaced: list[tuple[str, str, str]] = []
         async with self._meta.transaction():
-            if src.endswith("/"):
-                source_files: list[FileMeta] = []
-                after = None
-                while True:
-                    page, has_more = await self._meta.list_dir(
-                        namespace_id=namespace_id,
-                        directory=src,
-                        recursive=True,
-                        include_trash=True,
-                        after=after,
-                        limit=self._config.page_max,
-                    )
-                    source_files.extend(page)
-                    if not has_more:
-                        break
-                    after = page[-1].path
-                if not source_files:
-                    raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-                source_ids = {file.id for file in source_files}
-                destinations = [(file, dst + file.path[len(src) :]) for file in source_files]
-                # A nested ``.trash`` below the source lands in the reserved prefix when the
-                # destination is the root, so each mapped path is checked, not only ``dst``.
-                for _source, destination_path in destinations:
-                    _require_writable(destination_path)
-                occupants = []
-                for _source, destination_path in destinations:
-                    occupant = await self._meta.get_file(namespace_id=namespace_id, path=destination_path)
-                    if occupant is not None and occupant.id not in source_ids:
-                        occupants.append(occupant)
-                await self._meta.lock_files_for_update(
-                    file_ids=[file.id for file in source_files] + [occupant.id for occupant in occupants]
-                )
-                plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
-                plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
-                for occupant in occupants:
-                    if not occupant.is_deleted and not replace:
-                        raise DestinationExistsError(f"Destination already exists: {occupant.path}")
-                    trashed = await self._meta.displace_to_trash(file_id=occupant.id)
-                    displaced.append((occupant.id, occupant.path, trashed.path))
-                moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
-            else:
-                source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
-                # A trash entry is movable out even when tombstoned; it keeps
-                # its deleted state, and a later write to its new path revives it.
-                if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
-                    raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-                occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
-                lock_ids = [source_file.id]
-                if occupant is not None and occupant.id != source_file.id:
-                    lock_ids.append(occupant.id)
-                await self._meta.lock_files_for_update(file_ids=lock_ids)
-                source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
-                if source_file is None:
-                    raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-                occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
-                plan.renames = [(source_file.id, src, dst)]
-                if occupant is not None and occupant.id != source_file.id:
-                    if not occupant.is_deleted and not replace:
-                        raise DestinationExistsError(f"Destination already exists: {dst}")
-                    plan.occupants = [(occupant.id, dst)]
-                    trashed = await self._meta.displace_to_trash(file_id=occupant.id)
-                    displaced.append((occupant.id, dst, trashed.path))
-                if src.startswith(TRASH_PREFIX):
-                    await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
-                else:
-                    await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
-                moved = [(source_file.id, src, dst)]
+            move_once = self._move_directory_once if src.endswith("/") else self._move_file_once
+            return await move_once(namespace_id=namespace_id, src=src, dst=dst, replace=replace, plan=plan)
+
+    async def _move_directory_once(
+        self,
+        *,
+        namespace_id: str,
+        src: str,
+        dst: str,
+        replace: bool,
+        plan: _MovePlan,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """Move every file under the directory ``src`` inside the caller's transaction."""
+        displaced: list[tuple[str, str, str]] = []
+        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
+        if not sources:
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        locked = await self._lock_files(file_ids=[file.id for file in [*sources, *occupants]])
+        # The reads above ran before the lock.  Read the directory and its destinations again, lock
+        # every file that holds one of those paths now, and decide from the locked records.
+        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
+        unlocked = [file.id for file in [*sources, *occupants] if file.id not in locked]
+        if unlocked:
+            locked.update(await self._lock_files(file_ids=unlocked))
+        sources = [locked[file.id] for file in sources if _still_at(file, locked=locked)]
+        sources = [file for file in sources if not file.is_deleted]
+        occupants = [locked[file.id] for file in occupants if _still_at(file, locked=locked)]
+        if not sources:
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        destinations = [(file, dst + file.path[len(src) :]) for file in sources]
+        # A nested ``.trash`` below the source lands in the reserved prefix when the
+        # destination is the root, so each mapped path is checked, not only ``dst``.
+        for _source, destination_path in destinations:
+            _require_writable(destination_path)
+        plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
+        plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
+        for occupant in occupants:
+            if not occupant.is_deleted and not replace:
+                raise DestinationExistsError(f"Destination already exists: {occupant.path}")
+            trashed = await self._meta.displace_to_trash(
+                file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
+            )
+            displaced.append((occupant.id, occupant.path, trashed.path))
+        moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
+        if not moved:
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        return moved, displaced
+
+    async def _move_file_once(
+        self,
+        *,
+        namespace_id: str,
+        src: str,
+        dst: str,
+        replace: bool,
+        plan: _MovePlan,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """Move the file at ``src`` inside the caller's transaction."""
+        displaced: list[tuple[str, str, str]] = []
+        source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
+        # A trash entry is movable out even when tombstoned; it keeps
+        # its deleted state, and a later write to its new path revives it.
+        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
+        lock_ids = [source_file.id]
+        if occupant is not None and occupant.id != source_file.id:
+            lock_ids.append(occupant.id)
+        locked = await self._lock_files(file_ids=lock_ids)
+        # Decide from the locked records of the files that hold each path now; another writer may
+        # have moved, deleted, or replaced either file since the reads above.
+        source_file = await self._locked_holder(src, namespace_id=namespace_id, locked=locked)
+        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        occupant = await self._locked_holder(dst, namespace_id=namespace_id, locked=locked)
+        plan.renames = [(source_file.id, src, dst)]
+        if occupant is not None and occupant.id != source_file.id:
+            if not occupant.is_deleted and not replace:
+                raise DestinationExistsError(f"Destination already exists: {dst}")
+            plan.occupants = [(occupant.id, dst)]
+            trashed = await self._meta.displace_to_trash(file_id=occupant.id, src=dst, is_deleted=occupant.is_deleted)
+            displaced.append((occupant.id, dst, trashed.path))
+        if src.startswith(TRASH_PREFIX):
+            await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
+        else:
+            await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
+        moved = [(source_file.id, src, dst)]
         return moved, displaced
 
     async def _audit_partial_move(

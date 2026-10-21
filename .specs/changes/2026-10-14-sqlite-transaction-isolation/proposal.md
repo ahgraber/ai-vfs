@@ -116,6 +116,10 @@ Capabilities, in build-dependency order:
 - **GC never deletes a file's current version or its newest content version, and `keep_current_version` is removed** (decided with the user on 2026-10-21).
   No code path sets the field to false, the session history records no reason to, and a false value leaves a file pointing at a deleted version.
 
+- **A move acts on the file that holds each path when it changes it** (decided with the user on 2026-10-21).
+  When another file takes the source path during a move, the move moves that file, as it would if it ran after the other writer; it raises `NotFoundError` only when no movable file holds the source path.
+  The first wording raised `NotFoundError` whenever the source the move first read had left, which matches no order of the two operations when another file took the path.
+
 - **The first-admin bootstrap is a single-use claim** (decided with the user on 2026-10-21).
 
 - **PostgreSQL stays at READ COMMITTED** (confirmed with the user on 2026-10-21, after the two reviews).

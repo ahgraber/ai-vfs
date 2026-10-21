@@ -996,6 +996,11 @@ async def test_restore_from_trash_refuses_a_source_moved_concurrently(sqlite_sto
 
 
 @pytest.mark.asyncio
+async def test_displacement_cas_on_path_and_state(sqlite_store):
+    await store_collection_contract.check_displacement_cas_on_path_and_state(sqlite_store)
+
+
+@pytest.mark.asyncio
 async def test_every_argument_by_name(sqlite_store):
     await store_collection_contract.check_every_argument_by_name(sqlite_store)
 
@@ -1014,7 +1019,7 @@ async def test_rename_dir_refuses_an_occupied_destination_and_moves_nothing(sqli
 async def test_root_child_listing_hides_the_trash_prefix(sqlite_store):
     await create_file(sqlite_store, ns="ns1", path="/c.md")
     displaced = await create_file(sqlite_store, ns="ns1", path="/d.md")
-    await sqlite_store.displace_to_trash(file_id=displaced.id)
+    await sqlite_store.displace_to_trash(file_id=displaced.id, src=displaced.path, is_deleted=displaced.is_deleted)
 
     children, has_more = await sqlite_store.list_children(namespace_id="ns1", directory="/", limit=100)
 

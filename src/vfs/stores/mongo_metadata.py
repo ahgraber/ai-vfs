@@ -329,25 +329,16 @@ class MongoMetadataStore:
             completed.append((file_id, old_path, new_path))
         return completed
 
-    async def displace_to_trash(self, *, file_id: str) -> FileMeta:
-        """Move an owner to its collision-free trash path."""
-        doc = await self._db.files.find_one({"id": file_id})
-        if doc is None:
-            raise ConflictError(f"file identity {file_id!r} does not exist")
-        trash_path = f"{TRASH_PREFIX}{file_id}/{posixpath.basename(doc['path'])}"
+    async def displace_to_trash(self, *, file_id: str, src: str, is_deleted: bool) -> FileMeta:
+        """Move an owner from ``src`` to its collision-free trash path while it still has the observed state."""
+        trash_path = f"{TRASH_PREFIX}{file_id}/{posixpath.basename(src)}"
         updated = await self._db.files.find_one_and_update(
-            {"id": file_id, "path": doc["path"]},
-            {
-                "$set": {
-                    "path": trash_path,
-                    "parent_path": posixpath.dirname(trash_path),
-                    "former_path": doc["path"],
-                }
-            },
+            {"id": file_id, "path": src, "is_deleted": is_deleted},
+            {"$set": {"path": trash_path, "parent_path": posixpath.dirname(trash_path), "former_path": src}},
             return_document=ReturnDocument.AFTER,
         )
         if updated is None:
-            raise ConflictError(f"displacement source changed for file {file_id}")
+            raise ConflictError(f"file {file_id} is no longer at {src} with is_deleted={is_deleted}")
         return self._doc_to_file(updated)
 
     async def restore_from_trash(self, *, file_id: str, src: str, dst: str) -> None:

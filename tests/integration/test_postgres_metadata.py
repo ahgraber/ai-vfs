@@ -1559,6 +1559,11 @@ async def test_restore_from_trash_refuses_a_source_moved_concurrently(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_displacement_cas_on_path_and_state(pg_store):
+    await store_collection_contract.check_displacement_cas_on_path_and_state(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_every_argument_by_name(pg_store):
     await store_collection_contract.check_every_argument_by_name(pg_store)
 
