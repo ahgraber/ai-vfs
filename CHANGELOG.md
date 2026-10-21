@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SQLite transactions include their reads**: a `transaction()` block, and every store call that may write, now takes the database write lock before its first read, so two VFS instances or processes on one SQLite file no longer act on a state the other already changed; the second writer waits, up to the 5-second busy timeout. Read-only store calls still do not wait for writers.
 - **Rollback to a deleted version**: `rollback` to a tombstone version used to fail with a backend error; it now deletes the file with a new tombstone whose parent is that version, needs `delete` as well as `write`, and raises `NotFoundError` when the file is already deleted. Its audit event's `detail` carries `deletion: true`, and every rollback event carries the `deletion` key. The demo agent's `undo` of an undone delete deletes the file again.
 - **Concurrent search index updates on PostgreSQL**: two updates for different index providers on one version no longer drop each other's artifacts.
 - **Interrupted local blob writes**: the local blob store writes to a temporary file, syncs it, and renames it onto the content hash, so an interrupted or power-lost put leaves no partial blob that later reads and puts would trust.
