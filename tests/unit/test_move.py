@@ -580,3 +580,11 @@ def test_retryable_transaction_error_is_a_conflict_error():
     assert issubclass(RetryableTransactionError, ConflictError)
     assert vfs.RetryableTransactionError is RetryableTransactionError
     assert "RetryableTransactionError" in vfs.__all__
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("src", "dst"), [("/a/", "/b"), ("/a", "/b/")])
+async def test_move_with_mismatched_slash_forms_refused(vfs_no_audit, src, dst):
+    """MoveFile: a source and destination that differ in a trailing slash are refused before any permission check."""
+    with pytest.raises(ValueError, match="both be directory prefixes"):
+        await vfs_no_audit.move(namespace_id="ns", src=src, dst=dst, principal_id="p")
