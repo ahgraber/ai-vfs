@@ -1,6 +1,6 @@
 # Change Order
 
-Last reviewed: 2026-10-20 (rewritten to the change-order format after the review of `2026-10-17-boundary-and-correctness-fixes`)
+Last reviewed: 2026-10-20 (`2026-10-17-boundary-and-correctness-fixes` archived)
 
 This file lists the active changes whose order matters, and why.
 Refer to a change by its directory name, never by its position in a list.
@@ -9,23 +9,17 @@ Delete this file when the remaining changes can apply and sync in any order.
 
 ## Sequence
 
-| Change                                      | Starts after                                                                                                                                                                              |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `2026-10-17-boundary-and-correctness-fixes` | (none)                                                                                                                                                                                    |
-| `2026-10-14-sqlite-transaction-isolation`   | `2026-10-17-boundary-and-correctness-fixes` synced                                                                                                                                        |
-| `2026-10-11-operation-telemetry`            | `2026-10-14-sqlite-transaction-isolation` synced                                                                                                                                          |
-| `2026-10-12-operation-access-plans`         | `2026-10-11-operation-telemetry` synced                                                                                                                                                   |
-| `2026-10-02-operation-journal`              | `2026-10-17-boundary-and-correctness-fixes` synced, `2026-10-14-sqlite-transaction-isolation` synced, `2026-10-11-operation-telemetry` synced, `2026-10-12-operation-access-plans` synced |
-| `2026-07-18-posix-filesystem-semantics`     | `2026-10-02-operation-journal` synced                                                                                                                                                     |
-| `2026-10-01-monty-v1-migration`             | `2026-10-11-operation-telemetry` synced, `2026-10-14-sqlite-transaction-isolation` synced, `2026-07-18-posix-filesystem-semantics` synced                                                 |
-| `2026-10-01-demo-ag-ui-chat`                | `2026-10-01-monty-v1-migration` synced                                                                                                                                                    |
+| Change                                    | Starts after                                                                                                                              |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `2026-10-14-sqlite-transaction-isolation` | (none)                                                                                                                                    |
+| `2026-10-11-operation-telemetry`          | `2026-10-14-sqlite-transaction-isolation` synced                                                                                          |
+| `2026-10-12-operation-access-plans`       | `2026-10-11-operation-telemetry` synced                                                                                                   |
+| `2026-10-02-operation-journal`            | `2026-10-14-sqlite-transaction-isolation` synced, `2026-10-11-operation-telemetry` synced, `2026-10-12-operation-access-plans` synced     |
+| `2026-07-18-posix-filesystem-semantics`   | `2026-10-02-operation-journal` synced                                                                                                     |
+| `2026-10-01-monty-v1-migration`           | `2026-10-11-operation-telemetry` synced, `2026-10-14-sqlite-transaction-isolation` synced, `2026-07-18-posix-filesystem-semantics` synced |
+| `2026-10-01-demo-ag-ui-chat`              | `2026-10-01-monty-v1-migration` synced                                                                                                    |
 
 ## Reasons
-
-### `2026-10-14-sqlite-transaction-isolation`
-
-- **After `2026-10-17-boundary-and-correctness-fixes` (rework):** both change the SQL store's write paths, where boundary-and-correctness-fixes translates integrity errors and makes the artifact update one statement.
-  In the other order, boundary-and-correctness-fixes would rework those writes inside the new transactions; the user chose to apply it first.
 
 ### `2026-10-11-operation-telemetry`
 
@@ -37,9 +31,6 @@ Delete this file when the remaining changes can apply and sync in any order.
 
 ### `2026-10-02-operation-journal`
 
-- **After `2026-10-17-boundary-and-correctness-fixes` (spec text):** `storage`: `MetadataStoreProtocol`; `observability`: `AuditLogStateChanges`.
-- **After `2026-10-17-boundary-and-correctness-fixes` (capability):** a rollback to a deleted version deletes the file and needs delete permission, and a delete of a deleted file raises `NotFoundError`.
-  The `UndoOperation` permission clause, which needs only write to restore a deleted version, and the design's claim that a deleted version cannot be rolled back to, must match that behavior.
 - **After `2026-10-14-sqlite-transaction-isolation` (capability):** the journal writes its entries in the same transaction as the state change on a transactional store, which sqlite-transaction-isolation defines; `undo` reads before it writes.
 - **After `2026-10-11-operation-telemetry` (rework):** in the other order, operation-telemetry must trace operation-journal's new methods afterward, and journal entries for administrative calls carry no trace ID until it lands.
 - **After `2026-10-12-operation-access-plans` (capability):** `undo` composes its permission checks from the per-operation descriptions.
@@ -63,8 +54,6 @@ Delete this file when the remaining changes can apply and sync in any order.
 
 - `execution`: `ExecutionProtocol`: `2026-10-01-monty-v1-migration`, `2026-10-11-operation-telemetry`.
 - `file-operations`: `MoveFile`: `2026-10-01-monty-v1-migration`, `2026-10-14-sqlite-transaction-isolation`.
-- `observability`: `AuditLogStateChanges`: `2026-10-02-operation-journal`, `2026-10-17-boundary-and-correctness-fixes`.
-- `storage`: `MetadataStoreProtocol`: `2026-10-02-operation-journal`, `2026-10-17-boundary-and-correctness-fixes`.
 
 ## Not scheduled
 

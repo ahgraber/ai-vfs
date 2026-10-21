@@ -229,6 +229,11 @@ Resolved with the product owner on 2026-10-02.
 
 ## Open Questions
 
+- **Restoring a deleted version conflicts with the synced baseline** (from boundary-and-correctness-fixes, archived 2026-10-20).
+  The baseline now says a rollback to a deleted version publishes a new deletion, needs `delete` as well as `write`, raises `NotFoundError` when the file is already deleted, and is audited as a rollback marked as a deletion (versioning `RollbackCreatesNewVersion`, observability `AuditLogStateChanges`); a delete of a deleted file raises `NotFoundError` (file-operations `DeleteCreatesTombstone`).
+  This change's `UndoOperation` permission clause restores a prior deleted version with only "write for a restored version", and design.md says a deleted version "cannot be rolled back to".
+  Reconcile both before this change rebases: decide whether an inverse that restores a deleted state is a rollback to that version or a `delete`, require `delete` on the path either way, and state what `undo` does when the file is already deleted.
+  Copy `MetadataStoreProtocol` and `AuditLogStateChanges` again from the synced baseline in the same rebase.
 - **Finding deleted files.**
   The baseline search spec says FIND supports a live/tombstone type, and `FindPredicates(type="tombstone")` is accepted, but search enumerates only live files, so the filter always returns nothing.
   Options: (a) make it work, by enumerating deleted files in search or by answering from the journal, or (b) remove `"tombstone"` from `FindPredicates` and the search spec, a breaking change to a public type.

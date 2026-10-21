@@ -41,6 +41,7 @@ A pattern without `**` therefore matches only files at the depth its segments na
 
 The system SHALL support predicate-based metadata search matching on file name pattern, size range, modification time, and live/tombstone type.
 Predicates are carried by the typed `find_predicates` argument of `VFS.search`, whose fields are independently optional and combined conjunctively.
+A modification-time bound SHALL be timezone-aware (storage `TimestampsAreUtc`); a bound with no timezone SHALL raise `ValueError` before the search reads any file.
 Richer typing (mime / content classification) is out of scope.
 
 #### Scenario: FindByNamePattern
@@ -72,6 +73,18 @@ Richer typing (mime / content classification) is out of scope.
 - **GIVEN** files /src/a.py (small, recent), /src/b.py (large, old), /data/c.txt (small, recent)
 - **WHEN** a principal calls find with `name="*.py"` AND `size_max=10_000`
 - **THEN** only /src/a.py is returned
+
+#### Scenario: NaiveTimeBoundRefused
+
+- **GIVEN** files under `/src/`
+- **WHEN** a principal calls find with an `mtime_after` that has no timezone
+- **THEN** `ValueError` is raised and no result is returned
+
+#### Scenario: OffsetTimeBoundCompared
+
+- **GIVEN** a file written at 10:00 UTC
+- **WHEN** a principal calls find with `mtime_after` of 11:30 at offset +02:00 (09:30 UTC)
+- **THEN** the file is returned
 
 ### Requirement: RegexContentSearch
 

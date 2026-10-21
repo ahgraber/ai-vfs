@@ -13,7 +13,7 @@ The system SHALL define a MetadataStore protocol with methods for store lifecycl
 All adapters SHALL implement this protocol.
 The protocol SHALL declare every method the VFS calls on a metadata store, and SHALL declare no method that no VFS operation calls.
 A method that only native text search uses SHALL belong to the optional `NativeTextSearch` capability (search `NativeTextSearchCapability`), not to this protocol.
-A search artifact update SHALL replace the artifact of one provider key on one version and SHALL keep the artifacts of all other provider keys on that version.
+A search artifact update SHALL replace the artifact of one provider key on one version and SHALL keep the artifacts of all other provider keys on that version, also when updates for different provider keys on that version run at the same time.
 `close()` SHALL release the connections and other resources that the store holds; when the VFS is closed, it SHALL close its metadata store.
 Every protocol method SHALL take its arguments as file-operations `KeywordOnlyArguments` states, and the VFS SHALL pass every argument by name.
 The protocol spans two backend families — **relational** (SQLite, Postgres, and any other RDBMS) and **document** (MongoDB-wire stores, including Azure Cosmos DB for MongoDB) — and is defined at the **weakest common denominator** of the two, so any backend in either family is substitutable behind it (see `MetadataTransactions`, `MetadataCASSemantics`).
@@ -22,6 +22,11 @@ The shipped exemplar adapters are SQLite, Postgres, and MongoDB; each round-trip
 Every file SHALL have a stable identity (`File.id`) that does not change when the file's path changes.
 Version records SHALL be keyed by the owning file's identity; the file's path is a mutable attribute of the file record.
 Within a namespace, at most one file — live or tombstoned — SHALL own a given path at a time.
+A file record write that would give a path to a second file SHALL raise `DestinationExistsError` and change nothing, also when two writers create the path at the same time.
+A file record write SHALL NOT change the path of an existing file: a write that carries an existing file's identity with a different path SHALL raise `ConflictError` and change nothing, and only a rename changes a file's path.
+A write that does both, giving an existing file a path that another file owns, SHALL raise `ConflictError`.
+Each grant SHALL have an identity that no other grant holds: a grant write that reuses the identity of a grant with a different principal, namespace, or path prefix SHALL raise `ConflictError` and change nothing.
+A write of a grant with the same principal, namespace, and path prefix as a stored grant SHALL replace that grant.
 Every collection query in the protocol — the recursive and non-recursive file listing, the immediate-children listing, the version history of a file, and the files a GLOB or FIND search selects — SHALL accept a page bound and an opaque position, SHALL return entries in a stable order from that position, and SHALL report whether more entries follow the page.
 When the caller supplies a principal's read rules, each such query SHALL return only entries visible under those rules (access-control `InvisiblePruning`), and the page bound SHALL count visible entries, so pruning never shortens a page that is not the last.
 Every adapter in both families SHALL answer these queries; none is an optional capability.
@@ -74,7 +79,37 @@ The installed package SHALL ship those migrations and a migration command that u
 
 - **GIVEN** a file (live or tombstoned) owns `/x.md` in namespace N
 - **WHEN** a second file record in N is written with path `/x.md`
-- **THEN** the store rejects the write
+- **THEN** the write raises `DestinationExistsError`, and the first file still owns `/x.md`
+
+#### Scenario: ConcurrentCreatesOfOnePathRefused
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and no file at `/x.md` in namespace N
+- **WHEN** two writers each write a new file record with path `/x.md` at the same time
+- **THEN** one write succeeds, the other raises `DestinationExistsError`, and exactly one file owns `/x.md`
+
+#### Scenario: FileRecordCannotChangePath
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and file F at `/a.md`
+- **WHEN** a file record with F's identity and path `/b.md` is written
+- **THEN** the write raises `ConflictError`, F is still at `/a.md`, and nothing is at `/b.md`
+
+#### Scenario: FileRecordCannotTakeAnotherFilesPath
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store, file F at `/a.md`, and file G at `/b.md`
+- **WHEN** a file record with F's identity and path `/b.md` is written
+- **THEN** the write raises `ConflictError`, F is still at `/a.md`, and G is still at `/b.md`
+
+#### Scenario: GrantIdentityNotReused
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a stored grant G for principal P on `/a/`
+- **WHEN** a grant with G's identity is written for principal P on `/b/`
+- **THEN** the write raises `ConflictError`, G is unchanged, and no grant on `/b/` is stored
+
+#### Scenario: RegrantReplacesGrant
+
+- **GIVEN** a stored grant for principal P on `/a/` with operations `read`
+- **WHEN** a grant with a new identity is written for principal P on `/a/` with operations `read` and `write`
+- **THEN** P holds one grant on `/a/`, with the new identity and operations `read` and `write`
 
 #### Scenario: ListDirPaged
 
@@ -124,6 +159,18 @@ The installed package SHALL ship those migrations and a migration command that u
 - **WHEN** the artifact under A is updated
 - **THEN** the version holds the new artifact under A and the unchanged artifact under B
 
+#### Scenario: ConcurrentArtifactUpdatesKeepBothKeys
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a version whose `search_meta` holds artifacts under provider keys A and B
+- **WHEN** the artifact under A and the artifact under B are updated at the same time
+- **THEN** the version holds both new artifacts
+
+#### Scenario: ArtifactKeyKeptExactly
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a version
+- **WHEN** artifacts are stored under the provider keys `a"b`, `a\b`, `vfs.a.b`, and `$a`
+- **THEN** the version holds each artifact under exactly the key it was given
+
 #### Scenario: EveryArgumentByName
 
 - **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a file at `/a.md` in namespace N
@@ -141,7 +188,7 @@ The protocol SHALL be satisfied by the local FS and S3 adapters, each storing an
 
 #### Scenario: LocalFSAdapter
 
-- **GIVEN** blob_store_uri="file:///./aifs_blobs/"
+- **GIVEN** blob_store_uri="./aifs_blobs/"
 - **WHEN** the VFS is initialized
 - **THEN** a LocalBlobStore is instantiated with the specified base path
 
@@ -153,7 +200,7 @@ The protocol SHALL be satisfied by the local FS and S3 adapters, each storing an
 
 #### Scenario: LocalStoreCloseHasNoEffect
 
-- **GIVEN** a VFS over blob_store_uri="file:///./aifs_blobs/" with the cache disabled
+- **GIVEN** a VFS over blob_store_uri="./aifs_blobs/" with the cache disabled
 - **WHEN** `VFS.close()` completes
 - **THEN** no error is raised and the blobs under the base path are unchanged
 
@@ -179,12 +226,19 @@ The protocol SHALL be satisfied by the local FS and S3 adapters, each storing an
 
 The system SHALL make blob put operations idempotent.
 If a blob with the given content hash already exists, put SHALL be a no-op.
+A blob store SHALL report a blob as existing, and SHALL return it, only after all of its bytes are stored: a put that is interrupted before it completes SHALL leave no blob under that content hash, so a later put of the same hash stores the whole blob.
 
 #### Scenario: DuplicatePutNoop
 
 - **GIVEN** a blob with hash "abc123" already exists
-- **WHEN** put("abc123", data) is called again
+- **WHEN** `put(content_hash="abc123", data=data)` is called again
 - **THEN** no error occurs and the existing blob is unchanged
+
+#### Scenario: InterruptedPutLeavesNoBlob
+
+- **GIVEN** a local FS blob store, and a put of hash H that stops after writing part of its bytes
+- **WHEN** `exists(content_hash=H)` is called, and then `put(content_hash=H, data=data)` is called again
+- **THEN** `exists` returns false, and after the second put `get(content_hash=H)` returns all of `data`
 
 ### Requirement: BlobPrefixDirectoryStructure
 
@@ -208,7 +262,7 @@ The local FS store applies this as a directory path; the S3 store applies it as 
 The system SHALL provide an optional diskcache-backed caching layer for blob stores.
 Cache is keyed by content hash.
 When `blob_cache_enabled` is explicitly set, that value wraps (True) or bypasses (False) any blob store.
-When `None` (auto), the cache wraps remote stores (`s3://`) and is disabled for local FS (`file:///`).
+When `None` (auto), the cache wraps remote stores (`s3://`) and is disabled for the local FS store (a `file` URI or a plain path).
 
 #### Scenario: CacheHit
 
@@ -236,7 +290,7 @@ When `None` (auto), the cache wraps remote stores (`s3://`) and is disabled for 
 
 #### Scenario: LocalAutoDisable
 
-- **GIVEN** blob_store_uri="file:///./aifs_blobs/" and `blob_cache_enabled` unset (auto)
+- **GIVEN** blob_store_uri="./aifs_blobs/" and `blob_cache_enabled` unset (auto)
 - **WHEN** the VFS is initialized
 - **THEN** the local FS blob store is not wrapped
 
@@ -353,8 +407,12 @@ A rename whose destination path is owned by another file SHALL fail with `Destin
 
 ### Requirement: URIBasedStoreResolution
 
-The system SHALL resolve storage adapter implementations from URI schemes at VFS construction time, including `sqlite:///`, `postgresql://`, `mongodb://` (metadata) and `file:///`, `s3://` (blob).
-The `mongodb://` scheme covers any Mongo-wire-compatible document store, including Azure Cosmos DB for MongoDB.
+The system SHALL resolve storage adapter implementations from the URI scheme at VFS construction time: `sqlite`, `postgresql` (also written `postgres` or `postgresql+asyncpg`), and `mongodb` (also written `mongodb+srv`) for metadata, and `file` and `s3` for blobs.
+The `mongodb` scheme covers any Mongo-wire-compatible document store, including Azure Cosmos DB for MongoDB.
+A blob store URI with no scheme SHALL name a local directory: an absolute path as given, and a relative path relative to the working directory when the VFS is constructed; an empty blob store URI SHALL be refused with `ValueError`.
+A `file` URI SHALL name the directory that RFC 8089 defines: `file:///data/blobs/` and `file://localhost/data/blobs/` name the absolute directory `/data/blobs/`.
+A `file` URI whose decoded path is not absolute, holds a `.` or `..` segment, or begins with `//`, that names a host other than `localhost`, or that has a query or a fragment, SHALL be refused with `ValueError` at VFS construction, with a message that gives the plain path or the `file:///` URI to use instead.
+The migration command SHALL accept every metadata store URI form that the VFS accepts.
 Importing an adapter whose optional dependency is not installed SHALL raise a clear, actionable error naming the missing extra.
 
 #### Scenario: URIResolution
@@ -365,21 +423,45 @@ Importing an adapter whose optional dependency is not installed SHALL raise a cl
 
 #### Scenario: PostgresURIResolution
 
-- **GIVEN** metadata_store_uri starts with "postgresql://"
+- **GIVEN** metadata_store_uri starts with "postgresql://", "postgres://", or "postgresql+asyncpg://"
 - **WHEN** the VFS initializes
 - **THEN** PostgresMetadataStore is used
 
 #### Scenario: MongoURIResolution
 
-- **GIVEN** metadata_store_uri starts with "mongodb://"
+- **GIVEN** metadata_store_uri starts with "mongodb://" or "mongodb+srv://"
 - **WHEN** the VFS initializes
-- **THEN** MongoMetadataStore is used
+- **THEN** MongoMetadataStore is used, with the URI as given
 
 #### Scenario: S3URIResolution
 
 - **GIVEN** blob_store_uri starts with "s3://"
 - **WHEN** the VFS initializes
 - **THEN** S3BlobStore is used
+
+#### Scenario: FileURINamesAbsoluteDirectory
+
+- **GIVEN** blob_store_uri="file:///data/blobs/"
+- **WHEN** the VFS initializes
+- **THEN** the local FS blob store keeps its blobs under `/data/blobs/`, whatever the working directory
+
+#### Scenario: PlainPathNamesLocalDirectory
+
+- **GIVEN** blob_store_uri="./aifs_blobs/" and a working directory W
+- **WHEN** the VFS initializes
+- **THEN** the local FS blob store keeps its blobs under `W/aifs_blobs/`
+
+#### Scenario: AmbiguousFileURIRefused
+
+- **GIVEN** blob_store_uri="file:///./aifs_blobs/", and separately "file:////data/blobs/", "file://otherhost/data/", "file:///a/%2E%2E/b/", and "file:///data/blobs/?mode=ro"
+- **WHEN** the VFS is constructed
+- **THEN** each construction raises `ValueError` whose message gives the spelling to use instead, and no blob directory is created
+
+#### Scenario: MigrationCommandAcceptsEveryURIForm
+
+- **GIVEN** AIFS_METADATA_STORE_URI is a `postgres://` or `postgresql+asyncpg://` URI, and separately a `mongodb+srv://` URI
+- **WHEN** the migration command runs
+- **THEN** it migrates the PostgreSQL database, and it reports that the MongoDB backend has no migrations
 
 #### Scenario: MissingExtraRaises
 
@@ -592,3 +674,40 @@ Freshness decisions (search `SearchArtifactEnvelope`) SHALL read this record.
 - **GIVEN** a record with serving P2 and accepted {P1}
 - **WHEN** the operator retires P1
 - **THEN** the accepted set is empty and P1 artifacts are no longer fresh
+
+### Requirement: TimestampsAreUtc
+
+Every timestamp that the VFS or a metadata store accepts or returns SHALL be timezone-aware and expressed in UTC.
+A model or protocol argument given a timestamp with no timezone SHALL raise `ValueError` before any storage access, whether the timestamp is given when the model is built or assigned to a field later.
+A timestamp given in another timezone SHALL be converted to the same instant in UTC.
+A timestamp read back from any metadata store SHALL be timezone-aware UTC.
+
+#### Scenario: NaiveTimestampRefused
+
+- **GIVEN** a version record whose `created_at` has no timezone
+- **WHEN** the record is built
+- **THEN** `ValueError` is raised and nothing is stored
+
+#### Scenario: NaiveTimestampAssignmentRefused
+
+- **GIVEN** a valid version record
+- **WHEN** a timestamp with no timezone is assigned to its `created_at`
+- **THEN** `ValueError` is raised at the assignment, and `created_at` keeps its earlier value
+
+#### Scenario: OffsetTimestampAssignedAsUtc
+
+- **GIVEN** a valid version record
+- **WHEN** 12:00 at offset +02:00 is assigned to its `created_at`
+- **THEN** its `created_at` is 10:00 UTC
+
+#### Scenario: OffsetTimestampStoredAsUtc
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store, and a version record whose `created_at` is 12:00 at offset +02:00
+- **WHEN** the version is stored and read back
+- **THEN** its `created_at` is 10:00 UTC
+
+#### Scenario: ReturnedTimestampsAreUtc
+
+- **GIVEN** a SQLite, Postgres, or MongoDB metadata store and a file written through the VFS
+- **WHEN** the file's metadata, versions, grants, and audit events are read back
+- **THEN** every timestamp they hold is timezone-aware with offset zero

@@ -184,6 +184,7 @@ All other operation types (`read`, `write`, `delete`, `admin`) are unchanged.
 
 The system SHALL allow principals with admin permission on a path prefix to grant or modify permissions on that subtree.
 The system SHALL deny permission-granting attempts by principals that lack admin on the target subtree.
+The system SHALL refuse a grant that names an operation outside the operation types (`OperationGranularity`) with `ValueError`, before the admin check and before any storage access; the message SHALL name each unknown operation.
 The system SHALL refuse a grant whose path prefix lies in the trash prefix (file-operations `TrashPrefix`) with `ValueError`, before the admin check and before any storage access, because a trash entry keeps the access of the path it held before displacement (`InvisiblePruning`).
 The message SHALL tell the caller to restore the file by moving it out of the trash and to grant access on the path it was restored to; for a prefix that names a trash entry it SHALL name the entry's file name, and it SHALL name no other path.
 A path prefix that only resembles the trash prefix (`/.trashy/`, `/x/.trash/`) SHALL be granted as usual.
@@ -220,6 +221,12 @@ The system SHALL provide a one-time bootstrap mechanism to create the initial ad
 - **WHEN** a caller invokes the bootstrap mechanism to grant admin on / to a principal
 - **THEN** that principal holds admin on / and can subsequently grant further permissions via the normal admin-gated path
 - **AND** subsequent bootstrap invocations on the same namespace are rejected (single-use guard)
+
+#### Scenario: UnknownOperationRefused
+
+- **GIVEN** a principal with admin on /
+- **WHEN** it grants operations `read` and `erase` on `/workspace/` to another principal
+- **THEN** `ValueError` naming `erase` is raised, and no permission is stored
 
 ### Requirement: HumanFriendlyNames
 

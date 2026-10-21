@@ -94,6 +94,7 @@ The system SHALL NOT fetch blob content for list, stat, or versions operations; 
 
 The system SHALL mark a file as deleted by creating a tombstone version, preserving all prior versions for potential rollback.
 A tombstoned file SHALL keep its identity and SHALL continue to own its path until it is revived by a write or displaced by a move.
+Deleting a file that is already deleted SHALL raise `NotFoundError` and create no version, as a read of that file does.
 
 #### Scenario: DeleteFile
 
@@ -113,9 +114,19 @@ A tombstoned file SHALL keep its identity and SHALL continue to own its path unt
 - **WHEN** F's record is inspected
 - **THEN** F's identity is unchanged and F still owns `/x.md`
 
+#### Scenario: DeleteOfDeletedFileRefused
+
+- **GIVEN** a file whose current version N is a tombstone
+- **WHEN** a principal with delete permission deletes the file
+- **THEN** `NotFoundError` is raised and the file's current version is still N
+
 ### Requirement: ListDirectoryContents
 
 The system SHALL list files under a path prefix, with optional recursion.
+Whenever an operation reads an argument as a directory, the argument SHALL select only the files beneath that directory by whole path segments (`/src` selects `/src/a.py` and never `/src2/a.py`), and its forms with and without a trailing slash SHALL select the same files.
+`list`, `list_children`, `reindex`, `cd`, and `execute`'s working directory and its `execute` permission check SHALL always read their path argument as a directory.
+Elsewhere, the operation's own requirement decides which reading applies: a `lookup` path, a `move` source and destination, and a `read` permission check read a path without a trailing slash as a file and with one as a directory (`PathLookup`, `MoveFile`, access-control `PermissionCheck`), and a search scope without a trailing slash that names a file the principal may read is refused (search `SearchResultPaging`).
+An argument that only ever names a file is governed by `AbsolutePathsOnly`.
 `list` SHALL page per `CollectionPaging`, returning entries in ascending path order.
 Path order SHALL compare paths by byte on every metadata store, independent of any database locale, so the same files list in the same order on every backend.
 The cursor SHALL be opaque, so it never discloses a path the principal cannot read.
@@ -152,6 +163,36 @@ The cursor SHALL be opaque, so it never discloses a path the principal cannot re
 - **WHEN** a principal lists `/d/` on each store
 - **THEN** each store returns `/d/B.txt`, `/d/_x.txt`, `/d/a.txt` in that order
 
+#### Scenario: RecursiveListMatchesWholeSegments
+
+- **GIVEN** files `/src/a.py`, `/src/sub/b.py`, and `/src2/c.py` on the SQLite, Postgres, and MongoDB stores
+- **WHEN** a principal lists `/src` recursively, and then `/src/` recursively
+- **THEN** both calls return `/src/a.py` and `/src/sub/b.py`, and neither returns `/src2/c.py`
+
+#### Scenario: NonRecursiveListSlashFormsEqual
+
+- **GIVEN** files `/src/a.py` and `/src2/c.py`
+- **WHEN** a principal lists `/src` non-recursively, and then `/src/` non-recursively
+- **THEN** both calls return only `/src/a.py`
+
+#### Scenario: RecursiveTrashListExcludesLookalikeDirectory
+
+- **GIVEN** a file in the trash and a live file at `/.trashed/x.md`, and a principal who may read both
+- **WHEN** the principal lists `/.trash` recursively
+- **THEN** the result holds the trash entry and not `/.trashed/x.md`
+
+#### Scenario: SlashStillSelectsFileOrDirectory
+
+- **GIVEN** a file at `/src` and a file at `/src/a.py`, and a principal with read and delete on `/src` and `/src/`, and write on `/moved` and `/moved/`
+- **WHEN** the principal moves `/src` to `/moved`
+- **THEN** the file `/src` is now at `/moved`, and `/src/a.py` has not moved
+
+#### Scenario: DirectorySlashLeavesSameNamedFile
+
+- **GIVEN** a file at `/src` and a file at `/src/a.py`, and a principal with read and delete on `/src` and `/src/`, and write on `/moved` and `/moved/`
+- **WHEN** the principal moves `/src/` to `/moved/`
+- **THEN** `/src/a.py` is now at `/moved/a.py`, and the file `/src` has not moved
+
 ### Requirement: CopyFile
 
 The system SHALL copy a file to a new path within the same namespace, creating a new file with a new identity at version 1 pointing at the same blob.
@@ -181,6 +222,7 @@ Because blobs are content-addressed, no additional blob storage is consumed when
 The system SHALL move (rename) a file within the same namespace by changing the file's path.
 The file SHALL keep its identity, its version history, its version numbers, and its current version; no version record is created by a move.
 A directory-style source (a path ending in `/`) SHALL move every live file under that prefix to the corresponding path under the destination prefix as one operation.
+A move whose source and destination differ in whether they end in `/` SHALL be rejected with `ValueError` before any permission check or storage access, because one names a directory and the other a file.
 A directory-style move whose destination is the source itself or lies under it SHALL be rejected with `ValueError` before any permission check or storage access.
 Because grants are path prefixes, a move changes which grants govern each moved file, so a move SHALL be allowed only where the principal could copy and delete each file itself.
 A single-file move requires read and delete on the source and write on the destination.
@@ -438,8 +480,8 @@ caller, and use UUID4 if so.
 The VFS SHALL reject any path argument that is not **canonical**: it must begin with `"/"` and, after stripping at most one trailing `"/"` (the root `"/"` is exempt from stripping), it must equal `posixpath.normpath(path)`.
 Any path containing `..`, `.` segments, or repeated slashes SHALL be rejected with `ValueError` immediately, before any permission check or storage access.
 
-A single trailing `"/"` is permitted so that directory-style arguments forwarded by
-`Session` (e.g. `cd` always appends `"/"`) are accepted.
+A single trailing `"/"` is permitted on an argument that can name a directory (`ListDirectoryContents`), so that directory-style arguments forwarded by `Session` (e.g. `cd` always appends `"/"`) are accepted.
+An argument that only ever names a file (the path of `read`, `write`, `stat`, `delete`, `versions`, and `rollback`, each path of `stat_many`, and the source and destination of `copy`) SHALL reject a trailing `"/"` with `ValueError` before any permission check or storage access, so no file's path ends in a slash.
 
 Relative path resolution remains the responsibility of the caller (e.g. `Session`).
 
@@ -466,6 +508,12 @@ Relative path resolution remains the responsibility of the caller (e.g. `Session
 - **GIVEN** a VFS instance
 - **WHEN** `list` or `search` is called with a directory-style path like `/src/`
 - **THEN** the operation proceeds normally (a single trailing slash is not rejected)
+
+#### Scenario: TrailingSlashFileArgRejected
+
+- **GIVEN** a principal with write on `/`
+- **WHEN** the principal writes to `/x/`
+- **THEN** a `ValueError` is raised before any permission check or storage access, and no file exists at `/x/`
 
 #### Scenario: AbsolutePathAccepted
 

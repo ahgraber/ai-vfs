@@ -27,8 +27,10 @@ Only GC MAY delete version records per the retention policy.
 
 ### Requirement: RollbackCreatesNewVersion
 
-The system SHALL implement rollback by creating a new version whose content_hash
-references the target version's blob, not by mutating existing records.
+The system SHALL implement rollback by creating a new version whose content_hash references the target version's blob, not by mutating existing records.
+A rollback to a tombstone version SHALL create a new tombstone version whose `parent_version_id` is the target's identity, so the file is deleted as `delete` would delete it (file-operations `DeleteCreatesTombstone`).
+That rollback SHALL require the principal to hold `delete` as well as `write` on the path; a principal without `delete` SHALL get `PermissionDeniedError` and the file SHALL be unchanged.
+A rollback to a tombstone version of a file that is already deleted SHALL raise `NotFoundError` and create no version.
 
 #### Scenario: RollbackToVersion
 
@@ -41,6 +43,30 @@ references the target version's blob, not by mutating existing records.
 - **GIVEN** a file rolled back from version 3 to version 1
 - **WHEN** a principal reads the file
 - **THEN** the content matches version 1's original content
+
+#### Scenario: RollbackToTombstoneDeletes
+
+- **GIVEN** a principal with write and delete on `/a.md`, and a file with versions 1 (content), 2 (tombstone), and 3 (content, written after the delete)
+- **WHEN** the principal rolls back to version 2
+- **THEN** version 4 is a tombstone whose `parent_version_id` is version 2's identity, a read raises `NotFoundError`, and `versions` lists all four versions
+
+#### Scenario: RollbackToTombstoneNeedsDelete
+
+- **GIVEN** a principal with write but not delete on `/a.md`, and a live file whose version 2 is a tombstone
+- **WHEN** the principal rolls back to version 2
+- **THEN** `PermissionDeniedError` is raised and the file's current version is unchanged
+
+#### Scenario: RollbackToTombstoneOfDeletedFileRefused
+
+- **GIVEN** a file whose current version 3 is a tombstone, and whose version 1 is also a tombstone
+- **WHEN** a principal with write and delete rolls back to version 1, or to version 3
+- **THEN** `NotFoundError` is raised and no version is created
+
+#### Scenario: RollbackRevivesDeletedFile
+
+- **GIVEN** a file whose version 1 has content A and whose current version 2 is a tombstone
+- **WHEN** a principal with write rolls back to version 1
+- **THEN** version 3 has content_hash=A and `parent_version_id` pointing to version 1, and a read returns content A
 
 ### Requirement: VersionHistoryQuery
 
@@ -155,6 +181,9 @@ The oldest tier's `max_age` bounds the policy: versions older than it fall outsi
 Reclamation SHALL always preserve the first and current versions when `keep_first_version`/`keep_current_version` are set, independent of tier rules — so a version selected by both a tier window and the first/current rule is retained once (the retained set is a deduplicated union).
 
 Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-None, non-empty list of tier dicts); when `retention_tiers` is `None` (the default), GC falls back to the simple `max_recent_versions` path.
+When tier GC is active, `max_recent_versions` SHALL NOT change which versions are kept or reclaimed.
+Configuration SHALL refuse tiers with `ValueError` when it loads unless every `max_age` is positive, each tier's `max_age` is greater than the previous tier's, and every `keep_every` is positive or `None`.
+A version whose `created_at` is later than the GC's `now` SHALL be evaluated as age zero, so the newest tier governs it.
 
 > **Optional capability (advanced, opt-in).** Tiered retention is not part of the core
 > contract: it is inert unless `VFSConfig.retention_tiers` is explicitly set, and the
@@ -206,6 +235,24 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(*, namespace_id, f
 - **WHEN** the GC library evaluates tiers via `iter_versions_for_gc` against each adapter
 - **THEN** each configured adapter yields the reclaimed version-ID set computed by the pure tier evaluator
 
+#### Scenario: CountRuleIgnoredWithTiers
+
+- **GIVEN** a file with 20 versions written within the last hour, a tier `(max_age=24h, keep_every=None)`, and `max_recent_versions=2`
+- **WHEN** GC runs
+- **THEN** all 20 versions are retained
+
+#### Scenario: InvalidTiersRefused
+
+- **GIVEN** `retention_tiers` of `[(7d, 1h), (24h, None)]`, whose `max_age` does not ascend, of `[(0, None)]`, whose `max_age` is zero, or of `[(24h, 0)]`, whose `keep_every` is zero
+- **WHEN** the configuration loads
+- **THEN** `ValueError` is raised
+
+#### Scenario: FutureDatedVersionKept
+
+- **GIVEN** a tier `(max_age=24h, keep_every=None)` and a file whose versions include version 5, not the current version, with a `created_at` one hour later than the GC's `now`
+- **WHEN** GC runs
+- **THEN** version 5 is retained
+
 ### Requirement: SearchMetaReindex
 
 The system SHALL provide a reindex operation that backfills search metadata for files written before native text search was activated or whose `params_hash` is not the serving profile (storage `IndexProfileRecord`).
@@ -215,6 +262,8 @@ An artifact under an accepted previous profile stays fresh for search, but reind
 Native text search SHALL NOT trigger **content/metadata** backfill itself: it SHALL NOT read the blob store, call `index_text`, or create `search_meta` artifacts on its own.
 The search path SHALL NOT write — there is no query-time lazy backfill; a stale or cold index fails loud (`ReindexRequiredError`) and `reindex` is the remedy.
 `reindex` SHALL be resumable: an interrupted reindex, when re-run over the same namespace and scope, SHALL continue from the last completed unit and SHALL NOT repeat completed units.
+The scope SHALL name the same directory with or without its trailing slash, and SHALL select only the files beneath it by whole path segments (file-operations `ListDirectoryContents`); both slash forms of a scope SHALL resume from the same position.
+`reindex` SHALL leave unchanged a file whose current version's artifact under the serving profile has status `unsupported`, because that content cannot be decoded as text, and SHALL derive the artifact again for a file whose artifact has status `failed`.
 
 Rebuilding a **derived index representation** from the already-stored, content-addressed
 `raw_text` (see versioning `DerivedIndexRebuild`) is distinct from the above and is permitted:
@@ -222,6 +271,7 @@ it reads no blobs, creates no `search_meta` artifacts, and does not change `para
 is not the prohibited self-backfill.
 
 When an operation creates a new version that reuses an existing version's `content_hash` — rollback or copy — the VFS SHALL publish the new version with a fresh artifact.
+A rollback to a tombstone version publishes a tombstone, which has no content and carries no artifact.
 When the source version's artifact is fresh (its `params_hash` is the serving profile or an accepted previous profile), the VFS SHALL propagate it rather than reindex; the copy is valid because the text record is content-addressed by `(provider_key, params_hash, content_hash)`, so the propagated `external` reference resolves to the same record without aliasing a prior version's identity.
 When the source version's artifact is not fresh, the VFS SHALL derive an artifact under the serving profile before the new version is published; a derived version SHALL NOT be published as a straggler.
 A move creates no version and leaves the file's current artifact in place, so a moved file is searchable without reindex.
@@ -285,6 +335,30 @@ A move creates no version and leaves the file's current artifact in place, so a 
 - **GIVEN** any metadata store
 - **WHEN** `vfs.reindex(namespace_id, provider_name="default", scope="/")` is called
 - **THEN** `TypeError` is raised and no version changes
+
+#### Scenario: ReindexScopeMatchesWholeSegments
+
+- **GIVEN** a store with `NativeTextSearch`, and unindexed files `/src/a.py` and `/src2/b.py`
+- **WHEN** reindex runs with scope `/src`
+- **THEN** `/src/a.py` is indexed and `/src2/b.py` is unchanged
+
+#### Scenario: ReindexScopeSlashFormsShareProgress
+
+- **GIVEN** a reindex with scope `/src/` interrupted after some files were indexed
+- **WHEN** reindex runs again with scope `/src`
+- **THEN** it continues from the last completed unit and repeats none
+
+#### Scenario: ReindexSkipsUnsupportedContent
+
+- **GIVEN** a store with `NativeTextSearch` and a file whose content is not valid UTF-8, indexed once under the serving profile with status `unsupported`
+- **WHEN** reindex runs over its scope again
+- **THEN** the file's version is not updated and its content is not read from the blob store
+
+#### Scenario: ReindexRetriesFailedArtifact
+
+- **GIVEN** a store with `NativeTextSearch` and a file whose artifact under the serving profile has status `failed`
+- **WHEN** reindex runs over its scope
+- **THEN** the file's artifact is derived again and has status `ready`
 
 ### Requirement: DerivedIndexRebuild
 

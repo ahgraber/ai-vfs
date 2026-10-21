@@ -156,6 +156,7 @@ Spans SHALL be no-ops; no errors SHALL occur.
 ### Requirement: AuditLogStateChanges
 
 The system SHALL append an audit event to the metadata store for every state-changing operation: write, delete, rollback, permission change, GC run, copy, move, execute, and namespace creation.
+A rollback to a tombstone version (versioning `RollbackCreatesNewVersion`) SHALL produce one rollback event whose detail records the target version and marks the rollback as a deletion, so a reader of the log can find every deletion without replaying versions.
 A move SHALL produce exactly one audit event recording the operation as a single unit: for each file moved, its identity, source path, and destination path; and for each occupant displaced, its identity, its former path, and its trash path.
 An execute SHALL produce exactly one audit event recording the invocation as a unit — the principal, the cwd, the provider, and the outcome (success or failure) — distinct from and in addition to the per-operation audit events of any state-changing file operations the executed code performs.
 A namespace creation SHALL produce exactly one audit event in the new namespace, attributed to the creating principal and carrying the namespace's display name.
@@ -225,6 +226,18 @@ A namespace creation SHALL produce exactly one audit event in the new namespace,
 - **GIVEN** audit_log_enabled=True and a namespace named "team-a" exists
 - **WHEN** a principal tries to create another namespace named "team-a"
 - **THEN** the call raises ConflictError and no audit event is persisted for it
+
+#### Scenario: RollbackToTombstoneAuditedAsDeletion
+
+- **GIVEN** audit_log_enabled=True and a live file whose version 2 is a tombstone
+- **WHEN** a rollback to version 2 completes
+- **THEN** exactly one AuditEvent is persisted with operation="rollback", the new tombstone's version_id, and detail recording version 2 as the target and marking the rollback as a deletion
+
+#### Scenario: RollbackToContentNotMarkedAsDeletion
+
+- **GIVEN** audit_log_enabled=True and a file whose version 1 has content
+- **WHEN** a rollback to version 1 completes
+- **THEN** the rollback AuditEvent's detail records version 1 as the target and does not mark the rollback as a deletion
 
 ### Requirement: AuditLogAppendOnly
 
