@@ -404,6 +404,11 @@ async def test_list_reclaimable_versions_bounds_a_page_within_one_long_history(m
 
 
 @pytest.mark.asyncio
+async def test_delete_versions_keeps_current_and_newest_content(mongo_store):
+    await store_collection_contract.check_delete_versions_keeps_current_and_newest_content(mongo_store)
+
+
+@pytest.mark.asyncio
 async def test_iter_versions_for_gc_resumes_after_a_position(mongo_store):
     created = await create_file(mongo_store, ns="ns1", path="/log.txt")
     for number in range(1, 5):

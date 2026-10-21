@@ -128,17 +128,15 @@ class RetentionPolicy(BaseModel):
     """The rules that decide which old versions garbage collection keeps.
 
     Garbage collection keeps the first version of a file while ``keep_first_version`` is
-    ``True``.  It keeps the current version while ``keep_current_version`` is ``True``.  For a
-    deleted file, the current version is the last version that holds content.  It never
-    reclaims a tombstone version.
+    ``True``.  It always keeps the current version.  For a deleted file, the current version is
+    the last version that holds content.  It never reclaims a tombstone version.
 
     Garbage collection applies one of two rules to the other versions.  The setting
     ``VFSConfig.retention_tiers`` selects the rule: when it is set and not empty, the tier rule
     applies, and otherwise the count rule applies.  A default configuration uses the count rule.
 
     The count rule keeps the newest ``max_recent_versions`` content versions and reclaims every
-    older version that is not always kept.  When ``keep_current_version`` is ``True``, it keeps
-    at least one version.
+    older version that is not always kept.  It keeps at least one version.
 
     The tier rule does not use ``max_recent_versions``.  Each tier covers a band of version
     ages, as :class:`RetentionTier` describes.  In a band with ``keep_every=None``, every
@@ -167,7 +165,6 @@ class RetentionPolicy(BaseModel):
     max_recent_versions: int = 50
     tiers: list[RetentionTier] = Field(default_factory=_default_tiers)
     keep_first_version: bool = True
-    keep_current_version: bool = True
 
     @field_validator("tiers")
     @classmethod

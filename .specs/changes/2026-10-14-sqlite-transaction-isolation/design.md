@@ -130,7 +130,7 @@ A subtree move whose sources have all left raises `NotFoundError`.
 ### Decision: GcKeepsCurrentAndNewestContent
 
 **Chosen:** `delete_versions` never deletes a file's current version or its newest content version, checked in the delete itself; `RetentionPolicy.keep_current_version` is removed (decided with the user on 2026-10-21).
-On the SQL stores the guard is part of the one `DELETE` statement; on MongoDB it is a read of each file's pointer and newest content version followed by a filtered delete, which leaves a short window.
+On the SQL stores the guard is part of the one `DELETE` statement; on MongoDB it is a read of each file's pointer and newest content version followed by a filtered delete, which is safe because versions only append, a pointer moves only to the version being published, and one sweep runs at a time.
 
 **Rationale:**
 

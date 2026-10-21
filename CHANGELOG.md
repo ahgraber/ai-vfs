@@ -84,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **`RetentionPolicy.keep_current_version`** (breaking change): GC always keeps a file's current version and its newest content version, so the field had no safe value other than `True`. Drop it from `RetentionPolicy(...)` calls; stored namespace policies that carry it still load.
 - **`vfs.search.candidates` metric**: search no longer records a candidate-count histogram. Its unit differed by search type, and nothing read it; the other metrics are unchanged.
 - **`MetadataStore.delete_file`**: the hard delete of a file record is gone from the store protocol and the SQL and MongoDB stores; nothing called it, and a file is deleted by publishing a tombstone version, which keeps its history.
 - **Query-time search self-healing**: native search no longer verifies stragglers via blob reads, lazily backfills the index, re-checks external-record existence, or approximates FULLTEXT in-process. A fresh index is authoritative; a stale one fails loud (`ReindexRequiredError`) and `vfs.reindex(namespace_id, scope=…)` is the remedy. The `max_content_reads` budget survives only on the brute-force fallback path (REGEX with no native capability).
@@ -111,6 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **SQLite transactions include their reads**: a `transaction()` block, and every store call that may write, now takes the database write lock before its first read, so two VFS instances or processes on one SQLite file no longer act on a state the other already changed; the second writer waits, up to the 5-second busy timeout. Read-only store calls still do not wait for writers.
+- **GC deleted a version published during a sweep**: a tier sweep could delete the version a file had just made current, leaving the file pointing at a missing version. Deleting versions now always skips each file's current version and its newest content version.
 - **Rollback to a deleted version**: `rollback` to a tombstone version used to fail with a backend error; it now deletes the file with a new tombstone whose parent is that version, needs `delete` as well as `write`, and raises `NotFoundError` when the file is already deleted. Its audit event's `detail` carries `deletion: true`, and every rollback event carries the `deletion` key. The demo agent's `undo` of an undone delete deletes the file again.
 - **Concurrent search index updates on PostgreSQL**: two updates for different index providers on one version no longer drop each other's artifacts.
 - **Interrupted local blob writes**: the local blob store writes to a temporary file, syncs it, and renames it onto the content hash, so an interrupted or power-lost put leaves no partial blob that later reads and puts would trust.

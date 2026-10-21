@@ -435,8 +435,9 @@ class MetadataStore(Protocol):
         """Return one page of at most ``limit`` versions that the count rule of ``policy`` does not keep, and a cursor.
 
         Only content versions are listed; a tombstone version is never reclaimable.  The page
-        applies the count rule of :class:`RetentionPolicy` with its ``max_recent_versions``,
-        ``keep_first_version``, and ``keep_current_version``, and ignores ``policy.tiers``.  A
+        applies the count rule of :class:`RetentionPolicy` with its ``max_recent_versions`` and
+        ``keep_first_version``, always keeps each file's newest content version, and ignores
+        ``policy.tiers``.  A
         file with no more content versions than the rule keeps has none to list.  ``namespace_id``
         limits the listing to one namespace, and ``None`` covers every namespace.
 
@@ -504,11 +505,14 @@ class MetadataStore(Protocol):
         ...
 
     async def delete_versions(self, *, version_ids: list[str]) -> None:
-        """Remove the version records whose ids are in ``version_ids``.
+        """Remove the version records whose ids are in ``version_ids``, except each file's current and newest content versions.
 
-        An id that no version has is ignored, and an empty list does nothing.  The call removes
-        only the version records.  It does not check retention, change any file record, or
-        touch blob content; the blob phase of garbage collection reclaims content later.
+        The call never removes the version a file record points at, or the version with the
+        highest number among a file's versions that are not tombstones; it skips those ids
+        silently, including for a version published after the caller chose the ids.  An id
+        that no version has is ignored, and an empty list does nothing.  The call removes only
+        version records.  It does not check retention, change any file record, or touch blob
+        content; the blob phase of garbage collection reclaims content later.
         """
         ...
 

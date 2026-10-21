@@ -188,11 +188,15 @@ class TestNativeTextSearchStorage:
             version_id=str(ULID()), content_hash=content_hash, params_hash=nts.params_hash, text=content.decode()
         )
 
-        # Write and immediately remove the only version reference.
+        # Reference the content from version 1 only, then supersede and remove that version;
+        # deleting versions always keeps a file's current version, so version 2 holds other content.
         file_meta = await create_file(nts_store, ns="ns", path="/orphan.txt")
         v = make_version("ns", file_id=file_meta.id, num=1, content_hash=content_hash)
         await nts_store.put_version(version=v)
         assert await nts_store.has_version_references(content_hash=content_hash)
+        await nts_store.put_version(
+            version=make_version("ns", file_id=file_meta.id, num=2, content_hash="other-content"), expected_version=1
+        )
 
         await nts_store.delete_versions(version_ids=[v.id])
         assert not await nts_store.has_version_references(content_hash=content_hash)

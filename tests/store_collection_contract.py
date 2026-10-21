@@ -666,6 +666,52 @@ async def check_list_reclaimable_versions_bounds_a_page_within_one_long_history(
     assert sorted(number for page in pages for number in page) == [2, 3, 4, 5, 6, 7]
 
 
+async def _publish_versions(store: Any, *, path: str, count: int, tombstone_last: bool = False) -> list[VersionMeta]:
+    """Publish ``count`` versions of a new file at ``path``, the last one a tombstone when ``tombstone_last``."""
+    file_meta = await create_file(store, ns=NS, path=path)
+    published = []
+    for number in range(1, count + 1):
+        version = make_version(
+            NS,
+            file_id=file_meta.id,
+            num=number,
+            content_hash=f"{path}-{number}",
+            is_tombstone=tombstone_last and number == count,
+        )
+        await store.put_version(version=version, expected_version=number - 1)
+        published.append(version)
+    return published
+
+
+async def _stored_numbers(store: Any, *, file_id: str) -> list[int]:
+    page, _ = await store.list_versions(file_id=file_id, limit=20)
+    return sorted(version.version_number for version in page)
+
+
+async def check_delete_versions_keeps_current_and_newest_content(store: Any) -> None:
+    """VersionGarbageCollection: ``delete_versions`` never removes a file's current version or its newest content version.
+
+    The check covers a live file, a deleted file (current version a tombstone), and a file whose
+    pointer names an older version than the newest one stored, the state of a publish whose
+    pointer move has not happened yet.
+    """
+    live = await _publish_versions(store, path="/live.md", count=3)
+    await store.delete_versions(version_ids=[version.id for version in live])
+    assert await _stored_numbers(store, file_id=live[0].file_id) == [3]
+
+    deleted = await _publish_versions(store, path="/deleted.md", count=3, tombstone_last=True)
+    await store.delete_versions(version_ids=[version.id for version in deleted[:2]])
+    assert await _stored_numbers(store, file_id=deleted[0].file_id) == [2, 3]
+
+    behind = await _publish_versions(store, path="/behind.md", count=4)
+    file_meta = await store.get_file_by_id(file_id=behind[0].file_id)
+    await store.put_file(
+        file=file_meta.model_copy(update={"current_version_id": behind[2].id, "current_version_number": 3})
+    )
+    await store.delete_versions(version_ids=[version.id for version in behind])
+    assert await _stored_numbers(store, file_id=behind[0].file_id) == [3, 4]
+
+
 async def check_rename_dir_refuses_an_occupied_destination_and_moves_nothing(store: Any) -> None:
     """The occupancy check runs before any rename, so a free destination that sorts first
     is not taken before the occupied one fails."""

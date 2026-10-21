@@ -35,12 +35,12 @@ Each group is one commit.
 
 ## 3. GC keeps the current and newest content versions
 
-- [ ] 3.1 Contract test `check_delete_versions_keeps_current_and_newest_content` in `tests/store_collection_contract.py`, run on SQLite, PostgreSQL, and MongoDB: `delete_versions` given a file's current version, its newest content version, and an older version deletes only the older one; on a deleted file it keeps the last content version.
+- [x] 3.1 Contract test `check_delete_versions_keeps_current_and_newest_content` in `tests/store_collection_contract.py`, run on SQLite, PostgreSQL, and MongoDB: `delete_versions` given a file's current version, its newest content version, and an older version deletes only the older one; on a deleted file it keeps the last content version.
   Evidences `VersionGarbageCollection` (design `GcKeepsCurrentAndNewestContent`).
-- [ ] 3.2 Test (fails before 3.3): `tests/unit/test_gc.py::test_version_published_during_tier_sweep_kept` — the reviewers' reproduction: a tier sweep reads the current version, a writer publishes a newer version in a window that has a survivor, and the sweep keeps it current and readable.
+- [x] 3.2 Test (fails before 3.3): `tests/unit/test_gc.py::test_version_published_during_tier_sweep_kept` — the reviewers' reproduction: a tier sweep reads the current version, a writer publishes a newer version in a window that has a survivor, and the sweep keeps it current and readable.
   Evidences `VersionGarbageCollection` / `VersionPublishedDuringSweepKept`.
-- [ ] 3.3 Add the guard to `delete_versions` in the SQL stores (one statement) and the MongoDB store (pointer and newest-content read, then a filtered delete); state it in the protocol docstring.
-- [ ] 3.4 Remove `RetentionPolicy.keep_current_version` and its uses in `gc.py` and the stores; update the tests that set it and the model docstring; add a changelog entry.
+- [x] 3.3 Add the guard to `delete_versions` in the SQL stores (one statement) and the MongoDB store (pointer and newest-content read, then a filtered delete); state it in the protocol docstring.
+- [x] 3.4 Remove `RetentionPolicy.keep_current_version` and its uses in `gc.py` and the stores; update the tests that set it and the model docstring; add a changelog entry.
 
 ## 4. Move decides from locked records and displaces conditionally
 

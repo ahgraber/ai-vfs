@@ -575,13 +575,11 @@ class TestAuditSearchNamesGC:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("deleted", "keep_current", "expected"),
-        [(False, True, [2]), (True, True, [2]), (False, False, [2, 3])],
-        ids=["live-file", "deleted-file", "keep-current-off"],
+        ("deleted", "expected"),
+        [(False, [2]), (True, [2])],
+        ids=["live-file", "deleted-file"],
     )
-    async def test_zero_recent_versions_still_keeps_the_current_version(
-        self, sqlite_store, deleted, keep_current, expected
-    ):
+    async def test_zero_recent_versions_still_keeps_the_current_version(self, sqlite_store, deleted, expected):
         """RetentionPolicyModel: the first and current versions are preserved whatever
         ``max_recent_versions`` is; for a deleted file the last content version stands in
         for the tombstone, as on the tier path."""
@@ -596,7 +594,7 @@ class TestAuditSearchNamesGC:
                 version=_version("ns1", file_id=file_meta.id, num=4, content_hash="tombstone", is_tombstone=True),
                 expected_version=3,
             )
-        policy = RetentionPolicy(max_recent_versions=0, keep_current_version=keep_current)
+        policy = RetentionPolicy(max_recent_versions=0)
 
         reclaimable, cursor = await sqlite_store.list_reclaimable_versions(policy=policy, namespace_id="ns1", limit=10)
         assert cursor is None
@@ -608,6 +606,10 @@ class TestAuditSearchNamesGC:
         await store_collection_contract.check_list_reclaimable_versions_bounds_a_page_within_one_long_history(
             sqlite_store
         )
+
+    @pytest.mark.asyncio
+    async def test_delete_versions_keeps_current_and_newest_content(self, sqlite_store):
+        await store_collection_contract.check_delete_versions_keeps_current_and_newest_content(sqlite_store)
 
     @pytest.mark.asyncio
     async def test_list_reclaimable_versions_pages_by_file_identity(self, sqlite_store):

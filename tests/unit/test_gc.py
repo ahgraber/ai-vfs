@@ -623,7 +623,7 @@ class TestGarbageCollector:
         Policy: single tier, max_age=10 years, keep_every=10 years.  All versions created
         "just now" land in window 0 (age≈0 / huge_window = 0).  Window survivor = v1
         (min created_at / version_number tie-breaker).  keep_first_version keeps v1,
-        keep_current_version keeps v4.  v2 and v3 are reclaimable → 2 reclaimed.
+        the current version v4 is always kept.  v2 and v3 are reclaimable → 2 reclaimed.
         """
         # 10 years in seconds — all freshly-created versions share window 0.
         _10yr_secs = 86400 * 365 * 10
@@ -642,6 +642,41 @@ class TestGarbageCollector:
         result = await gc.run("ns1")
         # v1 kept (first + window survivor), v4 kept (current), v2+v3 reclaimed.
         assert result.versions_reclaimed == 2
+
+    @pytest.mark.asyncio
+    async def test_version_published_during_tier_sweep_kept(self, make_stores, monkeypatch):
+        """VersionGarbageCollection / VersionPublishedDuringSweepKept.
+
+        The sweep reads the file's current version (v1), then a writer publishes v2 in the same
+        ``keep_every`` window before the sweep reads the history.  The window's survivor is v1, so
+        the tier rule selects v2, which is now current.
+        """
+        meta, blob = await make_stores()
+        config = VFSConfig(
+            retention_tiers=[{"max_age": timedelta(hours=1), "keep_every": timedelta(minutes=10)}],
+            audit_log_enabled=False,
+        )
+        file_meta = await create_file(meta, ns="ns1", path="/a.md")
+        first = make_version("ns1", file_id=file_meta.id, num=1, content_hash="h1")
+        await meta.put_version(
+            version=first.model_copy(update={"created_at": first.created_at - timedelta(minutes=5)}),
+            expected_version=0,
+        )
+        published = make_version("ns1", file_id=file_meta.id, num=2, content_hash="h2")
+        read_history = meta.iter_versions_for_gc
+
+        async def publish_then_read_history(**kwargs):
+            if await meta.get_version(file_id=file_meta.id, version_number=2) is None:
+                await meta.put_version(version=published, expected_version=1)
+            async for version in read_history(**kwargs):
+                yield version
+
+        monkeypatch.setattr(meta, "iter_versions_for_gc", publish_then_read_history)
+
+        await GarbageCollector(meta, blob_store=blob, config=config).run("ns1")
+
+        assert (await meta.get_file_by_id(file_id=file_meta.id)).current_version_id == published.id
+        assert (await meta.get_version(file_id=file_meta.id, version_number=2)).id == published.id
 
     @pytest.mark.asyncio
     async def test_gc_cross_namespace_blob_preservation(self, make_stores):
@@ -721,7 +756,7 @@ class TestTierEvaluator:
         # Window 5 (age 5h–5h59m): versions 1–10  (v1 = oldest overall = keep_first)
         # Window 4 (age 4h–4h59m): versions 11–20
         # ...
-        # Window 0 (age 0–59m):    versions 51–60  (v60 = newest = keep_current)
+        # Window 0 (age 0–59m):    versions 51–60  (v60 = newest = current)
         versions = []
         version_num = 1
         for window_idx in range(5, -1, -1):  # oldest windows first so v1 is in window 5
@@ -736,7 +771,6 @@ class TestTierEvaluator:
             max_recent_versions=0,
             tiers=[RetentionTier(max_age=timedelta(hours=24), keep_every=timedelta(hours=1))],
             keep_first_version=True,
-            keep_current_version=True,
         )
         current_version_id = max(versions, key=lambda v: v.version_number).id
 
@@ -770,7 +804,6 @@ class TestTierEvaluator:
                 RetentionTier(max_age=timedelta(days=365), keep_every=timedelta(weeks=1)),
             ],
             keep_first_version=True,
-            keep_current_version=True,
         )
         ages = {
             "past-last-tier-first": timedelta(days=500),
@@ -821,7 +854,6 @@ class TestTierEvaluator:
             max_recent_versions=0,
             tiers=[RetentionTier(max_age=timedelta(hours=24), keep_every=timedelta(hours=1))],
             keep_first_version=False,
-            keep_current_version=False,
         )
 
         # In canonical order (oldest first):
@@ -956,7 +988,6 @@ class TestTierEvaluator:
             max_recent_versions=0,
             tiers=[RetentionTier(max_age=timedelta(hours=24), keep_every=timedelta(hours=1))],
             keep_first_version=True,
-            keep_current_version=True,
         )
 
         all_versions = sorted(versions, key=lambda v: (v.created_at, v.version_number))

@@ -70,7 +70,6 @@ _POLICY = RetentionPolicy(
     max_recent_versions=0,
     tiers=[RetentionTier(max_age=timedelta(hours=24), keep_every=timedelta(hours=1))],
     keep_first_version=True,
-    keep_current_version=True,
 )
 
 # Pre-compute the expected reclaimable set from the pure evaluator (no store).

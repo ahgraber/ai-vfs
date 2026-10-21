@@ -67,7 +67,7 @@ def evaluate_tier_retention(
     """Return the IDs of the versions that ``policy`` makes reclaimable at time ``now``.
 
     ``versions`` may arrive in any order.  ``now`` is the reference time for each version's age.
-    ``current_version_id`` names the version that ``policy.keep_current_version`` keeps.  With no
+    ``current_version_id`` names the file's current version, which is always kept.  With no
     tiers in ``policy``, every version that an always-keep rule does not keep is reclaimable.
     When ``policy.keep_first_version`` is set, the version with the smallest ``(created_at, version_number)``
     is kept.
@@ -109,7 +109,7 @@ class _TierWindows:
         """Return whether ``version`` is reclaimable; call in ascending order only."""
         keep = self._first_pending
         self._first_pending = False
-        if self._policy.keep_current_version and version.id == self._current_version_id:
+        if version.id == self._current_version_id:
             keep = True
         if not self._policy.tiers:
             return not keep

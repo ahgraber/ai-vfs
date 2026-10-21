@@ -75,7 +75,6 @@ class TestRetentionPolicy:
         policy = RetentionPolicy()
         assert policy.max_recent_versions == 50
         assert policy.keep_first_version is True
-        assert policy.keep_current_version is True
         assert len(policy.tiers) == 4
         # Tier 1: last 24 h — keep all versions
         assert policy.tiers[0].max_age == timedelta(hours=24)

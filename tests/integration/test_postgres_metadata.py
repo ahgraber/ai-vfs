@@ -1534,6 +1534,11 @@ async def test_list_reclaimable_versions_bounds_a_page_within_one_long_history(p
 
 
 @pytest.mark.asyncio
+async def test_delete_versions_keeps_current_and_newest_content(pg_store):
+    await store_collection_contract.check_delete_versions_keeps_current_and_newest_content(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_get_version_latest(pg_store):
     await store_collection_contract.check_get_version_latest(pg_store)
 

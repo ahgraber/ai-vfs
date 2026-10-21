@@ -1045,8 +1045,8 @@ class BaseSqlMetadataStore(abc.ABC):
         number returned.  The next call revisits that file below that number.
         """
         # Versions only append, so the newest content version is the current one, or the last
-        # content of a deleted file; keeping at least one honors ``keep_current_version``.
-        keep_recent = max(policy.max_recent_versions, 1 if policy.keep_current_version else 0)
+        # content of a deleted file; keeping at least one means it always survives.
+        keep_recent = max(policy.max_recent_versions, 1)
         resume_namespace, resume_file_id, below_version = parse_version_gc_cursor(after)
         file_select = select(files.c.namespace_id, files.c.id)
         if namespace_id:
@@ -1071,20 +1071,19 @@ class BaseSqlMetadataStore(abc.ABC):
                     versions.c.is_tombstone == False,  # noqa: E712 — SQL boolean comparison
                 )
                 predicates = [content]
-                if keep_recent > 0:
-                    # The oldest of the N most recent content versions; everything below it is excess.
-                    threshold = (
-                        await self._db.execute(
-                            select(versions.c.version_number)
-                            .where(content)
-                            .order_by(versions.c.version_number.desc())
-                            .offset(keep_recent - 1)
-                            .limit(1)
-                        )
-                    ).scalar()
-                    if threshold is None:
-                        continue
-                    predicates.append(versions.c.version_number < threshold)
+                # The oldest of the N most recent content versions; everything below it is excess.
+                threshold = (
+                    await self._db.execute(
+                        select(versions.c.version_number)
+                        .where(content)
+                        .order_by(versions.c.version_number.desc())
+                        .offset(keep_recent - 1)
+                        .limit(1)
+                    )
+                ).scalar()
+                if threshold is None:
+                    continue
+                predicates.append(versions.c.version_number < threshold)
                 if policy.keep_first_version:
                     predicates.append(versions.c.version_number != 1)
                 if (file_row.namespace_id, file_row.id) == (
@@ -1169,11 +1168,30 @@ class BaseSqlMetadataStore(abc.ABC):
             position = (rows[-1].created_at, rows[-1].version_number)
 
     async def delete_versions(self, *, version_ids: list[str]) -> None:
-        """Implement ``MetadataStore.delete_versions``."""
+        """Implement ``MetadataStore.delete_versions`` in one ``DELETE`` that skips each file's protected versions.
+
+        The statement checks each file's current version and newest content version as it deletes,
+        so a version published after the caller chose ``version_ids`` is protected too.
+        """
         if not version_ids:
             return
+        newer = versions.alias("newer")
+        current_version_id = (
+            select(files.c.current_version_id).where(files.c.id == versions.c.file_id).scalar_subquery()
+        )
+        newest_content_number = (
+            select(sa.func.max(newer.c.version_number))
+            .where(newer.c.file_id == versions.c.file_id, sa.not_(newer.c.is_tombstone))
+            .scalar_subquery()
+        )
         async with self._operation():
-            await self._db.execute(delete(versions).where(versions.c.id.in_(version_ids)))
+            await self._db.execute(
+                delete(versions).where(
+                    versions.c.id.in_(version_ids),
+                    versions.c.id != sa.func.coalesce(current_version_id, ""),
+                    versions.c.version_number < newest_content_number,
+                )
+            )
 
     async def has_version_references(self, *, content_hash: str) -> bool:
         """Implement ``MetadataStore.has_version_references``."""

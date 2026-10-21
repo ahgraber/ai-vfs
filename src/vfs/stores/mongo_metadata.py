@@ -706,8 +706,8 @@ class MongoMetadataStore:
     ) -> tuple[list[VersionMeta], str | None]:
         """Return a page of reclaimable versions; see ``MetadataStore.list_reclaimable_versions``."""
         # Versions only append, so the newest content version is the current one, or the last
-        # content of a deleted file; keeping at least one honors ``keep_current_version``.
-        keep_recent = max(policy.max_recent_versions, 1 if policy.keep_current_version else 0)
+        # content of a deleted file; keeping at least one means it always survives.
+        keep_recent = max(policy.max_recent_versions, 1)
         resume_namespace, resume_file_id, below_version = parse_version_gc_cursor(after)
         file_query: dict[str, Any] = {}
         if namespace_id:
@@ -730,18 +730,17 @@ class MongoMetadataStore:
         for file_doc in file_docs[:limit]:
             content = {"namespace_id": file_doc["namespace_id"], "file_id": file_doc["id"], "is_tombstone": False}
             clauses: list[dict[str, Any]] = [content]
-            if keep_recent > 0:
-                # The oldest of the N most recent content versions; everything below it is excess.
-                newest = [
-                    doc
-                    async for doc in self._db.versions.find(content, projection=["version_number"])
-                    .sort("version_number", -1)
-                    .skip(keep_recent - 1)
-                    .limit(1)
-                ]
-                if not newest:
-                    continue
-                clauses.append({"version_number": {"$lt": newest[0]["version_number"]}})
+            # The oldest of the N most recent content versions; everything below it is excess.
+            newest = [
+                doc
+                async for doc in self._db.versions.find(content, projection=["version_number"])
+                .sort("version_number", -1)
+                .skip(keep_recent - 1)
+                .limit(1)
+            ]
+            if not newest:
+                continue
+            clauses.append({"version_number": {"$lt": newest[0]["version_number"]}})
             if policy.keep_first_version:
                 clauses.append({"version_number": {"$ne": 1}})
             if (file_doc["namespace_id"], file_doc["id"]) == (
@@ -815,10 +814,41 @@ class MongoMetadataStore:
             yield self._doc_to_version(doc)
 
     async def delete_versions(self, *, version_ids: list[str]) -> None:
-        """Hard-delete version records by ID."""
+        """Hard-delete version records by ID, except each file's current version and newest content version.
+
+        The protected versions are read first and the delete runs second.  No version in
+        ``version_ids`` can become protected between the two, because versions only append, a
+        file's pointer moves only to the version being published, and one GC sweep runs at a time.
+        """
         if not version_ids:
             return
-        await self._db.versions.delete_many({"id": {"$in": version_ids}})
+        targets = [
+            doc
+            async for doc in self._db.versions.find(
+                {"id": {"$in": version_ids}}, {"_id": 0, "id": 1, "file_id": 1, "version_number": 1}
+            )
+        ]
+        file_ids = list({doc["file_id"] for doc in targets})
+        current_ids = {
+            doc["current_version_id"]
+            async for doc in self._db.files.find({"id": {"$in": file_ids}}, {"_id": 0, "current_version_id": 1})
+        }
+        newest_content = {
+            doc["_id"]: doc["newest"]
+            async for doc in self._db.versions.aggregate(
+                [
+                    {"$match": {"file_id": {"$in": file_ids}, "is_tombstone": False}},
+                    {"$group": {"_id": "$file_id", "newest": {"$max": "$version_number"}}},
+                ]
+            )
+        }
+        deletable = [
+            doc["id"]
+            for doc in targets
+            if doc["id"] not in current_ids and doc["version_number"] < newest_content.get(doc["file_id"], 0)
+        ]
+        if deletable:
+            await self._db.versions.delete_many({"id": {"$in": deletable}})
 
     async def has_version_references(self, *, content_hash: str) -> bool:
         """Return True if any version record references the given content hash."""
