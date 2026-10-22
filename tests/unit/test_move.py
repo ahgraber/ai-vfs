@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from pathlib import Path
 import tempfile
 from unittest.mock import AsyncMock
 
 from hypothesis import HealthCheck, example, given, settings, strategies as st
+from pyleak import no_task_leaks
 import pytest
 from tests.store_probes import audit_operations
 from tests.vfs_world import self_admin
@@ -254,6 +257,70 @@ async def test_move_atomic_on_failure(vfs_instance, monkeypatch):
     assert await vfs_instance.read("/notes/a.md", namespace_id=namespace.id, principal_id=principal.id) == b"a"
     assert await vfs_instance.read("/notes/b.md", namespace_id=namespace.id, principal_id=principal.id) == b"b"
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/archive/a.md") is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_moves_on_one_sqlite_file(tmp_path):
+    """ConcurrentMovesOnOneSqliteFile: two instances move one file at once; the second acts as if it ran after."""
+
+    def instance() -> VFS:
+        return VFS(
+            VFSConfig(
+                metadata_store_uri=f"sqlite:///{tmp_path / 'shared.db'}",
+                blob_store_uri=f"file://{tmp_path / 'blobs'}/",
+                otel_enabled=False,
+            )
+        )
+
+    first, second = instance(), instance()
+    await first.initialize()
+    await second.initialize()
+    try:
+        namespace, principal = await _admin_with_read_write_delete(first)
+        scope = {"namespace_id": namespace.id, "principal_id": principal.id}
+        for index in range(1, 4):
+            await first.write("/a.md", data=f"version-{index}".encode(), **scope)
+        before = await first.stat("/a.md", **scope)
+        history = [version.id for version in (await first.versions("/a.md", **scope)).items]
+
+        # Record when each instance enters and leaves a transaction, to show the moves overlapped.
+        events: list[str] = []
+        for vfs in (first, second):
+            transaction = vfs._meta.transaction
+
+            @contextlib.asynccontextmanager
+            async def recorded(transaction=transaction):
+                events.append("enter")
+                try:
+                    async with transaction():
+                        yield
+                finally:
+                    events.append("exit")
+
+            vfs._meta.transaction = recorded
+
+        async with no_task_leaks(action="raise"):
+            outcomes = await asyncio.gather(
+                first.move(src="/a.md", dst="/b.md", **scope),
+                second.move(src="/a.md", dst="/c.md", **scope),
+                return_exceptions=True,
+            )
+
+        failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
+        assert len(failures) == 1
+        assert isinstance(failures[0], NotFoundError), repr(failures[0])
+        assert str(failures[0]).endswith(":/a.md"), repr(failures[0])
+        assert events[:2] == ["enter", "enter"], events
+        destination = "/b.md" if outcomes[1] is failures[0] else "/c.md"
+        loser = "/c.md" if destination == "/b.md" else "/b.md"
+        after = await second.stat(destination, **scope)
+        assert (after.id, after.current_version_number) == (before.id, 3)
+        assert [version.id for version in (await second.versions(destination, **scope)).items] == history
+        assert await second._meta.get_file(namespace_id=namespace.id, path="/a.md") is None
+        assert await second._meta.get_file(namespace_id=namespace.id, path=loser) is None
+    finally:
+        await first.close()
+        await second.close()
 
 
 @pytest.mark.asyncio

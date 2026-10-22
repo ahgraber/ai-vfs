@@ -66,9 +66,9 @@ Each group is one commit.
 
 ## 7. File operations
 
-- [ ] 7.1 Test: `tests/unit/test_move.py::test_concurrent_moves_on_one_sqlite_file` — two VFS instances over one SQLite database move `/a.md` to `/b.md` and to `/c.md` at once; one succeeds with F's identity and history at its destination, and the other raises `NotFoundError`.
+- [x] 7.1 Test: `tests/unit/test_move.py::test_concurrent_moves_on_one_sqlite_file` — two VFS instances over one SQLite database move `/a.md` to `/b.md` and to `/c.md` at once; one succeeds with F's identity and history at its destination, and the other raises `NotFoundError`.
   Evidences `MoveFile` / `ConcurrentMovesOnOneSqliteFile`.
-- [ ] 7.2 Confirm `tests/unit/test_move.py::test_move_atomic_on_failure` and the subtree-move refusal tests still pass; they evidence `MoveFile`'s atomicity rule on a transactional store.
+- [x] 7.2 Confirm `tests/unit/test_move.py::test_move_atomic_on_failure` and the subtree-move refusal tests still pass; they evidence `MoveFile`'s atomicity rule on a transactional store.
 
 ## 8. Verification
 
