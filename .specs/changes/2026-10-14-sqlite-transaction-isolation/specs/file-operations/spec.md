@@ -23,7 +23,8 @@ A file in the trash prefix SHALL be restorable by moving it to any path outside 
 
 A move SHALL act on the file that holds the source path, and on the file that holds the destination path, at the moment it changes them, not on a state another writer changed after the move read it; it SHALL raise `NotFoundError` when no movable file holds the source path then.
 On a transactional metadata store, an occupant that another writer revived during the move SHALL make the move refuse as for a live occupant, and an occupant that left the destination path SHALL NOT be displaced.
-On every store, a displacement SHALL NOT apply to an occupant whose path or deleted-or-live state changed after the move read it (storage `MetadataCASSemantics`); on a store that is not transactional, the move then raises `ConflictError`.
+A directory move SHALL displace, or be refused by, only an occupant of the destination path of a file it moves.
+On every store, a displacement SHALL NOT apply to an occupant whose path or deleted-or-live state changed after the move read it, and a rename SHALL NOT apply to a source deleted after the move read it (storage `MetadataCASSemantics`); on a store that is not transactional, the move then raises `ConflictError`.
 
 On a transactional metadata store (storage `MetadataTransactions`; SQLite, PostgreSQL) a move — single file or subtree, with or without `replace` — SHALL be atomic: after a mid-operation failure no file has changed path and no occupant has been tombstoned.
 On a metadata store that is not transactional (MongoDB) a subtree move or a `replace` move MAY be left partially applied — some files renamed, an occupant moved to the trash prefix but the source not yet renamed — but **no version SHALL be lost**: every file involved remains reachable at its source path, its destination path, or its trash path, with its history.
@@ -156,6 +157,18 @@ Serves: know-what-a-store-guarantees
 - **GIVEN** file F at /a.md, and a move of /a.md to /b.md that has read F as live, on a transactional store
 - **WHEN** another principal deletes F before the move changes any path
 - **THEN** the move raises NotFoundError for /a.md, and F stays tombstoned at /a.md
+
+#### Scenario: SourceDeletedDuringMoveOnMongo
+
+- **GIVEN** file F at /a.md and a live file G at /b.md, and a move of /a.md to /b.md with `replace` that has read F as live, on MongoDB
+- **WHEN** another principal deletes F before the move changes any path
+- **THEN** F stays tombstoned at /a.md; when the move reads F as deleted it raises NotFoundError and G stays at /b.md, and when the deletion lands after the move last read F it raises ConflictError and G is live at its trash path with its history
+
+#### Scenario: DirectorySourceLostBeforeItsLockKeepsItsOccupant
+
+- **GIVEN** file A at /notes/a.md and a live file G at /archive/b.md, and a move of /notes/ to /archive/, with or without `replace`, that has found a file B newly at /notes/b.md
+- **WHEN** another principal moves B elsewhere or deletes it before the move changes any path
+- **THEN** A is at /archive/a.md, the move raises no error, and G stays live at /archive/b.md
 
 #### Scenario: SubtreeSourceEmptiedDuringMove
 

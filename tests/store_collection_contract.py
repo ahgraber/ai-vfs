@@ -696,11 +696,11 @@ async def check_delete_versions_keeps_current_and_newest_content(store: Any) -> 
     pointer move has not happened yet.
     """
     live = await _publish_versions(store, path="/live.md", count=3)
-    await store.delete_versions(version_ids=[version.id for version in live])
+    assert await store.delete_versions(version_ids=[version.id for version in live]) == 2
     assert await _stored_numbers(store, file_id=live[0].file_id) == [3]
 
     deleted = await _publish_versions(store, path="/deleted.md", count=3, tombstone_last=True)
-    await store.delete_versions(version_ids=[version.id for version in deleted[:2]])
+    assert await store.delete_versions(version_ids=[version.id for version in deleted[:2]]) == 1
     assert await _stored_numbers(store, file_id=deleted[0].file_id) == [2, 3]
 
     behind = await _publish_versions(store, path="/behind.md", count=4)
@@ -708,8 +708,9 @@ async def check_delete_versions_keeps_current_and_newest_content(store: Any) -> 
     await store.put_file(
         file=file_meta.model_copy(update={"current_version_id": behind[2].id, "current_version_number": 3})
     )
-    await store.delete_versions(version_ids=[version.id for version in behind])
+    assert await store.delete_versions(version_ids=[version.id for version in behind]) == 2
     assert await _stored_numbers(store, file_id=behind[0].file_id) == [3, 4]
+    assert await store.delete_versions(version_ids=[]) == 0
 
 
 async def check_rename_dir_refuses_an_occupied_destination_and_moves_nothing(store: Any) -> None:
@@ -787,6 +788,18 @@ async def check_displacement_cas_on_path_and_state(store: Any) -> None:
     kept = await create_file(store, ns=NS, path="/kept.md")
     trashed = await store.displace_to_trash(file_id=kept.id, src="/kept.md", is_deleted=False)
     assert (trashed.path, trashed.former_path) == (f"/.trash/{kept.id}/kept.md", "/kept.md")
+
+
+async def check_rename_refuses_a_deleted_file(store: Any) -> None:
+    """RenameRefusesDeletedFile: a rename applies only to a live file, so a deleted file raises ConflictError and stays put."""
+    deleted = (await _publish_versions(store, path="/deleted.md", count=2, tombstone_last=True))[0]
+
+    with pytest.raises(ConflictError):
+        await store.rename_file(file_id=deleted.file_id, src="/deleted.md", dst="/elsewhere.md")
+
+    current = await store.get_file_by_id(file_id=deleted.file_id)
+    assert (current.path, current.is_deleted) == ("/deleted.md", True)
+    assert await store.get_file(namespace_id=NS, path="/elsewhere.md") is None
 
 
 async def check_every_argument_by_name(store: Any) -> None:

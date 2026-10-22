@@ -18,6 +18,7 @@ from tests.publish_contract import (
     check_concurrent_create_lands_as_next_version,
     check_create_race_with_expected_version_raises_destination_exists,
     check_current_version_moved_before_every_attempt_exhausts,
+    check_expected_version_ahead_of_the_read_conflicts,
     check_expected_version_publish_after_move_conflicts,
     check_publish_after_displacing_move_lands_on_the_path_owner,
     check_stale_publish_does_not_hide_newer_version,
@@ -95,6 +96,14 @@ async def test_write_after_move_lands_at_named_path(backend_vfs):
 @pytest.mark.asyncio
 async def test_write_after_move_onto_new_owner(backend_vfs):
     await check_write_after_move_onto_new_owner(backend_vfs, namespace_name="new-owner")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+async def test_expected_version_ahead_of_the_read_conflicts(backend_vfs, operation):
+    await check_expected_version_ahead_of_the_read_conflicts(
+        backend_vfs, operation=operation, namespace_name=f"cas-ahead-{operation}"
+    )
 
 
 @pytest.mark.asyncio

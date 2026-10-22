@@ -27,11 +27,13 @@ Serves: know-what-a-store-guarantees
 ### Requirement: VersionGarbageCollection
 
 > Previously: GC could reclaim a version that became current while a sweep ran, because the sweep chose its survivors from the current version it read when the sweep began.
+> The reclaimed-version count included versions the store kept.
 
 The system SHALL provide a GC process that deletes version metadata records beyond the retention policy, then deletes blob objects and text artifacts whose content hash no retained version references and no in-progress write holds.
 GC SHALL NOT delete content that any retained version references at the moment of deletion, on any replica.
 GC SHALL NOT delete content registered by a write that has neither published a version nor abandoned the write.
 GC SHALL NOT delete a file's current version or its newest content version, whatever the retention policy, including a version that becomes current while the sweep runs.
+The number of versions a sweep reports as reclaimed SHALL be the number it deleted.
 At most one GC sweep SHALL run at a time across every process that shares the metadata store.
 GC SHALL perform its work in bounded units, so that an interrupted sweep, when re-run, resumes without repeating units it completed and without exceeding a bounded amount of work per unit.
 
@@ -83,7 +85,7 @@ Serves: know-what-a-store-guarantees
 
 - **GIVEN** a tier policy, and a sweep that has read a file's current version and the versions in one `keep_every` window
 - **WHEN** a writer publishes a new version of the file in that window before the sweep deletes anything
-- **THEN** the new version remains, it is the file's current version, and reading the file returns its content
+- **THEN** the new version remains, it is the file's current version, reading the file returns its content, and the sweep does not count it as reclaimed
 
 ### Requirement: TierBasedRetention
 

@@ -134,7 +134,10 @@ A subtree move whose sources have all left raises `NotFoundError`.
 ### Decision: GcKeepsCurrentAndNewestContent
 
 **Chosen:** `delete_versions` never deletes a file's current version or its newest content version, checked in the delete itself; `RetentionPolicy.keep_current_version` is removed (decided with the user on 2026-10-21).
-On the SQL stores the guard is part of the one `DELETE` statement; on MongoDB it is a read of each file's pointer and newest content version followed by a filtered delete, which is safe because versions only append, a pointer moves only to the version being published, and one sweep runs at a time.
+On the SQL stores the guard is part of the one `DELETE` statement.
+On MongoDB it is a read of each file's newest content version, then of its pointer, then a filtered delete.
+That order is safe because a publish moves the pointer only from the number just below its own, so a version below the newest at the first read is current at the second read or never again.
+Reading the pointer first is not safe: a pointer that moves between the reads, onto a version a newer pending publish makes look old, is missed (found by the outside code review on 2026-10-22).
 
 **Rationale:**
 
@@ -147,6 +150,34 @@ On the SQL stores the guard is part of the one `DELETE` statement; on MongoDB it
 
 - Keep the field and document that GC ignores it: a setting that does nothing.
 - Guard only one of the two conditions: each leaves one of the cases above open.
+
+### Decision: RenameOnlyLiveFiles
+
+**Chosen:** `rename_file` applies only to a live file, on every store; `_still_at` compares a record's deleted state as well as its path, so a move refreshes a cached record that another writer deleted (decided with the user on 2026-10-22).
+A directory move locks again each file whose second listing differs from its locked record, which refreshes the record on MongoDB, and keeps only the occupants of the destination paths of the sources that remain after its second lock.
+
+**Rationale:**
+
+- On MongoDB the lock returns a snapshot, so a source deleted after the move read it was renamed by a condition on its path alone; the move carried a deleted file to its destination, and a live occupant could already be in the trash.
+  Only a condition in the rename itself closes the window after the last read.
+- Every caller renames only live files: a trash entry, which may be deleted, leaves the trash through `restore_from_trash`, and `rename_dir` selects live files.
+- An occupant found for a source that left before its lock decided the move: with `replace` it went to the trash with nothing taking its path, and without `replace` it refused the move.
+
+**Alternatives:**
+
+- Refresh the cached record only: closes the window before the last read, not after it.
+- A separate live-only rename method: a second protocol member for the only kind of rename callers make.
+
+### Decision: DeleteVersionsReportsItsCount
+
+**Chosen:** `delete_versions` returns the number of versions it deleted, and GC adds those numbers for the reclaimed count it reports (decided with the user on 2026-10-22).
+
+**Rationale:** the store skips protected versions without an error, so only the store knows how many it deleted; counting the requested ids reported versions the store kept as reclaimed.
+
+**Alternatives:**
+
+- Read the remaining versions after the delete: another query per batch, and racy against concurrent publishes.
+- Raise for a protected id: a version published during a sweep is the normal case the guard exists for, not an error.
 
 ### Decision: SingleUseBootstrapClaim
 
@@ -167,6 +198,7 @@ The unique-name gate is the conditional write `create_namespace` and `create_pri
 **Chosen:** `put_version` takes the path the caller resolved and advances the current-version pointer only while the file still owns that path, in the same compare-and-swap as the version-number condition; a mismatch raises `VersionCollisionError` and leaves no version row (decided with the user on 2026-10-21).
 `write`, `copy`, `rollback`, and `delete` pass the path they resolved, so the existing retry loop resolves the path again; a `rollback` that then finds another file raises `ConflictError`, as `OptimisticConcurrency` states.
 The requirements come from operation-journal, which specified them first; this change adopts them without their journal clauses.
+A `write` or `copy` with `expected_version` raises `ConflictError` before it publishes when the version it read is not `expected_version`, because it numbers the new version from its read; otherwise the compare-and-swap on `expected_version` could succeed with a version number freed by GC and move the file back (found by the review of the code-review fixes on 2026-10-22).
 
 **Rationale:** a move changes a file's path, not its version number, so the version-number condition cannot see it, and the publish resolves the path before its transaction, so `BEGIN IMMEDIATE` cannot see it either.
 One more condition in the statement that already wins or loses the row is atomic on all three stores and costs nothing.
@@ -221,6 +253,15 @@ store call / transaction() block
 - file-operations `PathOperationsTargetPathAtPublish` / `ExpectedVersionWriteAfterMoveConflicts` (added): a write or copy with `expected_version` that loses to a move raises `ConflictError`, because `OptimisticConcurrency` does not retry it.
   Source: agent choice, from the review of the publish fix.
   Approved by the user on 2026-10-21, with the commit that carries it.
+- storage `MetadataCASSemantics` / `RenameRefusesDeletedFile` (added), and the rename sentence: a rename applies only to a live file.
+  Source: the outside code review on 2026-10-22 (design `RenameOnlyLiveFiles`).
+  Approved by the user on 2026-10-22.
+- versioning `VersionGarbageCollection`: the reported reclaimed count is the number deleted; `VersionPublishedDuringSweepKept` checks the count.
+  Source: the outside code review on 2026-10-22 (design `DeleteVersionsReportsItsCount`).
+  Approved by the user on 2026-10-22.
+- file-operations `MoveFile`: a directory move acts only on occupants of its sources' destinations, and a rename does not apply to a source deleted after the move read it; scenarios `SourceDeletedDuringMoveOnMongo` and `DirectorySourceLostBeforeItsLockKeepsItsOccupant` (added).
+  Source: the outside code review on 2026-10-22.
+  Approved by the user on 2026-10-22, with the commit that carries it.
 
 ## Risks
 

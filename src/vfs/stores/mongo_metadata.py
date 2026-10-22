@@ -286,10 +286,10 @@ class MongoMetadataStore:
         return [self._doc_to_file(doc) async for doc in cursor]
 
     async def rename_file(self, *, file_id: str, src: str, dst: str) -> None:
-        """Rename one file with a compare-and-swap on the observed source path."""
+        """Rename one live file with a compare-and-swap on the observed source path."""
         try:
             result = await self._db.files.update_one(
-                {"id": file_id, "path": src},
+                {"id": file_id, "path": src, "is_deleted": False},
                 {"$set": {"path": dst, "parent_path": posixpath.dirname(dst)}},
             )
         except DuplicateKeyError as exc:
@@ -812,15 +812,19 @@ class MongoMetadataStore:
         async for doc in cursor:
             yield self._doc_to_version(doc)
 
-    async def delete_versions(self, *, version_ids: list[str]) -> None:
+    async def delete_versions(self, *, version_ids: list[str]) -> int:
         """Hard-delete version records by ID, except each file's current version and newest content version.
 
-        The protected versions are read first and the delete runs second.  No version in
-        ``version_ids`` can become protected between the two, because versions only append, a
-        file's pointer moves only to the version being published, and one GC sweep runs at a time.
+        The newest content version numbers are read first, the current pointers second, and the
+        delete runs last.  A version numbered below the newest at the first read is either current
+        at the second read or never current again, as long as each publish moves the pointer from
+        the version number just below its own (the VFS always passes that expected_version):
+        the newest version's writer saw the pointer at or past the lower number, and pointers only
+        move forward.  Reading the pointers first would miss a pointer that moves between the two
+        reads onto a version that a newer, still-pending publish makes look old.
         """
         if not version_ids:
-            return
+            return 0
         targets = [
             doc
             async for doc in self._db.versions.find(
@@ -828,10 +832,6 @@ class MongoMetadataStore:
             )
         ]
         file_ids = list({doc["file_id"] for doc in targets})
-        current_ids = {
-            doc["current_version_id"]
-            async for doc in self._db.files.find({"id": {"$in": file_ids}}, {"_id": 0, "current_version_id": 1})
-        }
         newest_content = {
             doc["_id"]: doc["newest"]
             async for doc in self._db.versions.aggregate(
@@ -841,13 +841,18 @@ class MongoMetadataStore:
                 ]
             )
         }
+        current_ids = {
+            doc["current_version_id"]
+            async for doc in self._db.files.find({"id": {"$in": file_ids}}, {"_id": 0, "current_version_id": 1})
+        }
         deletable = [
             doc["id"]
             for doc in targets
             if doc["id"] not in current_ids and doc["version_number"] < newest_content.get(doc["file_id"], 0)
         ]
-        if deletable:
-            await self._db.versions.delete_many({"id": {"$in": deletable}})
+        if not deletable:
+            return 0
+        return (await self._db.versions.delete_many({"id": {"$in": deletable}})).deleted_count
 
     async def has_version_references(self, *, content_hash: str) -> bool:
         """Return True if any version record references the given content hash."""

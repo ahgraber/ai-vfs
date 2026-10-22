@@ -15,9 +15,11 @@ server is unreachable, so the default test run stays green without a database.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 import importlib.util
 import os
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -408,6 +410,72 @@ async def test_delete_versions_keeps_current_and_newest_content(mongo_store):
     await store_collection_contract.check_delete_versions_keeps_current_and_newest_content(mongo_store)
 
 
+class _ReadsInterleaved:
+    """A view of a Motor database that runs ``interleave`` before the second of two reads.
+
+    The two reads are a ``find`` on ``files`` and an ``aggregate`` on ``versions``, in either order.
+    """
+
+    _READS = {"files": "find", "versions": "aggregate"}
+
+    def __init__(self, db: Any, *, interleave: Callable[[], Awaitable[None]]) -> None:
+        self._db, self._interleave, self._reads = db, interleave, 0
+
+    def __getattr__(self, name: str) -> Any:
+        collection = getattr(self._db, name)
+        return _CollectionView(collection, method=self._READS[name], db=self) if name in self._READS else collection
+
+    def read(self, cursor: Callable[[], Any]) -> Any:
+        self._reads += 1
+        return self._after_interleave(cursor) if self._reads == 2 else cursor()
+
+    async def _after_interleave(self, cursor: Callable[[], Any]) -> AsyncIterator[Any]:
+        await self._interleave()
+        async for doc in cursor():
+            yield doc
+
+
+class _CollectionView:
+    """A Motor collection whose ``method`` reads go through ``_ReadsInterleaved.read``."""
+
+    def __init__(self, collection: Any, *, method: str, db: _ReadsInterleaved) -> None:
+        self._collection, self._method, self._db = collection, method, db
+
+    def __getattr__(self, name: str) -> Any:
+        attribute = getattr(self._collection, name)
+        if name != self._method:
+            return attribute
+        return lambda *args, **kwargs: self._db.read(lambda: attribute(*args, **kwargs))
+
+
+@pytest.mark.asyncio
+async def test_delete_versions_keeps_a_version_that_became_current_between_its_reads(mongo_store):
+    """VersionPublishedDuringSweepKept on MongoDB, with publishes landing between the reads ``delete_versions`` makes.
+
+    v2 is stored but its pointer move is pending.  Between the two reads, the pointer moves to v2 and
+    another writer stores v3 with its pointer move pending; that writer's publish may still fail and
+    remove v3, so v2 must survive.
+    """
+    published = await store_collection_contract._publish_versions(mongo_store, path="/a.md", count=2)
+    file_id = published[0].file_id
+    db = mongo_store._db
+    await db.files.update_one({"id": file_id}, {"$set": {"current_version_id": published[0].id}})
+
+    async def publish_v2_and_store_v3() -> None:
+        await db.files.update_one({"id": file_id}, {"$set": {"current_version_id": published[1].id}})
+        pending = await db.versions.find_one({"id": published[1].id}, {"_id": 0})
+        await db.versions.insert_one({**pending, "id": str(ULID()), "version_number": 3, "content_hash": "v3"})
+
+    mongo_store._database = _ReadsInterleaved(db, interleave=publish_v2_and_store_v3)
+    try:
+        await mongo_store.delete_versions(version_ids=[published[1].id])
+    finally:
+        mongo_store._database = db
+
+    assert (await mongo_store.get_file_by_id(file_id=file_id)).current_version_id == published[1].id
+    assert await mongo_store.get_version(file_id=file_id, version_number=2) is not None
+
+
 @pytest.mark.asyncio
 async def test_iter_versions_for_gc_resumes_after_a_position(mongo_store):
     created = await create_file(mongo_store, ns="ns1", path="/log.txt")
@@ -741,6 +809,11 @@ async def test_restore_from_trash_refuses_a_source_moved_concurrently(mongo_stor
 @pytest.mark.asyncio
 async def test_displacement_cas_on_path_and_state(mongo_store):
     await store_collection_contract.check_displacement_cas_on_path_and_state(mongo_store)
+
+
+@pytest.mark.asyncio
+async def test_rename_refuses_a_deleted_file(mongo_store):
+    await store_collection_contract.check_rename_refuses_a_deleted_file(mongo_store)
 
 
 @pytest.mark.asyncio

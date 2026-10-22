@@ -1564,6 +1564,11 @@ async def test_displacement_cas_on_path_and_state(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_rename_refuses_a_deleted_file(pg_store):
+    await store_collection_contract.check_rename_refuses_a_deleted_file(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_publish_conditioned_on_path_ownership(pg_store):
     await store_collection_contract.check_publish_conditioned_on_path_ownership(pg_store)
 

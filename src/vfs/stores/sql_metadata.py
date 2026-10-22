@@ -461,13 +461,23 @@ class BaseSqlMetadataStore(abc.ABC):
         return [self._row_to_file(row) for row in rows]
 
     async def rename_file(self, *, file_id: str, src: str, dst: str) -> None:
-        """Implement ``MetadataStore.rename_file`` with one ``UPDATE`` that matches the file id and ``src``."""
+        """Implement ``MetadataStore.rename_file`` with one ``UPDATE`` that matches the file id, ``src``, and a live file."""
+        await self._set_path(file_id=file_id, src=src, dst=dst, live_only=True)
+
+    async def _set_path(self, *, file_id: str, src: str, dst: str, live_only: bool, **values: Any) -> None:
+        """Move file ``file_id`` from ``src`` to ``dst`` with one ``UPDATE``, also setting ``values``.
+
+        Raises:
+            ConflictError: the file is not at ``src``, or with ``live_only`` is deleted, or no file has the id.
+            DestinationExistsError: another file owns ``dst``.
+        """
+        conditions = [files.c.id == file_id, files.c.path == src]
+        if live_only:
+            conditions.append(files.c.is_deleted == False)  # noqa: E712
         async with self._operation():
             try:
                 result = await self._db.execute(
-                    update(files)
-                    .where(files.c.id == file_id, files.c.path == src)
-                    .values(path=dst, parent_path=posixpath.dirname(dst))
+                    update(files).where(*conditions).values(path=dst, parent_path=posixpath.dirname(dst), **values)
                 )
             except sa.exc.IntegrityError as exc:
                 raise DestinationExistsError(f"destination is already owned: {dst}") from exc
@@ -527,9 +537,7 @@ class BaseSqlMetadataStore(abc.ABC):
 
     async def restore_from_trash(self, *, file_id: str, src: str, dst: str) -> None:
         """Implement ``MetadataStore.restore_from_trash``."""
-        async with self._operation():
-            await self.rename_file(file_id=file_id, src=src, dst=dst)
-            await self._db.execute(update(files).where(files.c.id == file_id).values(former_path=None))
+        await self._set_path(file_id=file_id, src=src, dst=dst, live_only=False, former_path=None)
 
     async def list_dir(
         self,
@@ -1172,14 +1180,14 @@ class BaseSqlMetadataStore(abc.ABC):
                 return
             position = (rows[-1].created_at, rows[-1].version_number)
 
-    async def delete_versions(self, *, version_ids: list[str]) -> None:
+    async def delete_versions(self, *, version_ids: list[str]) -> int:
         """Implement ``MetadataStore.delete_versions`` in one ``DELETE`` that skips each file's protected versions.
 
         The statement checks each file's current version and newest content version as it deletes,
         so a version published after the caller chose ``version_ids`` is protected too.
         """
         if not version_ids:
-            return
+            return 0
         newer = versions.alias("newer")
         current_version_id = (
             select(files.c.current_version_id).where(files.c.id == versions.c.file_id).scalar_subquery()
@@ -1190,13 +1198,14 @@ class BaseSqlMetadataStore(abc.ABC):
             .scalar_subquery()
         )
         async with self._operation():
-            await self._db.execute(
+            result = await self._db.execute(
                 delete(versions).where(
                     versions.c.id.in_(version_ids),
                     versions.c.id != sa.func.coalesce(current_version_id, ""),
                     versions.c.version_number < newest_content_number,
                 )
             )
+        return result.rowcount
 
     async def has_version_references(self, *, content_hash: str) -> bool:
         """Implement ``MetadataStore.has_version_references``."""

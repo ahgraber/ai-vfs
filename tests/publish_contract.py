@@ -331,3 +331,46 @@ async def check_expected_version_publish_after_move_conflicts(
     assert await vfs._meta.get_file(namespace_id=namespace.id, path="/a.md") is None
     unchanged = await vfs._meta.get_file_by_id(file_id=moved.file_id)
     assert (unchanged.path, unchanged.current_version_number) == ("/b.md", 1)
+
+
+async def check_expected_version_ahead_of_the_read_conflicts(vfs: VFS, *, operation: str, namespace_name: str) -> None:
+    """OptimisticConcurrency: a publish whose ``expected_version`` is not the version it read raises ConflictError.
+
+    The operation reads ``/a.md`` at version 5.  Before it publishes, other writes make version 7
+    current and GC deletes version 6, so a version numbered from the read would take the free
+    number 6 and the compare-and-swap on 7 would move the file back from 7 to 6.
+    """
+    namespace, principal = await self_admin(
+        vfs,
+        operations={"read", "write", "delete"},
+        admin_name=f"{namespace_name}-admin",
+        namespace_name=namespace_name,
+    )
+    scope = {"namespace_id": namespace.id, "principal_id": principal.id}
+    await vfs.write("/src.txt", data=b"copied", **scope)
+    for number in range(1, 6):
+        await vfs.write("/a.md", data=f"v{number}".encode(), **scope)
+
+    async def publish_two_then_reclaim_the_first() -> None:
+        sixth = await vfs.write("/a.md", data=b"v6", **scope)
+        await vfs.write("/a.md", data=b"v7", **scope)
+        assert await vfs._meta.delete_versions(version_ids=[sixth.id]) == 1
+
+    with (
+        _after_first_read(vfs, path="/a.md", interleave=publish_two_then_reclaim_the_first) as ran,
+        pytest.raises(ConflictError),
+    ):
+        await _publish(
+            vfs,
+            operation=operation,
+            ns=namespace.id,
+            principal_id=principal.id,
+            path="/a.md",
+            content=b"stale",
+            expected_version=7,
+        )
+
+    assert ran
+    current = await vfs._meta.get_file(namespace_id=namespace.id, path="/a.md")
+    assert current.current_version_number == 7
+    assert await vfs.read("/a.md", **scope) == b"v7"

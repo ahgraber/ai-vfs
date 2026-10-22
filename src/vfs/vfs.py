@@ -267,9 +267,9 @@ _BOOTSTRAP_CLAIM = "bootstrap"
 
 
 def _still_at(file: FileMeta, *, locked: Mapping[str, FileMeta]) -> bool:
-    """Return whether ``file`` is among the ``locked`` records and still at the path it was read at."""
+    """Return whether ``file`` is among the ``locked`` records with the path and deleted state it was read with."""
     current = locked.get(file.id)
-    return current is not None and current.path == file.path
+    return current is not None and (current.path, current.is_deleted) == (file.path, file.is_deleted)
 
 
 def _new_file_meta(path: str, *, namespace_id: str) -> FileMeta:
@@ -678,6 +678,13 @@ class VFS:
         reaches the caller unchanged: it reports a failed transaction, not a version race.
         """
         if expected_version is not None:
+            # The version is numbered from the read.  A read that is not at expected_version would
+            # let the compare-and-swap succeed on a version number the read did not see.
+            if observed.current_version_number != expected_version:
+                raise ConflictError(
+                    f"{observed.namespace_id}:{observed.path} is at version {observed.current_version_number}, "
+                    f"not {expected_version}"
+                )
             try:
                 await self._meta.put_version(
                     version=version, expected_version=expected_version, expected_path=observed.path
@@ -1418,17 +1425,23 @@ class VFS:
             raise NotFoundError(f"Source not found: {namespace_id}:{src}")
         locked = await self._lock_files(file_ids=[file.id for file in [*sources, *occupants]])
         # The reads above ran before the lock.  Read the directory and its destinations again, lock
-        # every file that holds one of those paths now, and decide from the locked records.
+        # every file that holds one of those paths now, and decide from the locked records.  A file
+        # whose locked record differs from the new read is locked again, which refreshes the record
+        # on a store without row locks.
         sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
-        unlocked = [file.id for file in [*sources, *occupants] if file.id not in locked]
+        unlocked = [file.id for file in [*sources, *occupants] if not _still_at(file, locked=locked)]
         if unlocked:
             locked.update(await self._lock_files(file_ids=unlocked))
         sources = [locked[file.id] for file in sources if _still_at(file, locked=locked)]
         sources = [file for file in sources if not file.is_deleted]
-        occupants = [locked[file.id] for file in occupants if _still_at(file, locked=locked)]
         if not sources:
             raise NotFoundError(f"Source not found: {namespace_id}:{src}")
         destinations = [(file, dst + file.path[len(src) :]) for file in sources]
+        # Only an occupant of a remaining source's destination is displaced or refuses the move.
+        destination_paths = {destination_path for _source, destination_path in destinations}
+        occupants = [
+            locked[file.id] for file in occupants if _still_at(file, locked=locked) and file.path in destination_paths
+        ]
         # A nested ``.trash`` below the source lands in the reserved prefix when the
         # destination is the root, so each mapped path is checked, not only ``dst``.
         for _source, destination_path in destinations:

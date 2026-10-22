@@ -126,12 +126,13 @@ class MetadataStore(Protocol):
         ...
 
     async def rename_file(self, *, file_id: str, src: str, dst: str) -> None:
-        """Change the path of file ``file_id`` from ``src`` to ``dst``, only while the file is still at ``src``.
+        """Change the path of file ``file_id`` from ``src`` to ``dst``, only while the file is live and still at ``src``.
 
-        The call changes the path and nothing else.
+        The call changes the path and nothing else.  A deleted file is moved only by
+        ``displace_to_trash`` and ``restore_from_trash``.
 
         Raises:
-            ConflictError: the file is not at ``src``, or no file has the id.
+            ConflictError: the file is not at ``src``, the file is deleted, or no file has the id.
             DestinationExistsError: another file owns ``dst``.
         """
         ...
@@ -517,15 +518,15 @@ class MetadataStore(Protocol):
         """
         ...
 
-    async def delete_versions(self, *, version_ids: list[str]) -> None:
-        """Remove the version records whose ids are in ``version_ids``, except each file's current and newest content versions.
+    async def delete_versions(self, *, version_ids: list[str]) -> int:
+        """Remove the version records whose ids are in ``version_ids``, except each file's current and newest content versions, and return how many it removed.
 
         The call never removes the version a file record points at, or the version with the
-        highest number among a file's versions that are not tombstones; it skips those ids
-        silently, including for a version published after the caller chose the ids.  An id
-        that no version has is ignored, and an empty list does nothing.  The call removes only
-        version records.  It does not check retention, change any file record, or touch blob
-        content; the blob phase of garbage collection reclaims content later.
+        highest number among a file's versions that are not tombstones; it skips those ids,
+        including for a version published after the caller chose the ids.  An id that no
+        version has is ignored, and an empty list does nothing.  The call removes only version
+        records.  It does not check retention, change any file record, or touch blob content;
+        the blob phase of garbage collection reclaims content later.
         """
         ...
 

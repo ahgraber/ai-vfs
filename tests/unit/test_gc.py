@@ -499,7 +499,7 @@ class TestGarbageCollector:
             delete_calls += 1
             if delete_calls == 2:
                 raise RuntimeError("interrupted")
-            await original_delete(version_ids=version_ids)
+            return await original_delete(version_ids=version_ids)
 
         monkeypatch.setattr(meta, "delete_versions", interrupt_second_page)
         with pytest.raises(RuntimeError, match="interrupted"):
@@ -537,6 +537,7 @@ class TestGarbageCollector:
 
             async def delete_versions(self, *, version_ids):
                 self.batch_sizes.append(len(version_ids))
+                return len(version_ids)
 
             async def get_gc_cursor(self, *, key):
                 return None
@@ -673,8 +674,9 @@ class TestGarbageCollector:
 
         monkeypatch.setattr(meta, "iter_versions_for_gc", publish_then_read_history)
 
-        await GarbageCollector(meta, blob_store=blob, config=config).run("ns1")
+        result = await GarbageCollector(meta, blob_store=blob, config=config).run("ns1")
 
+        assert result.versions_reclaimed == 0
         assert (await meta.get_file_by_id(file_id=file_meta.id)).current_version_id == published.id
         assert (await meta.get_version(file_id=file_meta.id, version_number=2)).id == published.id
 
@@ -1084,7 +1086,7 @@ class TestTierEvaluator:
             deletes += 1
             if deletes == 2:
                 raise RuntimeError("interrupted")
-            await original_delete(version_ids=version_ids)
+            return await original_delete(version_ids=version_ids)
 
         monkeypatch.setattr(meta, "delete_versions", fail_second_delete)
         config = VFSConfig(gc_batch_size=3, audit_log_enabled=False)

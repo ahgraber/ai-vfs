@@ -150,7 +150,8 @@ async def test_occupant_revived_during_move_refused(replicas_on_any_store):
 async def test_occupant_revived_after_the_move_read_it_refused_on_mongo(replicas_on_mongo):
     """OccupantRevivedDuringMoveRefused, when the revival lands after the move's last read of the occupant.
 
-    MongoDB has no row lock, so only the conditional displacement catches the change.
+    MongoDB has no row lock, so only the conditional displacement catches the change.  The revival
+    lands just before the displacement, after the move's last read of the occupant.
     """
     mover, other = replicas_on_mongo
     scope = await _admin(mover)
@@ -158,14 +159,20 @@ async def test_occupant_revived_after_the_move_read_it_refused_on_mongo(replicas
     occupant = await mover.write("/archive/notes/b.md", data=b"G1", **scope)
     await mover.delete("/archive/notes/b.md", **scope)
 
-    error = await _move_with_interleaved(
-        mover,
-        move=lambda: mover.move(src="/notes/", dst="/archive/notes/", **scope),
-        interleave=lambda: other.write("/archive/notes/b.md", data=b"G2", **scope),
-        after_lock=True,
-    )
+    displace = mover._meta.displace_to_trash
+    revived_first: list[str] = []
 
-    assert isinstance(error, ConflictError), error
+    async def revive_then_displace(*, file_id, src, is_deleted):
+        await other.write("/archive/notes/b.md", data=b"G2", **scope)
+        revived_first.append(src)
+        return await displace(file_id=file_id, src=src, is_deleted=is_deleted)
+
+    mover._meta.displace_to_trash = revive_then_displace
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        with pytest.raises(ConflictError):
+            await mover.move(src="/notes/", dst="/archive/notes/", **scope)
+
+    assert revived_first == ["/archive/notes/b.md"]
     revived = await mover._meta.get_file_by_id(file_id=occupant.file_id)
     assert (revived.path, revived.is_deleted) == ("/archive/notes/b.md", False)
     assert await mover.read("/archive/notes/b.md", **scope) == b"G2"
@@ -306,3 +313,126 @@ async def test_deleted_file_arriving_at_directory_destination_is_displaced(repli
 
     assert error is None, error
     assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/archive/notes/b.md"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("source_change", ["moved", "deleted"])
+async def test_directory_source_lost_before_its_lock_keeps_its_occupant(
+    replicas_on_any_store, source_change: str, replace: bool
+):
+    """MoveFile: a source found by the second listing that leaves before its lock does not decide the occupant of its destination.
+
+    B arrives under the source after the move's first lock, and moves away or is deleted after the
+    second listing found it and before the move locks it.  G holds B's destination throughout.
+    """
+    mover, other = replicas_on_any_store
+    scope = await _admin(mover)
+    kept = await mover.write("/notes/a.md", data=b"A", **scope)
+    occupant = await mover.write("/archive/b.md", data=b"G", **scope)
+
+    async def lose_the_source() -> None:
+        if source_change == "moved":
+            await other.move(src="/notes/b.md", dst="/elsewhere/b.md", **scope)
+        else:
+            await other.delete("/notes/b.md", **scope)
+
+    lock = mover._meta.lock_files_for_update
+    locks = 0
+
+    async def lock_with_interleaves(*, file_ids):
+        nonlocal locks
+        locks += 1
+        if locks == 1:
+            records = await lock(file_ids=file_ids)
+            await other.write("/notes/b.md", data=b"B", **scope)
+            return records
+        if locks == 2:
+            await lose_the_source()
+        return await lock(file_ids=file_ids)
+
+    mover._meta.lock_files_for_update = lock_with_interleaves
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        await mover.move(src="/notes/", dst="/archive/", replace=replace, **scope)
+
+    assert locks >= 2
+    assert (await mover._meta.get_file_by_id(file_id=kept.file_id)).path == "/archive/a.md"
+    untouched = await mover._meta.get_file_by_id(file_id=occupant.file_id)
+    assert (untouched.path, untouched.is_deleted) == ("/archive/b.md", False)
+
+
+@pytest.mark.asyncio
+async def test_source_deleted_after_the_move_locked_it_on_mongo(replicas_on_mongo):
+    """MoveFile: on MongoDB, a source deleted after the move's lock is not moved, and its would-be occupant stays."""
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    moving = await mover.write("/a.md", data=b"F", **scope)
+    occupant = await mover.write("/b.md", data=b"G", **scope)
+
+    error = await _move_with_interleaved(
+        mover,
+        move=lambda: mover.move(src="/a.md", dst="/b.md", replace=True, **scope),
+        interleave=lambda: other.delete("/a.md", **scope),
+        after_lock=True,
+    )
+
+    assert isinstance(error, NotFoundError), error
+    source = await mover._meta.get_file_by_id(file_id=moving.file_id)
+    assert (source.path, source.is_deleted) == ("/a.md", True)
+    untouched = await mover._meta.get_file_by_id(file_id=occupant.file_id)
+    assert (untouched.path, untouched.is_deleted) == ("/b.md", False)
+
+
+@pytest.mark.asyncio
+async def test_occupant_deleted_after_the_move_locked_it_is_displaced_on_mongo(replicas_on_mongo):
+    """MoveFile: on MongoDB, an occupant deleted after the move's lock is displaced as a deleted occupant.
+
+    The move's second listing reads the occupant as deleted, so the move locks it again and decides from that
+    record instead of the live one its first lock returned.
+    """
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    moving = await mover.write("/notes/b.md", data=b"F", **scope)
+    occupant = await mover.write("/archive/notes/b.md", data=b"G", **scope)
+
+    error = await _move_with_interleaved(
+        mover,
+        move=lambda: mover.move(src="/notes/", dst="/archive/notes/", **scope),
+        interleave=lambda: other.delete("/archive/notes/b.md", **scope),
+        after_lock=True,
+    )
+
+    assert error is None, error
+    assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/archive/notes/b.md"
+    displaced = await mover._meta.get_file_by_id(file_id=occupant.file_id)
+    assert (displaced.path, displaced.is_deleted) == (f"/.trash/{occupant.file_id}/b.md", True)
+
+
+@pytest.mark.asyncio
+async def test_source_deleted_just_before_the_rename_on_mongo(replicas_on_mongo):
+    """SourceDeletedDuringMoveOnMongo, when the deletion lands after the move last read the source.
+
+    The move has displaced G; the rename then refuses the deleted source, and G stays reachable in the trash.
+    """
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    moving = await mover.write("/a.md", data=b"F", **scope)
+    occupant = await mover.write("/b.md", data=b"G", **scope)
+    rename = mover._meta.rename_file
+    deleted: list[str] = []
+
+    async def delete_then_rename(*, file_id, src, dst):
+        await other.delete("/a.md", **scope)
+        deleted.append(src)
+        await rename(file_id=file_id, src=src, dst=dst)
+
+    mover._meta.rename_file = delete_then_rename
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        with pytest.raises(ConflictError):
+            await mover.move(src="/a.md", dst="/b.md", replace=True, **scope)
+
+    assert deleted == ["/a.md"]
+    source = await mover._meta.get_file_by_id(file_id=moving.file_id)
+    assert (source.path, source.is_deleted) == ("/a.md", True)
+    displaced = await mover._meta.get_file_by_id(file_id=occupant.file_id)
+    assert (displaced.path, displaced.is_deleted) == (f"/.trash/{occupant.file_id}/b.md", False)

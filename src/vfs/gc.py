@@ -214,8 +214,7 @@ class GarbageCollector:
             for offset in range(0, len(ids), self._config.gc_batch_size):
                 await self._renew_lease_if_due("version")
                 batch = ids[offset : offset + self._config.gc_batch_size]
-                await self._meta.delete_versions(version_ids=batch)
-                count += len(batch)
+                count += await self._meta.delete_versions(version_ids=batch)
             await self._meta.set_gc_cursor(key=cursor_name, cursor=next_cursor)
             await self._renew_lease_or_stop("version")
             if next_cursor is None:
@@ -291,8 +290,7 @@ class GarbageCollector:
                 pending.append(version.id)
             if read == self._config.gc_batch_size:
                 await self._renew_lease_if_due("version")
-                await self._meta.delete_versions(version_ids=pending)
-                deleted += len(pending)
+                deleted += await self._meta.delete_versions(version_ids=pending)
                 pending, read = [], 0
                 position = format_tier_gc_cursor(
                     namespace_id=file_meta.namespace_id,
@@ -302,9 +300,9 @@ class GarbageCollector:
                 )
                 await self._meta.set_gc_cursor(key=cursor_name, cursor=position)
         await self._renew_lease_if_due("version")
-        await self._meta.delete_versions(version_ids=pending)
+        deleted += await self._meta.delete_versions(version_ids=pending)
         await self._meta.set_gc_cursor(key=cursor_name, cursor=file_cursor)
-        return deleted + len(pending)
+        return deleted
 
     async def _newest_content_version_id(self, file_id: str) -> str | None:
         """Return the newest non-tombstone version, which tier GC always keeps as current."""

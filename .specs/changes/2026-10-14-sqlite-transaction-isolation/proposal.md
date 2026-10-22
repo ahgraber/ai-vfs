@@ -110,6 +110,9 @@ Capabilities, in build-dependency order:
   Checking the read-before-write table against the code found races in `move`, in tier GC, in publishing after a move, and in the first-admin bootstrap; two reviews, one from a PostgreSQL view and one from a SQLite view, confirmed them and agreed the fixes (design `RaceAudit`).
   The user story already promises that an operation never acts on a state another writer changed, so the fixes belong here.
 
+- **Fix the four defects the outside code review found, in this change, including two store-contract changes** (decided with the user on 2026-10-22).
+  `rename_file` applies only to a live file, and `delete_versions` returns how many versions it deleted (design `RenameOnlyLiveFiles`, `DeleteVersionsReportsItsCount`); MongoDB's `delete_versions` reads the newest content versions before the pointers, and a directory move keeps only the occupants of its remaining sources' destinations.
+
 - **`move` decides from the records it locked, and a displacement is a compare-and-swap on the occupant's path and state; no lock by path** (decided with the user on 2026-10-21).
   The locked records give the right outcome on SQLite and PostgreSQL; the compare-and-swap is what stops a wrong displacement on MongoDB, which has no locks.
 

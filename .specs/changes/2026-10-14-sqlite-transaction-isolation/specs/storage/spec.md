@@ -68,6 +68,7 @@ Serves: know-what-a-store-guarantees
 ### Requirement: MetadataCASSemantics
 
 > Previously: a displacement to the trash prefix carried no condition; it moved the file wherever it was and whatever its state.
+> A rename applied to a deleted file as to a live one.
 
 The MetadataStore SHALL implement compare-and-swap semantics for version mutations.
 When a call supplies an expected version, every adapter SHALL advance the file's current-version pointer only while the file's stored version number equals it, as one atomic step, and SHALL raise `ConflictError` otherwise.
@@ -77,7 +78,8 @@ When a call supplies an expected version, every adapter SHALL advance the file's
 When two concurrent writers both attempt to insert the same `version_number` without an `expected_version` (no-CAS write), the store SHALL translate the resulting unique-constraint violation (`IntegrityError` for SQL, `DuplicateKeyError` for MongoDB) into a `VersionCollisionError` — distinct from `ConflictError`.
 The VFS layer retries on `VersionCollisionError`; `ConflictError` from a CAS mismatch continues to propagate un-retried.
 
-A rename SHALL be a compare-and-swap on the file's path: it SHALL succeed only while the file's current path equals the source path the caller observed, and SHALL fail with `ConflictError` otherwise.
+A rename SHALL be a compare-and-swap on the file's path and live state: it SHALL succeed only while the file's current path equals the source path the caller observed and the file is not deleted, and SHALL fail with `ConflictError` otherwise.
+A deleted file leaves the trash prefix only through a restore (file-operations `RestoreFromTrash`), which does not require a live file.
 A rename whose destination path is owned by another file SHALL fail with `DestinationExistsError`, distinct from `ConflictError`, unless the caller displaces the occupant (file-operations `MoveFile`).
 
 A displacement to the trash prefix SHALL be a compare-and-swap on the occupant: it SHALL succeed only while the file's path and its deleted-or-live state equal what the caller observed, and SHALL fail with `ConflictError` otherwise, changing nothing.
@@ -108,6 +110,12 @@ Serves: know-what-a-store-guarantees
 - **GIVEN** file F at `/a.md`, and a concurrent rename has already moved F to `/c.md`
 - **WHEN** a rename of F from `/a.md` to `/b.md` is attempted
 - **THEN** ConflictError is raised and F remains at `/c.md`
+
+#### Scenario: RenameRefusesDeletedFile
+
+- **GIVEN** a deleted file F at `/a.md`, observed by a caller as live before another writer deleted it
+- **WHEN** a rename of F from `/a.md` to `/b.md` is attempted
+- **THEN** ConflictError is raised and F stays deleted at `/a.md`
 
 #### Scenario: RenameOntoOwnedPathIsDistinctError
 

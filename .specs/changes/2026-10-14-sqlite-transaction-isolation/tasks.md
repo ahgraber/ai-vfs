@@ -70,8 +70,15 @@ Each group is one commit.
   Evidences `MoveFile` / `ConcurrentMovesOnOneSqliteFile`.
 - [x] 7.2 Confirm `tests/unit/test_move.py::test_move_atomic_on_failure` and the subtree-move refusal tests still pass; they evidence `MoveFile`'s atomicity rule on a transactional store.
 
-## 8. Verification
+## 8. Code review fixes
 
-- [ ] 8.1 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and `uv run pytest -m isolate`; record the results.
-- [ ] 8.2 Run the hooks on the changed files and `uv run ruff check --no-fix`.
-- [ ] 8.3 Run `sdd-verify` for this change.
+- [x] 8.1 Tests (fail before 8.2): `check_rename_refuses_a_deleted_file` and the count assertions in `check_delete_versions_keeps_current_and_newest_content`, on all three stores; `tests/integration/test_mongo_metadata.py::test_delete_versions_keeps_a_version_that_became_current_between_its_reads`; `tests/integration/test_move_races.py::test_directory_source_lost_before_its_lock_keeps_its_occupant` (PostgreSQL, MongoDB), `::test_source_deleted_after_the_move_locked_it_on_mongo`, `::test_occupant_deleted_after_the_move_locked_it_is_displaced_on_mongo`, and `::test_source_deleted_just_before_the_rename_on_mongo`; `check_expected_version_ahead_of_the_read_conflicts` in `tests/publish_contract.py`, on all three stores; the reclaimed count in `tests/unit/test_gc.py::test_version_published_during_tier_sweep_kept`.
+  `::test_occupant_revived_after_the_move_read_it_refused_on_mongo` now revives the occupant just before the displacement, after the move's last read of it; its earlier interleave preceded that read, where `DestinationExistsError` is the outcome (test change approved by the user on 2026-10-22).
+  Evidences `OptimisticConcurrency`, `MetadataCASSemantics` / `RenameRefusesDeletedFile`, `VersionGarbageCollection` / `VersionPublishedDuringSweepKept`, `MoveFile` / `SourceDeletedDuringMoveOnMongo`, `DirectorySourceLostBeforeItsLockKeepsItsOccupant`.
+- [x] 8.2 `rename_file` live-only on all stores (SQL `restore_from_trash` keeps restoring deleted entries); `_still_at` compares the deleted state; a directory move locks again each file whose record differs from its second listing, and filters occupants by its remaining sources' destinations; MongoDB `delete_versions` reads the newest content versions first; `delete_versions` returns its count and GC sums it; a write or copy whose read is not at `expected_version` raises `ConflictError` (design `RenameOnlyLiveFiles`, `DeleteVersionsReportsItsCount`, `PublishConditionedOnPath`).
+
+## 9. Verification
+
+- [ ] 9.1 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and `uv run pytest -m isolate`; record the results.
+- [ ] 9.2 Run the hooks on the changed files and `uv run ruff check --no-fix`.
+- [ ] 9.3 Run `sdd-verify` for this change.
