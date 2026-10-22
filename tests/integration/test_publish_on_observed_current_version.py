@@ -18,7 +18,11 @@ from tests.publish_contract import (
     check_concurrent_create_lands_as_next_version,
     check_create_race_with_expected_version_raises_destination_exists,
     check_current_version_moved_before_every_attempt_exhausts,
+    check_expected_version_publish_after_move_conflicts,
+    check_publish_after_displacing_move_lands_on_the_path_owner,
     check_stale_publish_does_not_hide_newer_version,
+    check_write_after_move_lands_at_named_path,
+    check_write_after_move_onto_new_owner,
 )
 
 from vfs.config import VFSConfig
@@ -72,4 +76,30 @@ async def test_concurrent_create_lands_as_next_version(backend_vfs, operation):
 async def test_create_race_with_expected_version_raises_destination_exists(backend_vfs, operation):
     await check_create_race_with_expected_version_raises_destination_exists(
         backend_vfs, operation=operation, namespace_name=f"create-cas-{operation}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
+async def test_publish_after_displacing_move_lands_on_the_path_owner(backend_vfs, operation):
+    await check_publish_after_displacing_move_lands_on_the_path_owner(
+        backend_vfs, operation=operation, namespace_name=f"displaced-{operation}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_write_after_move_lands_at_named_path(backend_vfs):
+    await check_write_after_move_lands_at_named_path(backend_vfs, namespace_name="moved-away")
+
+
+@pytest.mark.asyncio
+async def test_write_after_move_onto_new_owner(backend_vfs):
+    await check_write_after_move_onto_new_owner(backend_vfs, namespace_name="new-owner")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+async def test_expected_version_publish_after_move_conflicts(backend_vfs, operation):
+    await check_expected_version_publish_after_move_conflicts(
+        backend_vfs, operation=operation, namespace_name=f"cas-moved-{operation}"
     )

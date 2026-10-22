@@ -52,11 +52,11 @@ Each group is one commit.
 
 ## 5. Publish only onto the file that owns the path
 
-- [ ] 5.1 Contract test `check_publish_conditioned_on_path_ownership` in `tests/publish_contract.py`, run on all three stores: a publish with the observed version and a path the file no longer owns raises `VersionCollisionError`, the file keeps its version, and no version row remains.
+- [x] 5.1 Contract test `check_publish_conditioned_on_path_ownership` in `tests/store_collection_contract.py`, run on all three stores: a publish with the observed version and a path the file no longer owns raises `VersionCollisionError`, the file keeps its version, and no version row remains.
   Evidences `PublishConditionedOnPathOwnership` / `PathMismatchRejectsPublish`, `MongoPathMismatchRejectsPublish`.
-- [ ] 5.2 Tests (fail before 5.4) from the reviewers' reproduction: `PathOperationsTargetPathAtPublish` / `WriteAfterConcurrentMoveLandsAtNamedPath`, `WriteDoesNotFollowFileIntoTrash`, `WriteAfterMoveOntoNewOwner`, and the same race for `copy`, `rollback`, and `delete`.
-- [ ] 5.3 Add the resolved path to `put_version` in the protocol and the three stores; a MongoDB mismatch removes the version document it inserted.
-- [ ] 5.4 Pass the resolved path from `write`, `copy`, `rollback`, and `delete`.
+- [x] 5.2 Tests (fail before 5.4) from the reviewers' reproduction: `PathOperationsTargetPathAtPublish` / `WriteAfterConcurrentMoveLandsAtNamedPath`, `WriteDoesNotFollowFileIntoTrash`, `WriteAfterMoveOntoNewOwner`, and the same race for `copy`, `rollback`, and `delete`.
+- [x] 5.3 Add the resolved path to `put_version` in the protocol and the three stores; a MongoDB mismatch removes the version document it inserted.
+- [x] 5.4 Pass the resolved path from `write`, `copy`, `rollback`, and `delete`.
 
 ## 6. Single-use bootstrap
 

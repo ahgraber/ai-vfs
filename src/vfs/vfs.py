@@ -666,15 +666,32 @@ class VFS:
         version number: a mismatch means another version became current first, or the file is
         gone, and it raises ``VersionCollisionError`` so the caller's retry loop re-reads the
         path.  A stale publish therefore never replaces a newer current version, even when GC
-        has reclaimed the row of the version number the stale write would duplicate.  ``RetryableTransactionError`` from the
-        store reaches the caller unchanged: it reports a failed transaction, not a version race.
+        has reclaimed the row of the version number the stale write would duplicate.  Every
+        publish also requires the file to be still at ``observed.path``.  When a concurrent move
+        took the file elsewhere, a publish without ``expected_version`` raises
+        ``VersionCollisionError``, so the retry loop resolves the path again and publishes on the
+        file that holds it; with ``expected_version`` it raises ``ConflictError``, because the path
+        no longer holds the file at that version.  ``RetryableTransactionError`` from the store
+        reaches the caller unchanged: it reports a failed transaction, not a version race.
         """
         if expected_version is not None:
-            await self._meta.put_version(version=version, expected_version=expected_version)
+            try:
+                await self._meta.put_version(
+                    version=version, expected_version=expected_version, expected_path=observed.path
+                )
+            except VersionCollisionError as exc:
+                current = await self._meta.get_file_by_id(file_id=version.file_id)
+                if current is not None and current.path == observed.path:
+                    raise
+                raise ConflictError(
+                    f"{observed.namespace_id}:{observed.path} no longer holds the file at version {expected_version}"
+                ) from exc
             return
         observed_number = observed.current_version_number
         try:
-            await self._meta.put_version(version=version, expected_version=observed_number)
+            await self._meta.put_version(
+                version=version, expected_version=observed_number, expected_path=observed.path
+            )
         except RetryableTransactionError:
             raise
         except ConflictError as exc:

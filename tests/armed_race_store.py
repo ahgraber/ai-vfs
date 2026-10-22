@@ -33,9 +33,11 @@ class ArmedRaceStore(SQLiteMetadataStore):
         self.raced = False
         self.lost_publishes = 0
 
-    async def put_version(self, *, version: VersionMeta, expected_version: int | None = None) -> None:
+    async def put_version(
+        self, *, version: VersionMeta, expected_version: int | None = None, expected_path: str | None = None
+    ) -> None:
         try:
-            await super().put_version(version=version, expected_version=expected_version)
+            await super().put_version(version=version, expected_version=expected_version, expected_path=expected_path)
         except ConflictError:
             self.lost_publishes += 1
             raise

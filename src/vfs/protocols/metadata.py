@@ -258,24 +258,32 @@ class MetadataStore(Protocol):
 
     # --- Version operations ---
 
-    async def put_version(self, *, version: VersionMeta, expected_version: int | None = None) -> None:
+    async def put_version(
+        self, *, version: VersionMeta, expected_version: int | None = None, expected_path: str | None = None
+    ) -> None:
         """Store ``version`` and make it the current version of file ``version.file_id``.
 
         The file must already exist (see :meth:`put_file`).  The call sets the file's
         current-version pointer to the new version, its ``updated_at`` to
         ``version.created_at``, and its ``is_deleted`` to ``version.is_tombstone``.  With
         ``expected_version`` set, the call does this only while the file's current version
-        number equals it.  With ``None``, it does this unconditionally.
+        number equals it.  With ``None``, it does this unconditionally.  With ``expected_path``
+        set, the call also does this only while the file is at that path, the path the caller
+        resolved to find the file.
 
         Raises:
             ConflictError: the file does not exist, or ``expected_version`` differs from the
                 file's current version number.
-            VersionCollisionError: the file already has a version with ``version.version_number``.
+            VersionCollisionError: the file already has a version with ``version.version_number``,
+                or it is no longer at ``expected_path``.
 
         Notes:
-            The check of ``expected_version`` and the pointer update are one atomic step, so
-            two writers with the same ``expected_version`` cannot both succeed.  A store without
-            transactions can show a version briefly before a failed call removes it.
+            The checks of ``expected_version`` and ``expected_path`` and the pointer update are
+            one atomic step, so two writers with the same ``expected_version`` cannot both
+            succeed.  When both checks can fail, a store may raise either error: a move that
+            commits between the failed update and the store's look at the file can change which
+            check it reports.  A store without transactions can show a version briefly before a
+            failed call removes it.
         """
         ...
 

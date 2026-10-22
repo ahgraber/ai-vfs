@@ -217,6 +217,9 @@ store call / transaction() block
   Approved by the user on 2026-10-21, with the commit that carries it.
 - file-operations `MoveFile` / `SourcePathTakenDuringMove` (added): another file that takes the source path during a move is the file the move moves.
   Source: the user's decision on 2026-10-21 that a move acts on the file that holds each path when it changes it.
+- file-operations `PathOperationsTargetPathAtPublish` / `ExpectedVersionWriteAfterMoveConflicts` (added): a write or copy with `expected_version` that loses to a move raises `ConflictError`, because `OptimisticConcurrency` does not retry it.
+  Source: agent choice, from the review of the publish fix.
+  Approved by the user on 2026-10-21, with the commit that carries it.
 
 ## Risks
 

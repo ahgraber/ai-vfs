@@ -488,7 +488,9 @@ class MongoMetadataStore:
 
     # --- Version operations ---
 
-    async def put_version(self, *, version: VersionMeta, expected_version: int | None = None) -> None:
+    async def put_version(
+        self, *, version: VersionMeta, expected_version: int | None = None, expected_path: str | None = None
+    ) -> None:
         """Insert the version, then advance the file's pointer, as ``MetadataStore.put_version`` requires.
 
         This store has no multi-document transaction.  A concurrent read of the latest version can see
@@ -514,9 +516,15 @@ class MongoMetadataStore:
         file_query: dict[str, Any] = {"id": version.file_id}
         if expected_version is not None:
             file_query["current_version_number"] = expected_version
+        if expected_path is not None:
+            file_query["path"] = expected_path
         result = await self._db.files.update_one(file_query, {"$set": pointer})
         if result.matched_count == 0:
             await self._db.versions.delete_one({"id": version.id})
+            if expected_path is not None:
+                current = await self._db.files.find_one({"id": version.file_id}, {"_id": 0, "path": 1})
+                if current is not None and current["path"] != expected_path:
+                    raise VersionCollisionError(f"file {version.file_id} is no longer at {expected_path}")
             raise ConflictError(f"CAS conflict for file {version.file_id}")
 
     async def get_version(self, *, file_id: str, version_number: int | None = None) -> VersionMeta | None:

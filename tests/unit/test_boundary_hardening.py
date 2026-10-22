@@ -23,7 +23,11 @@ from tests.publish_contract import (
     check_concurrent_create_lands_as_next_version,
     check_create_race_with_expected_version_raises_destination_exists,
     check_current_version_moved_before_every_attempt_exhausts,
+    check_expected_version_publish_after_move_conflicts,
+    check_publish_after_displacing_move_lands_on_the_path_owner,
     check_stale_publish_does_not_hide_newer_version,
+    check_write_after_move_lands_at_named_path,
+    check_write_after_move_onto_new_owner,
 )
 from tests.store_builders import create_file, make_version, utc_now
 
@@ -696,6 +700,28 @@ class TestVersionCollisionError:
         await check_create_race_with_expected_version_raises_destination_exists(
             vfs_no_audit, operation=operation, namespace_name=f"create-cas-{operation}"
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", PUBLISH_OPERATIONS)
+    async def test_publish_after_displacing_move_lands_on_the_path_owner(self, vfs_no_audit, operation):
+        await check_publish_after_displacing_move_lands_on_the_path_owner(
+            vfs_no_audit, operation=operation, namespace_name=f"displaced-{operation}"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", CREATE_OPERATIONS)
+    async def test_expected_version_publish_after_move_conflicts(self, vfs_no_audit, operation):
+        await check_expected_version_publish_after_move_conflicts(
+            vfs_no_audit, operation=operation, namespace_name=f"cas-moved-{operation}"
+        )
+
+    @pytest.mark.asyncio
+    async def test_write_after_move_lands_at_named_path(self, vfs_no_audit):
+        await check_write_after_move_lands_at_named_path(vfs_no_audit, namespace_name="moved-away")
+
+    @pytest.mark.asyncio
+    async def test_write_after_move_onto_new_owner(self, vfs_no_audit):
+        await check_write_after_move_onto_new_owner(vfs_no_audit, namespace_name="new-owner")
 
     @pytest.mark.asyncio
     async def test_compare_and_swap_publish_of_an_existing_number_raises_version_collision(self, sqlite_store):

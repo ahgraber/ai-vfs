@@ -190,3 +190,9 @@ Serves: know-what-a-store-guarantees
 - **GIVEN** file F at `/a.md`, and a write to `/a.md` that resolved F before a concurrent move placed file H at `/a.md` (F moved away first)
 - **WHEN** the write publishes
 - **THEN** the content is a new version of H, and F is unchanged
+
+#### Scenario: ExpectedVersionWriteAfterMoveConflicts
+
+- **GIVEN** file F at `/a.md` at version 1, and a write or copy onto `/a.md` with `expected_version=1` that resolved F before a concurrent move of F to `/b.md` published
+- **WHEN** the write or copy publishes
+- **THEN** ConflictError is raised, no file holds `/a.md`, and F at `/b.md` stays at version 1

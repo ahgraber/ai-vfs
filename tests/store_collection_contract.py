@@ -20,7 +20,7 @@ from tests.store_probes import stored_audit_timestamps, write_stored_timestamp_t
 from tests.vfs_world import self_admin
 from ulid import ULID
 
-from vfs.errors import ConflictError, DestinationExistsError
+from vfs.errors import ConflictError, DestinationExistsError, VersionCollisionError
 from vfs.models import DirectoryEntry, FileMeta, Permission, RetentionPolicy, SearchArtifact, VersionMeta
 
 NS = "ns1"
@@ -739,6 +739,31 @@ async def check_restore_from_trash_refuses_a_source_moved_concurrently(store: An
 
     current = await store.get_file_by_id(file_id=occupant.id)
     assert (current.path, current.former_path) == ("/elsewhere/b.md", "/b.md")
+
+
+async def check_publish_conditioned_on_path_ownership(store: Any) -> None:
+    """PathMismatchRejectsPublish: a publish for a path the file no longer owns raises VersionCollisionError.
+
+    The file keeps its version and no version record remains for the attempt, with and without
+    an expected version.
+    """
+    published = await _publish_versions(store, path="/a.md", count=2)
+    file_id = published[0].file_id
+    await store.rename_file(file_id=file_id, src="/a.md", dst="/b.md")
+
+    for expected_version in (2, None):
+        attempt = make_version(NS, file_id=file_id, num=3, content_hash=f"stale-{expected_version}")
+        with pytest.raises(VersionCollisionError):
+            await store.put_version(version=attempt, expected_version=expected_version, expected_path="/a.md")
+        assert (await store.get_file_by_id(file_id=file_id)).current_version_number == 2
+        assert await _stored_numbers(store, file_id=file_id) == [1, 2]
+
+    await store.put_version(
+        version=make_version(NS, file_id=file_id, num=3, content_hash="owned"),
+        expected_version=2,
+        expected_path="/b.md",
+    )
+    assert (await store.get_file_by_id(file_id=file_id)).current_version_number == 3
 
 
 async def check_displacement_cas_on_path_and_state(store: Any) -> None:

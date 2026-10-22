@@ -729,12 +729,15 @@ class BaseSqlMetadataStore(abc.ABC):
 
     # --- Version operations ---
 
-    async def put_version(self, *, version: VersionMeta, expected_version: int | None = None) -> None:
+    async def put_version(
+        self, *, version: VersionMeta, expected_version: int | None = None, expected_path: str | None = None
+    ) -> None:
         """Implement ``MetadataStore.put_version``.
 
         With ``expected_version``, the pointer ``UPDATE`` carries the version check and runs
         before the version insert, so a mismatch inserts nothing.  Without it, the insert runs
-        first.
+        first.  ``expected_path`` joins the same ``UPDATE``; when no row matches, one read of the
+        file's path tells a moved file (``VersionCollisionError``) from a version mismatch.
         """
         async with self._operation():
             now = version.created_at.isoformat()
@@ -756,13 +759,14 @@ class BaseSqlMetadataStore(abc.ABC):
                 "search_meta": version.search_meta,
                 "parent_version_id": version.parent_version_id,
             }
+            on_path = [] if expected_path is None else [files.c.path == expected_path]
             if expected_version is None:
-                # No condition on the pointer; the VFS always publishes with one, so only
+                # No condition on the version number; the VFS always publishes with one, so only
                 # direct store callers reach this branch.
                 await self._insert_version_row(version_values)
-                await self._db.execute(
+                result = await self._db.execute(
                     update(files)
-                    .where(files.c.id == file_id)
+                    .where(files.c.id == file_id, *on_path)
                     .values(
                         current_version_id=version.id,
                         current_version_number=version.version_number,
@@ -770,6 +774,9 @@ class BaseSqlMetadataStore(abc.ABC):
                         is_deleted=version.is_tombstone,
                     )
                 )
+                if result.rowcount == 0:
+                    # Raise inside _operation(): the wrapper rolls back the version insert.
+                    raise VersionCollisionError(f"file {file_id} is no longer at {expected_path}")
             else:
                 # Compare-and-swap at the write site: advance the pointer only while the file is
                 # still at expected_version. Zero matched rows => conflict. The CAS precedes the
@@ -779,6 +786,7 @@ class BaseSqlMetadataStore(abc.ABC):
                     .where(
                         files.c.id == file_id,
                         files.c.current_version_number == expected_version,
+                        *on_path,
                     )
                     .values(
                         current_version_id=version.id,
@@ -790,8 +798,14 @@ class BaseSqlMetadataStore(abc.ABC):
                 if result.rowcount == 0:
                     # Raise inside _operation(): the wrapper rolls back the (empty) CAS write,
                     # so no orphan version row is left behind.
+                    if expected_path is not None and await self._path_of(file_id) != expected_path:
+                        raise VersionCollisionError(f"file {file_id} is no longer at {expected_path}")
                     raise ConflictError(f"CAS conflict: expected version {expected_version} for file {file_id}")
                 await self._insert_version_row(version_values)
+
+    async def _path_of(self, file_id: str) -> str | None:
+        """Return the current path of file ``file_id`` in the bound operation, or ``None`` when it does not exist."""
+        return await self._db.scalar(select(files.c.path).where(files.c.id == file_id))
 
     async def _insert_version_row(self, values: dict) -> None:
         """Insert a version row.
