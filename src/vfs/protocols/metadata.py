@@ -424,7 +424,7 @@ class MetadataStore(Protocol):
 
         An entity has at most one name.  The call replaces the entity's earlier name.  A
         name is unique within an ``entity_type``.  A rejected call changes nothing.  The VFS
-        uses the types ``"namespace"`` and ``"principal"``.
+        uses the types ``"namespace"``, ``"principal"``, and ``"bootstrap"`` (one claim per namespace).
 
         Raises:
             ConflictError: another entity of the same type holds ``display_name``.

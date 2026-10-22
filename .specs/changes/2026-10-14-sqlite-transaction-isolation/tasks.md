@@ -60,9 +60,9 @@ Each group is one commit.
 
 ## 6. Single-use bootstrap
 
-- [ ] 6.1 Test (fails before 6.2): `tests/unit/test_access_control.py::test_concurrent_bootstrap_one_wins`, also run on PostgreSQL and MongoDB.
+- [x] 6.1 Test (fails before 6.2): `tests/integration/test_vfs_access_control.py::TestAccessControl::test_concurrent_bootstrap_one_wins` (SQLite) and `::test_concurrent_bootstrap_one_wins` (PostgreSQL, MongoDB).
   Evidences `PermissionGranting` / `ConcurrentBootstrapOneWins`.
-- [ ] 6.2 Claim the namespace through the unique-name gate before the admin check in `bootstrap_admin` (design `SingleUseBootstrapClaim`).
+- [x] 6.2 Claim the namespace through the unique-name gate before the admin check in `bootstrap_admin` (design `SingleUseBootstrapClaim`).
 
 ## 7. File operations
 

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+
 from hypothesis import HealthCheck, given, settings, strategies as st
+from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
 from tests import access_search_contract, paging_properties, prefix_literal_contract
@@ -13,6 +17,54 @@ from vfs.config import VFSConfig
 from vfs.errors import ConflictError, PermissionDeniedError
 from vfs.models import SearchType
 from vfs.vfs import VFS
+
+
+async def check_concurrent_bootstrap_one_wins(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ConcurrentBootstrapOneWins: of two concurrent bootstrap calls, exactly one grants admin.
+
+    The second call starts once the first call has checked for an existing admin, and the first
+    call waits there until the second call has checked too or has ended.  The second call may
+    instead wait on the first call's locks, so the first call resumes after a short grace period;
+    a slow host can only make the test pass falsely, never fail.
+    """
+    ns = await vfs.create_namespace("bootstrap-race", principal_id="creator")
+    p = await vfs.create_principal("bootstrap-p")
+    q = await vfs.create_principal("bootstrap-q")
+
+    store = vfs._meta
+    has_any_admin = store.has_any_admin
+    first_checked, second_progressed = asyncio.Event(), asyncio.Event()
+    first: asyncio.Task[None] | None = None
+
+    async def held_has_any_admin(*, namespace_id: str) -> bool:
+        result = await has_any_admin(namespace_id=namespace_id)
+        if asyncio.current_task() is first:
+            first_checked.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(second_progressed.wait(), timeout=0.5)
+        else:
+            second_progressed.set()
+        return result
+
+    monkeypatch.setattr(store, "has_any_admin", held_has_any_admin)
+
+    async with no_task_leaks(action="raise"):
+        first = asyncio.create_task(vfs.bootstrap_admin(principal_id=p.id, namespace_id=ns.id))
+        await asyncio.wait_for(first_checked.wait(), timeout=10)
+        second = asyncio.create_task(vfs.bootstrap_admin(principal_id=q.id, namespace_id=ns.id))
+        second.add_done_callback(lambda _: second_progressed.set())
+        results = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), timeout=10)
+
+    monkeypatch.undo()
+    if results[0] is not None:
+        raise results[0]
+    assert isinstance(results[1], PermissionDeniedError), repr(results[1])
+    holders = [
+        principal.id
+        for principal in (p, q)
+        if await store.check_permission(principal_id=principal.id, namespace_id=ns.id, path="/", operation="admin")
+    ]
+    assert holders == [p.id]
 
 
 class TestAccessControl:
@@ -284,6 +336,10 @@ class TestAccessControl:
             await vfs_instance.bootstrap_admin(principal_id=second.id, namespace_id=ns.id)
 
     @pytest.mark.asyncio
+    async def test_concurrent_bootstrap_one_wins(self, vfs_instance, monkeypatch):
+        await check_concurrent_bootstrap_one_wins(vfs_instance, monkeypatch=monkeypatch)
+
+    @pytest.mark.asyncio
     async def test_grant_creates_audit_event(self, vfs_instance, admin_factory):
         """AuditLogStateChanges: grant() emits an audit event with operation='permission_change'."""
         ns = await vfs_instance.create_namespace("ws", principal_id="admin")
@@ -352,6 +408,12 @@ async def backend_vfs(request, tmp_path):
             yield request.param, vfs
         finally:
             await vfs.close()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_bootstrap_one_wins(backend_vfs, monkeypatch):
+    _, vfs = backend_vfs
+    await check_concurrent_bootstrap_one_wins(vfs, monkeypatch=monkeypatch)
 
 
 @pytest.mark.asyncio

@@ -262,6 +262,9 @@ def _require_grantable(path_prefix: str) -> None:
 #: Reads of one path a move makes before it gives up on a holder that keeps leaving the path.
 _MAX_HOLDER_READS = 3
 
+#: Name entity type under which ``bootstrap_admin`` claims a namespace, with the namespace id as the name.
+_BOOTSTRAP_CLAIM = "bootstrap"
+
 
 def _still_at(file: FileMeta, *, locked: Mapping[str, FileMeta]) -> bool:
     """Return whether ``file`` is among the ``locked`` records and still at the path it was read at."""
@@ -2421,20 +2424,20 @@ class VFS:
     async def bootstrap_admin(self, *, principal_id: str, namespace_id: str) -> None:
         """Give ``principal_id`` the ``admin`` operation on ``/`` in a namespace that has no admin yet.
 
-        This call checks no caller.  It works only while no principal holds ``admin`` in the namespace.
+        This call checks no caller.  It succeeds once per namespace, and only while no principal
+        holds ``admin`` in it; of concurrent calls on one namespace, one succeeds.  To give an admin to
+        a namespace that has lost every admin, an operator writes an ``admin`` grant on ``/`` through
+        the metadata store's ``set_permission``.
         Later grants go through :meth:`grant`.  The ``admin`` operation manages grants.  It does not
         read or write files.  With auditing enabled, the call records a ``bootstrap_admin`` audit event.
 
         Raises:
-            PermissionDeniedError: a principal already holds ``admin`` in the namespace.
+            PermissionDeniedError: the namespace was already bootstrapped, or a principal holds ``admin`` in it.
 
         See Also:
             VFS.grant: make later grants, which need an admin.
         """
-        if await self._meta.has_any_admin(namespace_id=namespace_id):
-            raise PermissionDeniedError(
-                f"bootstrap_admin rejected: namespace {namespace_id!r} already has at least one admin"
-            )
+        rejected = f"bootstrap_admin rejected: namespace {namespace_id!r} was already bootstrapped or has an admin"
         perm = Permission(
             id=str(ULID()),
             principal_id=principal_id,
@@ -2443,7 +2446,21 @@ class VFS:
             operations={"admin"},
             created_at=datetime.now(timezone.utc),
         )
-        await self._meta.set_permission(permission=perm)
+        # The check for an admin and the grant have no record to lock, so the namespace is
+        # first claimed through the set_name() uniqueness gate.  Each call claims under a new
+        # entity id, so a second claim of the same namespace raises ConflictError.  The claim
+        # is never released: bootstrap is single-use.  On a transactional store a failed
+        # grant rolls the claim back with it.
+        async with self._meta.transaction():
+            try:
+                await self._meta.set_name(
+                    entity_type=_BOOTSTRAP_CLAIM, entity_id=str(ULID()), display_name=namespace_id
+                )
+            except ConflictError as exc:
+                raise PermissionDeniedError(rejected) from exc
+            if await self._meta.has_any_admin(namespace_id=namespace_id):
+                raise PermissionDeniedError(rejected)
+            await self._meta.set_permission(permission=perm)
         event = AuditEvent(
             event_id=str(ULID()),
             timestamp=datetime.now(timezone.utc),

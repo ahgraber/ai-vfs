@@ -152,6 +152,7 @@ On the SQL stores the guard is part of the one `DELETE` statement; on MongoDB it
 
 **Chosen:** `bootstrap_admin` first claims the namespace through the unique-name gate (`set_name` under a bootstrap entity type, the namespace id as the name, and a new id per call), then checks for an existing admin and stores the grant (decided with the user on 2026-10-21).
 Of two concurrent calls, the second claim fails on the unique name and the call raises `PermissionDeniedError`.
+The claim, the check, and the grant run in one `transaction()` block, as in `create_namespace`, so on a transactional store a failed grant releases the claim; on MongoDB a failed grant leaves the namespace claimed with no admin (agent choice, during apply).
 
 **Rationale:** the check for an existing admin and the grant are two store calls with no record to lock, so no isolation level short of SERIALIZABLE orders them.
 The unique-name gate is the conditional write `create_namespace` and `create_principal` already use, on every store, with no schema change.
