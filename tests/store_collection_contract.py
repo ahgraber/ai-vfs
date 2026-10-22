@@ -802,6 +802,21 @@ async def check_rename_refuses_a_deleted_file(store: Any) -> None:
     assert await store.get_file(namespace_id=NS, path="/elsewhere.md") is None
 
 
+async def check_rename_dir_into_an_ancestor_with_a_shadowed_name(store: Any) -> None:
+    """MoveFile: a directory moved into its parent takes the path of a file it also moves.
+
+    Moving ``/a/b/`` to ``/a/`` sends ``/a/b/b/c`` to ``/a/b/c``, the path ``/a/b/c`` leaves for ``/a/c``.
+    """
+    outer = await create_file(store, ns=NS, path="/a/b/c")
+    inner = await create_file(store, ns=NS, path="/a/b/b/c")
+
+    moved = await store.rename_dir(namespace_id=NS, src="/a/b/", dst="/a/")
+
+    assert sorted(moved) == sorted([(outer.id, "/a/b/c", "/a/c"), (inner.id, "/a/b/b/c", "/a/b/c")])
+    assert (await store.get_file_by_id(file_id=outer.id)).path == "/a/c"
+    assert (await store.get_file_by_id(file_id=inner.id)).path == "/a/b/c"
+
+
 async def check_every_argument_by_name(store: Any) -> None:
     """EveryArgumentByName: a namespace passed by position is refused, and both key parts by name are accepted."""
     file_meta = await put_file(store, path="/a.md")

@@ -110,6 +110,10 @@ Capabilities, in build-dependency order:
   Checking the read-before-write table against the code found races in `move`, in tier GC, in publishing after a move, and in the first-admin bootstrap; two reviews, one from a PostgreSQL view and one from a SQLite view, confirmed them and agreed the fixes (design `RaceAudit`).
   The user story already promises that an operation never acts on a state another writer changed, so the fixes belong here.
 
+- **On MongoDB, a `bootstrap_admin` call that fails after claiming the namespace leaves it claimed with no admin; accepted** (decided with the user on 2026-10-22).
+  The requirement still holds: the bootstrap succeeds once, and refused calls store nothing.
+  Releasing the claim on failure would need the database a failed grant usually lacks.
+
 - **Fix the four defects the outside code review found, in this change, including two store-contract changes** (decided with the user on 2026-10-22).
   `rename_file` applies only to a live file, and `delete_versions` returns how many versions it deleted (design `RenameOnlyLiveFiles`, `DeleteVersionsReportsItsCount`); MongoDB's `delete_versions` reads the newest content versions before the pointers, and a directory move keeps only the occupants of its remaining sources' destinations.
 

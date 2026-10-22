@@ -503,7 +503,11 @@ class BaseSqlMetadataStore(abc.ABC):
                     .order_by(path_order(files.c.path))
                 )
             ).fetchall()
-            moved = [(row.id, row.path, dst + row.path[len(src) :]) for row in rows]
+            # Shorter source paths move first: when dst is an ancestor of src, a file's new path can
+            # be the old path of a shorter source, which then has left it.
+            moved = sorted(
+                ((row.id, row.path, dst + row.path[len(src) :]) for row in rows), key=lambda item: len(item[1])
+            )
             destinations = {dst for _, _, dst in moved}
             if destinations:
                 occupied = (

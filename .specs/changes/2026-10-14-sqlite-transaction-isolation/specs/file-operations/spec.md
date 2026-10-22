@@ -164,10 +164,10 @@ Serves: know-what-a-store-guarantees
 - **WHEN** another principal deletes F before the move changes any path
 - **THEN** F stays tombstoned at /a.md; when the move reads F as deleted it raises NotFoundError and G stays at /b.md, and when the deletion lands after the move last read F it raises ConflictError and G is live at its trash path with its history
 
-#### Scenario: DirectorySourceLostBeforeItsLockKeepsItsOccupant
+#### Scenario: DirectoryMoveIgnoresOccupantOfDepartedSource
 
-- **GIVEN** file A at /notes/a.md and a live file G at /archive/b.md, and a move of /notes/ to /archive/, with or without `replace`, that has found a file B newly at /notes/b.md
-- **WHEN** another principal moves B elsewhere or deletes it before the move changes any path
+- **GIVEN** file A at /notes/a.md and a live file G at /archive/b.md, and a move of /notes/ to /archive/, with or without `replace`, in progress
+- **WHEN** another principal creates file B at /notes/b.md and then moves B elsewhere or deletes it, all before the move changes any path
 - **THEN** A is at /archive/a.md, the move raises no error, and G stays live at /archive/b.md
 
 #### Scenario: SubtreeSourceEmptiedDuringMove
@@ -180,7 +180,8 @@ Serves: know-what-a-store-guarantees
 
 ### Requirement: PathOperationsTargetPathAtPublish
 
-An operation that names only a path (`write`, `copy` for its destination, `delete`) SHALL act on the file that owns that path at the moment its version is published, or create a new file when no file owns it.
+An operation that names only a path (`write`, `copy` for its destination, `delete`) SHALL act on the file that owns that path at the moment its version is published.
+When no file owns the path, `write` and `copy` create a new file, and `delete` raises `NotFoundError` (`OptimisticConcurrency`).
 A version SHALL NOT be published onto a file that no longer owns the named path; when a concurrent move has changed the owner between resolution and publish, the operation SHALL re-resolve the path and retry under `OptimisticConcurrency`.
 An operation that names a version (`rollback`) is anchored to the file identity that holds that version, as `OptimisticConcurrency` states.
 

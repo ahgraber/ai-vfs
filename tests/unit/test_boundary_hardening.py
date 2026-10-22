@@ -26,6 +26,7 @@ from tests.publish_contract import (
     check_expected_version_ahead_of_the_read_conflicts,
     check_expected_version_publish_after_move_conflicts,
     check_publish_after_displacing_move_lands_on_the_path_owner,
+    check_rollback_to_tombstone_after_move_conflicts,
     check_stale_publish_does_not_hide_newer_version,
     check_write_after_move_lands_at_named_path,
     check_write_after_move_onto_new_owner,
@@ -722,6 +723,10 @@ class TestVersionCollisionError:
         await check_expected_version_publish_after_move_conflicts(
             vfs_no_audit, operation=operation, namespace_name=f"cas-moved-{operation}"
         )
+
+    @pytest.mark.asyncio
+    async def test_rollback_to_tombstone_after_move_conflicts(self, vfs_no_audit):
+        await check_rollback_to_tombstone_after_move_conflicts(vfs_no_audit, namespace_name="tombstone-moved")
 
     @pytest.mark.asyncio
     async def test_write_after_move_lands_at_named_path(self, vfs_no_audit):

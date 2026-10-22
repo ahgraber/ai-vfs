@@ -1569,6 +1569,11 @@ async def test_rename_refuses_a_deleted_file(pg_store):
 
 
 @pytest.mark.asyncio
+async def test_rename_dir_into_an_ancestor_with_a_shadowed_name(pg_store):
+    await store_collection_contract.check_rename_dir_into_an_ancestor_with_a_shadowed_name(pg_store)
+
+
+@pytest.mark.asyncio
 async def test_publish_conditioned_on_path_ownership(pg_store):
     await store_collection_contract.check_publish_conditioned_on_path_ownership(pg_store)
 

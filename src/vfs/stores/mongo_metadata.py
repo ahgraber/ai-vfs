@@ -298,7 +298,7 @@ class MongoMetadataStore:
             raise ConflictError(f"rename source changed for file {file_id}")
 
     async def rename_dir(self, *, namespace_id: str, src: str, dst: str) -> list[tuple[str, str, str]]:
-        """Check every destination, then rename the live files below ``src`` one at a time, in destination order.
+        """Check every destination, then rename the live files below ``src`` one at a time, shorter source paths first.
 
         The files move without a transaction.  A destination taken after the check, or a file moved by
         another writer, raises the error of ``rename_file`` and leaves the earlier renames in place.
@@ -311,7 +311,9 @@ class MongoMetadataStore:
             }
         )
         moved = [(doc["id"], doc["path"], dst + doc["path"][len(src) :]) async for doc in cursor]
-        moved.sort(key=lambda item: item[2])
+        # Shorter source paths move first: when dst is an ancestor of src, a file's new path can
+        # be the old path of a shorter source, which then has left it.
+        moved.sort(key=lambda item: (len(item[1]), item[2]))
         source_ids = [file_id for file_id, _, _ in moved]
         destinations = [dst for _, _, dst in moved]
         occupied = await self._db.files.find_one(

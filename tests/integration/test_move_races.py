@@ -18,6 +18,7 @@ import pytest
 import pytest_asyncio
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import migrated_database
+from tests.store_probes import record_audit_events
 from tests.vfs_world import self_admin
 
 from vfs.config import VFSConfig
@@ -180,10 +181,11 @@ async def test_occupant_revived_after_the_move_read_it_refused_on_mongo(replicas
 
 
 @pytest.mark.asyncio
-async def test_occupant_that_left_is_not_displaced(replicas_on_postgres):
+async def test_occupant_that_left_is_not_displaced(replicas_on_postgres, monkeypatch):
     """OccupantThatLeftIsNotDisplaced."""
     mover, other = replicas_on_postgres
     scope = await _admin(mover)
+    events = record_audit_events(mover, monkeypatch=monkeypatch)
     moving = await mover.write("/a.md", data=b"F", **scope)
     occupant = await mover.write("/b.md", data=b"G", **scope)
 
@@ -196,6 +198,8 @@ async def test_occupant_that_left_is_not_displaced(replicas_on_postgres):
     assert error is None, error
     assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/b.md"
     assert (await mover._meta.get_file_by_id(file_id=occupant.file_id)).path == "/c.md"
+    [event] = [event for event in events if event.operation == "move"]
+    assert event.detail["displaced"] == [], event.detail
 
 
 @pytest.mark.asyncio
@@ -321,7 +325,7 @@ async def test_deleted_file_arriving_at_directory_destination_is_displaced(repli
 async def test_directory_source_lost_before_its_lock_keeps_its_occupant(
     replicas_on_any_store, source_change: str, replace: bool
 ):
-    """MoveFile: a source found by the second listing that leaves before its lock does not decide the occupant of its destination.
+    """DirectoryMoveIgnoresOccupantOfDepartedSource: a source found by the second listing that leaves before its lock does not decide the occupant of its destination.
 
     B arrives under the source after the move's first lock, and moves away or is deleted after the
     second listing found it and before the move locks it.  G holds B's destination throughout.
@@ -436,3 +440,166 @@ async def test_source_deleted_just_before_the_rename_on_mongo(replicas_on_mongo)
     assert (source.path, source.is_deleted) == ("/a.md", True)
     displaced = await mover._meta.get_file_by_id(file_id=occupant.file_id)
     assert (displaced.path, displaced.is_deleted) == (f"/.trash/{occupant.file_id}/b.md", False)
+
+
+@pytest.mark.asyncio
+async def test_directory_source_deleted_just_before_the_renames_on_mongo(replicas_on_mongo):
+    """MoveFile: on MongoDB, a source deleted after the move displaced its occupant makes the move raise ConflictError.
+
+    The occupant G is already in the trash, with its history; the move does not report success.
+    """
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    await mover.write("/notes/a.md", data=b"A", **scope)
+    lost = await mover.write("/notes/b.md", data=b"B", **scope)
+    occupant = await mover.write("/archive/b.md", data=b"G", **scope)
+    rename_dir = mover._meta.rename_dir
+    deleted: list[str] = []
+
+    async def delete_then_rename(*, namespace_id, src, dst):
+        await other.delete("/notes/b.md", **scope)
+        deleted.append(src)
+        return await rename_dir(namespace_id=namespace_id, src=src, dst=dst)
+
+    mover._meta.rename_dir = delete_then_rename
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        with pytest.raises(ConflictError):
+            await mover.move(src="/notes/", dst="/archive/", replace=True, **scope)
+
+    assert deleted == ["/notes/"]
+    source = await mover._meta.get_file_by_id(file_id=lost.file_id)
+    assert (source.path, source.is_deleted) == ("/notes/b.md", True)
+    displaced = await mover._meta.get_file_by_id(file_id=occupant.file_id)
+    assert (displaced.path, displaced.is_deleted) == (f"/.trash/{occupant.file_id}/b.md", False)
+    assert await mover.read(displaced.path, **scope) == b"G"
+
+
+def _newcomer_before_the_rename(
+    mover: VFS, other: VFS, *, method: str, path: str, scope: dict, deleted: bool
+) -> list[str]:
+    """Have ``other`` put a file at ``path`` (deleted when ``deleted``) just before the mover's first ``method`` call.
+
+    Returns a list that gains the source of every ``method`` call the mover makes, after the
+    newcomer's file id.
+    """
+    rename = getattr(mover._meta, method)
+    calls: list[str] = []
+
+    async def newcomer_then_rename(**kwargs):
+        if not calls:
+            calls.append((await other.write(path, data=b"N", **scope)).file_id)
+            if deleted:
+                await other.delete(path, **scope)
+        calls.append(kwargs["src"])
+        return await rename(**kwargs)
+
+    setattr(mover._meta, method, newcomer_then_rename)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_deleted_file_arriving_just_before_the_rename_is_displaced(replicas_on_any_store):
+    """MoveFile: a deleted file that takes the destination after the move's last read is displaced, as any deleted occupant."""
+    mover, other = replicas_on_any_store
+    scope = await _admin(mover)
+    moving = await mover.write("/a.md", data=b"F", **scope)
+    calls = _newcomer_before_the_rename(mover, other, method="rename_file", path="/b.md", scope=scope, deleted=True)
+
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        await mover.move(src="/a.md", dst="/b.md", **scope)
+
+    newcomer_id, *sources = calls
+    assert sources == ["/a.md", "/a.md"]
+    assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/b.md"
+    newcomer = await mover._meta.get_file_by_id(file_id=newcomer_id)
+    assert (newcomer.path, newcomer.former_path, newcomer.is_deleted) == (f"/.trash/{newcomer_id}/b.md", "/b.md", True)
+
+
+@pytest.mark.asyncio
+async def test_live_file_arriving_just_before_the_rename_refuses_the_move(replicas_on_any_store):
+    """MoveFile: a live file that takes the destination after the move's last read refuses a move without ``replace``."""
+    mover, other = replicas_on_any_store
+    scope = await _admin(mover)
+    moving = await mover.write("/a.md", data=b"F", **scope)
+    calls = _newcomer_before_the_rename(mover, other, method="rename_file", path="/b.md", scope=scope, deleted=False)
+
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        with pytest.raises(DestinationExistsError):
+            await mover.move(src="/a.md", dst="/b.md", **scope)
+
+    assert calls[1:] == ["/a.md"]
+    assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/a.md"
+    assert await mover.read("/b.md", **scope) == b"N"
+
+
+@pytest.mark.asyncio
+async def test_deleted_file_arriving_just_before_the_directory_renames_is_displaced(replicas_on_any_store):
+    """MoveFile: a directory move displaces a deleted file that takes a destination after the move's last read."""
+    mover, other = replicas_on_any_store
+    scope = await _admin(mover)
+    moving = await mover.write("/notes/b.md", data=b"F", **scope)
+    calls = _newcomer_before_the_rename(
+        mover, other, method="rename_dir", path="/archive/b.md", scope=scope, deleted=True
+    )
+
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        await mover.move(src="/notes/", dst="/archive/", **scope)
+
+    assert calls[1:] == ["/notes/", "/notes/"]
+    assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/archive/b.md"
+    newcomer = await mover._meta.get_file_by_id(file_id=calls[0])
+    assert (newcomer.path, newcomer.is_deleted) == (f"/.trash/{calls[0]}/b.md", True)
+
+
+@pytest.mark.asyncio
+async def test_retried_move_on_mongo_audits_the_first_attempts_displacement(replicas_on_mongo, monkeypatch):
+    """AuditLogStateChanges: on MongoDB the first attempt's displacement persists, so an audit event names it."""
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    await mover.write("/a.md", data=b"F", **scope)
+    occupant = await mover.write("/b.md", data=b"G", **scope)
+    events = record_audit_events(mover, monkeypatch=monkeypatch)
+    calls = _newcomer_before_the_rename(mover, other, method="rename_file", path="/b.md", scope=scope, deleted=True)
+
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        await mover.move(src="/a.md", dst="/b.md", replace=True, **scope)
+
+    assert calls[1:] == ["/a.md", "/a.md"]
+    displaced = [
+        entry["file_id"] for event in events if event.operation == "move" for entry in event.detail["displaced"]
+    ]
+    assert occupant.file_id in displaced
+    assert len(displaced) == 2
+
+
+@pytest.mark.asyncio
+async def test_partly_applied_move_on_mongo_is_not_retried(replicas_on_mongo, monkeypatch):
+    """MoveFile: on MongoDB a move whose failed attempt kept a rename is not retried, so no file moves twice.
+
+    Moving ``/a/b/`` into its parent, the first rename takes ``/a/b/b/x`` to ``/a/b/x``, still under the
+    source; a newcomer then refuses the next rename.  Another attempt would list ``/a/b/x`` again and move
+    it to ``/a/x``.
+    """
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    shallow = await mover.write("/a/b/b/x", data=b"1", **scope)
+    blocked = await mover.write("/a/b/zzzz/long", data=b"2", **scope)
+    events = record_audit_events(mover, monkeypatch=monkeypatch)
+    rename_file = mover._meta.rename_file
+    newcomer: list[str] = []
+
+    async def newcomer_before_the_blocked_rename(*, file_id, src, dst):
+        if src == "/a/b/zzzz/long" and not newcomer:
+            newcomer.append((await other.write("/a/zzzz/long", data=b"N", **scope)).file_id)
+            await other.delete("/a/zzzz/long", **scope)
+        return await rename_file(file_id=file_id, src=src, dst=dst)
+
+    mover._meta.rename_file = newcomer_before_the_blocked_rename
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        with pytest.raises(DestinationExistsError):
+            await mover.move(src="/a/b/", dst="/a/", **scope)
+
+    assert (await mover._meta.get_file_by_id(file_id=shallow.file_id)).path == "/a/b/x"
+    assert (await mover._meta.get_file_by_id(file_id=blocked.file_id)).path == "/a/b/zzzz/long"
+    [event] = [event for event in events if event.operation == "move"]
+    assert event.detail["partial"] is True

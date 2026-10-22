@@ -374,3 +374,32 @@ async def check_expected_version_ahead_of_the_read_conflicts(vfs: VFS, *, operat
     current = await vfs._meta.get_file(namespace_id=namespace.id, path="/a.md")
     assert current.current_version_number == 7
     assert await vfs.read("/a.md", **scope) == b"v7"
+
+
+async def check_rollback_to_tombstone_after_move_conflicts(vfs: VFS, *, namespace_name: str) -> None:
+    """OptimisticConcurrency: a rollback to a tombstone version is anchored to its file, so a move first raises ConflictError.
+
+    The rollback resolves F at ``/b.md``; a move then takes F to ``/c.md``.  F stays live at ``/c.md``
+    and nothing is published at ``/b.md``.
+    """
+    namespace, principal = await self_admin(
+        vfs,
+        operations={"read", "write", "delete"},
+        admin_name=f"{namespace_name}-admin",
+        namespace_name=namespace_name,
+    )
+    scope = {"namespace_id": namespace.id, "principal_id": principal.id}
+    moved = await vfs.write("/b.md", data=b"F1", **scope)
+    await vfs.delete("/b.md", **scope)
+    await vfs.write("/b.md", data=b"F3", **scope)
+
+    with (
+        _after_first_read(vfs, path="/b.md", interleave=lambda: vfs.move(src="/b.md", dst="/c.md", **scope)) as ran,
+        pytest.raises(ConflictError),
+    ):
+        await vfs.rollback("/b.md", target_version=2, **scope)
+
+    assert ran
+    current = await vfs._meta.get_file_by_id(file_id=moved.file_id)
+    assert (current.path, current.current_version_number, current.is_deleted) == ("/c.md", 3, False)
+    assert await vfs._meta.get_file(namespace_id=namespace.id, path="/b.md") is None

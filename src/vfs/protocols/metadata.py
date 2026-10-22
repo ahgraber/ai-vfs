@@ -146,7 +146,9 @@ class MetadataStore(Protocol):
         below ``src``.
 
         The call checks every destination before it moves a file, so a refused call moves
-        nothing.
+        nothing.  A destination that is the old path of another file the call moves is free: when
+        ``dst`` is an ancestor of ``src``, ``/a/b/b/c`` moving to ``/a/b/c`` while ``/a/b/c`` moves
+        to ``/a/c`` succeeds.
 
         Raises:
             DestinationExistsError: a destination path is owned by a file that is not itself moving.
@@ -281,10 +283,11 @@ class MetadataStore(Protocol):
         Notes:
             The checks of ``expected_version`` and ``expected_path`` and the pointer update are
             one atomic step, so two writers with the same ``expected_version`` cannot both
-            succeed.  When both checks can fail, a store may raise either error: a move that
-            commits between the failed update and the store's look at the file can change which
-            check it reports.  A store without transactions can show a version briefly before a
-            failed call removes it.
+            succeed.  After the update fails, the store reads the file's path to choose the error:
+            ``VersionCollisionError`` when the file is at another path then, otherwise
+            ``ConflictError``.  A move that puts the file back at ``expected_path`` before that read
+            therefore yields ``ConflictError``.  A store without transactions can show a version
+            briefly before a failed call removes it.
         """
         ...
 

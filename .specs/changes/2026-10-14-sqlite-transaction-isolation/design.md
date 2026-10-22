@@ -114,8 +114,10 @@ A locked record whose path is no longer the destination is not an occupant.
 After the lock, the move reads the source path again; when another file now holds it, the move locks that file and moves it, as a move that ran after the other writer would (decided with the user on 2026-10-21).
 After the first lock, a move reads its paths again: a single-file move reads the source and destination, and a directory move lists the directory and reads every destination.
 It locks each file that holds one of those paths and that it has not locked yet, then decides from the locked records; a deleted file is not a source.
-A file that takes one of the paths after this second read is refused by the unique path key, as `NoLostUpdateOnLockedOrConditionalRecords` accepts; the move then raises `DestinationExistsError` even when that file is deleted.
-Closing that window needs locks by path, which `DecideFromLockedRowsAndDisplaceConditionally` rules out.
+A file that takes one of the paths after this second read is refused by the unique path key, as `NoLostUpdateOnLockedOrConditionalRecords` accepts; the move then runs its attempt again, which displaces that file when it is deleted or `replace` is set and refuses the move otherwise, within `_MAX_MOVE_TRANSACTION_ATTEMPTS` attempts, after which it raises `DestinationExistsError` (decided with the user on 2026-10-22).
+On a store without transactions the move does not run another attempt when the failed one kept a rename: a file moved into a destination that lies under the source, as in a move into an ancestor, would be listed and moved again.
+Only a refusal from the rename step starts another attempt; the move's own occupant check is a final answer.
+Each failed attempt is audited before the next one, because on MongoDB its displacements and renames persist.
 A subtree move whose sources have all left raises `NotFoundError`.
 
 **Rationale:**
@@ -183,7 +185,7 @@ A directory move locks again each file whose second listing differs from its loc
 
 **Chosen:** `bootstrap_admin` first claims the namespace through the unique-name gate (`set_name` under a bootstrap entity type, the namespace id as the name, and a new id per call), then checks for an existing admin and stores the grant (decided with the user on 2026-10-21).
 Of two concurrent calls, the second claim fails on the unique name and the call raises `PermissionDeniedError`.
-The claim, the check, and the grant run in one `transaction()` block, as in `create_namespace`, so on a transactional store a failed grant releases the claim; on MongoDB a failed grant leaves the namespace claimed with no admin (agent choice, during apply).
+The claim, the check, and the grant run in one `transaction()` block, as in `create_namespace`, so on a transactional store a failed grant releases the claim; on MongoDB a failed grant leaves the namespace claimed with no admin, and an operator recovers it by writing an `admin` grant through the metadata store (decided with the user on 2026-10-22).
 
 **Rationale:** the check for an existing admin and the grant are two store calls with no record to lock, so no isolation level short of SERIALIZABLE orders them.
 The unique-name gate is the conditional write `create_namespace` and `create_principal` already use, on every store, with no schema change.
@@ -198,6 +200,8 @@ The unique-name gate is the conditional write `create_namespace` and `create_pri
 **Chosen:** `put_version` takes the path the caller resolved and advances the current-version pointer only while the file still owns that path, in the same compare-and-swap as the version-number condition; a mismatch raises `VersionCollisionError` and leaves no version row (decided with the user on 2026-10-21).
 `write`, `copy`, `rollback`, and `delete` pass the path they resolved, so the existing retry loop resolves the path again; a `rollback` that then finds another file raises `ConflictError`, as `OptimisticConcurrency` states.
 The requirements come from operation-journal, which specified them first; this change adopts them without their journal clauses.
+Storage `PublishConditionedOnPathOwnership` reports a path mismatch as `VersionCollisionError`; a store reads the path after the failed compare-and-swap to choose the error, so the sentence covers a mismatch that still holds at that read.
+A move that puts the file back at its path before the read yields `ConflictError` on every store, which no caller can tell apart: `_publish` turns `ConflictError` into a retry without `expected_version` and reports `ConflictError` with it (clarification, from the review on 2026-10-22).
 A `write` or `copy` with `expected_version` raises `ConflictError` before it publishes when the version it read is not `expected_version`, because it numbers the new version from its read; otherwise the compare-and-swap on `expected_version` could succeed with a version number freed by GC and move the file back (found by the review of the code-review fixes on 2026-10-22).
 
 **Rationale:** a move changes a file's path, not its version number, so the version-number condition cannot see it, and the publish resolves the path before its transaction, so `BEGIN IMMEDIATE` cannot see it either.
@@ -259,9 +263,18 @@ store call / transaction() block
 - versioning `VersionGarbageCollection`: the reported reclaimed count is the number deleted; `VersionPublishedDuringSweepKept` checks the count.
   Source: the outside code review on 2026-10-22 (design `DeleteVersionsReportsItsCount`).
   Approved by the user on 2026-10-22.
-- file-operations `MoveFile`: a directory move acts only on occupants of its sources' destinations, and a rename does not apply to a source deleted after the move read it; scenarios `SourceDeletedDuringMoveOnMongo` and `DirectorySourceLostBeforeItsLockKeepsItsOccupant` (added).
+- file-operations `MoveFile`: a directory move acts only on occupants of its sources' destinations, and a rename does not apply to a source deleted after the move read it; scenarios `SourceDeletedDuringMoveOnMongo` and `DirectoryMoveIgnoresOccupantOfDepartedSource` (added).
   Source: the outside code review on 2026-10-22.
   Approved by the user on 2026-10-22, with the commit that carries it.
+- file-operations `PathOperationsTargetPathAtPublish`: `delete` raises `NotFoundError` when no file owns the path; only `write` and `copy` create a file (the earlier sentence said every path operation creates one, which contradicted `OptimisticConcurrency`).
+  Source: the verification of this change on 2026-10-22.
+  Approved by the user on 2026-10-22.
+- file-operations `MoveFile` / `DirectoryMoveIgnoresOccupantOfDepartedSource`: renamed and reworded so the GIVEN and WHEN state what a caller observes instead of the move's internal steps; the outcome is unchanged.
+  Source: the spec-drift assessment on 2026-10-22.
+  Approved by the user on 2026-10-22.
+- versioning `VersionGarbageCollection`: defines a file's newest content version.
+  Source: the spec-drift assessment on 2026-10-22.
+  Approved by the user on 2026-10-22.
 
 ## Risks
 

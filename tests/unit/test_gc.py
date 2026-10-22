@@ -1062,7 +1062,7 @@ class TestTierEvaluator:
         monkeypatch.setattr(meta, "set_gc_cursor", recording_set_cursor)
         gc = GarbageCollector(meta, blob_store=blob, config=VFSConfig(gc_batch_size=3, audit_log_enabled=False))
 
-        await gc._tier_version_gc("ns", policy=policy, now=now)
+        reclaimed = await gc._tier_version_gc("ns", policy=policy, now=now)
 
         assert largest_unit <= 3
         current_id = max(versions, key=lambda v: v.version_number).id
@@ -1070,6 +1070,7 @@ class TestTierEvaluator:
             versions, policy=policy, now=now, current_version_id=current_id
         )
         assert {v.id for v in (await meta.list_versions(file_id=file_meta.id, limit=50))[0]} == expected
+        assert reclaimed == len(versions) - len(expected)
 
     @pytest.mark.asyncio
     async def test_interrupted_tier_gc_resumes_inside_the_file_and_never_over_reclaims(self, make_stores, monkeypatch):

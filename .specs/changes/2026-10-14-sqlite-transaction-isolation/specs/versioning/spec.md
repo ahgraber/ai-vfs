@@ -33,6 +33,7 @@ The system SHALL provide a GC process that deletes version metadata records beyo
 GC SHALL NOT delete content that any retained version references at the moment of deletion, on any replica.
 GC SHALL NOT delete content registered by a write that has neither published a version nor abandoned the write.
 GC SHALL NOT delete a file's current version or its newest content version, whatever the retention policy, including a version that becomes current while the sweep runs.
+A file's newest content version is its highest-numbered version that is not a tombstone.
 The number of versions a sweep reports as reclaimed SHALL be the number it deleted.
 At most one GC sweep SHALL run at a time across every process that shares the metadata store.
 GC SHALL perform its work in bounded units, so that an interrupted sweep, when re-run, resumes without repeating units it completed and without exceeding a bounded amount of work per unit.

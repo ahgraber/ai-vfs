@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 from pyleak import no_task_leaks
@@ -12,10 +13,11 @@ import pytest_asyncio
 from tests import access_search_contract, paging_properties, prefix_literal_contract
 from tests.integration._mongo import mongo_database
 from tests.integration._postgres import ICU_COLLATION, migrated_database
+from ulid import ULID
 
 from vfs.config import VFSConfig
 from vfs.errors import ConflictError, PermissionDeniedError
-from vfs.models import SearchType
+from vfs.models import Permission, SearchType
 from vfs.vfs import VFS
 
 
@@ -334,6 +336,30 @@ class TestAccessControl:
         second = await vfs_instance.create_principal("second-admin")
         with pytest.raises(PermissionDeniedError):
             await vfs_instance.bootstrap_admin(principal_id=second.id, namespace_id=ns.id)
+
+    @pytest.mark.asyncio
+    async def test_bootstrap_admin_rejected_when_an_admin_exists_without_a_claim(self, vfs_instance):
+        """PermissionGranting: bootstrap refuses a namespace that already has an admin, as one granted before claims existed."""
+        ns = await vfs_instance.create_namespace("ws", principal_id="admin")
+        existing = await vfs_instance.create_principal("existing-admin")
+        await vfs_instance._meta.set_permission(
+            permission=Permission(
+                id=str(ULID()),
+                principal_id=existing.id,
+                namespace_id=ns.id,
+                path_prefix="/",
+                operations={"admin"},
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+        second = await vfs_instance.create_principal("second-admin")
+
+        with pytest.raises(PermissionDeniedError):
+            await vfs_instance.bootstrap_admin(principal_id=second.id, namespace_id=ns.id)
+
+        assert not await vfs_instance._meta.check_permission(
+            principal_id=second.id, namespace_id=ns.id, path="/", operation="admin"
+        )
 
     @pytest.mark.asyncio
     async def test_concurrent_bootstrap_one_wins(self, vfs_instance, monkeypatch):

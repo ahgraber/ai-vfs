@@ -116,6 +116,14 @@ class _BlobFenceConflictError(Exception):
     """Internal signal that GC fenced a hash between registration and publication."""
 
 
+class _DestinationTakenDuringMoveError(Exception):
+    """Internal signal that a file took a destination path after the move decided its occupants.
+
+    The move's own occupant check raises ``DestinationExistsError`` as a final answer; this signal
+    comes only from the rename step, so the move can decide again in a new attempt.
+    """
+
+
 @dataclass(kw_only=True)
 class _MovePlan:
     """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move intends."""
@@ -157,7 +165,8 @@ record and current version disagree: a reader only needs to outlast the writers'
 """
 
 _MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
-"""Attempts, the first included, that a move makes while its transaction fails with ``RetryableTransactionError``."""
+"""Attempts, the first included, that a move makes while its transaction fails with ``RetryableTransactionError``
+or a file takes a destination path between the move's decision and its rename."""
 
 _FENCE_WAIT_BUDGET_SECONDS: float = 5.0
 """Total time a writer backs off on a live GC reclaim fence before raising ``ConflictError``."""
@@ -1455,9 +1464,15 @@ class VFS:
                 file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
             )
             displaced.append((occupant.id, occupant.path, trashed.path))
-        moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
-        if not moved:
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        try:
+            moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
+        except DestinationExistsError as exc:
+            raise _DestinationTakenDuringMoveError(str(exc)) from exc
+        # A store without row locks lists the directory again, so a source that was deleted or
+        # moved after the decision is skipped there while its occupant is already displaced.
+        renamed = {file_id for file_id, _, _ in moved}
+        if any(file_id not in renamed for file_id, _, _ in plan.renames):
+            raise ConflictError(f"{namespace_id}:{src} changed during the move")
         return moved, displaced
 
     async def _move_file_once(
@@ -1494,10 +1509,13 @@ class VFS:
             plan.occupants = [(occupant.id, dst)]
             trashed = await self._meta.displace_to_trash(file_id=occupant.id, src=dst, is_deleted=occupant.is_deleted)
             displaced.append((occupant.id, dst, trashed.path))
-        if src.startswith(TRASH_PREFIX):
-            await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
-        else:
-            await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
+        try:
+            if src.startswith(TRASH_PREFIX):
+                await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
+            else:
+                await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
+        except DestinationExistsError as exc:
+            raise _DestinationTakenDuringMoveError(str(exc)) from exc
         moved = [(source_file.id, src, dst)]
         return moved, displaced
 
@@ -1508,8 +1526,8 @@ class VFS:
         namespace_id: str,
         principal_id: str,
         replace: bool,
-    ) -> None:
-        """Audit the part of a failed move that persisted, if any did.
+    ) -> bool:
+        """Audit the part of a failed move that persisted, if any did, and return whether a rename persisted.
 
         A transactional store rolled the attempt back, so nothing matches and no event is
         written; a best-effort store may have kept some renames and displacements.
@@ -1535,6 +1553,7 @@ class VFS:
                 audit_log_enabled=self._config.audit_log_enabled,
                 partial=True,
             )
+        return bool(moved)
 
     async def move(
         self,
@@ -1566,8 +1585,11 @@ class VFS:
                 over the whole destination subtree.
             NotFoundError: ``src`` holds no live file, ``src`` is a directory that holds no files,
                 or ``src`` is a trash path the principal may not use.
-            DestinationExistsError: a live file holds a destination path and ``replace`` is false.
-            RetryableTransactionError: the store's transaction failed on every attempt.
+            DestinationExistsError: a live file holds a destination path and ``replace`` is false,
+                or files kept taking destination paths after the move decided its occupants.
+            ConflictError: on a store that is not transactional, a file the move read changed
+                before the move changed it.
+            RetryableTransactionError: the store's transaction failed on the last attempt.
 
         See Also:
             copy: create a new version at another path.
@@ -1610,12 +1632,18 @@ class VFS:
                     )
                     break
                 except Exception as exc:
-                    if isinstance(exc, RetryableTransactionError) and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
-                        await asyncio.sleep(0)
-                        continue
-                    await self._audit_partial_move(
+                    # A store without transactions keeps what the attempt changed, so audit it before
+                    # anything else; on a transactional store the attempt rolled back and nothing is written.
+                    renamed = await self._audit_partial_move(
                         plan, namespace_id=namespace_id, principal_id=principal_id, replace=replace
                     )
+                    # A kept rename can leave a file under the source, where another attempt would move it again.
+                    retryable = isinstance(exc, (RetryableTransactionError, _DestinationTakenDuringMoveError))
+                    if retryable and not renamed and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
+                        await asyncio.sleep(0)
+                        continue
+                    if isinstance(exc, _DestinationTakenDuringMoveError):
+                        raise DestinationExistsError(str(exc)) from exc
                     raise
 
             current_version = await self._meta.get_version(file_id=moved[0][0])
