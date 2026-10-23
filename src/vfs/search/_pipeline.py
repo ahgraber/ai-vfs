@@ -48,6 +48,34 @@ class _OccurrenceResults(Protocol):
     def __call__(self, *, path: str, version: VersionMeta) -> list[tuple[tuple[Any, ...], SearchResult]]: ...
 
 
+def _regex_occurrence(content_hash: str, *, matches: list[tuple[int, str]]) -> _OccurrenceResults:
+    """Return the results of a REGEX occurrence: one per matching line of ``content_hash``, keyed by path and line."""
+
+    def results(*, path: str, version: VersionMeta) -> list[tuple[tuple[Any, ...], SearchResult]]:
+        return [
+            (
+                (content_hash, path, number),
+                SearchResult(
+                    path=path, version_number=version.version_number, line_number=number, match_context=context
+                ),
+            )
+            for number, context in matches
+        ]
+
+    return results
+
+
+def _fulltext_occurrence(content_hash: str, *, score: float) -> _OccurrenceResults:
+    """Return the result of a FULLTEXT occurrence: one per path holding ``content_hash``, keyed by score."""
+
+    def results(*, path: str, version: VersionMeta) -> list[tuple[tuple[Any, ...], SearchResult]]:
+        return [
+            ((score, content_hash, path), SearchResult(path=path, version_number=version.version_number, score=score))
+        ]
+
+    return results
+
+
 def validated_search_start(
     key: list[Any], *, search_type: SearchType, native: bool, scope: str, parent_dir: str | None
 ) -> tuple[Any, ...]:
@@ -135,6 +163,16 @@ class SearchRun:
             and artifact.get("content_hash") == version.content_hash
             and artifact.get("params_hash") in self.accepted_params_hashes
         )
+
+    def resume_path(self, group: tuple[Any, ...]) -> str | None:
+        """Return the cursor's path when the cursor lies in the occurrence group ``group``, else ``None``.
+
+        A native cursor key is its group, ``(content_hash,)`` for REGEX or ``(score, content_hash)``
+        for FULLTEXT, followed by the path of the occurrence it stopped in.
+        """
+        if self.start is None or self.start[: len(group)] != group:
+            return None
+        return self.start[len(group)]
 
     def add(self, key: tuple[Any, ...], *, result: SearchResult) -> None:
         """Collect ``result`` unless its key is at or before the cursor position."""
@@ -353,22 +391,8 @@ class SearchPipeline:
                 matches = matching_lines(text, compiled=compiled)
                 if not matches:
                     continue
-
-                def line_results(*, path: str, version: VersionMeta, content_hash=content_hash, matches=matches):
-                    return [
-                        (
-                            (content_hash, path, number),
-                            SearchResult(
-                                path=path,
-                                version_number=version.version_number,
-                                line_number=number,
-                                match_context=context,
-                            ),
-                        )
-                        for number, context in matches
-                    ]
-
-                resume_path = run.start[1] if run.start and run.start[0] == content_hash else None
+                line_results = _regex_occurrence(content_hash, matches=matches)
+                resume_path = run.resume_path((content_hash,))
                 if resume_path is not None:
                     await self._reopen_occurrence(
                         run, content_hash=content_hash, results_for=line_results, path=resume_path
@@ -409,21 +433,12 @@ class SearchPipeline:
                     continue
                 finished = (score, content_hash)
 
-                def ranked_result(*, path: str, version: VersionMeta, content_hash=content_hash, score=score):
-                    return [
-                        (
-                            (score, content_hash, path),
-                            SearchResult(path=path, version_number=version.version_number, score=score),
-                        )
-                    ]
-
-                on_cursor = run.start is not None and (run.start[0], run.start[1]) == (score, content_hash)
                 await self._emit_occurrences(
                     nts,
                     run=run,
                     content_hash=content_hash,
-                    results_for=ranked_result,
-                    resume_path=run.start[2] if on_cursor else None,
+                    results_for=_fulltext_occurrence(content_hash, score=score),
+                    resume_path=run.resume_path((score, content_hash)),
                 )
                 if run.full:
                     return
