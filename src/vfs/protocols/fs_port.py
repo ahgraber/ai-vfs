@@ -35,6 +35,7 @@ See Also:
 
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass
 from typing import NoReturn, Protocol, runtime_checkable
 
@@ -85,7 +86,7 @@ class FsPort(Protocol):
         """
         ...
 
-    async def list(self, *, path: str) -> list[str]:
+    async def list(self, *, path: str) -> builtins.list[str]:
         """Return the paths of the files and child directories directly under ``path``, in name order.
 
         A child directory's path ends in ``/``.  A path with nothing under it returns an empty list.

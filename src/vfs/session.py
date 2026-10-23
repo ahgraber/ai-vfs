@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import posixpath
 from typing import TYPE_CHECKING
 
@@ -145,7 +146,7 @@ class Session:
             resolve_path(path, cwd=self._cwd), namespace_id=self._namespace_id, principal_id=self._principal_id
         )
 
-    async def stat_many(self, paths: list[str]) -> dict[str, FileStat]:
+    async def stat_many(self, paths: builtins.list[str]) -> dict[str, FileStat]:
         """Return the ``FileStat`` of each readable path in ``paths``, keyed by the resolved path.
 
         Each key is the absolute path that results from resolving the entry through the working

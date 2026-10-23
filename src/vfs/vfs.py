@@ -8,6 +8,7 @@ operations share: the trash-prefix rules, the publish and retry logic, and the m
 from __future__ import annotations
 
 import asyncio
+import builtins
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -887,7 +888,9 @@ class VFS:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
         return stats[path]
 
-    async def stat_many(self, paths: list[str], *, namespace_id: str, principal_id: str) -> dict[str, FileStat]:
+    async def stat_many(
+        self, paths: builtins.list[str], *, namespace_id: str, principal_id: str
+    ) -> dict[str, FileStat]:
         """Return :meth:`stat` of each path the principal may read, keyed by path, as one operation.
 
         A path that is missing, or that the principal may not read, is absent from the result.
@@ -915,7 +918,7 @@ class VFS:
             return await self._current_stats(paths, namespace_id=namespace_id, readable=readable)
 
     async def _current_stats(
-        self, paths: list[str], *, namespace_id: str, readable: _ReadableCheck
+        self, paths: builtins.list[str], *, namespace_id: str, readable: _ReadableCheck
     ) -> dict[str, FileStat]:
         """Return the record and current size of the file at each path that ``readable`` accepts.
 
@@ -1486,7 +1489,7 @@ class VFS:
         dst: str,
         replace: bool,
         plan: _MovePlan,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    ) -> tuple[builtins.list[tuple[str, str, str]], builtins.list[tuple[str, str, str]]]:
         """Apply one transactional move attempt and return moved/displaced identities.
 
         ``plan`` is filled with every intended rename and displacement before the first
@@ -1504,7 +1507,7 @@ class VFS:
         dst: str,
         replace: bool,
         plan: _MovePlan,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    ) -> tuple[builtins.list[tuple[str, str, str]], builtins.list[tuple[str, str, str]]]:
         """Move every file under the directory ``src`` inside the caller's transaction."""
         sources, occupants = await self._directory_sources_and_occupants(src, namespace_id=namespace_id, dst=dst)
         if not sources:
@@ -1547,7 +1550,7 @@ class VFS:
 
     async def _directory_sources_and_occupants(
         self, src: str, *, namespace_id: str, dst: str
-    ) -> tuple[list[FileMeta], list[FileMeta]]:
+    ) -> tuple[builtins.list[FileMeta], builtins.list[FileMeta]]:
         """Return the live files under the directory ``src``, and the other files that hold their destination paths."""
         sources: list[FileMeta] = []
         after = None
@@ -1580,7 +1583,7 @@ class VFS:
         dst: str,
         replace: bool,
         plan: _MovePlan,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    ) -> tuple[builtins.list[tuple[str, str, str]], builtins.list[tuple[str, str, str]]]:
         """Move the file at ``src`` inside the caller's transaction."""
         source_file = _movable_source(
             await self._meta.get_file(namespace_id=namespace_id, path=src), namespace_id=namespace_id, src=src
@@ -1633,11 +1636,13 @@ class VFS:
                 return locked[holder.id]
         raise ConflictError(f"{namespace_id}:{path} changed holder during the move")
 
-    async def _lock_files(self, *, file_ids: list[str]) -> dict[str, FileMeta]:
+    async def _lock_files(self, *, file_ids: builtins.list[str]) -> dict[str, FileMeta]:
         """Lock the files in ``file_ids`` where the store can, and return their current records by id."""
         return {file.id: file for file in await self._meta.lock_files_for_update(file_ids=file_ids)}
 
-    async def _displace_occupants(self, occupants: list[FileMeta], *, replace: bool) -> list[tuple[str, str, str]]:
+    async def _displace_occupants(
+        self, occupants: builtins.list[FileMeta], *, replace: bool
+    ) -> builtins.list[tuple[str, str, str]]:
         """Move each occupant to the trash, and return ``(file_id, former path, trash path)`` for each.
 
         Raises:
@@ -2297,7 +2302,7 @@ class VFS:
             result = await gc.run(namespace_id)
         return result
 
-    async def repair_blob_registry(self) -> dict[str, list[str]]:
+    async def repair_blob_registry(self) -> dict[str, builtins.list[str]]:
         """Compare the blobs in storage with the blobs in the metadata store's registry, and change nothing.
 
         Returns a dict with two sorted lists of content hashes.  ``"unregistered_blobs"`` holds

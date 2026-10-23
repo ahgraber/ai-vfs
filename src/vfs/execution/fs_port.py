@@ -8,6 +8,7 @@ Both sandbox adapters (Monty ``AbstractOS``, just-bash ``IFileSystem``) build on
 
 from __future__ import annotations
 
+import builtins
 from typing import TYPE_CHECKING, NoReturn
 
 from vfs._paths import dir_prefix
@@ -98,7 +99,7 @@ class SessionFsPort:
         version_meta = await self._session.write(self._resolve(path), data=data)
         return version_meta.version_number
 
-    async def list(self, *, path: str) -> list[str]:
+    async def list(self, *, path: str) -> builtins.list[str]:
         """Implement ``FsPort.list``.
 
         A refusal over ``max_result_items`` also sets ``listing_refused`` on the run's diagnostics.
