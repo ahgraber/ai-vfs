@@ -612,6 +612,87 @@ class TestErrorTranslationTable:
 
         assert (result.error_type, result.error_message) == ("conflict", "Transaction failed; retry")
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exc,expected_message",
+        [
+            (TimeoutError("x"), "Execution timed out"),
+            (PermissionDeniedError("x"), "Access denied to path"),
+            (NotFoundError("x"), "File not found"),
+            (DestinationExistsError("x"), "Destination already exists"),
+            (RetryableTransactionError("x"), "Transaction failed; retry"),
+            (ConflictError("x"), "Version conflict; re-read and retry"),
+            (VersionCollisionError("x"), "Concurrent write; retry"),
+            (OperationBudgetExceededError("x"), "Operation limit reached"),
+            (ResourceLimitExceededError("x"), "Resource size limit exceeded"),
+            (ReadBudgetExceededError("x"), "Search read budget exhausted; narrow the scope or the pattern"),
+            (ReindexRequiredError("x"), "Index cold; run vfs.reindex()"),
+            (IndexUnavailableError("x"), "Search index unavailable"),
+            (UnsupportedOperationError("x"), "Operation not supported by the VFS"),
+            (SearchTypeUnsupportedError("x"), "Search type not supported by this backend"),
+            (RuntimeError("x"), "Execution error"),
+        ],
+    )
+    async def test_error_message_is_the_curated_text(self, exc, expected_message, env):
+        """VfsExecuteErrorTranslation: each error class reports its own curated ``error_message``."""
+        from vfs.execution import registry
+
+        vfs, ns, admin, agent = env
+        await vfs.grant(
+            grantor_id=admin.id,
+            grantee_id=agent.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write", "delete", "execute"},
+        )
+        provider = FakeProvider(raise_exc=exc)
+
+        with patch.object(registry, "resolve_execution_provider", return_value=provider):
+            result = await vfs.execute(
+                "pass",
+                namespace_id=ns.id,
+                principal_id=agent.id,
+                provider_name="fake",
+                resource_limits=ResourceLimits(timeout_seconds=5.0),
+            )
+
+        assert result.error_message == expected_message
+
+    @pytest.mark.asyncio
+    async def test_refused_listing_reports_the_listing_message(self, env):
+        """VfsExecuteErrorTranslation: a listing over ``max_result_items`` reports how to narrow it."""
+        from vfs.execution import registry
+
+        vfs, ns, admin, agent = env
+        await vfs.grant(
+            grantor_id=admin.id,
+            grantee_id=agent.id,
+            namespace_id=ns.id,
+            path_prefix="/",
+            operations={"read", "write", "delete", "execute"},
+        )
+        for name in ("a", "b", "c", "d"):
+            await vfs.write(f"/big/{name}.txt", namespace_id=ns.id, principal_id=agent.id, data=b"x")
+
+        class ListingProvider(FakeProvider):
+            async def execute(self, *, code, fs_ops, fs_port, resource_limits):
+                await fs_port.list(path="/big")
+                return self._result
+
+        with patch.object(registry, "resolve_execution_provider", return_value=ListingProvider()):
+            result = await vfs.execute(
+                "pass",
+                namespace_id=ns.id,
+                principal_id=agent.id,
+                provider_name="fake",
+                resource_limits=ResourceLimits(timeout_seconds=5.0, max_result_items=3),
+            )
+
+        assert (result.error_type, result.error_message) == (
+            "budget_exceeded",
+            "Directory listing exceeded max_result_items; list a subdirectory or narrow the path",
+        )
+
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(importlib.util.find_spec("pydantic_monty") is None, reason="pydantic-monty not installed")

@@ -46,6 +46,7 @@ from vfs.config import VFSConfig
 from vfs.models import FileMeta, GCResult, RetentionPolicy, RetentionTier, VersionMeta
 from vfs.observability.audit import audit_gc_run
 from vfs.paging import DEFAULT_PAGE_SIZE
+from vfs.protocols.search import NativeTextSearch
 from vfs.stores._gc_cursor import (
     format_file_gc_cursor,
     format_tier_gc_cursor,
@@ -371,41 +372,7 @@ class GarbageCollector:
                 return count
             for content_hash in candidates:
                 await self._renew_lease_if_due("blob")
-                claimed = await self._meta.claim_blob_for_reclaim(
-                    content_hash=content_hash,
-                    owner=owner,
-                    ttl=claim_ttl,
-                    grace=grace,
-                )
-                if not claimed:
-                    continue
-                if await self._meta.has_version_references(content_hash=content_hash):
-                    await self._meta.clear_reclaim(content_hash=content_hash, owner=owner)
-                    continue
-                if not await self._meta.verify_and_renew_reclaim(
-                    content_hash=content_hash, owner=owner, ttl=claim_ttl
-                ):
-                    continue
-                try:
-                    await asyncio.wait_for(
-                        self._blob.delete(content_hash=content_hash),
-                        timeout=self._config.gc_blob_delete_timeout_seconds,
-                    )
-                except TimeoutError:
-                    continue
-                # Text goes only after the bytes, so a hash abandoned at any earlier step keeps
-                # its text; a copy or rollback that finds the bytes also finds the text. The
-                # fence check and the delete share a transaction: on a transactional store the
-                # renewed fence row stays locked until the delete commits, so a writer cannot
-                # take the hash in between, however long this worker stalls.
-                if nts is not None:
-                    async with self._meta.transaction():
-                        if not await self._meta.verify_and_renew_reclaim(
-                            content_hash=content_hash, owner=owner, ttl=claim_ttl
-                        ):
-                            continue
-                        await nts.delete_text_artifacts(content_hashes=[content_hash], retired_params_hashes=[])
-                if await self._meta.delete_blob_row_if_owner(content_hash=content_hash, owner=owner):
+                if await self._reclaim_blob(content_hash, owner=owner, grace=grace, claim_ttl=claim_ttl, nts=nts):
                     count += 1
             after = candidates[-1]
             await self._meta.set_gc_cursor(key=cursor_name, cursor=after)
@@ -413,3 +380,47 @@ class GarbageCollector:
             if len(candidates) < self._config.gc_batch_size:
                 await self._meta.set_gc_cursor(key=cursor_name, cursor=None)
                 return count
+
+    async def _reclaim_blob(
+        self,
+        content_hash: str,
+        *,
+        owner: str,
+        grace: timedelta,
+        claim_ttl: timedelta,
+        nts: NativeTextSearch | None,
+    ) -> bool:
+        """Claim, check, and delete one candidate blob; return whether its blob row was deleted."""
+        claimed = await self._meta.claim_blob_for_reclaim(
+            content_hash=content_hash,
+            owner=owner,
+            ttl=claim_ttl,
+            grace=grace,
+        )
+        if not claimed:
+            return False
+        if await self._meta.has_version_references(content_hash=content_hash):
+            await self._meta.clear_reclaim(content_hash=content_hash, owner=owner)
+            return False
+        if not await self._meta.verify_and_renew_reclaim(content_hash=content_hash, owner=owner, ttl=claim_ttl):
+            return False
+        try:
+            await asyncio.wait_for(
+                self._blob.delete(content_hash=content_hash),
+                timeout=self._config.gc_blob_delete_timeout_seconds,
+            )
+        except TimeoutError:
+            return False
+        # Text goes only after the bytes, so a hash abandoned at any earlier step keeps
+        # its text; a copy or rollback that finds the bytes also finds the text. The
+        # fence check and the delete share a transaction: on a transactional store the
+        # renewed fence row stays locked until the delete commits, so a writer cannot
+        # take the hash in between, however long this worker stalls.
+        if nts is not None:
+            async with self._meta.transaction():
+                if not await self._meta.verify_and_renew_reclaim(
+                    content_hash=content_hash, owner=owner, ttl=claim_ttl
+                ):
+                    return False
+                await nts.delete_text_artifacts(content_hashes=[content_hash], retired_params_hashes=[])
+        return await self._meta.delete_blob_row_if_owner(content_hash=content_hash, owner=owner)

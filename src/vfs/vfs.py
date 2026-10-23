@@ -301,6 +301,26 @@ class _MovePlan:
     occupants: list[tuple[str, str]] = field(default_factory=list)
 
 
+def _require_movable_paths(*, src: str, dst: str) -> None:
+    """Reject a move whose paths are not canonical, mix a file with a directory, or no move may take."""
+    require_canonical(src)
+    require_canonical(dst)
+    _require_writable(dst)
+    if src.endswith("/") != dst.endswith("/"):
+        raise PathRefusedError(
+            "move source and destination must both be directory prefixes (ending in '/') "
+            f"or both be file paths: {src!r} -> {dst!r}"
+        )
+    # POSIX ``mv`` refuses this too; from ``/`` it would also carry ``/.trash/`` entries
+    # out of the reserved prefix with their former paths still recorded.
+    if src.endswith("/") and dst.startswith(src):
+        raise PathRefusedError(f"move destination is inside its own source: {src!r} -> {dst!r}")
+    # A trash entry is governed by its former path, which a grants-only subtree check
+    # cannot see, so entries leave the trash one file at a time.
+    if src.endswith("/") and src.startswith(TRASH_PREFIX):
+        raise PathRefusedError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
+
+
 def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operations: set[str]) -> bool:
     """Return whether every path under ``prefix`` allows ``operations``.
 
@@ -317,6 +337,17 @@ def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operat
         and prefix_matches(prefix, path=rule.path_prefix)
         and not in_trash(rule.path_prefix)
     )
+
+
+def _movable_source(file: FileMeta | None, *, namespace_id: str, src: str) -> FileMeta:
+    """Return ``file``, the holder of ``src``, when a move may take it; raise ``NotFoundError`` otherwise.
+
+    A trash entry is movable out even when tombstoned; it keeps its deleted state, and a later
+    write to its new path revives it.
+    """
+    if file is None or (file.is_deleted and not src.startswith(TRASH_PREFIX)):
+        raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+    return file
 
 
 def _still_at(file: FileMeta, *, locked: Mapping[str, FileMeta]) -> bool:
@@ -350,6 +381,35 @@ _T = TypeVar("_T")
 
 #: The error message of a run that failed because a directory listing exceeded the ceiling.
 _LISTING_REFUSED = "Directory listing exceeded max_result_items; list a subdirectory or narrow the path"
+
+#: The ``error_type`` and ``error_message`` a run reports for each error that ends it.  The first row
+#: whose class matches wins, so a subclass row comes before its base class.
+_RUN_FAILURES: tuple[tuple[type[Exception], str, str], ...] = (
+    (TimeoutError, "timeout", "Execution timed out"),
+    (PermissionDeniedError, "permission_denied", "Access denied to path"),
+    (NotFoundError, "not_found", "File not found"),
+    (DestinationExistsError, "destination_exists", "Destination already exists"),
+    (RetryableTransactionError, "conflict", "Transaction failed; retry"),
+    (ConflictError, "conflict", "Version conflict; re-read and retry"),
+    (VersionCollisionError, "conflict", "Concurrent write; retry"),
+    (OperationBudgetExceededError, "budget_exceeded", "Operation limit reached"),
+    (ResourceLimitExceededError, "budget_exceeded", "Resource size limit exceeded"),
+    (ReadBudgetExceededError, "search_unavailable", "Search read budget exhausted; narrow the scope or the pattern"),
+    (ReindexRequiredError, "search_unavailable", "Index cold; run vfs.reindex()"),
+    (IndexUnavailableError, "search_unavailable", "Search index unavailable"),
+    (UnsupportedOperationError, "unsupported", "Operation not supported by the VFS"),
+    (SearchTypeUnsupportedError, "unsupported", "Search type not supported by this backend"),
+)
+
+
+def _run_failure(error: Exception, *, diagnostics: RunDiagnostics) -> ExecutionResult | None:
+    """Return the failed result a run reports for ``error``, or None when ``error`` is unexpected."""
+    for error_class, error_type, message in _RUN_FAILURES:
+        if isinstance(error, error_class):
+            if error_class is ResourceLimitExceededError and diagnostics.listing_refused:
+                message = _LISTING_REFUSED
+            return ExecutionResult(success=False, error_type=error_type, error_message=message)
+    return None
 
 
 async def _run_until_timeout(
@@ -1389,22 +1449,7 @@ class VFS:
         See Also:
             copy: create a new version at another path.
         """
-        require_canonical(src)
-        require_canonical(dst)
-        _require_writable(dst)
-        if src.endswith("/") != dst.endswith("/"):
-            raise PathRefusedError(
-                "move source and destination must both be directory prefixes (ending in '/') "
-                f"or both be file paths: {src!r} -> {dst!r}"
-            )
-        # POSIX ``mv`` refuses this too; from ``/`` it would also carry ``/.trash/`` entries
-        # out of the reserved prefix with their former paths still recorded.
-        if src.endswith("/") and dst.startswith(src):
-            raise PathRefusedError(f"move destination is inside its own source: {src!r} -> {dst!r}")
-        # A trash entry is governed by its former path, which a grants-only subtree check
-        # cannot see, so entries leave the trash one file at a time.
-        if src.endswith("/") and src.startswith(TRASH_PREFIX):
-            raise PathRefusedError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
+        _require_movable_paths(src=src, dst=dst)
         with self._op("move", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
             if src.endswith("/"):
                 await self._check_subtree_move_perm(
@@ -1587,11 +1632,9 @@ class VFS:
     ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
         """Move the file at ``src`` inside the caller's transaction."""
         displaced: list[tuple[str, str, str]] = []
-        source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
-        # A trash entry is movable out even when tombstoned; it keeps
-        # its deleted state, and a later write to its new path revives it.
-        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        source_file = _movable_source(
+            await self._meta.get_file(namespace_id=namespace_id, path=src), namespace_id=namespace_id, src=src
+        )
         occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
         lock_ids = [source_file.id]
         if occupant is not None and occupant.id != source_file.id:
@@ -1599,9 +1642,11 @@ class VFS:
         locked = await self._lock_files(file_ids=lock_ids)
         # Decide from the locked records of the files that hold each path now; another writer may
         # have moved, deleted, or replaced either file since the reads above.
-        source_file = await self._locked_holder(src, namespace_id=namespace_id, locked=locked)
-        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        source_file = _movable_source(
+            await self._locked_holder(src, namespace_id=namespace_id, locked=locked),
+            namespace_id=namespace_id,
+            src=src,
+        )
         occupant = await self._locked_holder(dst, namespace_id=namespace_id, locked=locked)
         plan.renames = [(source_file.id, src, dst)]
         if occupant is not None and occupant.id != source_file.id:
@@ -1786,16 +1831,11 @@ class VFS:
                 return new_version
             await self._touch_and_verify_existing_blob(target.content_hash)
 
-            # Each retry re-reads the file, so a version number taken by a racing writer is
-            # skipped. The target version belongs to this file, so a path that now holds a
-            # different file is a conflict, not a file to restore into.
+            # Each retry re-reads the file, so a version number taken by a racing writer is skipped.
             async def attempt(n: int) -> VersionMeta:
                 nonlocal existing
                 if n > 0:
-                    current = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                    if current is None or current.id != existing.id:
-                        raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
-                    existing = current
+                    existing = await self._reread_rollback_file(path, namespace_id=namespace_id, file_id=existing.id)
                 version_id = str(ULID())
                 async with self._meta.transaction():
                     await self._retouch_blob_or_raise(target.content_hash)
@@ -1849,12 +1889,9 @@ class VFS:
         # Each retry re-reads the file: another delete that published first leaves nothing to delete.
         for attempt in range(_MAX_PUBLISH_ATTEMPTS):
             if attempt > 0:
-                current = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                if current is None or current.id != file_meta.id:
-                    raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
-                if current.is_deleted:
+                file_meta = await self._reread_rollback_file(path, namespace_id=namespace_id, file_id=file_meta.id)
+                if file_meta.is_deleted:
                     raise NotFoundError(f"File not found: {namespace_id}:{path}")
-                file_meta = current
             tombstone = _next_tombstone(file_meta, principal_id=principal_id, parent_version_id=target.id)
             try:
                 await self._publish(tombstone, observed=file_meta)
@@ -1864,6 +1901,17 @@ class VFS:
             else:
                 return tombstone
         raise AssertionError("the last attempt returns or raises")
+
+    async def _reread_rollback_file(self, path: str, *, namespace_id: str, file_id: str) -> FileMeta:
+        """Return the file at ``path`` again; raise ``ConflictError`` when ``path`` no longer holds ``file_id``.
+
+        The target version belongs to this file, so a path that now holds a different file is a
+        conflict, not a file to restore into.
+        """
+        current = await self._meta.get_file(namespace_id=namespace_id, path=path)
+        if current is None or current.id != file_id:
+            raise ConflictError(f"{namespace_id}:{path} no longer holds the file being rolled back")
+        return current
 
     # --- search ---
 
@@ -2239,85 +2287,14 @@ class VFS:
                     timeout=effective_timeout,
                     diagnostics=diagnostics,
                 )
-            except asyncio.TimeoutError:
-                result = ExecutionResult(success=False, error_type="timeout", error_message="Execution timed out")
-            except PermissionDeniedError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="permission_denied",
-                    error_message="Access denied to path",
-                )
-            except NotFoundError:
-                result = ExecutionResult(success=False, error_type="not_found", error_message="File not found")
-            except DestinationExistsError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="destination_exists",
-                    error_message="Destination already exists",
-                )
-            except RetryableTransactionError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="conflict",
-                    error_message="Transaction failed; retry",
-                )
-            except ConflictError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="conflict",
-                    error_message="Version conflict; re-read and retry",
-                )
-            except VersionCollisionError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="conflict",
-                    error_message="Concurrent write; retry",
-                )
-            except OperationBudgetExceededError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="budget_exceeded",
-                    error_message="Operation limit reached",
-                )
-            except ResourceLimitExceededError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="budget_exceeded",
-                    error_message=_LISTING_REFUSED if diagnostics.listing_refused else "Resource size limit exceeded",
-                )
-            except ReadBudgetExceededError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="search_unavailable",
-                    error_message="Search read budget exhausted; narrow the scope or the pattern",
-                )
-            except ReindexRequiredError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="search_unavailable",
-                    error_message="Index cold; run vfs.reindex()",
-                )
-            except IndexUnavailableError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="search_unavailable",
-                    error_message="Search index unavailable",
-                )
-            except UnsupportedOperationError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="unsupported",
-                    error_message="Operation not supported by the VFS",
-                )
-            except SearchTypeUnsupportedError:
-                result = ExecutionResult(
-                    success=False,
-                    error_type="unsupported",
-                    error_message="Search type not supported by this backend",
-                )
-            except Exception:  # noqa: BLE001
-                _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)
-                result = ExecutionResult(success=False, error_type="internal_error", error_message="Execution error")
+            except Exception as error:  # noqa: BLE001
+                failure = _run_failure(error, diagnostics=diagnostics)
+                if failure is None:
+                    _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)
+                    failure = ExecutionResult(
+                        success=False, error_type="internal_error", error_message="Execution error"
+                    )
+                result = failure
             result = _apply_run_diagnostics(result, diagnostics=diagnostics, provider=provider)
 
             # Invocation-level audit + metrics, distinct from the per-operation audit
