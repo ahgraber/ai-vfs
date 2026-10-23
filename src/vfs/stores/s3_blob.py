@@ -40,6 +40,22 @@ def _is_not_found(exc: ClientError) -> bool:
     return code in _NOT_FOUND_CODES
 
 
+def _content_hash_from_key(key: str | None) -> str | None:
+    """Return the content hash a blob key ``.../ab/cd/<hash>`` names, or ``None`` for any other key.
+
+    ``ab`` and ``cd`` are two-character names, and the hash starts with them joined.
+    """
+    if not key:
+        return None
+    segments = key.split("/")
+    if len(segments) < 3:
+        return None
+    ab, cd, content_hash = segments[-3:]
+    if len(ab) != 2 or len(cd) != 2 or not content_hash.startswith(ab + cd):
+        return None
+    return content_hash
+
+
 class S3BlobStore:
     """Blob store backed by S3, or an S3-compatible service, through aiobotocore.
 
@@ -185,17 +201,6 @@ class S3BlobStore:
             kwargs["Prefix"] = self._prefix
         async for page in paginator.paginate(**kwargs):
             for obj in page.get("Contents") or []:
-                key = obj.get("Key")
-                if not key:
-                    continue
-                segments = key.split("/")
-                # A well-formed key has at least three trailing segments: ab/cd/hash.
-                if len(segments) < 3:
-                    continue
-                content_hash = segments[-1]
-                ab, cd = segments[-3], segments[-2]
-                if len(ab) != 2 or len(cd) != 2:
-                    continue
-                if not content_hash.startswith(ab + cd):
-                    continue
-                yield content_hash
+                content_hash = _content_hash_from_key(obj.get("Key"))
+                if content_hash is not None:
+                    yield content_hash
