@@ -317,6 +317,11 @@ class _JustBashFs:
 _TRUNCATION_NOTICE = "{verb}: output truncated after {count} results; narrow the pattern or path\n"
 
 
+def _option_words(arg: str, *, whole: bool) -> list[str]:
+    """Return ``arg`` as one option, or its grouped short flags one by one (``-la`` is ``-l``, ``-a``)."""
+    return [arg] if whole else [f"-{char}" for char in arg[1:]]
+
+
 def _parse_options(
     args: list[str],
     *,
@@ -350,7 +355,7 @@ def _parse_options(
             pending = arg
         else:
             whole = arg in supported or arg in no_ops or arg.startswith("--") or not combined
-            for option in [arg] if whole else [f"-{char}" for char in arg[1:]]:
+            for option in _option_words(arg, whole=whole):
                 if option in supported:
                     flags.add(option)
                 elif option not in no_ops:
