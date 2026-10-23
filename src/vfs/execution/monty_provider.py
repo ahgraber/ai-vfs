@@ -93,35 +93,11 @@ class MontyExecutionProvider:
         # native filesystem mount during this execution.
         _vfs_error: list[VFSError] = []  # list used as mutable cell for nonlocal capture
 
-        def _wrap(fn: Any) -> Any:
-            """Wrap an FsOperations callable to capture the first VFS error."""
-            # Monty downcasts a custom exception to its nearest built-in, and a VFSError subclass
-            # that extends no built-in becomes a bare ``Exception``, so its type is lost.  Keep the
-            # first VFSError in ``_vfs_error`` and re-raise it after ``run_async`` fails, so
-            # ``vfs.execute`` translates the real type.  Reading the type from MontyRuntimeError
-            # alone cannot recover it.
-
-            async def _wrapped(*args: Any, **kwargs: Any) -> Any:
-                try:
-                    return await fn(*args, **kwargs)
-                except VFSError as exc:
-                    if not _vfs_error:
-                        _vfs_error.append(exc)
-                    # Monty sees the sandbox view; the original is re-raised after the run.
-                    raise sandbox_view(exc) from None
-
-            return _wrapped
-
-        external_functions = {name: _wrap(getattr(fs_ops, name)) for name in _SHELL_FUNCTION_NAMES}
+        external_functions = {
+            name: _keeping_first_vfs_error(getattr(fs_ops, name), errors=_vfs_error) for name in _SHELL_FUNCTION_NAMES
+        }
         mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_error)
-
-        # Only timeout and memory map to Monty limits.  The shared OperationCounter and the
-        # FsOperations and SessionFsPort wrappers enforce the other ResourceLimits fields.
-        limits: MontyResourceLimits = {}
-        if resource_limits.timeout_seconds is not None:
-            limits["max_duration_secs"] = float(resource_limits.timeout_seconds)
-        if resource_limits.max_memory_bytes is not None:
-            limits["max_memory"] = int(resource_limits.max_memory_bytes)
+        limits = _monty_limits(resource_limits)
 
         runner = Monty(code)
         try:
@@ -174,6 +150,45 @@ class MontyExecutionProvider:
         from vfs.protocols.execution import ExecutionCapabilities
 
         return ExecutionCapabilities(supports_async=True, language="python", tier="monty", enforces_memory_limit=True)
+
+
+def _keeping_first_vfs_error(fn: Any, *, errors: list[VFSError]) -> Any:
+    """Wrap an FsOperations callable so the first VFS error any wrapped call raises is kept in ``errors``.
+
+    The sandbox sees the error's sandbox view instead.
+    """
+    from vfs.execution.sandbox_errors import sandbox_view
+
+    # Monty downcasts a custom exception to its nearest built-in, and a VFSError subclass
+    # that extends no built-in becomes a bare ``Exception``, so its type is lost.  Keep the
+    # first VFSError in ``errors`` and re-raise it after ``run_async`` fails, so
+    # ``vfs.execute`` translates the real type.  Reading the type from MontyRuntimeError
+    # alone cannot recover it.
+
+    async def wrapped(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await fn(*args, **kwargs)
+        except VFSError as exc:
+            if not errors:
+                errors.append(exc)
+            # Monty sees the sandbox view; the original is re-raised after the run.
+            raise sandbox_view(exc) from None
+
+    return wrapped
+
+
+def _monty_limits(resource_limits: ResourceLimits) -> MontyResourceLimits:
+    """Return the Monty limits for ``resource_limits``.
+
+    Only timeout and memory map to Monty limits.  The shared OperationCounter and the
+    FsOperations and SessionFsPort wrappers enforce the other ResourceLimits fields.
+    """
+    limits: MontyResourceLimits = {}
+    if resource_limits.timeout_seconds is not None:
+        limits["max_duration_secs"] = float(resource_limits.timeout_seconds)
+    if resource_limits.max_memory_bytes is not None:
+        limits["max_memory"] = int(resource_limits.max_memory_bytes)
+    return limits
 
 
 # Matches dotted internal module paths such as ``vfs.models.VersionMeta`` or
