@@ -64,8 +64,8 @@ def mandatory_literal(pattern: str) -> str | None:
     class are never mistaken for literals (e.g. ``0-9`` inside ``[0-9]+`` must not produce
     the spurious literal "0-9").
     """
-    best: list[str] = []
-    current: list[str] = []
+    # Each run is a stretch of literal characters; a construct that is not a literal ends one.
+    runs: list[list[str]] = [[]]
     i = 0
     while i < len(pattern):
         ch = pattern[i]
@@ -73,20 +73,16 @@ def mandatory_literal(pattern: str) -> str | None:
             nxt = pattern[i + 1]
             if nxt in r"\.^$*+?{}[]|()":
                 # escaped metachar → treat as literal char
-                current.append(nxt)
+                runs[-1].append(nxt)
             elif nxt in _MULTI_CHARACTER_ESCAPES or nxt.isdigit():
                 return None
             else:
                 # shorthand like \d, \w — not a bare literal
-                if len(current) > len(best):
-                    best = current[:]
-                current = []
+                runs.append([])
             i += 2
         elif ch == "[":
             # Character class: skip the entire [...] block — its contents are not literals.
-            if len(current) > len(best):
-                best = current[:]
-            current = []
+            runs.append([])
             i = _end_of_character_class(pattern, start=i)
         elif ch in "|?*":
             # Alternation or optional quantifier: cannot guarantee any extracted literal
@@ -97,19 +93,14 @@ def mandatory_literal(pattern: str) -> str | None:
                 # ``{0}``, ``{0,n}``, ``{,n}``: the preceding atom is optional, like ``?``.
                 return None
             # ``{m...}`` with m >= 1 keeps the run before it; its digits are not literals.
-            if len(current) > len(best):
-                best = current[:]
-            current = []
+            runs.append([])
             i = quantifier.end()
         elif ch in r"\.^$+{}()":
-            if len(current) > len(best):
-                best = current[:]
-            current = []
+            runs.append([])
             i += 1
         else:
-            current.append(ch)
+            runs[-1].append(ch)
             i += 1
-    if len(current) > len(best):
-        best = current
-    seq = "".join(best)
+    # ``max`` keeps the first of equally long runs.
+    seq = "".join(max(runs, key=len))
     return seq if len(seq) >= MIN_LITERAL_LENGTH else None

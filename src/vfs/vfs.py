@@ -1452,7 +1452,7 @@ class VFS:
         _require_movable_paths(src=src, dst=dst)
         with self._op("move", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
             if src.endswith("/"):
-                await self._check_subtree_move_perm(
+                await self._require_subtree_move_perm(
                     principal_id=principal_id, namespace_id=namespace_id, src=src, dst=dst
                 )
             else:
@@ -1463,7 +1463,7 @@ class VFS:
             for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
                 plan = _MovePlan()
                 try:
-                    moved, displaced = await self._move_metadata_once(
+                    moved, displaced = await self._move_in_transaction(
                         namespace_id=namespace_id,
                         src=src,
                         dst=dst,
@@ -1500,7 +1500,7 @@ class VFS:
             )
             return current_version
 
-    async def _check_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
+    async def _require_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
         """Raise unless the principal's grants allow the whole subtree move.
 
         Grants are path prefixes, so a move changes which grants govern each file. A move
@@ -1519,7 +1519,7 @@ class VFS:
                 f"or write across {namespace_id}:{dst}"
             )
 
-    async def _move_metadata_once(
+    async def _move_in_transaction(
         self,
         *,
         namespace_id: str,
@@ -1548,7 +1548,7 @@ class VFS:
     ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
         """Move every file under the directory ``src`` inside the caller's transaction."""
         displaced: list[tuple[str, str, str]] = []
-        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
+        sources, occupants = await self._directory_sources_and_occupants(src, namespace_id=namespace_id, dst=dst)
         if not sources:
             raise NotFoundError(f"Source not found: {namespace_id}:{src}")
         locked = await self._lock_files(file_ids=[file.id for file in [*sources, *occupants]])
@@ -1556,7 +1556,7 @@ class VFS:
         # every file that holds one of those paths now, and decide from the locked records.  A file
         # whose locked record differs from the new read is locked again, which refreshes the record
         # on a store without row locks.
-        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
+        sources, occupants = await self._directory_sources_and_occupants(src, namespace_id=namespace_id, dst=dst)
         unlocked = [file.id for file in [*sources, *occupants] if not _still_at(file, locked=locked)]
         if unlocked:
             locked.update(await self._lock_files(file_ids=unlocked))
@@ -1594,7 +1594,7 @@ class VFS:
             raise ConflictError(f"{namespace_id}:{src} changed during the move")
         return moved, displaced
 
-    async def _directory_holders(
+    async def _directory_sources_and_occupants(
         self, src: str, *, namespace_id: str, dst: str
     ) -> tuple[list[FileMeta], list[FileMeta]]:
         """Return the live files under the directory ``src``, and the other files that hold their destination paths."""
@@ -2047,7 +2047,7 @@ class VFS:
                 f"search type {search_type.value!r} is not supported; "
                 f"supported types: {sorted(t.value for t in _SEARCH_TYPES)}"
             )
-        # Bound FULLTEXT ANY's per-term SQL growth before any backend query is built.
+        # Bound a FULLTEXT query's per-term SQL growth before any backend query is built.
         if search_type == SearchType.FULLTEXT:
             term_count = len(query.split())
             if term_count > _MAX_FULLTEXT_TERMS:
@@ -2580,10 +2580,7 @@ class VFS:
             principal_type=principal_type,
             created_at=datetime.now(timezone.utc),
         )
-        # set_name() is the uniqueness gate: a duplicate display_name raises ConflictError
-        # and writes nothing, so claiming the name BEFORE persisting the principal prevents
-        # an orphan entity even on a no-op transaction() (every MongoDB deployment). On a
-        # transactional store the whole block still rolls back atomically.
+        # Claim the name before persisting the principal, as create_namespace does.
         async with self._meta.transaction():
             await self._meta.set_name(entity_type="principal", entity_id=p.id, display_name=display_name)
             await self._meta.put_principal(principal=p)

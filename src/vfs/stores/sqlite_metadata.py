@@ -122,6 +122,27 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
     def _artifact_field(self, field: str) -> sa.ColumnElement:
         return sa.func.json_extract(versions.c.search_meta, f'$."{self.provider_key}".{field}')
 
+    def _candidate_predicates(
+        self,
+        source: sa.TableClause,
+        *,
+        scope: str,
+        namespace_id: str,
+        parent_dir: str | None,
+        read_rules: list[Permission] | None,
+        accepted: list[str],
+    ) -> list[Any]:
+        """Return the predicates both candidate queries share on ``source``: provider, accepted profiles, visible contents."""
+        return [
+            source.c.provider_key == self.provider_key,
+            source.c.params_hash.in_(accepted),
+            source.c.content_hash.in_(
+                self._store._visible_content_hashes(
+                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
+                )
+            ),
+        ]
+
     # --- NativeTextSearch protocol ---
 
     async def index_text(
@@ -188,15 +209,14 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
         else:
             source = search_text_artifacts
             predicates = []
-        predicates += [
-            source.c.provider_key == self.provider_key,
-            source.c.params_hash.in_(accepted),
-            source.c.content_hash.in_(
-                self._store._visible_content_hashes(
-                    scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
-                )
-            ),
-        ]
+        predicates += self._candidate_predicates(
+            source,
+            scope=scope,
+            namespace_id=namespace_id,
+            parent_dir=parent_dir,
+            read_rules=read_rules,
+            accepted=accepted,
+        )
         if start_at is not None:
             predicates.append(source.c.content_hash >= start_at)
         ranked = (
@@ -245,12 +265,13 @@ class _SQLiteNativeTextSearch(BaseSqlNativeTextSearch):
             sa.select(source.c.content_hash, (-source.c.rank).label("score"), _serving_first(source, serving=serving))
             .where(
                 source.c.raw_text.op("MATCH")(fts_query),
-                source.c.provider_key == self.provider_key,
-                source.c.params_hash.in_(accepted),
-                source.c.content_hash.in_(
-                    self._store._visible_content_hashes(
-                        scope, namespace_id=namespace_id, parent_dir=parent_dir, read_rules=read_rules
-                    )
+                *self._candidate_predicates(
+                    source,
+                    scope=scope,
+                    namespace_id=namespace_id,
+                    parent_dir=parent_dir,
+                    read_rules=read_rules,
+                    accepted=accepted,
                 ),
             )
             .cte("fulltext_candidates")

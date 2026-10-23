@@ -413,7 +413,7 @@ class GarbageCollector:
             return False
         # Text goes only after the bytes, so a hash abandoned at any earlier step keeps
         # its text; a copy or rollback that finds the bytes also finds the text. The
-        # fence check and the delete share a transaction: on a transactional store the
+        # fence check and the text delete share a transaction: on a transactional store the
         # renewed fence row stays locked until the delete commits, so a writer cannot
         # take the hash in between, however long this worker stalls.
         if nts is not None:
