@@ -93,43 +93,24 @@ from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 _log = logging.getLogger(__name__)
 
+
+# --- Store resolution ---
+
 #: Adapters resolved lazily because they require an installable extra.
 #: scheme -> (extra_name, driver_module, adapter_module, class_name).
 #: Driver-backed adapters receive the full URI (SQLAlchemy/motor/aiobotocore parse it themselves).
 _POSTGRES = ("postgres", "asyncpg", "vfs.stores.postgres_metadata", "PostgresMetadataStore")
+
 _MONGO = ("mongo", "motor", "vfs.stores.mongo_metadata", "MongoMetadataStore")
+
 _METADATA_OPTIONAL = {
     **dict.fromkeys(sorted(POSTGRES_SCHEMES), _POSTGRES),
     **dict.fromkeys(sorted(MONGO_SCHEMES), _MONGO),
 }
+
 _BLOB_OPTIONAL = {
     "s3": ("s3", "aiobotocore", "vfs.stores.s3_blob", "S3BlobStore"),
 }
-
-
-def _op_attrs(path: str, *, namespace_id: str, principal_id: str) -> dict[str, str]:
-    """Return the span attributes of an operation on ``path`` in a namespace."""
-    return {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
-
-
-class _BlobFenceConflictError(Exception):
-    """Internal signal that GC fenced a hash between registration and publication."""
-
-
-class _DestinationTakenDuringMoveError(Exception):
-    """Internal signal that a file took a destination path after the move decided its occupants.
-
-    The move's own occupant check raises ``DestinationExistsError`` as a final answer; this signal
-    comes only from the rename step, so the move can decide again in a new attempt.
-    """
-
-
-@dataclass(kw_only=True)
-class _MovePlan:
-    """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move intends."""
-
-    renames: list[tuple[str, str, str]] = field(default_factory=list)
-    occupants: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _load_optional_adapter(scheme: str, *, spec: tuple[str, str, str, str]) -> type:
@@ -153,92 +134,35 @@ def _load_optional_adapter(scheme: str, *, spec: tuple[str, str, str, str]) -> t
     return getattr(module, class_name)
 
 
-_MAX_PUBLISH_ATTEMPTS: int = 5
-"""Attempts, the first included, that write, copy, rollback, and delete make to publish a version.
+# --- Telemetry ---
 
-An attempt is repeated when another writer made a different version current after the attempt
-read the file, took the same version number, or created the path first, and (write, copy,
-rollback) when GC fenced the content hash before publication.
 
-``stat``, ``stat_many``, and ``lookup`` use the same budget to bound how many times they read a path whose
-record and current version disagree: a reader only needs to outlast the writers' own retries.
-"""
+def _op_attrs(path: str, *, namespace_id: str, principal_id: str) -> dict[str, str]:
+    """Return the span attributes of an operation on ``path`` in a namespace."""
+    return {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
 
-_MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
-"""Attempts, the first included, that a move makes while its transaction fails with ``RetryableTransactionError``
-or a file takes a destination path between the move's decision and its rename; the move then raises
-``ConflictError``."""
 
-_FENCE_WAIT_BUDGET_SECONDS: float = 5.0
-"""Total time a writer backs off on a live GC reclaim fence before raising ``ConflictError``."""
-
-_FENCE_WAIT_INITIAL_SECONDS: float = 0.01
-"""First backoff delay while a GC reclaim fence holds a hash; doubles per retry."""
-
-_FENCE_WAIT_MAX_DELAY_SECONDS: float = 0.5
-"""Largest single backoff delay while waiting on a GC reclaim fence."""
-
-_MAX_FULLTEXT_TERMS: int = 128
-"""Maximum whitespace-split term count accepted for a FULLTEXT query.
-
-ALL mode binds the whole query as one parameter regardless of count, but ANY mode grows one
-SQL expression + bind parameter per term on both backends; this cap bounds that growth and
-stays well below the PostgreSQL ~32767 bind-parameter ceiling that ANY would otherwise approach.
-"""
+# --- Permissions and path guards ---
 
 _OPERATION_TYPES: frozenset[str] = frozenset({"read", "write", "delete", "execute", "admin"})
 """The operation types of a permission rule (``OperationGranularity``), which ``require_permission`` checks."""
-
-_SEARCH_TYPES: frozenset[SearchType] = frozenset(
-    {SearchType.GLOB, SearchType.FIND, SearchType.REGEX, SearchType.FULLTEXT}
-)
-"""The search types ``VFS.search`` serves."""
-
 
 _TRASH_WRITE_REFUSAL = (
     "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it "
     "by moving it out of the trash, then edit it at the path you restored it to."
 )
+
 _TRASH_EXECUTE_REFUSAL = (
     "Code cannot run with the working directory in the trash. Change to a directory outside the trash "
     "first; deleted files can still be read by their trash paths."
 )
+
 _TRASH_GRANT_ADVICE = "Restore it by moving it out of the trash, then grant access on the path you restored it to."
+
 _TRASH_GRANT_REFUSAL = (
     "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
     + _TRASH_GRANT_ADVICE
 )
-
-
-class _ReadableCheck(Protocol):
-    """Return whether the principal may read the file ``meta`` describes at ``path``."""
-
-    def __call__(self, *, path: str, meta: FileMeta) -> bool: ...
-
-
-def _governing_path(path: str, *, meta: FileMeta) -> str:
-    """Return the path whose rules govern access to ``meta`` at ``path``.
-
-    A trash entry is governed by the path it held before displacement, which every displacement
-    records, so a rule on the trash prefix never exposes a displaced file.
-    """
-    return (meta.former_path or path) if in_trash(path) else path
-
-
-def _next_tombstone(file_meta: FileMeta, *, principal_id: str, parent_version_id: str | None = None) -> VersionMeta:
-    """Return the tombstone that follows ``file_meta``'s current version: no content, size 0."""
-    return VersionMeta(
-        id=str(ULID()),
-        file_id=file_meta.id,
-        namespace_id=file_meta.namespace_id,
-        version_number=file_meta.current_version_number + 1,
-        content_hash="",
-        size=0,
-        created_at=datetime.now(timezone.utc),
-        created_by=principal_id,
-        is_tombstone=True,
-        parent_version_id=parent_version_id,
-    )
 
 
 def _require_writable(path: str) -> None:
@@ -269,17 +193,40 @@ def _require_grantable(path_prefix: str) -> None:
     raise PathRefusedError(_TRASH_GRANT_REFUSAL)
 
 
-#: Reads of one path a move makes before it gives up on a holder that keeps leaving the path.
-_MAX_HOLDER_READS = 3
+def _governing_path(path: str, *, meta: FileMeta) -> str:
+    """Return the path whose rules govern access to ``meta`` at ``path``.
 
-#: Name entity type under which ``bootstrap_admin`` claims a namespace, with the namespace id as the name.
-_BOOTSTRAP_CLAIM = "bootstrap"
+    A trash entry is governed by the path it held before displacement, which every displacement
+    records, so a rule on the trash prefix never exposes a displaced file.
+    """
+    return (meta.former_path or path) if in_trash(path) else path
 
 
-def _still_at(file: FileMeta, *, locked: Mapping[str, FileMeta]) -> bool:
-    """Return whether ``file`` is among the ``locked`` records with the path and deleted state it was read with."""
-    current = locked.get(file.id)
-    return current is not None and (current.path, current.is_deleted) == (file.path, file.is_deleted)
+# --- Publishing ---
+
+_MAX_PUBLISH_ATTEMPTS: int = 5
+"""Attempts, the first included, that write, copy, rollback, and delete make to publish a version.
+
+An attempt is repeated when another writer made a different version current after the attempt
+read the file, took the same version number, or created the path first, and (write, copy,
+rollback) when GC fenced the content hash before publication.
+
+``stat``, ``stat_many``, and ``lookup`` use the same budget to bound how many times they read a path whose
+record and current version disagree: a reader only needs to outlast the writers' own retries.
+"""
+
+_FENCE_WAIT_BUDGET_SECONDS: float = 5.0
+"""Total time a writer backs off on a live GC reclaim fence before raising ``ConflictError``."""
+
+_FENCE_WAIT_INITIAL_SECONDS: float = 0.01
+"""First backoff delay while a GC reclaim fence holds a hash; doubles per retry."""
+
+_FENCE_WAIT_MAX_DELAY_SECONDS: float = 0.5
+"""Largest single backoff delay while waiting on a GC reclaim fence."""
+
+
+class _BlobFenceConflictError(Exception):
+    """Internal signal that GC fenced a hash between registration and publication."""
 
 
 def _new_file_meta(path: str, *, namespace_id: str) -> FileMeta:
@@ -293,6 +240,65 @@ def _new_file_meta(path: str, *, namespace_id: str) -> FileMeta:
         created_at=now,
         updated_at=now,
     )
+
+
+def _next_tombstone(file_meta: FileMeta, *, principal_id: str, parent_version_id: str | None = None) -> VersionMeta:
+    """Return the tombstone that follows ``file_meta``'s current version: no content, size 0."""
+    return VersionMeta(
+        id=str(ULID()),
+        file_id=file_meta.id,
+        namespace_id=file_meta.namespace_id,
+        version_number=file_meta.current_version_number + 1,
+        content_hash="",
+        size=0,
+        created_at=datetime.now(timezone.utc),
+        created_by=principal_id,
+        is_tombstone=True,
+        parent_version_id=parent_version_id,
+    )
+
+
+# --- stat / list ---
+
+
+class _ReadableCheck(Protocol):
+    """Return whether the principal may read the file ``meta`` describes at ``path``."""
+
+    def __call__(self, *, path: str, meta: FileMeta) -> bool: ...
+
+
+def _child_key(child: FileMeta | DirectoryEntry) -> tuple[str, bool]:
+    """Return the ``(name, is_dir)`` position of a ``list_children`` entry."""
+    if isinstance(child, DirectoryEntry):
+        return child.name, True
+    return posixpath.basename(child.path), False
+
+
+# --- move ---
+
+_MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
+"""Attempts, the first included, that a move makes while its transaction fails with ``RetryableTransactionError``
+or a file takes a destination path between the move's decision and its rename; the move then raises
+``ConflictError``."""
+
+#: Reads of one path a move makes before it gives up on a holder that keeps leaving the path.
+_MAX_HOLDER_READS = 3
+
+
+class _DestinationTakenDuringMoveError(Exception):
+    """Internal signal that a file took a destination path after the move decided its occupants.
+
+    The move's own occupant check raises ``DestinationExistsError`` as a final answer; this signal
+    comes only from the rename step, so the move can decide again in a new attempt.
+    """
+
+
+@dataclass(kw_only=True)
+class _MovePlan:
+    """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move intends."""
+
+    renames: list[tuple[str, str, str]] = field(default_factory=list)
+    occupants: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operations: set[str]) -> bool:
@@ -313,8 +319,34 @@ def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operat
     )
 
 
+def _still_at(file: FileMeta, *, locked: Mapping[str, FileMeta]) -> bool:
+    """Return whether ``file`` is among the ``locked`` records with the path and deleted state it was read with."""
+    current = locked.get(file.id)
+    return current is not None and (current.path, current.is_deleted) == (file.path, file.is_deleted)
+
+
+# --- search ---
+
+_MAX_FULLTEXT_TERMS: int = 128
+"""Maximum whitespace-split term count accepted for a FULLTEXT query.
+
+ALL mode binds the whole query as one parameter regardless of count, but ANY mode grows one
+SQL expression + bind parameter per term on both backends; this cap bounds that growth and
+stays well below the PostgreSQL ~32767 bind-parameter ceiling that ANY would otherwise approach.
+"""
+
+_SEARCH_TYPES: frozenset[SearchType] = frozenset(
+    {SearchType.GLOB, SearchType.FIND, SearchType.REGEX, SearchType.FULLTEXT}
+)
+"""The search types ``VFS.search`` serves."""
+
+
+# --- iterate all ---
+
 _T = TypeVar("_T")
 
+
+# --- execute ---
 
 #: The error message of a run that failed because a directory listing exceeded the ceiling.
 _LISTING_REFUSED = "Directory listing exceeded max_result_items; list a subdirectory or narrow the path"
@@ -360,11 +392,10 @@ def _apply_run_diagnostics(
     return result
 
 
-def _child_key(child: FileMeta | DirectoryEntry) -> tuple[str, bool]:
-    """Return the ``(name, is_dir)`` position of a ``list_children`` entry."""
-    if isinstance(child, DirectoryEntry):
-        return child.name, True
-    return posixpath.basename(child.path), False
+# --- Namespaces and grants ---
+
+#: Name entity type under which ``bootstrap_admin`` claims a namespace, with the namespace id as the name.
+_BOOTSTRAP_CLAIM = "bootstrap"
 
 
 class VFS:
@@ -427,6 +458,8 @@ class VFS:
         Session: work in one namespace as one principal, with a working directory.
         paging: how pages and cursors work.
     """
+
+    # --- Lifecycle ---
 
     def __init__(self, config: VFSConfig | None = None) -> None:
         self._config = config or VFSConfig()
@@ -496,24 +529,12 @@ class VFS:
         await self._meta.close()
         await self._blob.close()
 
-    async def repair_blob_registry(self) -> dict[str, list[str]]:
-        """Compare the blobs in storage with the blobs in the metadata store's registry, and change nothing.
+    @property
+    def _indexing(self) -> IndexMaintenance:
+        """Native text index maintenance over this instance's stores."""
+        return IndexMaintenance(self._meta, blob=self._blob)
 
-        Returns a dict with two sorted lists of content hashes.  ``"unregistered_blobs"`` holds
-        hashes that are in blob storage and not in the registry.  ``"missing_blobs"`` holds hashes
-        that are in the registry and not in blob storage.  Both lists are empty when the two agree.
-
-        Notes:
-            The call lists every blob hash in blob storage, so its cost grows with the number of blobs.
-        """
-        stored = {content_hash async for content_hash in self._blob.list_hashes()}
-        registered = set(await self._meta.list_registered_blob_hashes())
-        return {
-            "unregistered_blobs": sorted(stored - registered),
-            "missing_blobs": sorted(registered - stored),
-        }
-
-    # --- Telemetry helper ---
+    # --- Telemetry ---
 
     @contextmanager
     def _op(self, operation: str, *, attrs: dict[str, Any], child_spans: bool = True) -> Iterator[Any]:
@@ -534,7 +555,7 @@ class VFS:
                 otel_enabled=self._config.otel_enabled,
             )
 
-    # --- Permission check ---
+    # --- Permissions ---
 
     async def require_permission(self, path: str, *, namespace_id: str, principal_id: str, operation: str) -> None:
         """Return when ``principal_id`` may perform ``operation`` on ``path``; raise the error an operation would.
@@ -628,47 +649,43 @@ class VFS:
         )
         return bool(visible)
 
-    async def _check_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
-        """Raise unless the principal's grants allow the whole subtree move.
+    # --- Page limits ---
 
-        Grants are path prefixes, so a move changes which grants govern each file. A move
-        is therefore allowed only where the principal could copy and delete every file by
-        hand: read and delete across the whole source subtree and write across the whole
-        destination subtree. The decision reads the principal's grants, not the files, so
-        a refusal reveals nothing about files the principal cannot read, and the error
-        names no path below the two prefixes.
+    def _page_limit(self, limit: int | None) -> int:
+        """Return the page size for a collection call, refusing a limit outside 1..page_max."""
+        page_limit = self._config.page_size if limit is None else limit
+        if page_limit < 1 or page_limit > self._config.page_max:
+            raise ValueError(f"limit must be between 1 and {self._config.page_max}")
+        return page_limit
+
+    # --- Publishing (shared by write, copy, delete, rollback) ---
+
+    async def _publish_with_retries(
+        self,
+        attempt: Callable[[int], Awaitable[VersionMeta]],
+        *,
+        content_hash: str,
+        refresh: Callable[[], Awaitable[None]],
+        expected_version: int | None,
+    ) -> VersionMeta:
+        """Run ``attempt(n)`` until it publishes, retrying the races a publish can lose.
+
+        A content hash fenced by GC runs ``refresh`` and retries; when no attempt is left it
+        raises ``ConflictError``.  A ``VersionCollisionError`` retries unless the caller passed
+        ``expected_version`` or no attempt is left.  Each attempt re-reads what it publishes
+        onto, so a retry uses the version that became current.
         """
-        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
-        if not _grants_uniform_over_subtree(
-            rules, prefix=src, operations={"read", "delete"}
-        ) or not _grants_uniform_over_subtree(rules, prefix=dst, operations={"write"}):
-            raise PermissionDeniedError(
-                f"Principal {principal_id!r} lacks read and delete across {namespace_id}:{src} "
-                f"or write across {namespace_id}:{dst}"
-            )
-
-    async def _touch_within_fence_wait_budget(self, content_hash: str) -> None:
-        """Register or refresh a hash, waiting while a GC reclaim fence holds it.
-
-        A live fence normally clears within one blob delete, when GC removes the row and the
-        next touch re-creates it; the fence only persists to its ttl when the GC worker died.
-        The writer therefore backs off up to ``_FENCE_WAIT_BUDGET_SECONDS`` and then raises
-        ``ConflictError`` rather than blocking a write call for the whole fence ttl.
-        """
-        waited = 0.0
-        delay = _FENCE_WAIT_INITIAL_SECONDS
-        while not await self._meta.touch_blob(content_hash=content_hash):
-            if waited >= _FENCE_WAIT_BUDGET_SECONDS:
-                raise ConflictError(f"content hash is fenced for reclamation: {content_hash}")
-            await asyncio.sleep(delay)
-            waited += delay
-            delay = min(delay * 2, _FENCE_WAIT_MAX_DELAY_SECONDS)
-
-    async def _register_and_put_blob(self, content_hash: str, *, data: bytes) -> None:
-        """Register a hash before storing bytes, waiting out a GC fence within the budget."""
-        await self._touch_within_fence_wait_budget(content_hash)
-        await self._blob.put(content_hash=content_hash, data=data)
-        record_blob_size(len(data), otel_enabled=self._config.otel_enabled)
+        for n in range(_MAX_PUBLISH_ATTEMPTS):
+            try:
+                return await attempt(n)
+            except _BlobFenceConflictError as exc:
+                if n == _MAX_PUBLISH_ATTEMPTS - 1:
+                    raise ConflictError(f"content hash remained fenced during publication: {content_hash}") from exc
+                await refresh()
+            except VersionCollisionError:
+                if expected_version is not None or n == _MAX_PUBLISH_ATTEMPTS - 1:
+                    raise
+        raise AssertionError("the last attempt returns or raises")
 
     async def _publish(self, version: VersionMeta, *, observed: FileMeta, expected_version: int | None = None) -> None:
         """Publish ``version`` and make it current only while the file is still at a known version.
@@ -736,32 +753,11 @@ class VFS:
                 f"{file_meta.namespace_id}:{file_meta.path} was created by another writer"
             ) from exc
 
-    async def _publish_with_retries(
-        self,
-        attempt: Callable[[int], Awaitable[VersionMeta]],
-        *,
-        content_hash: str,
-        refresh: Callable[[], Awaitable[None]],
-        expected_version: int | None,
-    ) -> VersionMeta:
-        """Run ``attempt(n)`` until it publishes, retrying the races a publish can lose.
-
-        A content hash fenced by GC runs ``refresh`` and retries; when no attempt is left it
-        raises ``ConflictError``.  A ``VersionCollisionError`` retries unless the caller passed
-        ``expected_version`` or no attempt is left.  Each attempt re-reads what it publishes
-        onto, so a retry uses the version that became current.
-        """
-        for n in range(_MAX_PUBLISH_ATTEMPTS):
-            try:
-                return await attempt(n)
-            except _BlobFenceConflictError as exc:
-                if n == _MAX_PUBLISH_ATTEMPTS - 1:
-                    raise ConflictError(f"content hash remained fenced during publication: {content_hash}") from exc
-                await refresh()
-            except VersionCollisionError:
-                if expected_version is not None or n == _MAX_PUBLISH_ATTEMPTS - 1:
-                    raise
-        raise AssertionError("the last attempt returns or raises")
+    async def _register_and_put_blob(self, content_hash: str, *, data: bytes) -> None:
+        """Register a hash before storing bytes, waiting out a GC fence within the budget."""
+        await self._touch_within_fence_wait_budget(content_hash)
+        await self._blob.put(content_hash=content_hash, data=data)
+        record_blob_size(len(data), otel_enabled=self._config.otel_enabled)
 
     async def _retouch_blob_or_raise(self, content_hash: str) -> None:
         """Retouch a hash in the active transaction or signal a fence conflict."""
@@ -781,47 +777,24 @@ class VFS:
         if not await self._blob.exists(content_hash=content_hash):
             raise NotFoundError(f"content was reclaimed before it could be referenced again: {content_hash}")
 
-    @property
-    def _indexing(self) -> IndexMaintenance:
-        """Native text index maintenance over this instance's stores."""
-        return IndexMaintenance(self._meta, blob=self._blob)
+    async def _touch_within_fence_wait_budget(self, content_hash: str) -> None:
+        """Register or refresh a hash, waiting while a GC reclaim fence holds it.
+
+        A live fence normally clears within one blob delete, when GC removes the row and the
+        next touch re-creates it; the fence only persists to its ttl when the GC worker died.
+        The writer therefore backs off up to ``_FENCE_WAIT_BUDGET_SECONDS`` and then raises
+        ``ConflictError`` rather than blocking a write call for the whole fence ttl.
+        """
+        waited = 0.0
+        delay = _FENCE_WAIT_INITIAL_SECONDS
+        while not await self._meta.touch_blob(content_hash=content_hash):
+            if waited >= _FENCE_WAIT_BUDGET_SECONDS:
+                raise ConflictError(f"content hash is fenced for reclamation: {content_hash}")
+            await asyncio.sleep(delay)
+            waited += delay
+            delay = min(delay * 2, _FENCE_WAIT_MAX_DELAY_SECONDS)
 
     # --- stat / list ---
-
-    async def _current_stats(
-        self, paths: list[str], *, namespace_id: str, readable: _ReadableCheck
-    ) -> dict[str, FileStat]:
-        """Return the record and current size of the file at each path that ``readable`` accepts.
-
-        A record and its current version are separate reads, so a write between them makes
-        them disagree; such a path is read again, at most ``_MAX_PUBLISH_ATTEMPTS`` times in
-        all, and then ``ConflictError`` is raised.  A path with no file, or whose file has no
-        current version (a file a non-transactional store created but did not yet publish),
-        is absent.
-        """
-        result: dict[str, FileStat] = {}
-        pending = list(dict.fromkeys(paths))
-        for _ in range(_MAX_PUBLISH_ATTEMPTS):
-            records: dict[str, FileMeta] = {}
-            for path in pending:
-                meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                if meta is not None and readable(path=path, meta=meta):
-                    records[path] = meta
-            versions = await self._meta.get_current_versions(
-                namespace_id=namespace_id, file_ids=[meta.id for meta in records.values()]
-            )
-            pending = []
-            for path, meta in records.items():
-                version = versions.get(meta.id)
-                if version is None:
-                    continue
-                if version.id != meta.current_version_id:
-                    pending.append(path)
-                    continue
-                result[path] = FileStat(**meta.model_dump(), size=version.size)
-            if not pending:
-                return result
-        raise ConflictError(f"{namespace_id}:{pending[0]} changed on every attempt to read its current version")
 
     async def stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return the file record and its current version's size, reading no blob.
@@ -841,14 +814,6 @@ class VFS:
         require_file_path(path)
         with self._op("stat", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
             return await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
-
-    async def _file_stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
-        """Return ``stat``'s result inside the caller's span; raises as ``stat`` does."""
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-        stats = await self._current_stats([path], namespace_id=namespace_id, readable=lambda *, path, meta: True)
-        if path not in stats:
-            raise NotFoundError(f"File not found: {namespace_id}:{path}")
-        return stats[path]
 
     async def lookup(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat | DirectoryEntry | None:
         """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``.
@@ -895,6 +860,14 @@ class VFS:
                 raise denied
             return None
 
+    async def _file_stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
+        """Return ``stat``'s result inside the caller's span; raises as ``stat`` does."""
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        stats = await self._current_stats([path], namespace_id=namespace_id, readable=lambda *, path, meta: True)
+        if path not in stats:
+            raise NotFoundError(f"File not found: {namespace_id}:{path}")
+        return stats[path]
+
     async def stat_many(self, paths: list[str], *, namespace_id: str, principal_id: str) -> dict[str, FileStat]:
         """Return :meth:`stat` of each path the principal may read, keyed by path, as one operation.
 
@@ -921,6 +894,41 @@ class VFS:
                 return allowed(rules, path=_governing_path(path, meta=meta), operation="read")
 
             return await self._current_stats(paths, namespace_id=namespace_id, readable=readable)
+
+    async def _current_stats(
+        self, paths: list[str], *, namespace_id: str, readable: _ReadableCheck
+    ) -> dict[str, FileStat]:
+        """Return the record and current size of the file at each path that ``readable`` accepts.
+
+        A record and its current version are separate reads, so a write between them makes
+        them disagree; such a path is read again, at most ``_MAX_PUBLISH_ATTEMPTS`` times in
+        all, and then ``ConflictError`` is raised.  A path with no file, or whose file has no
+        current version (a file a non-transactional store created but did not yet publish),
+        is absent.
+        """
+        result: dict[str, FileStat] = {}
+        pending = list(dict.fromkeys(paths))
+        for _ in range(_MAX_PUBLISH_ATTEMPTS):
+            records: dict[str, FileMeta] = {}
+            for path in pending:
+                meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
+                if meta is not None and readable(path=path, meta=meta):
+                    records[path] = meta
+            versions = await self._meta.get_current_versions(
+                namespace_id=namespace_id, file_ids=[meta.id for meta in records.values()]
+            )
+            pending = []
+            for path, meta in records.items():
+                version = versions.get(meta.id)
+                if version is None:
+                    continue
+                if version.id != meta.current_version_id:
+                    pending.append(path)
+                    continue
+                result[path] = FileStat(**meta.model_dump(), size=version.size)
+            if not pending:
+                return result
+        raise ConflictError(f"{namespace_id}:{pending[0]} changed on every attempt to read its current version")
 
     async def list(
         self,
@@ -1026,13 +1034,6 @@ class VFS:
             encode_cursor("list_children", bind=bind, key=list(_child_key(children[-1]))) if has_more else None
         )
         return Page(items=children, next_cursor=next_cursor)
-
-    def _page_limit(self, limit: int | None) -> int:
-        """Return the page size for a collection call, refusing a limit outside 1..page_max."""
-        page_limit = self._config.page_size if limit is None else limit
-        if page_limit < 1 or page_limit > self._config.page_max:
-            raise ValueError(f"limit must be between 1 and {self._config.page_max}")
-        return page_limit
 
     # --- write ---
 
@@ -1349,213 +1350,6 @@ class VFS:
 
     # --- move ---
 
-    async def _lock_files(self, *, file_ids: list[str]) -> dict[str, FileMeta]:
-        """Lock the files in ``file_ids`` where the store can, and return their current records by id."""
-        return {file.id: file for file in await self._meta.lock_files_for_update(file_ids=file_ids)}
-
-    async def _locked_holder(self, path: str, *, namespace_id: str, locked: dict[str, FileMeta]) -> FileMeta | None:
-        """Return the locked record of the file that holds ``path`` now, or ``None`` when none does.
-
-        A holder whose record in ``locked`` is missing or older than the read is locked and its
-        record refreshed.  A holder that leaves ``path`` before its lock is taken makes the method
-        read ``path`` again.
-
-        Raises:
-            ConflictError: ``path`` changed holder on every one of ``_MAX_HOLDER_READS`` reads.
-        """
-        for _ in range(_MAX_HOLDER_READS):
-            holder = await self._meta.get_file(namespace_id=namespace_id, path=path)
-            if holder is None:
-                return None
-            if not _still_at(holder, locked=locked):
-                # Not locked yet, or a store without row locks returned an older record.
-                locked.update(await self._lock_files(file_ids=[holder.id]))
-            if _still_at(holder, locked=locked):
-                return locked[holder.id]
-        raise ConflictError(f"{namespace_id}:{path} changed holder during the move")
-
-    async def _directory_holders(
-        self, src: str, *, namespace_id: str, dst: str
-    ) -> tuple[list[FileMeta], list[FileMeta]]:
-        """Return the live files under the directory ``src``, and the other files that hold their destination paths."""
-        sources: list[FileMeta] = []
-        after = None
-        while True:
-            page, has_more = await self._meta.list_dir(
-                namespace_id=namespace_id,
-                directory=src,
-                recursive=True,
-                include_trash=True,
-                after=after,
-                limit=self._config.page_max,
-            )
-            sources.extend(page)
-            if not has_more:
-                break
-            after = page[-1].path
-        source_ids = {file.id for file in sources}
-        occupants = []
-        for file in sources:
-            occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst + file.path[len(src) :])
-            if occupant is not None and occupant.id not in source_ids:
-                occupants.append(occupant)
-        return sources, occupants
-
-    async def _move_metadata_once(
-        self,
-        *,
-        namespace_id: str,
-        src: str,
-        dst: str,
-        replace: bool,
-        plan: _MovePlan,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-        """Apply one transactional move attempt and return moved/displaced identities.
-
-        ``plan`` is filled with every intended rename and displacement before the first
-        write, so a caller can tell afterwards which of them persisted if the attempt fails.
-        """
-        async with self._meta.transaction():
-            move_once = self._move_directory_once if src.endswith("/") else self._move_file_once
-            return await move_once(namespace_id=namespace_id, src=src, dst=dst, replace=replace, plan=plan)
-
-    async def _move_directory_once(
-        self,
-        *,
-        namespace_id: str,
-        src: str,
-        dst: str,
-        replace: bool,
-        plan: _MovePlan,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-        """Move every file under the directory ``src`` inside the caller's transaction."""
-        displaced: list[tuple[str, str, str]] = []
-        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
-        if not sources:
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-        locked = await self._lock_files(file_ids=[file.id for file in [*sources, *occupants]])
-        # The reads above ran before the lock.  Read the directory and its destinations again, lock
-        # every file that holds one of those paths now, and decide from the locked records.  A file
-        # whose locked record differs from the new read is locked again, which refreshes the record
-        # on a store without row locks.
-        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
-        unlocked = [file.id for file in [*sources, *occupants] if not _still_at(file, locked=locked)]
-        if unlocked:
-            locked.update(await self._lock_files(file_ids=unlocked))
-        sources = [locked[file.id] for file in sources if _still_at(file, locked=locked)]
-        sources = [file for file in sources if not file.is_deleted]
-        if not sources:
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-        destinations = [(file, dst + file.path[len(src) :]) for file in sources]
-        # Only an occupant of a remaining source's destination is displaced or refuses the move.
-        destination_paths = {destination_path for _source, destination_path in destinations}
-        occupants = [
-            locked[file.id] for file in occupants if _still_at(file, locked=locked) and file.path in destination_paths
-        ]
-        # A nested ``.trash`` below the source lands in the reserved prefix when the
-        # destination is the root, so each mapped path is checked, not only ``dst``.
-        for _source, destination_path in destinations:
-            _require_writable(destination_path)
-        plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
-        plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
-        for occupant in occupants:
-            if not occupant.is_deleted and not replace:
-                raise DestinationExistsError(f"Destination already exists: {occupant.path}")
-            trashed = await self._meta.displace_to_trash(
-                file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
-            )
-            displaced.append((occupant.id, occupant.path, trashed.path))
-        try:
-            moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
-        except DestinationExistsError as exc:
-            raise _DestinationTakenDuringMoveError(str(exc)) from exc
-        # A store without row locks lists the directory again, so a source that was deleted or
-        # moved after the decision is skipped there while its occupant is already displaced.
-        renamed = {file_id for file_id, _, _ in moved}
-        if any(file_id not in renamed for file_id, _, _ in plan.renames):
-            raise ConflictError(f"{namespace_id}:{src} changed during the move")
-        return moved, displaced
-
-    async def _move_file_once(
-        self,
-        *,
-        namespace_id: str,
-        src: str,
-        dst: str,
-        replace: bool,
-        plan: _MovePlan,
-    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-        """Move the file at ``src`` inside the caller's transaction."""
-        displaced: list[tuple[str, str, str]] = []
-        source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
-        # A trash entry is movable out even when tombstoned; it keeps
-        # its deleted state, and a later write to its new path revives it.
-        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-        occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
-        lock_ids = [source_file.id]
-        if occupant is not None and occupant.id != source_file.id:
-            lock_ids.append(occupant.id)
-        locked = await self._lock_files(file_ids=lock_ids)
-        # Decide from the locked records of the files that hold each path now; another writer may
-        # have moved, deleted, or replaced either file since the reads above.
-        source_file = await self._locked_holder(src, namespace_id=namespace_id, locked=locked)
-        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
-            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-        occupant = await self._locked_holder(dst, namespace_id=namespace_id, locked=locked)
-        plan.renames = [(source_file.id, src, dst)]
-        if occupant is not None and occupant.id != source_file.id:
-            if not occupant.is_deleted and not replace:
-                raise DestinationExistsError(f"Destination already exists: {dst}")
-            plan.occupants = [(occupant.id, dst)]
-            trashed = await self._meta.displace_to_trash(file_id=occupant.id, src=dst, is_deleted=occupant.is_deleted)
-            displaced.append((occupant.id, dst, trashed.path))
-        try:
-            if src.startswith(TRASH_PREFIX):
-                await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
-            else:
-                await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
-        except DestinationExistsError as exc:
-            raise _DestinationTakenDuringMoveError(str(exc)) from exc
-        moved = [(source_file.id, src, dst)]
-        return moved, displaced
-
-    async def _audit_partial_move(
-        self,
-        plan: _MovePlan,
-        *,
-        namespace_id: str,
-        principal_id: str,
-        replace: bool,
-    ) -> bool:
-        """Audit the part of a failed move that persisted, if any did, and return whether a rename persisted.
-
-        A transactional store rolled the attempt back, so nothing matches and no event is
-        written; a best-effort store may have kept some renames and displacements.
-        """
-        moved = []
-        for file_id, src, dst in plan.renames:
-            file = await self._meta.get_file_by_id(file_id=file_id)
-            if file is not None and file.path == dst:
-                moved.append((file_id, src, dst))
-        displaced = []
-        for file_id, former_path in plan.occupants:
-            file = await self._meta.get_file_by_id(file_id=file_id)
-            if file is not None and file.path.startswith(TRASH_PREFIX) and file.former_path == former_path:
-                displaced.append((file_id, former_path, file.path))
-        if moved or displaced:
-            await audit_move(
-                self._meta,
-                namespace_id=namespace_id,
-                principal_id=principal_id,
-                moved=moved,
-                displaced=displaced,
-                replace=replace,
-                audit_log_enabled=self._config.audit_log_enabled,
-                partial=True,
-            )
-        return bool(moved)
-
     async def move(
         self,
         *,
@@ -1660,6 +1454,232 @@ class VFS:
                 audit_log_enabled=self._config.audit_log_enabled,
             )
             return current_version
+
+    async def _check_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
+        """Raise unless the principal's grants allow the whole subtree move.
+
+        Grants are path prefixes, so a move changes which grants govern each file. A move
+        is therefore allowed only where the principal could copy and delete every file by
+        hand: read and delete across the whole source subtree and write across the whole
+        destination subtree. The decision reads the principal's grants, not the files, so
+        a refusal reveals nothing about files the principal cannot read, and the error
+        names no path below the two prefixes.
+        """
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
+        if not _grants_uniform_over_subtree(
+            rules, prefix=src, operations={"read", "delete"}
+        ) or not _grants_uniform_over_subtree(rules, prefix=dst, operations={"write"}):
+            raise PermissionDeniedError(
+                f"Principal {principal_id!r} lacks read and delete across {namespace_id}:{src} "
+                f"or write across {namespace_id}:{dst}"
+            )
+
+    async def _move_metadata_once(
+        self,
+        *,
+        namespace_id: str,
+        src: str,
+        dst: str,
+        replace: bool,
+        plan: _MovePlan,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """Apply one transactional move attempt and return moved/displaced identities.
+
+        ``plan`` is filled with every intended rename and displacement before the first
+        write, so a caller can tell afterwards which of them persisted if the attempt fails.
+        """
+        async with self._meta.transaction():
+            move_once = self._move_directory_once if src.endswith("/") else self._move_file_once
+            return await move_once(namespace_id=namespace_id, src=src, dst=dst, replace=replace, plan=plan)
+
+    async def _move_directory_once(
+        self,
+        *,
+        namespace_id: str,
+        src: str,
+        dst: str,
+        replace: bool,
+        plan: _MovePlan,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """Move every file under the directory ``src`` inside the caller's transaction."""
+        displaced: list[tuple[str, str, str]] = []
+        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
+        if not sources:
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        locked = await self._lock_files(file_ids=[file.id for file in [*sources, *occupants]])
+        # The reads above ran before the lock.  Read the directory and its destinations again, lock
+        # every file that holds one of those paths now, and decide from the locked records.  A file
+        # whose locked record differs from the new read is locked again, which refreshes the record
+        # on a store without row locks.
+        sources, occupants = await self._directory_holders(src, namespace_id=namespace_id, dst=dst)
+        unlocked = [file.id for file in [*sources, *occupants] if not _still_at(file, locked=locked)]
+        if unlocked:
+            locked.update(await self._lock_files(file_ids=unlocked))
+        sources = [locked[file.id] for file in sources if _still_at(file, locked=locked)]
+        sources = [file for file in sources if not file.is_deleted]
+        if not sources:
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        destinations = [(file, dst + file.path[len(src) :]) for file in sources]
+        # Only an occupant of a remaining source's destination is displaced or refuses the move.
+        destination_paths = {destination_path for _source, destination_path in destinations}
+        occupants = [
+            locked[file.id] for file in occupants if _still_at(file, locked=locked) and file.path in destination_paths
+        ]
+        # A nested ``.trash`` below the source lands in the reserved prefix when the
+        # destination is the root, so each mapped path is checked, not only ``dst``.
+        for _source, destination_path in destinations:
+            _require_writable(destination_path)
+        plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
+        plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
+        for occupant in occupants:
+            if not occupant.is_deleted and not replace:
+                raise DestinationExistsError(f"Destination already exists: {occupant.path}")
+            trashed = await self._meta.displace_to_trash(
+                file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
+            )
+            displaced.append((occupant.id, occupant.path, trashed.path))
+        try:
+            moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
+        except DestinationExistsError as exc:
+            raise _DestinationTakenDuringMoveError(str(exc)) from exc
+        # A store without row locks lists the directory again, so a source that was deleted or
+        # moved after the decision is skipped there while its occupant is already displaced.
+        renamed = {file_id for file_id, _, _ in moved}
+        if any(file_id not in renamed for file_id, _, _ in plan.renames):
+            raise ConflictError(f"{namespace_id}:{src} changed during the move")
+        return moved, displaced
+
+    async def _directory_holders(
+        self, src: str, *, namespace_id: str, dst: str
+    ) -> tuple[list[FileMeta], list[FileMeta]]:
+        """Return the live files under the directory ``src``, and the other files that hold their destination paths."""
+        sources: list[FileMeta] = []
+        after = None
+        while True:
+            page, has_more = await self._meta.list_dir(
+                namespace_id=namespace_id,
+                directory=src,
+                recursive=True,
+                include_trash=True,
+                after=after,
+                limit=self._config.page_max,
+            )
+            sources.extend(page)
+            if not has_more:
+                break
+            after = page[-1].path
+        source_ids = {file.id for file in sources}
+        occupants = []
+        for file in sources:
+            occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst + file.path[len(src) :])
+            if occupant is not None and occupant.id not in source_ids:
+                occupants.append(occupant)
+        return sources, occupants
+
+    async def _move_file_once(
+        self,
+        *,
+        namespace_id: str,
+        src: str,
+        dst: str,
+        replace: bool,
+        plan: _MovePlan,
+    ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+        """Move the file at ``src`` inside the caller's transaction."""
+        displaced: list[tuple[str, str, str]] = []
+        source_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
+        # A trash entry is movable out even when tombstoned; it keeps
+        # its deleted state, and a later write to its new path revives it.
+        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        occupant = await self._meta.get_file(namespace_id=namespace_id, path=dst)
+        lock_ids = [source_file.id]
+        if occupant is not None and occupant.id != source_file.id:
+            lock_ids.append(occupant.id)
+        locked = await self._lock_files(file_ids=lock_ids)
+        # Decide from the locked records of the files that hold each path now; another writer may
+        # have moved, deleted, or replaced either file since the reads above.
+        source_file = await self._locked_holder(src, namespace_id=namespace_id, locked=locked)
+        if source_file is None or (source_file.is_deleted and not src.startswith(TRASH_PREFIX)):
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        occupant = await self._locked_holder(dst, namespace_id=namespace_id, locked=locked)
+        plan.renames = [(source_file.id, src, dst)]
+        if occupant is not None and occupant.id != source_file.id:
+            if not occupant.is_deleted and not replace:
+                raise DestinationExistsError(f"Destination already exists: {dst}")
+            plan.occupants = [(occupant.id, dst)]
+            trashed = await self._meta.displace_to_trash(file_id=occupant.id, src=dst, is_deleted=occupant.is_deleted)
+            displaced.append((occupant.id, dst, trashed.path))
+        try:
+            if src.startswith(TRASH_PREFIX):
+                await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
+            else:
+                await self._meta.rename_file(file_id=source_file.id, src=src, dst=dst)
+        except DestinationExistsError as exc:
+            raise _DestinationTakenDuringMoveError(str(exc)) from exc
+        moved = [(source_file.id, src, dst)]
+        return moved, displaced
+
+    async def _locked_holder(self, path: str, *, namespace_id: str, locked: dict[str, FileMeta]) -> FileMeta | None:
+        """Return the locked record of the file that holds ``path`` now, or ``None`` when none does.
+
+        A holder whose record in ``locked`` is missing or older than the read is locked and its
+        record refreshed.  A holder that leaves ``path`` before its lock is taken makes the method
+        read ``path`` again.
+
+        Raises:
+            ConflictError: ``path`` changed holder on every one of ``_MAX_HOLDER_READS`` reads.
+        """
+        for _ in range(_MAX_HOLDER_READS):
+            holder = await self._meta.get_file(namespace_id=namespace_id, path=path)
+            if holder is None:
+                return None
+            if not _still_at(holder, locked=locked):
+                # Not locked yet, or a store without row locks returned an older record.
+                locked.update(await self._lock_files(file_ids=[holder.id]))
+            if _still_at(holder, locked=locked):
+                return locked[holder.id]
+        raise ConflictError(f"{namespace_id}:{path} changed holder during the move")
+
+    async def _lock_files(self, *, file_ids: list[str]) -> dict[str, FileMeta]:
+        """Lock the files in ``file_ids`` where the store can, and return their current records by id."""
+        return {file.id: file for file in await self._meta.lock_files_for_update(file_ids=file_ids)}
+
+    async def _audit_partial_move(
+        self,
+        plan: _MovePlan,
+        *,
+        namespace_id: str,
+        principal_id: str,
+        replace: bool,
+    ) -> bool:
+        """Audit the part of a failed move that persisted, if any did, and return whether a rename persisted.
+
+        A transactional store rolled the attempt back, so nothing matches and no event is
+        written; a best-effort store may have kept some renames and displacements.
+        """
+        moved = []
+        for file_id, src, dst in plan.renames:
+            file = await self._meta.get_file_by_id(file_id=file_id)
+            if file is not None and file.path == dst:
+                moved.append((file_id, src, dst))
+        displaced = []
+        for file_id, former_path in plan.occupants:
+            file = await self._meta.get_file_by_id(file_id=file_id)
+            if file is not None and file.path.startswith(TRASH_PREFIX) and file.former_path == former_path:
+                displaced.append((file_id, former_path, file.path))
+        if moved or displaced:
+            await audit_move(
+                self._meta,
+                namespace_id=namespace_id,
+                principal_id=principal_id,
+                moved=moved,
+                displaced=displaced,
+                replace=replace,
+                audit_log_enabled=self._config.audit_log_enabled,
+                partial=True,
+            )
+        return bool(moved)
 
     # --- versions / rollback ---
 
@@ -1965,27 +1985,6 @@ class VFS:
         next_cursor = encode_cursor("search", bind=bind, key=list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)
 
-    async def _refuse_readable_file_scope(self, path: str, *, namespace_id: str, principal_id: str) -> None:
-        """Refuse ``path``, a search scope given without a trailing slash, when it names a readable file.
-
-        A file the principal may not read is not refused, so the search answers as it would
-        for a path that holds nothing (``InvisiblePruning``).
-
-        Raises:
-            PathRefusedError: ``path`` names a live file the principal may read.
-        """
-        file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
-        if file_meta is None or file_meta.is_deleted:
-            return
-        try:
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-        except (PermissionDeniedError, NotFoundError):
-            return
-        raise PathRefusedError(
-            f"Search scope names the file {path!r}, not a directory; "
-            f"search its directory {dir_prefix(posixpath.dirname(path))!r} or read the file"
-        )
-
     def _native_search_for(self, search_type: SearchType, *, query: str) -> NativeTextSearch | None:
         """Return the store's native text search for ``search_type``, refusing a search this VFS cannot serve.
 
@@ -2015,19 +2014,28 @@ class VFS:
             )
         return nts
 
-    # --- iterate all ---
+    async def _refuse_readable_file_scope(self, path: str, *, namespace_id: str, principal_id: str) -> None:
+        """Refuse ``path``, a search scope given without a trailing slash, when it names a readable file.
 
-    @staticmethod
-    async def _iter_pages(fetch: Callable[..., Awaitable[Page[_T]]]) -> AsyncIterator[_T]:
-        """Yield the items of ``fetch(cursor=...)`` page by page, fetching a page only when needed."""
-        cursor: str | None = None
-        while True:
-            page = await fetch(cursor=cursor)
-            for item in page.items:
-                yield item
-            cursor = page.next_cursor
-            if cursor is None:
-                return
+        A file the principal may not read is not refused, so the search answers as it would
+        for a path that holds nothing (``InvisiblePruning``).
+
+        Raises:
+            PathRefusedError: ``path`` names a live file the principal may read.
+        """
+        file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
+        if file_meta is None or file_meta.is_deleted:
+            return
+        try:
+            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        except (PermissionDeniedError, NotFoundError):
+            return
+        raise PathRefusedError(
+            f"Search scope names the file {path!r}, not a directory; "
+            f"search its directory {dir_prefix(posixpath.dirname(path))!r} or read the file"
+        )
+
+    # --- iterate all ---
 
     def iter_list(
         self, directory: str, *, namespace_id: str, principal_id: str, recursive: bool = False
@@ -2127,6 +2135,18 @@ class VFS:
         return self._iter_pages(
             lambda cursor: self.versions(path, namespace_id=namespace_id, principal_id=principal_id, cursor=cursor)
         )
+
+    @staticmethod
+    async def _iter_pages(fetch: Callable[..., Awaitable[Page[_T]]]) -> AsyncIterator[_T]:
+        """Yield the items of ``fetch(cursor=...)`` page by page, fetching a page only when needed."""
+        cursor: str | None = None
+        while True:
+            page = await fetch(cursor=cursor)
+            for item in page.items:
+                yield item
+            cursor = page.next_cursor
+            if cursor is None:
+                return
 
     # --- execute ---
 
@@ -2314,7 +2334,7 @@ class VFS:
             )
             return result
 
-    # --- GC / reindex ---
+    # --- Maintenance: GC, blob registry, search index ---
 
     async def run_gc(self, *, namespace_id: str | None = None):
         """Run one garbage collection sweep and return its ``GCResult``.
@@ -2336,6 +2356,23 @@ class VFS:
         with self._op("gc", attrs=attrs, child_spans=False):
             result = await gc.run(namespace_id)
         return result
+
+    async def repair_blob_registry(self) -> dict[str, list[str]]:
+        """Compare the blobs in storage with the blobs in the metadata store's registry, and change nothing.
+
+        Returns a dict with two sorted lists of content hashes.  ``"unregistered_blobs"`` holds
+        hashes that are in blob storage and not in the registry.  ``"missing_blobs"`` holds hashes
+        that are in the registry and not in blob storage.  Both lists are empty when the two agree.
+
+        Notes:
+            The call lists every blob hash in blob storage, so its cost grows with the number of blobs.
+        """
+        stored = {content_hash async for content_hash in self._blob.list_hashes()}
+        registered = set(await self._meta.list_registered_blob_hashes())
+        return {
+            "unregistered_blobs": sorted(stored - registered),
+            "missing_blobs": sorted(registered - stored),
+        }
 
     async def reindex(self, namespace_id: str, *, scope: str = "/") -> int:
         """Bring the search index of the files under ``scope`` up to date; return the number of versions updated.
@@ -2404,7 +2441,7 @@ class VFS:
         """
         await self._indexing.retire_profile(provider_key, params_hash=params_hash)
 
-    # --- Namespace / permission helpers ---
+    # --- Namespaces and grants ---
 
     async def grant(
         self,
