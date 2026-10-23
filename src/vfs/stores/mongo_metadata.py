@@ -729,33 +729,14 @@ class MongoMetadataStore:
 
         reclaimable = []
         for file_doc in file_docs[:limit]:
-            content = {"namespace_id": file_doc["namespace_id"], "file_id": file_doc["id"], "is_tombstone": False}
-            clauses: list[dict[str, Any]] = [content]
-            # The oldest of the N most recent content versions; everything below it is excess.
-            newest = [
-                doc
-                async for doc in self._db.versions.find(content, projection=["version_number"])
-                .sort("version_number", -1)
-                .skip(keep_recent - 1)
-                .limit(1)
-            ]
-            if not newest:
-                continue
-            clauses.append({"version_number": {"$lt": newest[0]["version_number"]}})
-            if policy.keep_first_version:
-                clauses.append({"version_number": {"$ne": 1}})
-            if (file_doc["namespace_id"], file_doc["id"]) == (
-                resume_namespace,
-                resume_file_id,
-            ) and below_version is not None:
-                clauses.append({"version_number": {"$lt": below_version}})
-            reclaimable.extend(
-                [
-                    self._doc_to_version(doc)
-                    async for doc in self._db.versions.find({"$and": clauses})
-                    .sort("version_number", -1)
-                    .limit(limit - len(reclaimable))
-                ]
+            resuming = (file_doc["namespace_id"], file_doc["id"]) == (resume_namespace, resume_file_id)
+            reclaimable += await self._reclaimable_in_file(
+                file_doc["id"],
+                namespace_id=file_doc["namespace_id"],
+                keep_recent=keep_recent,
+                keep_first_version=policy.keep_first_version,
+                below_version=below_version if resuming else None,
+                limit=limit - len(reclaimable),
             )
             if len(reclaimable) == limit:
                 last = reclaimable[-1]
@@ -768,6 +749,42 @@ class MongoMetadataStore:
         return reclaimable, format_version_gc_cursor(
             namespace_id=last_file["namespace_id"], file_id=last_file["id"], version_number=None
         )
+
+    async def _reclaimable_in_file(
+        self,
+        file_id: str,
+        *,
+        namespace_id: str,
+        keep_recent: int,
+        keep_first_version: bool,
+        below_version: int | None,
+        limit: int,
+    ) -> list[VersionMeta]:
+        """Return up to ``limit`` reclaimable versions of one file, newest first.
+
+        The newest ``keep_recent`` content versions are kept, and version 1 when
+        ``keep_first_version``.  ``below_version``, when set, keeps the result below that number.
+        """
+        content = {"namespace_id": namespace_id, "file_id": file_id, "is_tombstone": False}
+        # The oldest of the N most recent content versions; everything below it is excess.
+        newest = [
+            doc
+            async for doc in self._db.versions.find(content, projection=["version_number"])
+            .sort("version_number", -1)
+            .skip(keep_recent - 1)
+            .limit(1)
+        ]
+        if not newest:
+            return []
+        clauses: list[dict[str, Any]] = [content, {"version_number": {"$lt": newest[0]["version_number"]}}]
+        if keep_first_version:
+            clauses.append({"version_number": {"$ne": 1}})
+        if below_version is not None:
+            clauses.append({"version_number": {"$lt": below_version}})
+        return [
+            self._doc_to_version(doc)
+            async for doc in self._db.versions.find({"$and": clauses}).sort("version_number", -1).limit(limit)
+        ]
 
     async def list_files_for_gc(
         self,

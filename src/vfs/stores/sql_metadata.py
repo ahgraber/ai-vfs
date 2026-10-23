@@ -1082,41 +1082,15 @@ class BaseSqlMetadataStore(abc.ABC):
         async with self._operation(read_only=True):
             file_rows = (await self._db.execute(file_select)).fetchall()
             for file_row in file_rows[:limit]:
-                content = sa.and_(
-                    versions.c.namespace_id == file_row.namespace_id,
-                    versions.c.file_id == file_row.id,
-                    versions.c.is_tombstone == False,  # noqa: E712 — SQL boolean comparison
+                resuming = (file_row.namespace_id, file_row.id) == (resume_namespace, resume_file_id)
+                reclaimable += await self._reclaimable_in_file(
+                    file_row.id,
+                    namespace_id=file_row.namespace_id,
+                    keep_recent=keep_recent,
+                    keep_first_version=policy.keep_first_version,
+                    below_version=below_version if resuming else None,
+                    limit=limit - len(reclaimable),
                 )
-                predicates = [content]
-                # The oldest of the N most recent content versions; everything below it is excess.
-                threshold = (
-                    await self._db.execute(
-                        select(versions.c.version_number)
-                        .where(content)
-                        .order_by(versions.c.version_number.desc())
-                        .offset(keep_recent - 1)
-                        .limit(1)
-                    )
-                ).scalar()
-                if threshold is None:
-                    continue
-                predicates.append(versions.c.version_number < threshold)
-                if policy.keep_first_version:
-                    predicates.append(versions.c.version_number != 1)
-                if (file_row.namespace_id, file_row.id) == (
-                    resume_namespace,
-                    resume_file_id,
-                ) and below_version is not None:
-                    predicates.append(versions.c.version_number < below_version)
-                rows = (
-                    await self._db.execute(
-                        select(versions)
-                        .where(*predicates)
-                        .order_by(versions.c.version_number.desc())
-                        .limit(limit - len(reclaimable))
-                    )
-                ).fetchall()
-                reclaimable.extend(self._row_to_version(row) for row in rows)
                 if len(reclaimable) == limit:
                     last = reclaimable[-1]
                     return reclaimable, format_version_gc_cursor(
@@ -1128,6 +1102,50 @@ class BaseSqlMetadataStore(abc.ABC):
         return reclaimable, format_version_gc_cursor(
             namespace_id=last_file.namespace_id, file_id=last_file.id, version_number=None
         )
+
+    async def _reclaimable_in_file(
+        self,
+        file_id: str,
+        *,
+        namespace_id: str,
+        keep_recent: int,
+        keep_first_version: bool,
+        below_version: int | None,
+        limit: int,
+    ) -> list[VersionMeta]:
+        """Return up to ``limit`` reclaimable versions of one file, newest first; call inside ``_operation``.
+
+        The newest ``keep_recent`` content versions are kept, and version 1 when
+        ``keep_first_version``.  ``below_version``, when set, keeps the result below that number.
+        """
+        content = sa.and_(
+            versions.c.namespace_id == namespace_id,
+            versions.c.file_id == file_id,
+            versions.c.is_tombstone == False,  # noqa: E712 — SQL boolean comparison
+        )
+        # The oldest of the N most recent content versions; everything below it is excess.
+        threshold = (
+            await self._db.execute(
+                select(versions.c.version_number)
+                .where(content)
+                .order_by(versions.c.version_number.desc())
+                .offset(keep_recent - 1)
+                .limit(1)
+            )
+        ).scalar()
+        if threshold is None:
+            return []
+        predicates = [content, versions.c.version_number < threshold]
+        if keep_first_version:
+            predicates.append(versions.c.version_number != 1)
+        if below_version is not None:
+            predicates.append(versions.c.version_number < below_version)
+        rows = (
+            await self._db.execute(
+                select(versions).where(*predicates).order_by(versions.c.version_number.desc()).limit(limit)
+            )
+        ).fetchall()
+        return [self._row_to_version(row) for row in rows]
 
     async def list_files_for_gc(
         self,
