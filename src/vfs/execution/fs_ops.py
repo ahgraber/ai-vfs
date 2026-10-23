@@ -24,7 +24,7 @@ from vfs.errors import (
     ResourceLimitExceededError,
     VFSError,
 )
-from vfs.models import DirectoryEntry, FileStat, SearchResult, SearchType
+from vfs.models import DirectoryEntry, FileMeta, FileStat, SearchResult, SearchType
 from vfs.paging import decode_cursor, encode_cursor
 from vfs.protocols.search import FindPredicates
 from vfs.search._builtin import find_entry_matches
@@ -307,6 +307,24 @@ async def _op_tail(
     return {"lines": sliced, "error": None}
 
 
+def _ls_item(child: FileMeta | DirectoryEntry, *, found: FileStat | None, long: bool) -> dict[str, Any]:
+    """Return the ``ls`` row of ``child``; ``found`` is the batched stat of its path, if any."""
+    is_dir = isinstance(child, DirectoryEntry)
+    # A file can replace a listed path before the batched stat; the row then describes the
+    # file the stat found.  A file deleted in between keeps its listed row.
+    record = found if found is not None and not found.is_deleted else child
+    item: dict[str, Any] = {
+        "name": posixpath.basename(child.path.rstrip("/")),
+        "path": child.path,
+        "is_dir": is_dir,
+        "version_number": None if is_dir else record.current_version_number,
+        "updated_at": None if is_dir else record.updated_at,
+    }
+    if long:
+        item["size"] = record.size if isinstance(record, FileStat) else None
+    return item
+
+
 async def _op_ls(
     path: str,
     *,
@@ -335,23 +353,7 @@ async def _op_ls(
         files = [child.path for child in page.items if not isinstance(child, DirectoryEntry)]
         if files:
             stats = await session.stat_many(files)
-    items = []
-    for child in page.items:
-        is_dir = isinstance(child, DirectoryEntry)
-        # A file can replace a listed path before the batched stat; the row then describes the
-        # file the stat found.  A file deleted in between keeps its listed row.
-        found = stats.get(child.path)
-        record = found if found is not None and not found.is_deleted else child
-        item: dict[str, Any] = {
-            "name": posixpath.basename(child.path.rstrip("/")),
-            "path": child.path,
-            "is_dir": is_dir,
-            "version_number": None if is_dir else record.current_version_number,
-            "updated_at": None if is_dir else record.updated_at,
-        }
-        if long:
-            item["size"] = record.size if isinstance(record, FileStat) else None
-        items.append(item)
+    items = [_ls_item(child, found=stats.get(child.path), long=long) for child in page.items]
     return _page_dict(items, next_cursor=page.next_cursor, clamped=clamped)
 
 
