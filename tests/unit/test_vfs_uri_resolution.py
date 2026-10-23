@@ -9,12 +9,13 @@ import pytest
 from tests import store_collection_contract
 
 from vfs.config import VFSConfig
+from vfs.stores._adapters import BLOB_ADAPTERS, METADATA_ADAPTERS, load_optional_adapter
 from vfs.stores.cached_blob import CachedBlobStore
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
-from vfs.vfs import _BLOB_OPTIONAL, _METADATA_OPTIONAL, VFS, _load_optional_adapter
+from vfs.vfs import VFS
 
-_ALL_OPTIONAL = {**_METADATA_OPTIONAL, **_BLOB_OPTIONAL}
+_ALL_OPTIONAL = {**METADATA_ADAPTERS, **BLOB_ADAPTERS}
 
 
 class TestVFSURIResolution:
@@ -128,7 +129,7 @@ class TestOptionalAdapterResolution:
         # 'json' stands in for an installed driver so the driver check passes.
         spec = ("fake", "json", "vfs.stores.does_not_exist", "Missing")
         with pytest.raises(ImportError, match="not available in this build"):
-            _load_optional_adapter("fake://", spec=spec)
+            load_optional_adapter("fake://", spec=spec)
 
     @pytest.mark.skipif(
         importlib.util.find_spec("asyncpg") is None,

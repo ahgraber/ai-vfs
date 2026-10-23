@@ -11,8 +11,6 @@ import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-import importlib
-import importlib.util
 import logging
 import posixpath
 import tempfile
@@ -25,7 +23,7 @@ import setproctitle
 from ulid import ULID
 
 from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical, require_file_path
-from vfs._uris import MONGO_SCHEMES, POSTGRES_SCHEMES, SQLITE_PREFIX, local_blob_dir, scheme
+from vfs._uris import SQLITE_PREFIX, local_blob_dir, scheme
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -87,51 +85,12 @@ from vfs.protocols.search import FindPredicates, NativeTextSearch
 from vfs.search._indexing import IndexMaintenance, decode_for_index
 from vfs.search._pipeline import SearchPipeline, SearchRun, search_bind, validated_search_start
 from vfs.session import Session
+from vfs.stores._adapters import BLOB_ADAPTERS, METADATA_ADAPTERS, POSTGRES_ADAPTER, load_optional_adapter
 from vfs.stores.cached_blob import CachedBlobStore
 from vfs.stores.local_blob import LocalFSBlobStore
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
 _log = logging.getLogger(__name__)
-
-
-# --- Store resolution ---
-
-#: Adapters resolved lazily because they require an installable extra.
-#: scheme -> (extra_name, driver_module, adapter_module, class_name).
-#: Driver-backed adapters receive the full URI (SQLAlchemy/motor/aiobotocore parse it themselves).
-_POSTGRES = ("postgres", "asyncpg", "vfs.stores.postgres_metadata", "PostgresMetadataStore")
-
-_MONGO = ("mongo", "motor", "vfs.stores.mongo_metadata", "MongoMetadataStore")
-
-_METADATA_OPTIONAL = {
-    **dict.fromkeys(sorted(POSTGRES_SCHEMES), _POSTGRES),
-    **dict.fromkeys(sorted(MONGO_SCHEMES), _MONGO),
-}
-
-_BLOB_OPTIONAL = {
-    "s3": ("s3", "aiobotocore", "vfs.stores.s3_blob", "S3BlobStore"),
-}
-
-
-def _load_optional_adapter(scheme: str, *, spec: tuple[str, str, str, str]) -> type:
-    """Import and return an optional adapter class, or raise a clear, actionable error.
-
-    Both the driver and the adapter module are probed before import so neither a missing
-    optional dependency nor an absent adapter module surfaces as an opaque
-    ``ModuleNotFoundError``.
-    """
-    extra, driver, adapter_module, class_name = spec
-    if importlib.util.find_spec(driver) is None:
-        raise ImportError(
-            f"{scheme!r} support requires the optional {extra!r} extra "
-            f"(missing dependency {driver!r}). Install it with: pip install 'ai-vfs[{extra}]'"
-        )
-    if importlib.util.find_spec(adapter_module) is None:
-        raise ImportError(
-            f"{scheme!r} support is not available in this build of ai-vfs (adapter {adapter_module!r} is not present)."
-        )
-    module = importlib.import_module(adapter_module)
-    return getattr(module, class_name)
 
 
 # --- Telemetry ---
@@ -535,13 +494,13 @@ class VFS:
         uri = self._config.metadata_store_uri
         if uri.startswith(SQLITE_PREFIX):
             return SQLiteMetadataStore(uri[len(SQLITE_PREFIX) :], pool_size=1)
-        spec = _METADATA_OPTIONAL.get(scheme(uri))
+        spec = METADATA_ADAPTERS.get(scheme(uri))
         if spec is not None:
-            adapter = _load_optional_adapter(scheme(uri), spec=spec)
-            if spec is _POSTGRES:
+            adapter = load_optional_adapter(scheme(uri), spec=spec)
+            if spec is POSTGRES_ADAPTER:
                 return adapter(uri, pool_size=self._config.metadata_pool_size)
             return adapter(uri)
-        supported = ", ".join([SQLITE_PREFIX, *(f"{scheme}://" for scheme in _METADATA_OPTIONAL)])
+        supported = ", ".join([SQLITE_PREFIX, *(f"{scheme}://" for scheme in METADATA_ADAPTERS)])
         raise ValueError(f"Unsupported metadata URI {uri!r}. Supported: {supported}")
 
     def _resolve_blob_store(self):
@@ -549,11 +508,11 @@ class VFS:
         directory = local_blob_dir(uri)
         if directory is not None:
             return self._maybe_wrap_cache(LocalFSBlobStore(directory), local=True)
-        spec = _BLOB_OPTIONAL.get(scheme(uri))
+        spec = BLOB_ADAPTERS.get(scheme(uri))
         if spec is not None:
-            store = _load_optional_adapter(scheme(uri), spec=spec)(uri)
+            store = load_optional_adapter(scheme(uri), spec=spec)(uri)
             return self._maybe_wrap_cache(store, local=False)
-        supported = ", ".join(["a directory path", "file:///", *(f"{scheme}://" for scheme in _BLOB_OPTIONAL)])
+        supported = ", ".join(["a directory path", "file:///", *(f"{scheme}://" for scheme in BLOB_ADAPTERS)])
         raise ValueError(f"Unsupported blob URI {uri!r}. Supported: {supported}")
 
     def _maybe_wrap_cache(self, store, *, local: bool):

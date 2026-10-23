@@ -35,7 +35,7 @@ To write a store, implement the protocols on the ``protocols`` page: ``MetadataS
 metadata store and ``BlobStore`` for a blob store.  A metadata store may also offer the optional
 ``NativeTextSearch`` capability through ``native_text_search()``.  The VFS takes only a
 :class:`VFSConfig`, not a store instance, so the VFS can use a new store only when its scheme is
-added to the VFS's scheme mappings.
+added to the adapter tables in ``vfs.stores._adapters``.
 
 See Also:
     protocols: the contracts a store implements.
