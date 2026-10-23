@@ -189,6 +189,7 @@ The system SHALL refuse a grant whose path prefix lies in the trash prefix (file
 The message SHALL tell the caller to restore the file by moving it out of the trash and to grant access on the path it was restored to; for a prefix that names a trash entry it SHALL name the entry's file name, and it SHALL name no other path.
 A path prefix that only resembles the trash prefix (`/.trashy/`, `/x/.trash/`) SHALL be granted as usual.
 The system SHALL provide a one-time bootstrap mechanism to create the initial admin in an empty namespace, since admin-gated granting is otherwise unreachable from a permissionless starting state.
+Of concurrent bootstrap calls on one namespace that has no admin, exactly one SHALL succeed; every other SHALL be refused with `PermissionDeniedError` and SHALL store no permission.
 
 #### Scenario: GrantPermission
 
@@ -227,6 +228,12 @@ The system SHALL provide a one-time bootstrap mechanism to create the initial ad
 - **GIVEN** a principal with admin on /
 - **WHEN** it grants operations `read` and `erase` on `/workspace/` to another principal
 - **THEN** `ValueError` naming `erase` is raised, and no permission is stored
+
+#### Scenario: ConcurrentBootstrapOneWins
+
+- **GIVEN** a namespace with no admin principals
+- **WHEN** two callers invoke the bootstrap mechanism at once, for principals P and Q
+- **THEN** exactly one call succeeds, the other raises PermissionDeniedError, and exactly one of P and Q holds admin on /
 
 ### Requirement: HumanFriendlyNames
 

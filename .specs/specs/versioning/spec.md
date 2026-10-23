@@ -107,13 +107,14 @@ When no file owns the path, `versions` SHALL raise `NotFoundError`, as `stat` an
 ### Requirement: RetentionPolicy
 
 The system SHALL support a configurable Time Machine-style retention policy per namespace, with global defaults.
-The policy SHALL be declarative data: a `RetentionPolicy` model carries `max_recent_versions`, `keep_first_version`, `keep_current_version`, and a list of `RetentionTier(max_age, keep_every)` entries describing the intended Time Machine cadence.
+The policy SHALL be declarative data: a `RetentionPolicy` model carries `max_recent_versions`, `keep_first_version`, and a list of `RetentionTier(max_age, keep_every)` entries describing the intended Time Machine cadence.
+No policy field lets GC reclaim a file's current version or its newest content version (`VersionGarbageCollection`).
 
 #### Scenario: DefaultRetentionData
 
 - **GIVEN** the `RetentionPolicy()` default constructor is invoked
 - **WHEN** its fields are inspected
-- **THEN** `max_recent_versions == 50`, `keep_first_version is True`, `keep_current_version is True`, and `tiers` carries the Time Machine-style default cadence (24h / 7d / 30d / beyond)
+- **THEN** `max_recent_versions == 50`, `keep_first_version is True`, and `tiers` carries the Time Machine-style default cadence (24h / 7d / 30d / beyond)
 
 #### Scenario: AlwaysKeepCurrentAndFirst
 
@@ -126,6 +127,9 @@ The policy SHALL be declarative data: a `RetentionPolicy` model carries `max_rec
 The system SHALL provide a GC process that deletes version metadata records beyond the retention policy, then deletes blob objects and text artifacts whose content hash no retained version references and no in-progress write holds.
 GC SHALL NOT delete content that any retained version references at the moment of deletion, on any replica.
 GC SHALL NOT delete content registered by a write that has neither published a version nor abandoned the write.
+GC SHALL NOT delete a file's current version or its newest content version, whatever the retention policy, including a version that becomes current while the sweep runs.
+A file's newest content version is its highest-numbered version that is not a tombstone.
+The number of versions a sweep reports as reclaimed SHALL be the number it deleted.
 At most one GC sweep SHALL run at a time across every process that shares the metadata store.
 GC SHALL perform its work in bounded units, so that an interrupted sweep, when re-run, resumes without repeating units it completed and without exceeding a bounded amount of work per unit.
 
@@ -171,6 +175,12 @@ GC SHALL perform its work in bounded units, so that an interrupted sweep, when r
 - **WHEN** GC is run again
 - **THEN** the remaining reclaimable items are reclaimed and the previously reclaimed items are not re-processed
 
+#### Scenario: VersionPublishedDuringSweepKept
+
+- **GIVEN** a tier policy, and a sweep that has read a file's current version and the versions in one `keep_every` window
+- **WHEN** a writer publishes a new version of the file in that window before the sweep deletes anything
+- **THEN** the new version remains, it is the file's current version, reading the file returns its content, and the sweep does not count it as reclaimed
+
 ### Requirement: TierBasedRetention
 
 The system SHALL evaluate the time-based `RetentionPolicy.tiers` field during GC.
@@ -178,7 +188,7 @@ A `RetentionTier(max_age, keep_every)` SHALL be interpreted as: for versions wit
 A `keep_every` of `None` means keep every version within the band (no thinning).
 Tiers SHALL be applied newest-first, each tier governing the age band between the previous tier's `max_age` and its own.
 The oldest tier's `max_age` bounds the policy: versions older than it fall outside all tiers and are reclaimable.
-Reclamation SHALL always preserve the first and current versions when `keep_first_version`/`keep_current_version` are set, independent of tier rules — so a version selected by both a tier window and the first/current rule is retained once (the retained set is a deduplicated union).
+Reclamation SHALL always preserve the first version when `keep_first_version` is set, and a file's current and newest content versions in every case (`VersionGarbageCollection`), independent of tier rules — so a version selected by both a tier window and one of these rules is retained once (the retained set is a deduplicated union).
 
 Tier GC is activated when `VFSConfig.retention_tiers` is explicitly set (non-None, non-empty list of tier dicts); when `retention_tiers` is `None` (the default), GC falls back to the simple `max_recent_versions` path.
 When tier GC is active, `max_recent_versions` SHALL NOT change which versions are kept or reclaimed.
@@ -191,7 +201,7 @@ A version whose `created_at` is later than the GC's `now` SHALL be evaluated as 
 > retention path is conformant; tier evaluation is additive.
 
 The MetadataStore protocol SHALL expose `iter_versions_for_gc(*, namespace_id, file_id, after=None) -> AsyncIterator[VersionMeta]`, a coarse enumerator yielding a file's non-tombstone versions after `after` in deterministic order (`created_at`, then `version_number`).
-`list_reclaimable_versions(*, policy, namespace_id=None, after=None, limit)` serves the simple rules (`max_recent_versions`, `keep_first_version`, `keep_current_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
+`list_reclaimable_versions(*, policy, namespace_id=None, after=None, limit)` serves the simple rules (`max_recent_versions` and `keep_first_version`): each call returns one page of at most `limit` reclaimable versions and the cursor for the next page, `None` on the last page; tier-aware reclamation consumes `iter_versions_for_gc`.
 
 > **Cross-adapter conformance (conditional).** The pure tier evaluator is the single source
 > of truth; an adapter is conformant when, given the same version set, it yields the
@@ -214,7 +224,7 @@ The MetadataStore protocol SHALL expose `iter_versions_for_gc(*, namespace_id, f
 #### Scenario: HourlyTierKeepsOnePerHour
 
 - **GIVEN** a file with 60 versions written over the last 6 hours (10 per hour) and a tier `(max_age=24h, keep_every=1h)`
-- **WHEN** GC runs with `keep_first_version=True`, `keep_current_version=True`, and `max_recent_versions=0`
+- **WHEN** GC runs with `keep_first_version=True` and `max_recent_versions=0`
 - **THEN** exactly 7 distinct versions are retained: the 6 per-hour-window survivors (the oldest of which coincides with the first version) plus the current version (newest in its window, so retained in addition to that window's survivor)
 
 #### Scenario: TiersCascadeNewestFirst

@@ -87,6 +87,9 @@ Each group is one commit.
 
 ## 10. Verification
 
-- [ ] 10.1 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and `uv run pytest -m isolate`; record the results.
-- [ ] 10.2 Run the hooks on the changed files and `uv run ruff check --no-fix`.
-- [ ] 10.3 Run `sdd-verify` for this change.
+- [x] 10.1 Run `uv run pytest -n auto` with PostgreSQL and MongoDB running, and `uv run pytest -m isolate`; record the results.
+  2026-10-22 at a891f50: 2403 passed, 2 skipped (the pip-audit fallbacks); `-m isolate` selects no tests.
+- [x] 10.2 Run the hooks on the changed files and `uv run ruff check --no-fix`.
+  2026-10-22: the hooks pass on the 210 files the change touched, with no changes; `ruff check --no-fix` is clean.
+- [x] 10.3 Run `sdd-verify` for this change.
+  2026-10-22: a separate session verified a891f50 with no CRITICAL findings; the remaining warnings are coverage gaps.
