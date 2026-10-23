@@ -139,6 +139,7 @@ class FsPort(Protocol):
             ValueError: ``dst`` lies in the trash.
             NotFoundError: no live file holds ``src``.
             DestinationExistsError: a live file holds ``dst`` and ``replace`` is false.
+            ConflictError: a path changed while the move ran.
             PermissionDeniedError: the principal lacks ``read`` and ``delete`` on ``src``, or ``write`` on ``dst``.
         """
         ...

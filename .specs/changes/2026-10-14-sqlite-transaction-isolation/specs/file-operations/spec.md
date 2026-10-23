@@ -16,7 +16,7 @@ A single-file move requires read and delete on the source and write on the desti
 A directory-style move requires read and delete on every path under the source prefix and write on every path under the destination prefix; otherwise it SHALL be refused with `PermissionDeniedError` and SHALL change nothing, so a directory is never split by a move.
 That decision SHALL depend only on the principal's grants, not on which files exist, and the error SHALL name no path below the two prefixes, so a refusal reveals nothing about files the principal cannot read.
 
-A move whose destination is owned by a live file SHALL be refused with `DestinationExistsError` and SHALL change nothing, unless the caller sets `replace`.
+A move whose destination is owned by a live file SHALL be refused with `DestinationExistsError` and SHALL change nothing, unless the caller sets `replace` or a path changed while the move ran (see below).
 With `replace`, the live occupant SHALL be displaced to the trash prefix (`TrashPrefix`): it keeps its identity, history, and live state, its path becomes its trash path, its former path is recorded on the file, and the move's audit event names it.
 A destination owned by a tombstoned file SHALL be taken without `replace`: the tombstoned occupant is displaced to the trash prefix the same way and stays tombstoned.
 A file in the trash prefix SHALL be restorable by moving it to any path outside the trash prefix, subject to the same rules as any move, one file at a time: a directory-style source in the trash prefix SHALL be rejected with `ValueError` before any permission check or storage access, because each entry is governed by its former path, which a grants-only check cannot see.
@@ -25,6 +25,7 @@ A move SHALL act on the file that holds the source path, and on the file that ho
 On a transactional metadata store, an occupant that another writer revived during the move SHALL make the move refuse as for a live occupant, and an occupant that left the destination path SHALL NOT be displaced.
 A directory move SHALL displace, or be refused by, only an occupant of the destination path of a file it moves.
 On every store, a displacement SHALL NOT apply to an occupant whose path or deleted-or-live state changed after the move read it, and a rename SHALL NOT apply to a source deleted after the move read it (storage `MetadataCASSemantics`); on a store that is not transactional, the move then raises `ConflictError`.
+On any store, a move whose paths change while it runs MAY raise `ConflictError` instead of completing; `DestinationExistsError` always means that a live file holds a destination path.
 
 On a transactional metadata store (storage `MetadataTransactions`; SQLite, PostgreSQL) a move — single file or subtree, with or without `replace` — SHALL be atomic: after a mid-operation failure no file has changed path and no occupant has been tombstoned.
 On a metadata store that is not transactional (MongoDB) a subtree move or a `replace` move MAY be left partially applied — some files renamed, an occupant moved to the trash prefix but the source not yet renamed — but **no version SHALL be lost**: every file involved remains reachable at its source path, its destination path, or its trash path, with its history.

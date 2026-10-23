@@ -578,7 +578,7 @@ async def test_partly_applied_move_on_mongo_is_not_retried(replicas_on_mongo, mo
 
     Moving ``/a/b/`` into its parent, the first rename takes ``/a/b/b/x`` to ``/a/b/x``, still under the
     source; a newcomer then refuses the next rename.  Another attempt would list ``/a/b/x`` again and move
-    it to ``/a/x``.
+    it to ``/a/x``.  The destination changed during the move, so the move raises ConflictError.
     """
     mover, other = replicas_on_mongo
     scope = await _admin(mover)
@@ -596,10 +596,39 @@ async def test_partly_applied_move_on_mongo_is_not_retried(replicas_on_mongo, mo
 
     mover._meta.rename_file = newcomer_before_the_blocked_rename
     async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
-        with pytest.raises(DestinationExistsError):
+        with pytest.raises(ConflictError):
             await mover.move(src="/a/b/", dst="/a/", **scope)
 
     assert (await mover._meta.get_file_by_id(file_id=shallow.file_id)).path == "/a/b/x"
     assert (await mover._meta.get_file_by_id(file_id=blocked.file_id)).path == "/a/b/zzzz/long"
     [event] = [event for event in events if event.operation == "move"]
     assert event.detail["partial"] is True
+
+
+@pytest.mark.asyncio
+async def test_move_whose_destination_keeps_changing_raises_conflict_on_mongo(replicas_on_mongo):
+    """MoveFile: a move whose destination is taken again before every rename raises ConflictError, not DestinationExistsError.
+
+    Each attempt displaces the deleted file it found, and another deleted file takes the destination before
+    the rename, until the attempts run out.  On PostgreSQL the displacement holds the destination's key until
+    the attempt commits, so a newcomer waits for it, and a second attempt that displaced the first newcomer succeeds.
+    """
+    mover, other = replicas_on_mongo
+    scope = await _admin(mover)
+    moving = await mover.write("/a.md", data=b"F", **scope)
+    rename = mover._meta.rename_file
+    attempts: list[str] = []
+
+    async def newcomer_before_every_rename(*, file_id, src, dst):
+        await other.write("/b.md", data=b"N", **scope)
+        await other.delete("/b.md", **scope)
+        attempts.append(src)
+        return await rename(file_id=file_id, src=src, dst=dst)
+
+    mover._meta.rename_file = newcomer_before_every_rename
+    async with asyncio.timeout(_ACT_TIMEOUT_SECONDS):
+        with pytest.raises(ConflictError):
+            await mover.move(src="/a.md", dst="/b.md", **scope)
+
+    assert len(attempts) == 3
+    assert (await mover._meta.get_file_by_id(file_id=moving.file_id)).path == "/a.md"

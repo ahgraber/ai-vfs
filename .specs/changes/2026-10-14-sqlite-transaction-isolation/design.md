@@ -114,8 +114,9 @@ A locked record whose path is no longer the destination is not an occupant.
 After the lock, the move reads the source path again; when another file now holds it, the move locks that file and moves it, as a move that ran after the other writer would (decided with the user on 2026-10-21).
 After the first lock, a move reads its paths again: a single-file move reads the source and destination, and a directory move lists the directory and reads every destination.
 It locks each file that holds one of those paths and that it has not locked yet, then decides from the locked records; a deleted file is not a source.
-A file that takes one of the paths after this second read is refused by the unique path key, as `NoLostUpdateOnLockedOrConditionalRecords` accepts; the move then runs its attempt again, which displaces that file when it is deleted or `replace` is set and refuses the move otherwise, within `_MAX_MOVE_TRANSACTION_ATTEMPTS` attempts, after which it raises `DestinationExistsError` (decided with the user on 2026-10-22).
-On a store without transactions the move does not run another attempt when the failed one kept a rename: a file moved into a destination that lies under the source, as in a move into an ancestor, would be listed and moved again.
+A file that takes one of the paths after this second read is refused by the unique path key, as `NoLostUpdateOnLockedOrConditionalRecords` accepts; the move then runs its attempt again, which displaces that file when it is deleted or `replace` is set and refuses the move otherwise, within `_MAX_MOVE_TRANSACTION_ATTEMPTS` attempts, after which it raises `ConflictError` (decided with the user on 2026-10-22).
+On a store without transactions the move does not run another attempt when the failed one kept a rename: a file moved into a destination that lies under the source, as in a move into an ancestor, would be listed and moved again; the move raises `ConflictError`.
+`DestinationExistsError` keeps one meaning, a live file at a destination, so a destination that changed during the move raises `ConflictError`, as a path that keeps changing holder already does (decided with the user on 2026-10-22).
 Only a refusal from the rename step starts another attempt; the move's own occupant check is a final answer.
 Each failed attempt is audited before the next one, because on MongoDB its displacements and renames persist.
 A subtree move whose sources have all left raises `NotFoundError`.
@@ -274,6 +275,9 @@ store call / transaction() block
   Approved by the user on 2026-10-22.
 - versioning `VersionGarbageCollection`: defines a file's newest content version.
   Source: the spec-drift assessment on 2026-10-22.
+  Approved by the user on 2026-10-22.
+- file-operations `MoveFile`: a move whose paths change while it runs may raise `ConflictError` on any store, and `DestinationExistsError` always means a live file holds a destination path; the live-occupant refusal sentence points to that exception.
+  Source: the second verification on 2026-10-22, which found the tombstoned-occupant rule broken under repeated changes.
   Approved by the user on 2026-10-22.
 
 ## Risks

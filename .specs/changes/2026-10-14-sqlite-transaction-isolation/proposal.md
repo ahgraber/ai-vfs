@@ -110,6 +110,10 @@ Capabilities, in build-dependency order:
   Checking the read-before-write table against the code found races in `move`, in tier GC, in publishing after a move, and in the first-admin bootstrap; two reviews, one from a PostgreSQL view and one from a SQLite view, confirmed them and agreed the fixes (design `RaceAudit`).
   The user story already promises that an operation never acts on a state another writer changed, so the fixes belong here.
 
+- **A move runs its attempt again when a file takes a destination after the move decided its occupants, and raises `ConflictError` when its paths keep changing** (decided with the user on 2026-10-22).
+  The new attempt displaces a deleted newcomer and refuses a live one, so `MoveFile`'s tombstoned-occupant rule holds whenever the destination stops changing.
+  On a store that is not transactional, a failed attempt that kept a rename is not run again, because the renamed file could be moved twice.
+
 - **On MongoDB, a `bootstrap_admin` call that fails after claiming the namespace leaves it claimed with no admin; accepted** (decided with the user on 2026-10-22).
   The requirement still holds: the bootstrap succeeds once, and refused calls store nothing.
   Releasing the claim on failure would need the database a failed grant usually lacks.

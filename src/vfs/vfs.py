@@ -166,7 +166,8 @@ record and current version disagree: a reader only needs to outlast the writers'
 
 _MAX_MOVE_TRANSACTION_ATTEMPTS: int = 3
 """Attempts, the first included, that a move makes while its transaction fails with ``RetryableTransactionError``
-or a file takes a destination path between the move's decision and its rename."""
+or a file takes a destination path between the move's decision and its rename; the move then raises
+``ConflictError``."""
 
 _FENCE_WAIT_BUDGET_SECONDS: float = 5.0
 """Total time a writer backs off on a live GC reclaim fence before raising ``ConflictError``."""
@@ -1585,10 +1586,10 @@ class VFS:
                 over the whole destination subtree.
             NotFoundError: ``src`` holds no live file, ``src`` is a directory that holds no files,
                 or ``src`` is a trash path the principal may not use.
-            DestinationExistsError: a live file holds a destination path and ``replace`` is false,
-                or files kept taking destination paths after the move decided its occupants.
-            ConflictError: on a store that is not transactional, a file the move read changed
-                before the move changed it.
+            DestinationExistsError: a live file holds a destination path and ``replace`` is false.
+            ConflictError: a path kept changing while the move ran, on any store; on a store that
+                is not transactional, also a file that changed after the move read it, or a
+                destination taken after the move kept a rename.
             RetryableTransactionError: the store's transaction failed on the last attempt.
 
         See Also:
@@ -1643,7 +1644,7 @@ class VFS:
                         await asyncio.sleep(0)
                         continue
                     if isinstance(exc, _DestinationTakenDuringMoveError):
-                        raise DestinationExistsError(str(exc)) from exc
+                        raise ConflictError(f"{namespace_id}:{dst} changed during the move: {exc}") from exc
                     raise
 
             current_version = await self._meta.get_version(file_id=moved[0][0])
