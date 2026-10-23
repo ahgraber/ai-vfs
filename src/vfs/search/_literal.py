@@ -68,39 +68,39 @@ def mandatory_literal(pattern: str) -> str | None:
     runs: list[list[str]] = [[]]
     i = 0
     while i < len(pattern):
-        ch = pattern[i]
-        if ch == "\\" and i + 1 < len(pattern):
-            nxt = pattern[i + 1]
-            if nxt in r"\.^$*+?{}[]|()":
-                # escaped metachar → treat as literal char
-                runs[-1].append(nxt)
-            elif nxt in _MULTI_CHARACTER_ESCAPES or nxt.isdigit():
-                return None
-            else:
-                # shorthand like \d, \w — not a bare literal
+        match pattern[i]:
+            case "\\" if i + 1 < len(pattern):
+                nxt = pattern[i + 1]
+                if nxt in r"\.^$*+?{}[]|()":
+                    # escaped metachar → treat as literal char
+                    runs[-1].append(nxt)
+                elif nxt in _MULTI_CHARACTER_ESCAPES or nxt.isdigit():
+                    return None
+                else:
+                    # shorthand like \d, \w — not a bare literal
+                    runs.append([])
+                i += 2
+            case "[":
+                # Character class: skip the entire [...] block — its contents are not literals.
                 runs.append([])
-            i += 2
-        elif ch == "[":
-            # Character class: skip the entire [...] block — its contents are not literals.
-            runs.append([])
-            i = _end_of_character_class(pattern, start=i)
-        elif ch in "|?*":
-            # Alternation or optional quantifier: cannot guarantee any extracted literal
-            # is mandatory for every possible match — fall back to full scan.
-            return None
-        elif ch == "{" and (quantifier := _COUNTED_QUANTIFIER.match(pattern, i)):
-            if not quantifier.group(1).strip("0"):
-                # ``{0}``, ``{0,n}``, ``{,n}``: the preceding atom is optional, like ``?``.
+                i = _end_of_character_class(pattern, start=i)
+            case "|" | "?" | "*":
+                # Alternation or optional quantifier: cannot guarantee any extracted literal
+                # is mandatory for every possible match — fall back to full scan.
                 return None
-            # ``{m...}`` with m >= 1 keeps the run before it; its digits are not literals.
-            runs.append([])
-            i = quantifier.end()
-        elif ch in r"\.^$+{}()":
-            runs.append([])
-            i += 1
-        else:
-            runs[-1].append(ch)
-            i += 1
+            case "{" if quantifier := _COUNTED_QUANTIFIER.match(pattern, i):
+                if not quantifier.group(1).strip("0"):
+                    # ``{0}``, ``{0,n}``, ``{,n}``: the preceding atom is optional, like ``?``.
+                    return None
+                # ``{m...}`` with m >= 1 keeps the run before it; its digits are not literals.
+                runs.append([])
+                i = quantifier.end()
+            case "\\" | "." | "^" | "$" | "+" | "{" | "}" | "(" | ")":
+                runs.append([])
+                i += 1
+            case literal:
+                runs[-1].append(literal)
+                i += 1
     # ``max`` keeps the first of equally long runs.
     seq = "".join(max(runs, key=len))
     return seq if len(seq) >= MIN_LITERAL_LENGTH else None
