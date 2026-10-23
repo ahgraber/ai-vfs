@@ -931,26 +931,45 @@ class VFS:
         result: dict[str, FileStat] = {}
         pending = list(dict.fromkeys(paths))
         for _ in range(_MAX_PUBLISH_ATTEMPTS):
-            records: dict[str, FileMeta] = {}
-            for path in pending:
-                meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                if meta is not None and readable(path=path, meta=meta):
-                    records[path] = meta
-            versions = await self._meta.get_current_versions(
-                namespace_id=namespace_id, file_ids=[meta.id for meta in records.values()]
-            )
-            pending = []
-            for path, meta in records.items():
-                version = versions.get(meta.id)
-                if version is None:
-                    continue
-                if version.id != meta.current_version_id:
-                    pending.append(path)
-                    continue
-                result[path] = FileStat(**meta.model_dump(), size=version.size)
+            records = await self._readable_records(pending, namespace_id=namespace_id, readable=readable)
+            stats, pending = await self._stats_at_current_versions(records, namespace_id=namespace_id)
+            result.update(stats)
             if not pending:
                 return result
         raise ConflictError(f"{namespace_id}:{pending[0]} changed on every attempt to read its current version")
+
+    async def _readable_records(
+        self, paths: builtins.list[str], *, namespace_id: str, readable: _ReadableCheck
+    ) -> dict[str, FileMeta]:
+        """Return the record of the file at each path that has one and that ``readable`` accepts."""
+        records: dict[str, FileMeta] = {}
+        for path in paths:
+            meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
+            if meta is not None and readable(path=path, meta=meta):
+                records[path] = meta
+        return records
+
+    async def _stats_at_current_versions(
+        self, records: dict[str, FileMeta], *, namespace_id: str
+    ) -> tuple[dict[str, FileStat], builtins.list[str]]:
+        """Pair each record with its file's current version; return the stats and the paths whose record is stale.
+
+        A record whose file has no current version is in neither.
+        """
+        versions = await self._meta.get_current_versions(
+            namespace_id=namespace_id, file_ids=[meta.id for meta in records.values()]
+        )
+        stats: dict[str, FileStat] = {}
+        stale: builtins.list[str] = []
+        for path, meta in records.items():
+            version = versions.get(meta.id)
+            if version is None:
+                continue
+            if version.id != meta.current_version_id:
+                stale.append(path)
+                continue
+            stats[path] = FileStat(**meta.model_dump(), size=version.size)
+        return stats, stale
 
     async def list(
         self,
