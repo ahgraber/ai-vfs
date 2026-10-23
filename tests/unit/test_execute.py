@@ -30,7 +30,7 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from tests.store_probes import record_audit_events, record_store_calls
-from tests.vfs_world import self_admin
+from tests.vfs_world import admin_and_agent, self_admin
 
 from vfs.errors import (
     ConflictError,
@@ -121,16 +121,8 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal).
     The admin has full rights; the agent has read/write/delete (no execute) on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("exec-ns", principal_id="admin")
-    admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-    agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(
-        grantor_id=admin.id,
-        grantee_id=agent.id,
-        namespace_id=ns.id,
-        path_prefix="/",
-        operations={"read", "write", "delete"},
+    ns, admin, agent = await admin_and_agent(
+        vfs_no_audit, operations={"read", "write", "delete"}, namespace_name="exec-ns"
     )
     return vfs_no_audit, ns, admin, agent
 

@@ -21,6 +21,7 @@ import importlib.util
 from pyleak import no_task_leaks
 import pytest
 import pytest_asyncio
+from tests.vfs_world import admin_and_agent
 
 from vfs.errors import NotFoundError, VFSError
 from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult, ResourceLimits
@@ -42,16 +43,8 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal); the agent has
     read/write/delete/execute on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("jb-ns", principal_id="admin")
-    admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-    agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(
-        grantor_id=admin.id,
-        grantee_id=agent.id,
-        namespace_id=ns.id,
-        path_prefix="/",
-        operations={"read", "write", "delete", "execute"},
+    ns, admin, agent = await admin_and_agent(
+        vfs_no_audit, operations={"read", "write", "delete", "execute"}, namespace_name="jb-ns"
     )
     return vfs_no_audit, ns, admin, agent
 

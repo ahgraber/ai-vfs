@@ -284,7 +284,7 @@ def _version(
 async def test_list_dir_non_recursive_and_recursive(mongo_store):
     """list_dir uses a Mongo regex prefix scan plus a Python remainder check: non-recursive
     excludes deeper paths (remainder containing '/') and includes only direct children;
-    recursive=True includes nested paths. Mirrors the SQLite list_dir semantics."""
+    recursive=True includes nested paths."""
     for p in ["/src/a.py", "/src/b.py", "/src/sub/c.py"]:
         await mongo_store.put_file(file=_file("ns1", path=p))
 
@@ -306,7 +306,7 @@ async def test_check_permission_most_specific_prefix_wins(mongo_store):
     """check_permission sorts overlapping prefixes by length and the longest match wins.
     With '/' granting read and '/src/' granting read+write, a path under '/src/' resolves to
     the '/src/' rule (write allowed); a path outside '/src/' falls back to '/' (write
-    denied). Mirrors the SQLite most-specific semantics."""
+    denied)."""
     await mongo_store.set_permission(
         permission=Permission(
             id=str(ULID()),
@@ -361,7 +361,7 @@ async def test_list_reclaimable_versions(mongo_store):
     """list_reclaimable_versions sorts non-tombstone versions newest-first and returns the
     excess beyond max_recent_versions, except version 1 is retained when
     keep_first_version is true. With 4 versions and N=1: keep v4 (most recent), keep v1
-    (first), reclaim v2 and v3. Mirrors the SQLite logic."""
+    (first), reclaim v2 and v3."""
     created = await create_file(mongo_store, ns="ns1", path="/a.py")
     for i in range(1, 5):
         await mongo_store.put_version(
@@ -512,7 +512,7 @@ async def test_list_files_for_gc_pages_in_identity_order(mongo_store):
 @pytest.mark.asyncio
 async def test_get_version_latest(mongo_store):
     """get_version(version_number=None) returns the newest version via sort on version_number
-    descending. Mirrors the SQLite latest-version semantics."""
+    descending."""
     await store_collection_contract.check_get_version_latest(mongo_store)
 
 

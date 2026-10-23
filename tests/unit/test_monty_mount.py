@@ -19,6 +19,7 @@ import importlib.util
 import pytest
 import pytest_asyncio
 from tests.event_loop_probes import heartbeat, ticks_during_calls
+from tests.vfs_world import admin_and_agent
 
 from vfs.errors import NotFoundError
 from vfs.protocols.execution import ResourceLimits
@@ -30,16 +31,8 @@ skip_no_monty = pytest.mark.skipif(not HAS_MONTY, reason="pydantic-monty not ins
 @pytest_asyncio.fixture
 async def env(vfs_no_audit):
     """Returns (vfs, ns, admin, agent); agent has full rights on '/'."""
-    ns = await vfs_no_audit.create_namespace("mount-ns", principal_id="admin")
-    admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-    agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(
-        grantor_id=admin.id,
-        grantee_id=agent.id,
-        namespace_id=ns.id,
-        path_prefix="/",
-        operations={"read", "write", "delete", "execute"},
+    ns, admin, agent = await admin_and_agent(
+        vfs_no_audit, operations={"read", "write", "delete", "execute"}, namespace_name="mount-ns"
     )
     return vfs_no_audit, ns, admin, agent
 
@@ -300,7 +293,6 @@ async def test_opening_a_new_file_for_append_asks_without_a_failed_read(otel_vfs
     """FsPortProbeMissIsNotAnError: opening a new file for append records no VFS operation span with error status."""
     from opentelemetry.trace import StatusCode
     from tests.otel_capture import captured_spans
-    from tests.vfs_world import admin_and_agent
 
     vfs = otel_vfs_instance
     ns, _admin, agent = await admin_and_agent(

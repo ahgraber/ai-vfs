@@ -22,6 +22,7 @@ import time
 import pytest
 import pytest_asyncio
 from tests.event_loop_probes import heartbeat, ticks_during_calls
+from tests.vfs_world import admin_and_agent
 
 from vfs.protocols.execution import ExecutionCapabilities, ResourceLimits
 
@@ -42,16 +43,8 @@ async def env(vfs_no_audit):
     Returns (vfs, ns, admin_principal, agent_principal).
     The agent has read/write/execute on '/'.
     """
-    ns = await vfs_no_audit.create_namespace("monty-ns", principal_id="admin")
-    admin = await vfs_no_audit.create_principal("admin")
-    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-    agent = await vfs_no_audit.create_principal("agent")
-    await vfs_no_audit.grant(
-        grantor_id=admin.id,
-        grantee_id=agent.id,
-        namespace_id=ns.id,
-        path_prefix="/",
-        operations={"read", "write", "delete", "execute"},
+    ns, admin, agent = await admin_and_agent(
+        vfs_no_audit, operations={"read", "write", "delete", "execute"}, namespace_name="monty-ns"
     )
     return vfs_no_audit, ns, admin, agent
 

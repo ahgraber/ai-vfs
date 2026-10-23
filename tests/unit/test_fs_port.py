@@ -34,16 +34,12 @@ from vfs.session import Session
 @pytest_asyncio.fixture
 async def env(vfs_no_audit):
     """Namespace + full-access principal; returns (vfs, ns, admin, agent, port)."""
-    ns = await vfs_no_audit.create_namespace("testns", principal_id="admin")
-    admin = await vfs_no_audit.create_principal("admin-user")
-    await vfs_no_audit.bootstrap_admin(principal_id=admin.id, namespace_id=ns.id)
-    agent = await vfs_no_audit.create_principal("agent-user")
-    await vfs_no_audit.grant(
-        grantor_id=admin.id,
-        grantee_id=agent.id,
-        namespace_id=ns.id,
-        path_prefix="/",
+    ns, admin, agent = await admin_and_agent(
+        vfs_no_audit,
         operations={"read", "write", "delete"},
+        namespace_name="testns",
+        admin_name="admin-user",
+        agent_name="agent-user",
     )
     port = SessionFsPort(Session(vfs_no_audit, namespace_id=ns.id, principal_id=agent.id))
     return vfs_no_audit, ns, admin, agent, port

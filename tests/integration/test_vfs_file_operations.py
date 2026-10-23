@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from tests.store_probes import audit_operations
+from tests.store_probes import audit_operations, count_blob_reads
 from tests.vfs_world import admin_and_agent
 
 # --- Helpers ---
@@ -486,34 +486,19 @@ class TestVFSDedupAndLazyIO:
         assert len(hashes) == 1, f"expected 1 deduped blob, got {len(hashes)}: {hashes}"
 
     @pytest.mark.asyncio
-    async def test_stat_does_not_fetch_blob(self, vfs_instance):
+    async def test_stat_does_not_fetch_blob(self, vfs_instance, monkeypatch):
         ns, p, _ = await _setup_ns_principal(vfs_instance)
         await vfs_instance.write("/a.py", namespace_id=ns.id, data=b"hello", principal_id=p.id)
-        # Spy on blob.get — stat MUST NOT trigger it.
-        calls: list[str] = []
-        original_get = vfs_instance._blob.get
-
-        async def _spy_get(*, content_hash):
-            calls.append(content_hash)
-            return await original_get(content_hash=content_hash)
-
-        vfs_instance._blob.get = _spy_get
+        calls = count_blob_reads(vfs_instance, monkeypatch=monkeypatch)
         await vfs_instance.stat("/a.py", namespace_id=ns.id, principal_id=p.id)
         assert calls == [], f"stat triggered blob fetches: {calls}"
 
     @pytest.mark.asyncio
-    async def test_list_does_not_fetch_blob(self, vfs_instance):
+    async def test_list_does_not_fetch_blob(self, vfs_instance, monkeypatch):
         ns, p, _ = await _setup_ns_principal(vfs_instance)
         for path in ("/a.py", "/b.py", "/c.py"):
             await vfs_instance.write(path, namespace_id=ns.id, data=b"x", principal_id=p.id)
-        calls: list[str] = []
-        original_get = vfs_instance._blob.get
-
-        async def _spy_get(*, content_hash):
-            calls.append(content_hash)
-            return await original_get(content_hash=content_hash)
-
-        vfs_instance._blob.get = _spy_get
+        calls = count_blob_reads(vfs_instance, monkeypatch=monkeypatch)
         await vfs_instance.list("/", namespace_id=ns.id, principal_id=p.id, recursive=True)
         assert calls == [], f"list triggered blob fetches: {calls}"
 

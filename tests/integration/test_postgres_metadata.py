@@ -25,7 +25,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 import pytest_asyncio
 from tests import native_candidate_contract, store_collection_contract, transaction_contract
-from tests.integration._postgres import migrated_database
+from tests.integration._postgres import ICU_COLLATION, migrated_database
 from tests.native_search_harness import native_search
 from tests.store_builders import create_file, make_version, utc_now
 from tests.store_probes import set_search_meta
@@ -81,9 +81,7 @@ async def pg_store(worker_dsn):
 async def sqlite_nts():
     """An in-memory SQLite ``NativeTextSearch`` alongside ``pg_store`` for cross-backend tests.
 
-    Mirrors the construction in ``tests/unit/test_native_text_search.py``: build a
-    ``SQLiteMetadataStore(":memory:")``, initialize it, and yield its ``native_text_search()``
-    capability.  Skips cleanly when the SQLite build lacks the FTS5 trigram tokenizer.
+    Skips when the SQLite build lacks the FTS5 trigram tokenizer.
     """
     from vfs.stores.sqlite_metadata import SQLiteMetadataStore
 
@@ -987,7 +985,6 @@ async def test_concurrent_operations_use_multiple_connections(pg_store):
 async def test_initialize_does_not_run_ddl_on_postgres():
     """MetadataStoreProtocol: PostgreSQL startup verifies the migrated schema and creates nothing."""
     from sqlalchemy import text
-    from tests.integration._postgres import migrated_database
 
     from vfs.stores.postgres_metadata import PostgresMetadataStore
 
@@ -1017,7 +1014,6 @@ async def test_initialize_refuses_an_unmigrated_database(downgrade_sql):
     """MigratedSchemaRequired: PostgreSQL startup fails closed, with the migration command,
     when the schema is behind the required revision or was never migrated."""
     from sqlalchemy import text
-    from tests.integration._postgres import migrated_database
 
     from vfs.stores.postgres_metadata import PostgresMetadataStore
 
@@ -1044,7 +1040,6 @@ async def test_ai_vfs_migrate_brings_postgres_to_the_required_revision(monkeypat
     from alembic import command
     from alembic.config import Config
     from sqlalchemy.engine import make_url
-    from tests.integration._postgres import migrated_database
 
     from vfs.migrate import main
     from vfs.stores.postgres_metadata import PostgresMetadataStore
@@ -1078,7 +1073,6 @@ async def test_ai_vfs_migrate_refuses_an_unversioned_postgres_schema(monkeypatch
     from sqlalchemy import text
     from sqlalchemy.engine import make_url
     from sqlalchemy.ext.asyncio import create_async_engine
-    from tests.integration._postgres import migrated_database
 
     from vfs.migrate import main
     from vfs.stores.schema import metadata
@@ -1232,8 +1226,6 @@ async def test_opposite_replace_moves_do_not_deadlock(tmp_path):
     """
     import asyncio
 
-    from tests.integration._postgres import migrated_database
-
     from vfs.config import VFSConfig
     from vfs.vfs import VFS
 
@@ -1285,7 +1277,6 @@ async def test_postgres_straggler_fails_loud_and_accepted_profile_is_served(tmp_
     extraction) decides freshness: a version indexed under an accepted previous profile is
     served, retiring that profile makes it a straggler, and a version with no artifact fails loud.
     """
-    from tests.integration._postgres import migrated_database
 
     from vfs.config import VFSConfig
     from vfs.errors import ReindexRequiredError
@@ -1359,7 +1350,6 @@ async def test_path_order_is_byte_order_under_non_c_locale():
     Each collection query that orders by path is checked one entry per page, so its keyset
     comparison is exercised as well as its ``ORDER BY``.
     """
-    from tests.integration._postgres import ICU_COLLATION, migrated_database
 
     from vfs.stores.postgres_metadata import PostgresMetadataStore
 
@@ -1487,7 +1477,6 @@ async def test_fulltext_walk_matches_one_shot(pg_store, texts, mode, bound):
 @pytest_asyncio.fixture
 async def pg_vfs(tmp_path):
     """A VFS over a fresh, migrated Postgres metadata database."""
-    from tests.integration._postgres import migrated_database
 
     from vfs.config import VFSConfig
     from vfs.vfs import VFS

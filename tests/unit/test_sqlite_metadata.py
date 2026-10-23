@@ -316,8 +316,7 @@ class TestFileAndVersionOps:
     @pytest.mark.asyncio
     async def test_put_version_cas_conflict_at_write_site(self, sqlite_store):
         """MetadataCASSemantics/CASConflictDetected: a file at version 5 rejects an
-        expected_version=3 write at the `WHERE current_version_number = ?` write site,
-        leaving the pointer at 5 and inserting no orphan version row."""
+        expected_version=3 write, leaving the pointer at 5 and inserting no orphan version row."""
         file_meta = await create_file(sqlite_store, ns="ns1", path="/a.py")
         for i in range(1, 6):
             v = _version("ns1", file_id=file_meta.id, num=i, content_hash=f"h{i}")
