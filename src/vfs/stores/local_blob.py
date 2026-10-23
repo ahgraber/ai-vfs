@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterator
 import uuid
 
 import aiofiles
@@ -20,6 +20,11 @@ def _fsync_directory(directory: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _sorted_subdirs(directory: Path) -> Iterator[Path]:
+    """Yield the subdirectories of ``directory`` in sorted order, checking each one as it is reached."""
+    return (child for child in sorted(directory.iterdir()) if child.is_dir())
 
 
 class LocalFSBlobStore:
@@ -98,12 +103,8 @@ class LocalFSBlobStore:
         """
         if not self._base.exists():
             return
-        for prefix1 in sorted(self._base.iterdir()):
-            if not prefix1.is_dir():
-                continue
-            for prefix2 in sorted(prefix1.iterdir()):
-                if not prefix2.is_dir():
-                    continue
+        for prefix1 in _sorted_subdirs(self._base):
+            for prefix2 in _sorted_subdirs(prefix1):
                 for blob_file in sorted(prefix2.iterdir()):
                     if blob_file.is_file() and not blob_file.name.startswith("."):
                         yield blob_file.name
