@@ -255,7 +255,7 @@ class _DestinationTakenDuringMoveError(Exception):
 
 @dataclass(kw_only=True)
 class _MovePlan:
-    """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move intends."""
+    """The renames ``(file_id, src, dst)`` and occupants ``(file_id, path)`` a move attempt has started to make."""
 
     renames: list[tuple[str, str, str]] = field(default_factory=list)
     occupants: list[tuple[str, str]] = field(default_factory=list)
@@ -1511,8 +1511,9 @@ class VFS:
     ) -> tuple[builtins.list[tuple[str, str, str]], builtins.list[tuple[str, str, str]]]:
         """Apply one transactional move attempt and return moved/displaced identities.
 
-        ``plan`` is filled with every intended rename and displacement before the first
-        write, so a caller can tell afterwards which of them persisted if the attempt fails.
+        Each rename and displacement enters ``plan`` just before the attempt makes it, so a
+        caller can tell afterwards which of them persisted if the attempt fails.  The check reads
+        the store's current state, so a change the attempt never tried is never in ``plan``.
         """
         async with self._meta.transaction():
             move_once = self._move_directory_once if src.endswith("/") else self._move_file_once
@@ -1553,9 +1554,8 @@ class VFS:
         # destination is the root, so each mapped path is checked, not only ``dst``.
         for _source, destination_path in destinations:
             _require_writable(destination_path)
+        displaced = await self._displace_occupants(occupants, replace=replace, plan=plan)
         plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
-        plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
-        displaced = await self._displace_occupants(occupants, replace=replace)
         try:
             moved = await self._meta.rename_dir(namespace_id=namespace_id, src=src, dst=dst)
         except DestinationExistsError as exc:
@@ -1620,10 +1620,9 @@ class VFS:
             src=src,
         )
         occupant = await self._locked_holder(dst, namespace_id=namespace_id, locked=locked)
-        plan.renames = [(source_file.id, src, dst)]
         occupants = [occupant] if occupant is not None and occupant.id != source_file.id else []
-        plan.occupants = [(occupant.id, occupant.path) for occupant in occupants]
-        displaced = await self._displace_occupants(occupants, replace=replace)
+        displaced = await self._displace_occupants(occupants, replace=replace, plan=plan)
+        plan.renames = [(source_file.id, src, dst)]
         try:
             if src.startswith(TRASH_PREFIX):
                 await self._meta.restore_from_trash(file_id=source_file.id, src=src, dst=dst)
@@ -1660,9 +1659,11 @@ class VFS:
         return {file.id: file for file in await self._meta.lock_files_for_update(file_ids=file_ids)}
 
     async def _displace_occupants(
-        self, occupants: builtins.list[FileMeta], *, replace: bool
+        self, occupants: builtins.list[FileMeta], *, replace: bool, plan: _MovePlan
     ) -> builtins.list[tuple[str, str, str]]:
         """Move each occupant to the trash, and return ``(file_id, former path, trash path)`` for each.
+
+        Each occupant enters ``plan`` just before it is moved, so a refused move plans nothing.
 
         Raises:
             DestinationExistsError: an occupant is live and ``replace`` is false; no later occupant is moved.
@@ -1671,6 +1672,7 @@ class VFS:
         for occupant in occupants:
             if not occupant.is_deleted and not replace:
                 raise DestinationExistsError(f"Destination already exists: {occupant.path}")
+            plan.occupants.append((occupant.id, occupant.path))
             trashed = await self._meta.displace_to_trash(
                 file_id=occupant.id, src=occupant.path, is_deleted=occupant.is_deleted
             )

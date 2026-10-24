@@ -655,3 +655,51 @@ async def test_move_with_mismatched_slash_forms_refused(vfs_no_audit, src, dst):
     """MoveFile: a source and destination that differ in a trailing slash are refused before any permission check."""
     with pytest.raises(ValueError, match="both be directory prefixes"):
         await vfs_no_audit.move(namespace_id="ns", src=src, dst=dst, principal_id="p")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("src", "dst", "rival_src", "occupied"),
+    [
+        ("/a.md", "/b.md", "/c.md", "/b.md"),
+        ("/a.md", "/b.md", "/a.md", "/b.md"),
+        ("/src/", "/dst/", "/other/", "/dst/x.md"),
+        ("/src/", "/dst/", "/src/", "/dst/x.md"),
+    ],
+    ids=["file", "file-same-source", "directory", "directory-same-source"],
+)
+async def test_refused_move_does_not_audit_a_rival_move(vfs_instance, monkeypatch, src, dst, rival_src, occupied):
+    """MoveFile: a move refused for a live destination audits nothing, even when a rival replace move then lands.
+
+    The rival ``replace`` move lands the first time the refused move reads the store after
+    refusing.  A refused move that reads nothing more sees the same store as one that returned
+    before the rival, so the rival then runs after it.  Either way, only the rival's move is audited.
+    """
+    namespace, principal = await _admin_with_read_write_delete(vfs_instance)
+    source_file = f"{src}x.md" if src.endswith("/") else src
+    rival_file = f"{rival_src}x.md" if rival_src.endswith("/") else rival_src
+    for path in (source_file, occupied, rival_file):
+        await vfs_instance.write(path, namespace_id=namespace.id, data=path.encode(), principal_id=principal.id)
+    real_get_file_by_id = vfs_instance._meta.get_file_by_id
+    rival_moved = False
+
+    async def rival_move() -> None:
+        nonlocal rival_moved
+        rival_moved = True
+        await vfs_instance.move(
+            namespace_id=namespace.id, src=rival_src, dst=dst, principal_id=principal.id, replace=True
+        )
+
+    async def rival_moves_first(*, file_id):
+        if not rival_moved:
+            await rival_move()
+        return await real_get_file_by_id(file_id=file_id)
+
+    monkeypatch.setattr(vfs_instance._meta, "get_file_by_id", rival_moves_first)
+
+    with pytest.raises(DestinationExistsError):
+        await vfs_instance.move(namespace_id=namespace.id, src=src, dst=dst, principal_id=principal.id)
+    if not rival_moved:
+        await rival_move()
+
+    assert (await audit_operations(vfs_instance, namespace_id=namespace.id)).count("move") == 1
