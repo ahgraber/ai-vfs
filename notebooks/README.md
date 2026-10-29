@@ -66,10 +66,7 @@ so both stacks can run simultaneously.
 
 ### Start / stop
 
-The Nix devshell is podman-first, so these examples use `podman compose` (it
-configures the container socket itself). `docker compose` also works once
-`DOCKER_HOST` points at the podman or colima socket — the devshell's shellHook
-exports that automatically when a machine is running.
+These examples use `podman compose`; `docker compose` works the same way.
 
 The `mc` bootstrap commands run **inside** the MinIO container, where the S3 API
 listens on `9000`. `59000` is only the host port; use it from the host (e.g. the

@@ -5,16 +5,17 @@ Two layers, both keyed off the local compose stack (``tests/integration/docker-c
 **Service endpoints.** The Postgres/Mongo/AWS env vars default to the compose stack when unset
 (``setdefault``, so explicit exports win), and each suite skips when its service is unreachable —
 so a bare ``uv run pytest tests/integration`` runs whatever is up, and CI without these services
-is unaffected. This lives here, not in the Nix flake, because it is test-harness configuration:
-it must apply wherever pytest runs (CI, a bare venv, the devshell).
+is unaffected. These defaults are test-harness configuration, so they apply wherever pytest runs
+(CI, a bare venv, a developer shell).
 
 **Stack lifecycle (opt-in).** ``AIVFS_INTEGRATION=1`` makes the harness *manage* the compose
 stack for the pytest *session*: it brings the stack up (``compose up -d --wait``) at session start
 and tears it down (``compose down -v``) at finish — up once, hot across every test, gone at the
 end. ``AIVFS_INTEGRATION=reuse`` instead *reuses* a running stack (bringing one up only if none is
-running) and never tears it down — for fast iteration or CI that owns the stack itself. The Nix
-devshell's lazy ``podman``/``docker`` shim brings the container machine up on first invocation, so
-no manual ``podman machine`` step is needed. Under ``manage``, if a stack is **already running**
+running) and never tears it down — for fast iteration or CI that owns the stack itself. The
+harness runs ``podman compose`` when ``podman`` is on PATH, else ``docker compose``; with
+neither, the session exits with a usage error. The chosen CLI needs a running container runtime
+behind it. Under ``manage``, if a stack is **already running**
 the session prompts (reuse / teardown / abort), because teardown is destructive; with no
 interactive terminal it aborts rather than clobber a stack it did not start.
 
@@ -75,7 +76,7 @@ def _integration_mode() -> str:
 
 
 def _container_cli() -> str | None:
-    """The container CLI to drive compose with (podman preferred; docker is aliased to it)."""
+    """The container CLI to drive compose with: ``podman`` if on PATH, else ``docker``, else ``None``."""
     for cli in ("podman", "docker"):
         if shutil.which(cli):
             return cli

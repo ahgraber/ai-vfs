@@ -61,8 +61,7 @@ _S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 # drivers are installed.  If anything is missing it prints clear actionable
 # guidance and sets `services_ok = False`.
 #
-# **Start the stack before continuing** (podman-first devshell; `docker compose`
-# also works once `DOCKER_HOST` points at the podman/colima socket):
+# **Start the stack before continuing** (`docker compose` works the same way):
 # ```
 # podman compose -f notebooks/docker-compose.yaml up -d postgres minio
 # ```

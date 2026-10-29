@@ -5,15 +5,15 @@ Each suite skips automatically when its service is unreachable, so a partial sta
 
 ## Run
 
-From the Nix devshell, opt in with `AIVFS_INTEGRATION` and the harness owns the stack for the session — it brings the compose stack up, runs every test against it, and tears it down at the end:
+Opt in with `AIVFS_INTEGRATION` and the harness owns the stack for the session — it brings the compose stack up, runs every test against it, and tears it down at the end:
 
 ```sh
 AIVFS_INTEGRATION=1 uv run pytest tests/integration -q
 ```
 
-No `podman` commands, env-var exports, or bucket creation are needed:
+The host needs `podman compose` or `docker compose` with a running container runtime.
+No compose commands, env-var exports, or bucket creation are needed:
 
-- The devshell's lazy `podman`/`docker` shim brings the container machine up on first use (no `podman machine init`/`start`).
 - `conftest.py` runs `compose up -d --wait` at session start and `compose down -v` at session finish.
 - `conftest.py` also defaults the service DSNs and provisions an ephemeral, per-worker S3 bucket, deleting it at the end.
 

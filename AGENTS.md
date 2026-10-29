@@ -95,7 +95,7 @@ For multi-step tasks, state a brief plan defining the step task and associated v
 
 ## Technology & Data Handling Requirements
 
-- Python code runs in the uv-managed environment; dependencies are pinned via uv/lockfiles (pyproject.toml + uv.lock) and honored by Nix devshells — no ad-hoc global installs.
+- Python code runs in the uv-managed environment; dependencies are pinned via uv/lockfiles (pyproject.toml + uv.lock) — no ad-hoc global installs.
 - Default runtime targets CPU-only execution; GPU use requires an explicit cost and ops justification.
 - Storage of raw inputs and derived artifacts must permit replay; blob/object storage locations are recorded alongside metadata.
 - Secret management: Secrets/keys MUST NOT be committed.

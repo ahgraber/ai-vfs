@@ -10,8 +10,7 @@
 #   minio     59000       9000
 #   minio UI  59001       9001
 #
-# Start the demo stack (podman-first devshell; `docker compose` also works once
-# DOCKER_HOST points at the podman/colima socket):
+# Start the demo stack (`docker compose` works the same way):
 #
 #   podman compose -f notebooks/docker-compose.yaml up -d postgres minio
 #
