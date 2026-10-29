@@ -49,11 +49,11 @@ uv sync --extra codemode
 ### Chat demo
 
 A web chat with an agent that works in a VFS, next to a live view of its files and their versions.
-It needs [bun](https://bun.sh) and a local OpenAI-compatible model server, such as LM Studio, Ollama, or mlx, at `OPENAI_BASE_URL`.
+It needs [just](https://just.systems), [bun](https://bun.sh), and a local OpenAI-compatible model server, such as LM Studio, Ollama, or mlx, at `OPENAI_BASE_URL`.
 
 ```bash
-(cd demo/frontend && bun install && bun run build)
-uv run python -m demo.backend
+just demo build
+just demo backend
 # open http://127.0.0.1:7171
 ```
 
@@ -78,13 +78,13 @@ The `docs` dependency group installs great-docs and the [Quarto](https://quarto.
 Run a local docs server:
 
 ```bash
-uv run --group docs great-docs preview
+just docs preview
 ```
 
 Build static docs:
 
 ```bash
-uv run --group docs great-docs build
+just docs build
 ```
 
 Build output is written to `great-docs/_site/`.
@@ -101,23 +101,27 @@ See the `sdd-*` family of [ahgraber/skills: Agent skills](https://github.com/ahg
 Contributions and fixes are welcome.
 Please open issues or pull requests with clear descriptions and tests where appropriate.
 
-### Releasing
-
-This project uses [uv-ship](https://github.com/floRaths/uv-ship) to manage releases.
-Install it as a uv tool:
+Development tasks run through [just](https://just.systems).
+Run `just` to list the recipes and modules, and `just --list <module>` to list a module's recipes:
 
 ```bash
-uv tool install uv-ship
+just sync                # install the project with every optional extra
+just test                # run the test suite; `just test run -n auto` passes pytest arguments
+just test integration    # run the integration suite against a compose stack
+just check               # run the pre-commit hooks on changed files
 ```
 
+### Releasing
+
+This project uses [uv-ship](https://github.com/floRaths/uv-ship) to manage releases; it is in the `dev` dependency group.
 To cut a release:
 
 ```bash
 # do a dry run first!
-uv-ship --dry-run next <major | minor | patch>
+just release dry <major | minor | patch>
 
 # if everything looks good, ship it
-uv-ship next <major | minor | patch>
+just release next <major | minor | patch>
 ```
 
 This bumps the version in `pyproject.toml`, updates `CHANGELOG`, commits, tags, and pushes.

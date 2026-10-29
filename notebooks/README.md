@@ -66,7 +66,7 @@ so both stacks can run simultaneously.
 
 ### Start / stop
 
-These examples use `podman compose`; `docker compose` works the same way.
+The `just notebook` recipes (alias `just nb`) run `podman compose` when `podman` is on PATH, else `docker compose`.
 
 The `mc` bootstrap commands run **inside** the MinIO container, where the S3 API
 listens on `9000`. `59000` is only the host port; use it from the host (e.g. the
@@ -74,22 +74,19 @@ notebook's `AWS_ENDPOINT_URL_S3`), not inside `exec`.
 
 ```bash
 # Start Postgres + MinIO
-podman compose -f notebooks/docker-compose.yaml up -d postgres minio
+just nb up
 
 # One-time MinIO bucket bootstrap (runs inside the container → port 9000)
-podman compose -f notebooks/docker-compose.yaml exec minio \
-    mc alias set demo http://localhost:9000 minioadmin minioadmin
-podman compose -f notebooks/docker-compose.yaml exec minio \
-    mc mb -p demo/aivfs-demo
+just nb bucket
 
 # Migrate the Postgres schema (notebook 02 runs this itself; migration 0002 creates pg_trgm)
 AIFS_METADATA_STORE_URI='postgresql://aivfs:aivfs@localhost:55432/aivfs' ai-vfs-migrate
 
 # Start optional MongoDB
-podman compose -f notebooks/docker-compose.yaml --profile mongo up -d mongo
+just nb mongo
 
 # Tear down (removes volumes)
-podman compose -f notebooks/docker-compose.yaml down -v
+just nb down
 ```
 
 ### Environment variables for notebook 02

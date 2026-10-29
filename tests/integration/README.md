@@ -8,8 +8,10 @@ Each suite skips automatically when its service is unreachable, so a partial sta
 Opt in with `AIVFS_INTEGRATION` and the harness owns the stack for the session — it brings the compose stack up, runs every test against it, and tears it down at the end:
 
 ```sh
-AIVFS_INTEGRATION=1 uv run pytest tests/integration -q
+just test integration -q
 ```
+
+`just test integration` sets `AIVFS_INTEGRATION=1` and runs `uv run pytest tests/integration`.
 
 The host needs `podman compose` or `docker compose` with a running container runtime.
 No compose commands, env-var exports, or bucket creation are needed:
@@ -30,7 +32,7 @@ AIVFS_INTEGRATION=reuse uv run pytest tests/integration -q
 Without `AIVFS_INTEGRATION`, the harness manages nothing — it points at whatever is reachable and skips the rest:
 
 ```sh
-uv run pytest tests/integration -q
+just test run tests/integration -q
 ```
 
 Export the matching env vars to target services you manage yourself; `setdefault` means your values take precedence, and an explicit `AIVFS_TEST_S3_BUCKET` is left unmanaged (conftest neither creates nor deletes it).
@@ -45,7 +47,7 @@ To bring the stack up manually for inspection or fast iteration (e.g. keeping it
 
 ```sh
 podman compose -f tests/integration/docker-compose.yaml up -d
-uv run pytest tests/integration -q
+just test run tests/integration -q
 podman compose -f tests/integration/docker-compose.yaml down -v
 ```
 
@@ -56,5 +58,5 @@ See `docker-compose.yaml` for full service definitions and port mappings.
 The integration tests are compatible with `pytest-xdist`; each worker provisions its own bucket/database namespace to avoid collisions:
 
 ```sh
-AIVFS_INTEGRATION=1 uv run pytest -n auto tests/integration -q
+just test integration -n auto -q
 ```

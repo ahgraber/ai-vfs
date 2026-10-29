@@ -160,12 +160,13 @@ The code comes back to the spec when the spec sentence traces to a story, the no
 
 ## Testing
 
-- Run tests via `uv run pytest`.
+- Run tests via `just test`, which wraps `uv run pytest`; `just test run <args>` passes pytest arguments.
   The `testpaths` config covers both roots — `tests/` (the library) and `demo/tests/` (the demo).
   Pass an explicit path only to scope a run.
   A bare `pytest` runs everything **except** `isolate`-marked tests, which are excluded by default (`addopts = -m 'not isolate'`); if any were excluded, the run prints a reminder of how to run them.
-- For parallel execution, use `pytest-xdist`: `uv run pytest -n auto` (the `not isolate` default already applies).
-- Tests marked `isolate` (subprocess lifecycle with `pytest-isolate`) are incompatible with xdist and excluded by default; run them separately: `uv run pytest -m isolate` (the explicit `-m` overrides the default).
+- For parallel execution, use `pytest-xdist`: `just test run -n auto` (the `not isolate` default already applies).
+- Tests marked `isolate` (subprocess lifecycle with `pytest-isolate`) are incompatible with xdist and excluded by default; run them separately: `just test isolate` (the explicit `-m` overrides the default).
+- Run the integration suite with `just test integration`; see `tests/integration/README.md`.
 - Do not use `pytest-run-parallel` — it is a thread-safety stress tester (runs the same test N times in N threads), not a test suite parallelizer.
 
 ### Resource leak detection with pyleak
@@ -194,4 +195,4 @@ Existing examples: `test_execute.py`, `test_boundary_hardening.py`, `test_sqlite
 
 - The sandbox may not be able to run `uv sync` or read `.env` / `.env.example` (permission errors) — attempt the command first rather than assuming failure.
 - Delegate to the user only if a command actually fails on a permission or missing-tool error.
-  Describe the exact command to run (e.g., `uv run pytest tests/...`).
+  Describe the exact command to run (e.g., `just test run tests/...`).

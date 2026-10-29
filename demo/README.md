@@ -61,7 +61,7 @@ Dispatch is by extension because it is authoritative on upload and is the only k
 - The code-mode extras: `uv sync --extra codemode` (from the repo root).
 - A local OpenAI-compatible model (LM Studio / Ollama / mlx) reachable at `OPENAI_BASE_URL`.
   The chat needs it; the UI and introspection endpoints load without it.
-- Node/bun for the one-time frontend build.
+- Node/bun for the one-time frontend build, and [just](https://just.systems) to run the recipes below.
 
 ## Run it
 
@@ -69,10 +69,10 @@ Build the SPA once, then start the server — one process serves everything:
 
 ```bash
 # 1. build the frontend into backend/static/
-cd demo/frontend && bun install && bun run build && cd ../..
+just demo build
 
-# 2. run the server (from the repo root)
-uv run python -m demo.backend
+# 2. run the server
+just demo backend
 # → http://127.0.0.1:7171
 ```
 
@@ -81,8 +81,8 @@ uv run python -m demo.backend
 For hot-reload while editing the UI, run the two dev servers side by side; Vite proxies `/api` to the backend:
 
 ```bash
-uv run python -m demo.backend        # terminal 1 — API on :7171
-cd demo/frontend && bun run dev       # terminal 2 — UI on :5173 (proxies /api)
+just demo backend     # terminal 1 — API on :7171
+just demo frontend    # terminal 2 — UI on :5173 (proxies /api)
 ```
 
 ## Configuration

@@ -61,18 +61,13 @@ _S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 # drivers are installed.  If anything is missing it prints clear actionable
 # guidance and sets `services_ok = False`.
 #
-# **Start the stack before continuing** (`docker compose` works the same way):
+# **Start the stack before continuing** (see `notebooks/README.md`):
 # ```
-# podman compose -f notebooks/docker-compose.yaml up -d postgres minio
+# just nb up
 # ```
-# One-time MinIO bucket bootstrap (run once after first `up -d`). The `mc`
-# commands run *inside* the container, where MinIO listens on 9000 — not the
-# 59000 host port:
+# One-time MinIO bucket bootstrap (run once after the first `up`):
 # ```
-# podman compose -f notebooks/docker-compose.yaml exec minio \
-#     mc alias set demo http://localhost:9000 minioadmin minioadmin
-# podman compose -f notebooks/docker-compose.yaml exec minio \
-#     mc mb -p demo/aivfs-demo
+# just nb bucket
 # ```
 #
 # | Service    | Host port | Notes                    |
@@ -120,7 +115,7 @@ if missing_services or missing_drivers:
         for s in missing_services:
             print(f"  {s}")
         print("\nStart with:")
-        print("  podman compose -f notebooks/docker-compose.yaml up -d postgres minio")
+        print("  just nb up")
     if missing_drivers:
         print("\nMissing Python drivers:")
         for d in missing_drivers:
