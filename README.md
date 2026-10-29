@@ -63,7 +63,7 @@ just demo backend
 
 [`notebooks/01_vfs_tour.py`](notebooks/01_vfs_tour.py) walks through the API on SQLite and local files, with no other services.
 Open it in VS Code and run the cells in order.
-[`notebooks/README.md`](notebooks/README.md) describes the other notebooks, how to run them in Jupyter, and the PostgreSQL and MinIO stack that the remote-store notebook uses.
+[`notebooks/README.md`](notebooks/README.md) describes the other notebooks, how to run them in Jupyter, and the PostgreSQL and RustFS (S3) stack that the remote-store notebook uses.
 
 ## References
 

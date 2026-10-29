@@ -7,7 +7,7 @@ Hands-on demos for the ai-vfs library.
 | File                         | Description                                          | Infrastructure           |
 | ---------------------------- | ---------------------------------------------------- | ------------------------ |
 | `01_vfs_tour.py`             | Full VFS API walkthrough                             | None (SQLite + local FS) |
-| `02_remote_backends.py`      | Postgres + MinIO tour                                | Demo stack required      |
+| `02_remote_backends.py`      | Postgres + RustFS (S3) tour                          | Notebook stack required  |
 | `03_pydantic_ai_codemode.py` | Sandbox execute + native write as a pydantic-ai tool | None (SQLite + local FS) |
 
 `langgraph_smoke.py` is a smoke test of the public surface from a LangGraph node,
@@ -50,33 +50,32 @@ uv run jupytext --to ipynb --execute \
 `pydantic-monty` is in the `monty` extra; run `uv sync --extra monty` so the Monty sandbox cells run.
 No `.ipynb` is committed — the `#%%` `.py` file is the canonical artifact.
 
-## Demo stack (notebook 02)
+## Notebook stack (notebook 02)
 
 ### Port table
 
-| Service    | Demo host port | Test host port | Notes            |
-| ---------- | -------------- | -------------- | ---------------- |
-| PostgreSQL | 55432          | 5432           | `pg_trgm` FTS    |
-| MinIO API  | 59000          | 9000           | S3-compatible    |
-| MinIO UI   | 59001          | 9001           | browser console  |
-| MongoDB    | 57017          | 27017          | optional profile |
+| Service    | Notebook port | Test host port | Notes            |
+| ---------- | ------------- | -------------- | ---------------- |
+| PostgreSQL | 55432         | 5432           | `pg_trgm` FTS    |
+| RustFS API | 59000         | 9000           | S3-compatible    |
+| RustFS UI  | 59001         | —              | browser console  |
+| MongoDB    | 57017         | 27017          | optional profile |
 
-The demo ports are intentionally different from `tests/integration/docker-compose.yaml`
+The notebook ports are intentionally different from `tests/integration/docker-compose.yaml`
 so both stacks can run simultaneously.
 
 ### Start / stop
 
 The `just notebook` recipes (alias `just nb`) run `podman compose` when `podman` is on PATH, else `docker compose`.
 
-The `mc` bootstrap commands run **inside** the MinIO container, where the S3 API
-listens on `9000`. `59000` is only the host port; use it from the host (e.g. the
-notebook's `AWS_ENDPOINT_URL_S3`), not inside `exec`.
+The RustFS image has no S3 client, so `just nb bucket` creates the bucket from the host with a
+SigV4-signed S3 `PUT` to port `59000`, using the host's `curl` (7.75 or later).
 
 ```bash
-# Start Postgres + MinIO
+# Start Postgres + RustFS
 just nb up
 
-# One-time MinIO bucket bootstrap (runs inside the container → port 9000)
+# One-time bucket bootstrap (safe to re-run)
 just nb bucket
 
 # Migrate the Postgres schema (notebook 02 runs this itself; migration 0002 creates pg_trgm)
@@ -94,8 +93,8 @@ just nb down
 ```bash
 export AIFS_METADATA_STORE_URI='postgresql://aivfs:aivfs@localhost:55432/aivfs'
 export AIFS_BLOB_STORE_URI='s3://aivfs-demo'
-export AWS_ACCESS_KEY_ID='minioadmin'
-export AWS_SECRET_ACCESS_KEY='minioadmin'
+export AWS_ACCESS_KEY_ID='rustfsadmin'
+export AWS_SECRET_ACCESS_KEY='rustfsadmin'
 export AWS_ENDPOINT_URL_S3='http://localhost:59000'
 export AWS_REGION='us-east-1'
 ```

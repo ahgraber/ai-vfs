@@ -11,14 +11,22 @@ bucket_name := 'aivfs-demo'
 default:
     @just --list notebook
 
-# Start the Postgres and MinIO containers.
+# Start the Postgres and RustFS containers.
 up:
-    {{ compose }} up -d --wait postgres minio
+    {{ compose }} up -d --wait postgres rustfs
 
-# Create the MinIO bucket notebook 02 uses. Run once after the first `up`.
+# Create the S3 bucket notebook 02 uses, with a SigV4-signed PUT from the host (the RustFS image
+# has no S3 client). Safe to re-run: an existing bucket (409) counts as success.
 bucket:
-    {{ compose }} exec minio mc alias set demo http://localhost:9000 minioadmin minioadmin
-    {{ compose }} exec minio mc mb -p demo/{{ bucket_name }}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    creds='rustfsadmin:rustfsadmin' # gitleaks:allow (local RustFS defaults, set in docker-compose.yaml)
+    status="$(curl -sS -o /dev/null -w '%{http_code}' --aws-sigv4 'aws:amz:us-east-1:s3' \
+        --user "${creds}" -X PUT http://localhost:59000/{{ bucket_name }})"
+    case "${status}" in
+        200 | 409) echo "bucket {{ bucket_name }} is ready" ;;
+        *) echo "creating bucket {{ bucket_name }} failed: HTTP ${status}" >&2; exit 1 ;;
+    esac
 
 # Start the optional MongoDB container.
 mongo:

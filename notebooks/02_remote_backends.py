@@ -1,7 +1,7 @@
 # %% [markdown]
 # # ai-vfs — Remote Backends Demo
 #
-# The same VFS API but constructed against **PostgreSQL + MinIO** from the demo
+# The same VFS API but constructed against **PostgreSQL + RustFS (S3)** from the demo
 # Docker Compose stack in `notebooks/docker-compose.yaml`.
 #
 # **Run model:** open in VS Code Interactive or Jupyter and execute cells
@@ -13,8 +13,8 @@
 # ```
 # AIFS_METADATA_STORE_URI=postgresql://aivfs:aivfs@localhost:55432/aivfs
 # AIFS_BLOB_STORE_URI=s3://aivfs-demo
-# AWS_ACCESS_KEY_ID=minioadmin
-# AWS_SECRET_ACCESS_KEY=minioadmin
+# AWS_ACCESS_KEY_ID=rustfsadmin
+# AWS_SECRET_ACCESS_KEY=rustfsadmin
 # AWS_ENDPOINT_URL_S3=http://localhost:59000
 # AWS_REGION=us-east-1
 # ```
@@ -41,12 +41,12 @@ HAS_AIOBOTOCORE: bool = importlib.util.find_spec("aiobotocore") is not None
 # NoCredentialsError against the cached, credential-less client.
 os.environ.setdefault("AIFS_METADATA_STORE_URI", "postgresql://aivfs:aivfs@localhost:55432/aivfs")
 os.environ.setdefault("AIFS_BLOB_STORE_URI", "s3://aivfs-demo")
-os.environ.setdefault("AWS_ACCESS_KEY_ID", "minioadmin")
-os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "minioadmin")
+os.environ.setdefault("AWS_ACCESS_KEY_ID", "rustfsadmin")
+os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "rustfsadmin")
 os.environ.setdefault("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 os.environ.setdefault("AWS_REGION", "us-east-1")
 
-# Demo stack connection parameters (match docker-compose.yaml host ports).
+# Notebook stack connection parameters (match docker-compose.yaml host ports).
 _PG_URI = os.environ.get(
     "AIFS_METADATA_STORE_URI",
     "postgresql://aivfs:aivfs@localhost:55432/aivfs",
@@ -57,7 +57,7 @@ _S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 # %% [markdown]
 # ## Connectivity probe
 #
-# This cell checks that the demo stack is reachable and that the optional async
+# This cell checks that the notebook stack is reachable and that the optional async
 # drivers are installed.  If anything is missing it prints clear actionable
 # guidance and sets `services_ok = False`.
 #
@@ -65,7 +65,7 @@ _S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 # ```
 # just nb up
 # ```
-# One-time MinIO bucket bootstrap (run once after the first `up`):
+# One-time bucket bootstrap (run once after the first `up`):
 # ```
 # just nb bucket
 # ```
@@ -73,8 +73,8 @@ _S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 # | Service    | Host port | Notes                    |
 # |------------|-----------|--------------------------|
 # | PostgreSQL | 55432     | `pg_trgm` FTS extension  |
-# | MinIO API  | 59000     | S3-compatible object store|
-# | MinIO UI   | 59001     | browser console          |
+# | RustFS API | 59000     | S3-compatible object store|
+# | RustFS UI  | 59001     | browser console          |
 #
 # If this cell reports services are down, **stop here** — subsequent cells will
 # fail with connection errors.
@@ -94,13 +94,13 @@ async def _tcp_ok(host: str, port: int) -> bool:
 
 
 pg_up = await _tcp_ok("127.0.0.1", 55432)
-minio_up = await _tcp_ok("127.0.0.1", 59000)
+s3_up = await _tcp_ok("127.0.0.1", 59000)
 
 missing_services = []
 if not pg_up:
     missing_services.append("postgres:55432")
-if not minio_up:
-    missing_services.append("minio:59000")
+if not s3_up:
+    missing_services.append("rustfs:59000")
 
 missing_drivers = []
 if not HAS_ASYNCPG:
@@ -109,7 +109,7 @@ if not HAS_AIOBOTOCORE:
     missing_drivers.append("aiobotocore  →  uv sync --extra s3")
 
 if missing_services or missing_drivers:
-    print("Demo stack not fully available — stop here and fix before continuing.\n")
+    print("Notebook stack not fully available — stop here and fix before continuing.\n")
     if missing_services:
         print("Services not reachable:")
         for s in missing_services:
@@ -123,7 +123,7 @@ if missing_services or missing_drivers:
     services_ok = False
 else:
     print(f"Postgres  : reachable ({_PG_URI.rsplit('@', 1)[-1]})")
-    print(f"MinIO     : reachable ({_S3_ENDPOINT}  bucket={_S3_BUCKET})")
+    print(f"RustFS    : reachable ({_S3_ENDPOINT}  bucket={_S3_BUCKET})")
     services_ok = True
 
 # %% [markdown]
@@ -178,9 +178,9 @@ print(f"admin     : {admin_id}")
 # %% [markdown]
 # ## Files & Versions — S3 blob round-trip
 #
-# The write path computes a BLAKE3 hash client-side, PUT the blob to MinIO via
+# The write path computes a BLAKE3 hash client-side, PUT the blob to RustFS via
 # the S3 API, and records the version in Postgres.  Read resolves the hash from
-# Postgres then GETs the blob from MinIO — a full round-trip through both backends.
+# Postgres then GETs the blob from RustFS — a full round-trip through both backends.
 # Try changing the content bytes and re-running both cells to watch versions
 # accumulate in Postgres.
 
@@ -191,7 +191,7 @@ v1 = await vfs.write(
     data=b"Hello from S3!\n",
     principal_id=admin_id,
 )
-print(f"write v{v1.version_number}  hash={v1.content_hash[:12]}…  (blob stored in MinIO)")
+print(f"write v{v1.version_number}  hash={v1.content_hash[:12]}…  (blob stored in RustFS)")
 
 # %%
 content = await vfs.read(
@@ -200,7 +200,7 @@ content = await vfs.read(
     principal_id=admin_id,
 )
 print(f"read      : {content!r}")
-# Prove the full Postgres → MinIO round-trip returned the original bytes.
+# Prove the full Postgres → RustFS round-trip returned the original bytes.
 round_trip_ok = content == b"Hello from S3!\n"
 print(f"round-trip: content == original → {round_trip_ok}")
 
@@ -210,7 +210,7 @@ v2 = await vfs.write(
     data=b"Updated in S3!\n",
     principal_id=admin_id,
 )
-print(f"write v{v2.version_number}  hash={v2.content_hash[:12]}…  (new blob in MinIO)")
+print(f"write v{v2.version_number}  hash={v2.content_hash[:12]}…  (new blob in RustFS)")
 
 history = await vfs.versions(
     "/remote/hello.txt",

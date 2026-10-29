@@ -1,8 +1,8 @@
 # ai-vfs task runner. Run `just` to list recipes and modules, and `just --list <module>` to list
 # a module's recipes. Module recipes live in just/ and run from the repository root.
 #
-# Requires: uv, prek (check), bun (demo frontend), and a compose CLI with a running
-# container runtime (integration tests, notebook stack).
+# Requires: uv, prek (check), bun (demo frontend), curl (notebook bucket), and a compose CLI with
+# a running container runtime (integration tests, notebook stack).
 
 # List available recipes and modules.
 default:
