@@ -26,6 +26,7 @@ import asyncio
 import importlib.util
 import logging
 import os
+from urllib.parse import urlsplit
 
 from vfs.models import FullTextMatchMode, SearchType
 
@@ -46,13 +47,10 @@ os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "rustfsadmin")
 os.environ.setdefault("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
 os.environ.setdefault("AWS_REGION", "us-east-1")
 
-# Notebook stack connection parameters (match docker-compose.yaml host ports).
-_PG_URI = os.environ.get(
-    "AIFS_METADATA_STORE_URI",
-    "postgresql://aivfs:aivfs@localhost:55432/aivfs",
-)
-_S3_BUCKET = os.environ.get("AIFS_BLOB_STORE_URI", "s3://aivfs-demo")
-_S3_ENDPOINT = os.environ.get("AWS_ENDPOINT_URL_S3", "http://localhost:59000")
+# Connection parameters the cells below use; the defaults above match docker-compose.yaml.
+_PG_URI = os.environ["AIFS_METADATA_STORE_URI"]
+_S3_BUCKET = os.environ["AIFS_BLOB_STORE_URI"]
+_S3_ENDPOINT = os.environ["AWS_ENDPOINT_URL_S3"]
 
 # %% [markdown]
 # ## Connectivity probe
@@ -93,14 +91,39 @@ async def _tcp_ok(host: str, port: int) -> bool:
         return True
 
 
-pg_up = await _tcp_ok("127.0.0.1", 55432)
-s3_up = await _tcp_ok("127.0.0.1", 59000)
+def _host_port(url: str, *, default_port: int) -> tuple[str, int]:
+    """Return the host and port a connection URL points at, for the TCP probe."""
+    parts = urlsplit(url)
+    return parts.hostname or "localhost", parts.port or default_port
+
+
+async def _bucket_exists(bucket: str) -> bool:
+    """Return True when S3 reports the bucket exists and the AWS_* credentials can reach it."""
+    from aiobotocore.session import get_session
+    from botocore.exceptions import ClientError
+
+    # Endpoint, credentials, and region come from the AWS_* variables set above, as for the VFS.
+    async with get_session().create_client("s3") as client:
+        try:
+            await client.head_bucket(Bucket=bucket)
+        except ClientError:
+            return False
+    return True
+
+
+# Probe the endpoints the VFS will use, so an exported override is checked too.
+pg_host, pg_port = _host_port(_PG_URI, default_port=5432)
+s3_host, s3_port = _host_port(_S3_ENDPOINT, default_port=443 if _S3_ENDPOINT.startswith("https") else 80)
+pg_up = await _tcp_ok(pg_host, pg_port)
+s3_up = await _tcp_ok(s3_host, s3_port)
+bucket_name = urlsplit(_S3_BUCKET).netloc
+bucket_ok = s3_up and HAS_AIOBOTOCORE and await _bucket_exists(bucket_name)
 
 missing_services = []
 if not pg_up:
-    missing_services.append("postgres:55432")
+    missing_services.append(f"postgres at {pg_host}:{pg_port}")
 if not s3_up:
-    missing_services.append("rustfs:59000")
+    missing_services.append(f"S3 at {s3_host}:{s3_port}")
 
 missing_drivers = []
 if not HAS_ASYNCPG:
@@ -108,7 +131,7 @@ if not HAS_ASYNCPG:
 if not HAS_AIOBOTOCORE:
     missing_drivers.append("aiobotocore  →  uv sync --extra s3")
 
-if missing_services or missing_drivers:
+if missing_services or missing_drivers or not bucket_ok:
     print("Notebook stack not fully available — stop here and fix before continuing.\n")
     if missing_services:
         print("Services not reachable:")
@@ -120,6 +143,9 @@ if missing_services or missing_drivers:
         print("\nMissing Python drivers:")
         for d in missing_drivers:
             print(f"  {d}")
+    if s3_up and HAS_AIOBOTOCORE and not bucket_ok:
+        print(f"\nBucket {bucket_name!r} not found. Create it with:")
+        print("  just nb bucket")
     services_ok = False
 else:
     print(f"Postgres  : reachable ({_PG_URI.rsplit('@', 1)[-1]})")
