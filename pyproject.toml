@@ -44,7 +44,10 @@ s3 = ["aiobotocore>=2.15.0"]
 # Execution providers (code-mode sandboxes). Optional — the VFS layer runs standalone;
 # providers resolve lazily by name (see vfs.execution.registry) and a missing extra raises
 # an actionable install hint. `codemode` is the umbrella over every sandbox.
-monty = ["pydantic-monty>=0.0.18"]
+# pydantic-monty 0.0.19 replaced the `Monty(code)` constructor that vfs.execution.monty_provider
+# uses; the cap holds pydantic-ai-harness below 0.59.0 (GHSA-3589-pxp7-3gj8) until the provider
+# is ported to the current API.
+monty = ["pydantic-monty>=0.0.18,<0.0.19"]
 just-bash = ["just-bash>=0.2.1"]
 codemode = ["ai-vfs[monty,just-bash]", "pydantic-ai-harness[code-mode]>=0.7.0"]
 
@@ -56,7 +59,7 @@ dev = [
     "defusedxml>=0.7.1",
     "fastapi>=0.138.0",
     "liteparse>=2.4.0",
-    "mlflow>=3.6.0,<3.14.0",
+    "mlflow>=3.17.2",
     "openpyxl>=3.1.5",
     "opentelemetry-exporter-otlp-proto-http>=1.40.0",
     "pydantic-ai>=2.1",
