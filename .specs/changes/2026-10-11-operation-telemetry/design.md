@@ -112,6 +112,8 @@ A public field is the simplest way to carry it from the provider to `vfs.execute
 **Chosen:** one test module lists every public callable attribute of `VFS` at runtime (names without a leading underscore, `callable(getattr(VFS, name))`), whatever its shape: coroutine function, async generator, or plain method.
 Each name must appear in exactly one of two tables: an exemption list that equals the spec's (`initialize`, `close`, `iter_list`, `iter_children`, `iter_search`, `iter_versions`), or a table of call recipes, one per traced method, each a coroutine that makes a valid call on a prepared VFS.
 The test fails when a name is in neither table, and for each recipe it asserts that the call created one span with the method's span name.
+A recipe for a method with an argument check or a permission check also carries a refused call, and the test asserts that it creates one span with error status and `error.type`.
+The methods that have no such check (`run_gc`, `repair_blob_registry`, `resolve_name`, `create_principal`, `create_namespace`) are listed in the test, so a recipe without a refused call is a recorded choice.
 
 **Rationale:** the test checks behavior (a span exists), not the decorator's presence, so it survives a later change of mechanism.
 A new public method fails the test until someone writes its recipe, which is the moment to decide whether it is traced or exempt.
@@ -131,9 +133,8 @@ The page covers:
 1. ai-vfs uses only the OpenTelemetry API; install and configure the SDK in the host, for example with `opentelemetry-instrument` and the standard `OTEL_*` variables (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`).
    `AIFS_OTEL_ENABLED=false` turns ai-vfs telemetry off without touching the host's.
 2. The span names, the attributes, and the child-span rule.
-   An `execute` trace holds a nested `vfs.require_permission` span for the session's check on `cwd`, so `require_permission` series include one call per run.
 3. The metrics and their attributes.
-4. The full list of `error.type` values, in two tables: the exception class names for calls that raise, and the `ExecutionResult.error_type` codes for failed runs, with what each means.
+4. The full list of `error.type` values, in two tables: the exception class names for calls that raise (`PathRefusedError` included), and the `ExecutionResult.error_type` codes for failed runs (`path_refused` included), with what each means.
 5. "Non-zero exits count as errors": why, and how to exclude `nonzero_exit` from an alert.
    First an error-rate query clause (`error.type != "nonzero_exit"`), then a collector transform processor example.
    The SDK cannot do this: metric views filter attributes by key, not value, and a span processor cannot change a finished span's status.
@@ -169,6 +170,55 @@ The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
 
 **Rationale:** the project's rule is that a failing test is not changed to make it pass.
 These tests fail because the specified behavior changed, not because the code is wrong, so the change is recorded here with the requirement that caused it.
+
+### Decision: PermissionChecksInsideTheCall
+
+**Chosen:** `execute` checks both grants on `cwd` itself, through the private permission check that every other operation uses: `execute`, then, after the provider resolves, `read`.
+It then binds its session to `cwd` through a package-private `Session` constructor that makes no check, and does not call `Session.cd`.
+Both checks run inside the `vfs.execute` span, so their store calls are its child spans, and a run creates no `vfs.require_permission` span of its own.
+
+**Rationale:** a span counts one call that a caller made.
+`Session.cd` is a client of the public `VFS` surface, so it checks through the traced `require_permission`, and a run that binds its session with `cd` reports its own setup step as a second operation.
+That inflates `require_permission` series by one call per run, and a run refused for lack of read on `cwd` counts as two failed operations.
+`execute` was the only operation that called a public `VFS` method for its own work; every other operation's checks appear as store child spans.
+The read check stays after provider resolution, so the order of caller-side errors does not change (execution `VfsExecutePermission`).
+The two checks call the same function on the same path as `cd` did: a canonical `cwd` resolves to itself, and both forms add the trailing `/`.
+
+**Alternatives considered:**
+
+- Keep `cd` and document the extra measurement in the guide: keeps one code path for the read check, but every deployment then reads `require_permission` counts that mix caller checks with run setup.
+- Call the public `require_permission(operation="execute")`, which checks both grants: one call, but it is traced, so it creates the same nested span.
+- A public `cwd` parameter on `Session`: gives every caller a session in a directory it may not read.
+  Each session call checks its own permissions, so this is no hole, but it is a public contract that no story asks for.
+
+The binding without a check holds only while the `read` check on `cwd` gates entry and does not confine what a run may touch (execution `VfsExecutePermission`: sandbox access is not confined to `cwd`).
+
+### Decision: RefusalIsAVfsError
+
+**Chosen:** `PathRefusedError` subclasses both `VFSError` and `ValueError`, and the `vfs` package exports it.
+`VfsExecuteErrorTranslation` gives it the row `"path_refused"`.
+
+**Rationale:** under `error.type`, the class name is a value operators see on spans and measurements, so it needs a stable public name.
+As a `VFSError`, it falls under the rule that every VFS error class has its own `error_type`: an uncaught refusal in a Monty run reports `path_refused`, not the generic `provider_error`.
+Callers that catch a refusal as `ValueError` keep working.
+A Monty script still sees a `ValueError`, because Monty turns a custom exception into its nearest built-in type.
+The just-bash adapter converts a refusal before its handler that ends the run on a VFS error, so a refusal still fails only its command.
+
+**Alternatives considered:**
+
+- Export it as a `ValueError` only: a stable name, but a Monty refusal keeps reporting `provider_error`.
+- Leave it unexported: the guide would list an `error.type` value that callers cannot import.
+
+## Spec Changes
+
+- `OTelSpansOnAllOperations`: add the sentence that a call's own permission checks create no other operation span, and scenarios `ExecuteChecksInsideItsOwnSpan` and `ReadRefusalOnCwdCountedOnce`.
+  Source: `PermissionChecksInsideTheCall`, decided with the user on 2026-11-03.
+- `OTelSpansOnAllOperations`: add scenario `RefusedCallsTraced`.
+  Source: the refused-call variant of the coverage test, decided with the user on 2026-11-03.
+- `VfsExecuteErrorTranslation` (execution): add the `PathRefusedError` row and scenario `RefusalTranslated`.
+  Source: `RefusalIsAVfsError`, decided with the user on 2026-11-03.
+- `PathRefusedErrorClass` (file-operations): new requirement.
+  Source: `RefusalIsAVfsError`, decided with the user on 2026-11-03.
 
 ## Architecture
 

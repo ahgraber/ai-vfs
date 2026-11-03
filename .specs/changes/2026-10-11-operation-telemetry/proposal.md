@@ -57,6 +57,8 @@ Ladders to `NORTH-STAR.md` through `operator-traces-admin-changes`: it keeps tha
 - **execution**, `ExecutionProtocol`: `ExecutionResult` gains `exit_code: int | None`.
   It holds the script's exit status whenever a run ends because the script exited, `0` included, and is `None` otherwise or for a provider whose scripts have no exit status (Monty).
   It is built before the observability items that read it.
+- **execution**, `VfsExecuteErrorTranslation`, and **file-operations**, a new `PathRefusedErrorClass`: the path-refusal error becomes a public `VFSError` that is also a `ValueError`, with its own `error_type`, `"path_refused"`.
+- **observability**, `OTelSpansOnAllOperations`: `execute` makes its permission checks inside its own span, so a run creates no nested `vfs.require_permission` span.
 - **documentation**: a short guide that tells a host how to receive ai-vfs telemetry.
   The host installs and configures the OpenTelemetry SDK, for example with the standard `OTEL_*` environment variables.
   The guide lists the span names, the metrics, and their attributes.
@@ -138,24 +140,20 @@ The first edits `OTelSpansOnAllOperations` and adds `lookup`, which takes sandbo
 - 2026-10-11 A `copy` or `move` span carries the destination as `vfs.path`, as the audit log records it, and the source as `vfs.source_path`.
   Decided with the user.
 
+- 2026-11-03 One permission operation per `execute`: `execute` checks `execute` and `read` on `cwd` inside its own span, through the same private check as every other operation, and binds its session without `cd`.
+  A run then creates no nested `vfs.require_permission` span, and a run refused for lack of read on `cwd` counts as one failed call.
+  The user approved it on the condition that no other operation calls a public `VFS` method for its own work; a search of the library confirmed that `execute` was the only one.
+  Decided with the user.
+
+- 2026-11-03 The path-refusal error: `PathRefusedError` becomes a subclass of both `VFSError` and `ValueError`, the `vfs` package exports it, and `VfsExecuteErrorTranslation` gives it `error_type="path_refused"`, in this change.
+  Decided with the user.
+
+- 2026-11-03 The coverage test gives each recipe for a method with an argument or permission check a refused call, and asserts one span with `error.type` for it.
+  Decided with the user.
+
+- 2026-11-03 `vfs.path` on a non-canonical argument: each attribute helper validates the path before it computes anything, so the span of a refused call carries `error.type="ValueError"` and no `vfs.path` (design `TracedDecorator`).
+  The user was told of this reading on 2026-11-03 and did not ask for the caller's argument to be recorded.
+
 ## Open Questions
 
-- **One permission check per `execute`.**
-  Today an `execute` run records two operations: its own `vfs.execute` span and a nested `vfs.require_permission` span, because the session it builds checks read on `cwd` through `cd`.
-  The protocol-surface-cleanup decision of 2026-10-10 that produced this scoped the operation-metric tests; it did not decide that a run should be two operations.
-  Under this change every `require_permission` call is a span and a histogram series, so the nested check inflates `require_permission` counts in every deployment.
-  `require_permission(operation="execute")` already checks `execute` and then `read` on `cwd` (protocol-surface-cleanup, decided with the user on 2026-10-12).
-  Recommendation: `execute` makes that same two-grant check once, inside its own span, and binds the session without a second check.
-  This is an observable change (span tree, metric series), so it needs a dated user decision.
-- **A public name for the refusal error.**
-  protocol-surface-cleanup raises every refusal of an operation on well-formed paths (a write into the trash, a directory moved into itself, a search scope that names a file) as one `ValueError` subtype, `PathRefusedError`, in `vfs.errors`, not exported.
-  Under `error.type` its class name becomes an observable value, so decide whether to export it under a stable name and list it in the guide.
-  Decide also whether it joins the `VFSError` hierarchy.
-  It is a `ValueError`, not a `VFSError`, so `VfsExecuteErrorTranslation` has no row for it: a Monty script that does not catch a refusal ends with `error_type="provider_error"` and the `ValueError` message, while every other uncaught VFS error gets its own `error_type`.
-  The just-bash adapter fails only the refusing command, so it reports no `error_type` for a refusal (execution `JustBashProvider`).
-  Library callers catch it today as `ValueError`; a class that is both a `VFSError` and a `ValueError` would keep them working.
-- **A refused variant in the coverage test.**
-  `ArgumentErrorTraced` is evidenced by one `read` scenario.
-  Give each coverage recipe a refused-argument variant that asserts one span with `error.type` set, so "the span covers the whole call" is checked for every traced method.
-- **`vfs.path` on a non-canonical argument** (minor).
-  Either record the caller's argument as passed, or validate before recording; only the common-prefix helper must validate first.
+None.

@@ -12,12 +12,17 @@ Write each test before the implementation task it covers; a test marked "passes 
 
 ## 1. Spec gate
 
-- [ ] 1.1 Copy `ExecutionProtocol` (execution), `OTelSpansOnAllOperations`, and `OTelMetrics` (observability) again from the synced baseline.
+- [x] 1.1 Copy `ExecutionProtocol` (execution), `OTelSpansOnAllOperations`, and `OTelMetrics` (observability) again from the synced baseline.
   Re-apply this change's edits: the `exit_code` field, sentence, and scenarios; the span rule; the attribute, failure, and cancellation clauses; the scenarios; and the `modified-removes` markers (design Risks).
-- [ ] 1.2 Run `uv run --quiet ~/.claude/skills/sdd-sync/scripts/check_modified_completeness.py` on a copy of `.specs` holding only this change, and `check_spec_format.py` on the delta specs.
+  Result (2026-11-03): the baseline text replaced four inherited scenarios (`ChildSpans`, `ChildSpansSameOnEveryBackend`, `ExecuteListingSpan`, `ExecuteLongListingSpans`), the keyword-only `execute` signature, the timeout parenthetical, and two reworded `ExecutionProtocol` sentences, and added `ProviderReceivesArgumentsByName`.
+  `OTelMetrics` had not drifted.
+  A diff against the baseline now shows only this change's edits.
+- [x] 1.2 Run `uv run --quiet ~/.claude/skills/sdd-sync/scripts/check_modified_completeness.py` on a copy of `.specs` holding only this change, and `check_spec_format.py` on the delta specs.
   Record both results here.
+  Result (2026-11-03): `check_modified_completeness.py` PASS (1 change checked; the two `modified-removes` scenarios are allowed).
+  `check_spec_format.py` PASS on both deltas (observability: 2 requirements, 35 scenarios; execution: 1 requirement, 13 scenarios).
 
-## 2. Execution: exit code
+## 2. Execution: exit code and refusal error
 
 - [ ] 2.1 Test: `tests/unit/test_execution_protocol.py::test_execution_result_defaults` (extend the existing fields test if one exists): `ExecutionResult(success=True, output=42)` has `exit_code is None`.
   Evidences `ExecutionProtocol` / `ExecutionResultFields`.
@@ -35,6 +40,17 @@ Write each test before the implementation task it covers; a test marked "passes 
   Evidences the `exit_code` sentence (write-site: the timeout path in `vfs.execute`).
 - [ ] 2.8 Test: `tests/unit/test_monty_provider.py::test_exit_code_always_none`: a completed run and a run raising an uncaught exception both have `exit_code=None`.
   Evidences `ProviderWithoutExitStatus`.
+- [ ] 2.9 Tests in `tests/unit/test_trash.py`:
+  - `test_refusal_is_vfs_error_and_value_error` (`RefusalIsVfsErrorAndValueError`; imports `PathRefusedError` from `vfs`);
+  - `test_malformed_path_is_not_refusal` (`MalformedPathIsNotRefusal`).
+- [ ] 2.10 Make `PathRefusedError` in `src/vfs/errors.py` subclass `VFSError` and `ValueError`, export it from `src/vfs/__init__.py`, and rewrite its docstring for the new hierarchy (design `RefusalIsAVfsError`).
+- [ ] 2.11 Test: `tests/unit/test_execute.py::test_refusal_translated`: a Monty script that writes into the trash and does not catch the error returns `error_type="path_refused"` and the refusal message.
+  Evidences `RefusalTranslated`.
+- [ ] 2.12 Test: `tests/unit/test_monty_provider.py::test_script_catches_refusal_as_value_error`: a Monty script that catches the refusal as `ValueError` and continues returns `success=True`.
+  Evidences `PathRefusedErrorClass` inside a run (write-site: the Monty error capture, which now records refusals as VFS errors).
+- [ ] 2.13 Add the `PathRefusedError` row (`"path_refused"`) to the translation table in `vfs.execute`.
+- [ ] 2.14 Run the just-bash refusal tests, which pass on arrival: `tests/unit/test_just_bash_builtins.py::test_creating_in_the_trash_fails_only_its_command`, `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run`, and `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message`.
+  They confirm that a refusal still fails only its command, and that a store's plain `ValueError` still ends the run.
 
 ## 3. Observability: span coverage
 
@@ -50,38 +66,44 @@ Write each test before the implementation task it covers; a test marked "passes 
   - It lists every public callable of `VFS`, and fails for a name that is in neither the exemption table nor the recipe table.
   - It asserts that the exemption table equals the spec's list: `initialize`, `close`, and the four `iter_*` wrappers.
   - It runs each recipe and asserts that it creates one span named `vfs.<method>`, or `vfs.gc` for `run_gc`.
-  - Evidences `EveryPublicMethodTraced` (design `SpanCoverageTest`).
+  - Each recipe for a method with an argument or permission check also makes a refused call, and the test asserts one span with error status and `error.type` for it.
+  - It asserts that the methods without a refused call are exactly `run_gc`, `repair_blob_registry`, `resolve_name`, `create_principal`, and `create_namespace`.
+  - Evidences `EveryPublicMethodTraced` and `RefusedCallsTraced` (design `SpanCoverageTest`).
 - [ ] 3.4 Move each traced file operation from `with self._op(...)` to `@traced(...)`: `require_permission`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `write`, `read`, `delete`, `copy`, `move`, `versions`, `rollback`, `search`, and `execute`.
   `write` sets its publish-time attributes on `trace.get_current_span()`.
   Delete `_op` once no method uses it.
 - [ ] 3.5 Move `run_gc` and `reindex` to `@traced(..., child_spans=False)`, and add `@traced("repair_blob_registry", ..., child_spans=False)`.
 - [ ] 3.6 Add `@traced` to `grant`, `bootstrap_admin`, `create_namespace`, `create_principal`, `resolve_name`, `index_profile_migrate`, and `index_profile_retire`, with the admin attribute helper.
 - [ ] 3.7 Give `execute` a `classify_result` that returns the result's `error_type` and error status when `success` is false, and `process.exit.code` when `exit_code` is not `None`.
-- [ ] 3.8 Tests in `tests/unit/test_observability.py` for the admin spans:
+- [ ] 3.8 Test: `tests/unit/test_observability.py::test_execute_checks_inside_its_own_span`: a run whose code makes no file call has no `vfs.require_permission` span beneath `vfs.execute`, and the store calls of both permission checks are children of `vfs.execute`.
+  Evidences `ExecuteChecksInsideItsOwnSpan`.
+- [ ] 3.9 In `execute`, check `read` on `cwd` through the private permission check after the provider resolves, and bind the session to `cwd` through a package-private `Session` constructor instead of `cd` (design `PermissionChecksInsideTheCall`).
+  `tests/unit/test_execute.py::test_cwd_read_denial_raises_before_the_provider_runs` and `tests/unit/test_permission_check.py::test_execute_check_requires_read_on_cwd` must pass unchanged.
+- [ ] 3.10 Tests in `tests/unit/test_observability.py` for the admin spans:
   - `test_grant_span_correlates_with_audit` (`GrantSpanCorrelatesWithAudit`);
   - `test_bootstrap_admin_span` (`BootstrapAdminSpanNamesTarget`);
   - `test_create_namespace_span` (`CreateNamespaceSpan`);
   - `test_create_principal_span_names_nothing` (`CreatePrincipalSpanNamesNothing`);
   - `test_repair_blob_registry_span` (`RepairBlobRegistrySpan`).
-- [ ] 3.9 Test: `tests/unit/test_observability.py::test_lifecycle_calls_untraced` (passes on arrival; replaces `CallsOutsideOperationsUntraced`).
+- [ ] 3.11 Test: `tests/unit/test_observability.py::test_lifecycle_calls_untraced` (passes on arrival; replaces `CallsOutsideOperationsUntraced`).
   `initialize` and `close` create no span.
   Evidences `LifecycleCallsUntraced`.
-- [ ] 3.10 Tests for copy and move attributes: `test_copy_span` and `test_move_span` assert `vfs.path` is the destination and `vfs.source_path` is the source.
+- [ ] 3.12 Tests for copy and move attributes: `test_copy_span` and `test_move_span` assert `vfs.path` is the destination and `vfs.source_path` is the source.
   Evidences `CopySpan` and `MoveSpan`.
-- [ ] 3.11 Tests for failed calls, one per write-site of `error.type`:
+- [ ] 3.13 Tests for failed calls, one per write-site of `error.type`:
   - `test_argument_error_traced` (raised before storage; `ArgumentErrorTraced`);
   - `test_permission_refusal_traced` (`execute` refused inside the span; `PermissionRefusalTraced`);
   - `test_admin_refusal_traced` (`AdminRefusalTraced`);
   - `test_cancelled_call_traced` (`BaseException` path; `CancelledCallTraced`, span part);
   - `test_attrs_failure_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` (the attribute-function path).
-- [ ] 3.12 Tests for `execute` runs (the `classify_result` write-site):
+- [ ] 3.14 Tests for `execute` runs (the `classify_result` write-site):
   - `test_failed_run_traced` (timeout; `FailedRunTraced`);
   - `test_nonzero_exit_run_traced` (`process.exit.code=1`, and no descendant operation span has error status; `NonzeroExitRunTraced`);
   - `test_refused_inside_run_traced` (Monty; `RefusedInsideRunTraced`);
   - `test_successful_run_has_no_error_type` (`SuccessfulRunHasNoErrorType`).
-- [ ] 3.13 Test: `tests/unit/test_observability.py::test_successful_span_has_no_error_type`: a successful write's span has no `error.type`.
+- [ ] 3.15 Test: `tests/unit/test_observability.py::test_successful_span_has_no_error_type`: a successful write's span has no `error.type`.
   Evidences `WriteSpanAttributes` (the "does not fail" arm).
-- [ ] 3.14 Run `uv run pytest tests/unit/test_observability.py tests/unit/test_span_coverage.py tests/unit/test_execute.py`, and the store-call probe test (`record_store_calls_outside_operations`), to confirm that no storage call happens outside an operation.
+- [ ] 3.16 Run `uv run pytest tests/unit/test_observability.py tests/unit/test_span_coverage.py tests/unit/test_execute.py`, and the store-call probe test (`record_store_calls_outside_operations`), to confirm that no storage call happens outside an operation.
 
 ## 4. Observability: metric conformance
 
@@ -98,8 +120,10 @@ Write each test before the implementation task it covers; a test marked "passes 
   - `test_failed_run_measured` (`FailedRunMeasured`);
   - `test_every_kind_of_call_measured` (`EveryKindOfCallMeasured`);
   - `test_cancelled_call_measured` (`CancelledCallTraced`, measurement part; the `finally` write-site).
-- [ ] 4.7 Test: `tests/unit/test_observability.py::test_duration_bucket_advisory`: the histogram's advisory boundaries are the list in 4.2 (design `MetricConformance`).
-- [ ] 4.8 Test (passes on arrival): `tests/unit/test_observability.py::test_no_metric_when_disabled`: with `otel_enabled=False`, a read records nothing and creates no span.
+- [ ] 4.7 Test: `tests/unit/test_observability.py::test_read_refusal_on_cwd_counted_once`: an `execute` refused for lack of read on `cwd` records one failed measurement, for `execute`.
+  Evidences `ReadRefusalOnCwdCountedOnce`.
+- [ ] 4.8 Test: `tests/unit/test_observability.py::test_duration_bucket_advisory`: the histogram's advisory boundaries are the list in 4.2 (design `MetricConformance`).
+- [ ] 4.9 Test (passes on arrival): `tests/unit/test_observability.py::test_no_metric_when_disabled`: with `otel_enabled=False`, a read records nothing and creates no span.
   Evidences `NoOpWhenDisabled` for the new code path.
 
 ## 5. Documentation and release notes
@@ -109,8 +133,8 @@ Write each test before the implementation task it covers; a test marked "passes 
   If great-docs does not pick up `user_guide/` at the repository root, set `user_guide:` in `great-docs.yml` and record the setting here.
 - [ ] 5.3 Link the guide from the README sentence that says ai-vfs emits OpenTelemetry traces.
 - [ ] 5.4 Update `CHANGELOG.md` Unreleased:
-  - Added: spans for the administrative calls and `repair_blob_registry`; `error.type` on failed spans and measurements; `process.exit.code` on `vfs.execute`; `ExecutionResult.exit_code`; `vfs.source_path` on `copy` and `move`.
-  - Changed: `vfs.operation.duration` is in seconds and records failed calls; the operation attribute is `vfs.operation.name`; `copy` and `move` `vfs.path` is the destination.
+  - Added: spans for the administrative calls and `repair_blob_registry`; `error.type` on failed spans and measurements; `process.exit.code` on `vfs.execute`; `ExecutionResult.exit_code`; `vfs.source_path` on `copy` and `move`; `PathRefusedError` exported from `vfs`; the `path_refused` `error_type`.
+  - Changed: `vfs.operation.duration` is in seconds and records failed calls; the operation attribute is `vfs.operation.name`; `copy` and `move` `vfs.path` is the destination; `PathRefusedError` is a `VFSError` as well as a `ValueError`, so `except VFSError` also catches a path refusal; an `execute` run creates no nested `vfs.require_permission` span.
   - Removed: `vfs.operation.count`.
 
 ## 6. Verification

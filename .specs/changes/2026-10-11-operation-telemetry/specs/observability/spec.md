@@ -9,6 +9,7 @@
 The system SHALL create one OTel span for every call to a public VFS method that reads or writes the metadata store, the blob store, or a search index, except `initialize`, `close`, and the paged iterators (`iter_list`, `iter_children`, `iter_search`, `iter_versions`), whose pages come from traced methods.
 The span SHALL be named `vfs.<method>`, except that a `run_gc` span is named `vfs.gc`.
 The span SHALL cover the whole call, so a call that fails argument validation or a permission check still creates its span.
+The permission checks a call makes for itself SHALL NOT create another operation span, so each call the caller makes is counted once; their store calls are child spans of the call's own span.
 A call fails when it raises, or when it is an `execute` call that returns a result with `success=False`.
 A span whose call fails SHALL have error status and SHALL carry `error.type`: the class name of the raised exception without its module (its `__qualname__`, for example `PermissionDeniedError`), or the result's `error_type` for a failed `execute` run.
 A span whose call does not fail SHALL NOT carry `error.type`.
@@ -34,6 +35,12 @@ Serves: operator-traces-admin-changes, operator-reads-standard-telemetry, span-c
 - **WHEN** each public VFS method that is not `initialize`, `close`, or a paged iterator is called
 - **THEN** each call creates one span, named `vfs.<method>` (`vfs.gc` for `run_gc`)
 
+#### Scenario: RefusedCallsTraced
+
+- **GIVEN** OTel is configured
+- **WHEN** each public VFS method that can refuse a call by an argument check or a permission check is called in a way that check refuses
+- **THEN** each call creates one span, named as in EveryPublicMethodTraced, with error status and error.type
+
 #### Scenario: WriteSpanAttributes
 
 - **GIVEN** OTel is configured
@@ -43,14 +50,14 @@ Serves: operator-traces-admin-changes, operator-reads-standard-telemetry, span-c
 #### Scenario: ChildSpans
 
 - **GIVEN** a write operation executes on a metadata store that exposes `NativeTextSearch`
-- **WHEN** sub-operations occur (metadata.get_file, blob.put, and the search indexing call search.index_text)
-- **THEN** each sub-operation is a child span of the vfs.write span
+- **WHEN** sub-operations occur (metadata store calls, blob.put, and the search indexing call search.index_text)
+- **THEN** each sub-operation is a child span of the vfs.write span, or of the store call span that made it
 
 #### Scenario: ChildSpansSameOnEveryBackend
 
 - **GIVEN** OTel is configured and the metadata store is SQLite, PostgreSQL, or MongoDB
 - **WHEN** a write operation completes
-- **THEN** a child span named "metadata.get_file" and a child span named "blob.put" exist under the "vfs.write" span
+- **THEN** a child span whose name starts with "metadata." and a child span named "blob.put" exist under the "vfs.write" span, backends with the same optional capabilities produce the same "metadata.\*" child span names, and a backend without an optional capability produces no "metadata.\*" child span name that the others do not
 
 #### Scenario: WriteWithoutCapabilityHasNoSearchSpan
 
@@ -122,13 +129,13 @@ Serves: operator-traces-admin-changes, operator-reads-standard-telemetry, span-c
 
 - **GIVEN** OTel is configured and executed bash code runs `ls /docs/`
 - **WHEN** the execution completes
-- **THEN** a "vfs.list_children" span is a descendant of the "vfs.execute" span
+- **THEN** every "metadata.\*" span of the listing is made inside a VFS operation span that descends from the "vfs.execute" span
 
 #### Scenario: ExecuteLongListingSpans
 
 - **GIVEN** OTel is configured and executed bash code runs `ls -l /docs/` over a directory with files
 - **WHEN** the execution completes
-- **THEN** a "vfs.list_children" span and a "vfs.stat_many" span carrying vfs.path "/docs/" are descendants of the "vfs.execute" span, and each "metadata.\*" span of the listing is a child of one of them
+- **THEN** each "metadata.\*" span of the listing is made inside a VFS operation span that descends from the "vfs.execute" span
 
 #### Scenario: StatManySpan
 
@@ -189,6 +196,18 @@ Serves: operator-traces-admin-changes, operator-reads-standard-telemetry, span-c
 - **GIVEN** OTel is configured and the principal lacks execute permission on cwd
 - **WHEN** execute is called and raises `PermissionDeniedError`
 - **THEN** a span named "vfs.execute" exists with error status and error.type = "PermissionDeniedError", every store call the permission check makes is a child span of it, and no code runs
+
+#### Scenario: ExecuteChecksInsideItsOwnSpan
+
+- **GIVEN** OTel is configured and the principal has execute and read on cwd
+- **WHEN** execute runs code that makes no file call
+- **THEN** no "vfs.require_permission" span descends from the "vfs.execute" span, and the store calls of both permission checks are child spans of the "vfs.execute" span
+
+#### Scenario: ReadRefusalOnCwdCountedOnce
+
+- **GIVEN** OTel is configured and the principal has execute but not read on cwd
+- **WHEN** execute is called and raises `PermissionDeniedError`
+- **THEN** the duration histogram has one measurement with error.type = "PermissionDeniedError", for vfs.operation.name = "execute"
 
 #### Scenario: FailedRunTraced
 

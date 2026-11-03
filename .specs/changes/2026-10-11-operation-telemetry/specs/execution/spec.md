@@ -7,14 +7,8 @@
 > Previously: `ExecutionResult` had no `exit_code` field; a non-zero exit status reached the caller only as text in `error_message`, and only when the script wrote nothing to stderr.
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
-`execute(code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code
-string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the
-session-backed filesystem a provider mounts as the sandbox's native filesystem), and a
-`ResourceLimits` value, and SHALL return an `ExecutionResult`.
-(End-to-end timeout is enforced by `vfs.execute` via `asyncio.wait_for`; providers may use
-`resource_limits.timeout_seconds` as a secondary inner limit.)
-`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language,
-tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
+`execute(*, code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
+(`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.) `capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), `output_truncated: bool` (default `False`), and `exit_code: int | None` (default `None`).
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
@@ -29,9 +23,9 @@ A VFS error that a sandbox script observes SHALL name neither the principal nor 
 `max_read_bytes` caps the content size returned by a single direct read (`cat`/`head`/`tail` or a native-mount read), and `max_write_bytes` caps the payload accepted by a single write (both the injected `write` verb and a native-mount write); an oversized read/write is refused (a structured error for the injected verbs, or `ResourceLimitExceededError` for the native-mount surface) rather than causing a host OOM.
 `max_result_items` caps the items one call returns from the injected `ls`/`grep`/`find`/`glob` verbs, the output of the just-bash `ls`/`grep`/`find`/`glob` builtins, and a directory listing through the FS-port; `None` removes the cap.
 A capped result SHALL say so: the injected verbs through `next_cursor` and `truncated_by`, the just-bash builtins through a stderr line and `ExecutionResult.output_truncated`, and the FS-port listing by refusing the call.
-The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount via a single shared counter, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
+The operation budget (`max_operations`) and the `max_read_bytes`/`max_write_bytes` caps SHALL be enforced across BOTH the injected `FsOperations` verbs AND the `FsPort` native mount as one shared budget, so native `open`/`pathlib` file I/O is governed identically to the injected verbs.
 Each call to an injected verb or an FS-port method SHALL be charged one operation when it starts, before any argument, permission, or size check, whatever operations it performs inside and whether it then succeeds or fails.
-A provider adapter SHALL refuse a filesystem operation with no VFS equivalent through the FS-port method for it, so the refusal is charged like any other call.
+A provider adapter SHALL refuse a filesystem operation with no VFS equivalent, and SHALL charge the refusal like any other call.
 
 Serves: operator-reads-standard-telemetry
 
@@ -106,3 +100,96 @@ Serves: operator-reads-standard-telemetry
 - **GIVEN** a sandbox command that a VFS error ended (`max_read_bytes` exceeded inside a subshell), followed by a command that runs past the timeout
 - **WHEN** the timeout fires
 - **THEN** the result reports the VFS error's `error_type` (`"budget_exceeded"`), not `"timeout"`
+
+#### Scenario: ProviderReceivesArgumentsByName
+
+- **GIVEN** a registered third-party provider whose `execute` declares every parameter keyword-only
+- **WHEN** `vfs.execute` runs code on that provider
+- **THEN** the provider receives each value under its name, and the run returns the provider's `ExecutionResult`
+
+### Requirement: VfsExecuteErrorTranslation
+
+> Previously: a path refusal was not a VFS error and had no row, so a Monty script that did not catch one ended with the provider's `error_type="provider_error"`.
+
+`vfs.execute` SHALL translate exceptions raised after provider dispatch begins into a structured `ExecutionResult(success=False, error_type=...)` per the following table; no raw traceback, host path, or adapter-internal detail SHALL appear in `error_message`.
+
+| Source                         | `error_type`           |
+| ------------------------------ | ---------------------- |
+| `asyncio.TimeoutError`         | `"timeout"`            |
+| `PermissionDeniedError`        | `"permission_denied"`  |
+| `NotFoundError`                | `"not_found"`          |
+| `ConflictError`                | `"conflict"`           |
+| `RetryableTransactionError`    | `"conflict"`           |
+| `VersionCollisionError`        | `"conflict"`           |
+| `OperationBudgetExceededError` | `"budget_exceeded"`    |
+| `ResourceLimitExceededError`   | `"budget_exceeded"`    |
+| `ReadBudgetExceededError`      | `"search_unavailable"` |
+| `ReindexRequiredError`         | `"search_unavailable"` |
+| `IndexUnavailableError`        | `"search_unavailable"` |
+| `DestinationExistsError`       | `"destination_exists"` |
+| `UnsupportedOperationError`    | `"unsupported"`        |
+| `SearchTypeUnsupportedError`   | `"unsupported"`        |
+| `PathRefusedError`             | `"path_refused"`       |
+| Unexpected `Exception`         | `"internal_error"`     |
+
+Every VFS error class SHALL have a row, so a VFS error never reports `"internal_error"`.
+
+A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to completion but exits non-zero.
+
+When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`.
+
+Serves: operator-reads-standard-telemetry
+
+#### Scenario: PermissionErrorTranslated
+
+- **GIVEN** a shell operation inside the sandbox raises `PermissionDeniedError` for an unauthorized path
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="permission_denied")` is returned; `error_message` does not contain any host path
+
+#### Scenario: NotFoundErrorTranslated
+
+- **GIVEN** a shell operation raises `NotFoundError`
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="not_found")` is returned
+
+#### Scenario: BudgetExceededTranslated
+
+- **GIVEN** the sandbox exhausts its `max_operations` budget
+- **WHEN** `OperationBudgetExceededError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="budget_exceeded")` is returned
+
+#### Scenario: ResourceLimitExceededTranslated
+
+- **GIVEN** a sandbox native read/write that exceeds `max_read_bytes`/`max_write_bytes`
+- **WHEN** `ResourceLimitExceededError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="budget_exceeded")` is returned
+
+#### Scenario: SearchUnavailableTranslated
+
+- **GIVEN** `grep` surfaces `ReindexRequiredError` and it propagates to `vfs.execute`
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="search_unavailable")` is returned
+
+#### Scenario: TimeoutReturnsStructuredResult
+
+- **GIVEN** a sandbox run that exceeds its timeout
+- **WHEN** the timeout elapses
+- **THEN** `ExecutionResult(success=False, error_type="timeout")` is returned and the provider task is cancelled
+
+#### Scenario: UnexpectedExceptionSanitized
+
+- **GIVEN** an unexpected exception (not a known VFS error) is raised inside the sandbox
+- **WHEN** `vfs.execute` catches it
+- **THEN** `ExecutionResult(success=False, error_type="internal_error")` is returned; `error_message` contains no traceback or host path
+
+#### Scenario: UnsupportedTranslated
+
+- **GIVEN** a sandbox operation raises `UnsupportedOperationError`, or a search raises `SearchTypeUnsupportedError`
+- **WHEN** it propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="unsupported")` is returned
+
+#### Scenario: RefusalTranslated
+
+- **GIVEN** a Monty script that writes into the trash prefix and does not catch the error
+- **WHEN** the `PathRefusedError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="path_refused")` is returned, and `error_message` says that the trash cannot be written to
