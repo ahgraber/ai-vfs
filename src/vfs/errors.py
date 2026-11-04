@@ -127,15 +127,17 @@ class ResourceLimitExceededError(VFSError):
     """
 
 
-class PathRefusedError(ValueError):
+class PathRefusedError(VFSError, ValueError):
     """The VFS refused an operation on well-formed paths because of where they lie or what they name.
 
     Examples are a write into the trash, a move of a directory into itself, and a search scope
-    that names a file.  A malformed path or argument raises a plain ``ValueError``.
+    that names a file.  A malformed path or argument raises a plain ``ValueError``, which is not
+    a ``VFSError``.
 
-    This class subclasses ``ValueError`` and not ``VFSError``, so callers catch a refusal as a
-    ``ValueError``.  The sandbox matches this subtype: a refusal fails only its command, and any
-    other ``ValueError``, such as one a store raises, ends the run.
+    Callers can catch a refusal as either a ``VFSError`` or a ``ValueError``.  A just-bash refusal
+    fails only its command; any other ``ValueError``, such as one a store raises, ends the run.
+    A Monty script that does not catch a refusal ends with ``error_type="path_refused"`` and a
+    fixed ``error_message``.  A script that catches the refusal sees its message unchanged.
     """
 
 

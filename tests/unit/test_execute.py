@@ -38,6 +38,7 @@ from vfs.errors import (
     IndexUnavailableError,
     NotFoundError,
     OperationBudgetExceededError,
+    PathRefusedError,
     PermissionDeniedError,
     ReadBudgetExceededError,
     ReindexRequiredError,
@@ -464,6 +465,7 @@ _TRANSLATION_TABLE = [
     (DestinationExistsError("MARKER_destination"), "destination_exists"),
     (UnsupportedOperationError("MARKER_unsupported"), "unsupported"),
     (SearchTypeUnsupportedError("MARKER_searchtype"), "unsupported"),
+    (PathRefusedError("MARKER_refused"), "path_refused"),
     (RuntimeError("MARKER_unexpected"), "internal_error"),
 ]
 
@@ -708,6 +710,25 @@ async def test_sandbox_sees_a_failed_transaction_as_one_to_retry(vfs_instance, m
     assert (result.success, result.output) == (True, "Transaction failed; retry"), result
 
 
+@pytest.mark.asyncio
+@pytest.mark.skipif(importlib.util.find_spec("pydantic_monty") is None, reason="pydantic-monty not installed")
+async def test_refusal_translated(vfs_instance):
+    """RefusalTranslated: a Monty script that does not catch a trash-write refusal ends with path_refused and a fixed message."""
+    ns, admin = await self_admin(
+        vfs_instance, operations={"read", "write", "execute"}, admin_name="admin", namespace_name="refusal"
+    )
+
+    result = await vfs_instance.execute(
+        "from pathlib import Path\nPath('/.trash/a.md').write_text('x')",
+        namespace_id=ns.id,
+        principal_id=admin.id,
+        provider_name="monty",
+    )
+
+    assert (result.success, result.error_type) == (False, "path_refused")
+    assert result.error_message == "Path refused; catch the error to read its reason"
+
+
 class TestTimeoutReturnsStructuredResult:
     """VfsExecuteErrorTranslation/TimeoutReturnsStructuredResult.
 
@@ -746,6 +767,98 @@ class TestTimeoutReturnsStructuredResult:
         assert result.success is False
         assert result.error_type == "timeout"
         assert result.error_message is not None
+
+
+_HAS_JUST_BASH = importlib.util.find_spec("just_bash") is not None
+
+
+@pytest.mark.asyncio
+async def test_timeout_has_no_exit_code(env):
+    """ExecutionProtocol: a run that its timeout cancelled has no exit status."""
+    vfs, ns, admin, agent = env
+    await vfs.grant(
+        grantor_id=admin.id,
+        grantee_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
+    from vfs.execution import registry
+
+    with patch.object(registry, "resolve_execution_provider", return_value=FakeProvider(sleep_seconds=10.0)):
+        result = await vfs.execute(
+            "pass", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", timeout=0.05
+        )
+
+    assert (result.error_type, result.exit_code) == ("timeout", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _HAS_JUST_BASH, reason="just-bash not installed")
+async def test_budget_error_run_has_no_exit_code(env):
+    """RunEndedByVfsErrorHasNoExitCode: a bash run that a VFS error ended has no exit status."""
+    vfs, ns, admin, agent = env
+    await vfs.grant(
+        grantor_id=admin.id,
+        grantee_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
+    await vfs.write("/a.txt", namespace_id=ns.id, principal_id=agent.id, data=b"a")
+
+    result = await vfs.execute(
+        "cat /a.txt; cat /a.txt; cat /a.txt",
+        namespace_id=ns.id,
+        principal_id=agent.id,
+        provider_name="just-bash",
+        resource_limits=ResourceLimits(max_operations=2),
+    )
+
+    assert (result.error_type, result.exit_code) == ("budget_exceeded", None)
+
+
+class _ListingCatchingBashProvider:
+    """A bash provider whose script catches the FS-port's refused listing and then exits 0."""
+
+    async def execute(
+        self, *, code: str, fs_ops: Any, fs_port: Any, resource_limits: ResourceLimits
+    ) -> ExecutionResult:
+        try:
+            await fs_port.list(path="/big")
+        except ResourceLimitExceededError:
+            pass
+        return ExecutionResult(success=True, output="", exit_code=0)
+
+    def capabilities(self) -> ExecutionCapabilities:
+        return ExecutionCapabilities(supports_async=True, language="bash", tier="fake")
+
+
+@pytest.mark.asyncio
+async def test_refused_listing_keeps_exit_code(env):
+    """RefusedListingKeepsExitCode: a bash run failed for a refused listing keeps the status the script exited with."""
+    vfs, ns, admin, agent = env
+    await vfs.grant(
+        grantor_id=admin.id,
+        grantee_id=agent.id,
+        namespace_id=ns.id,
+        path_prefix="/",
+        operations={"read", "write", "delete", "execute"},
+    )
+    for name in ("a", "b", "c", "d"):
+        await vfs.write(f"/big/{name}.txt", namespace_id=ns.id, principal_id=agent.id, data=b"x")
+    from vfs.execution import registry
+
+    with patch.object(registry, "resolve_execution_provider", return_value=_ListingCatchingBashProvider()):
+        result = await vfs.execute(
+            "du /big",
+            namespace_id=ns.id,
+            principal_id=agent.id,
+            provider_name="fake",
+            resource_limits=ResourceLimits(max_result_items=3),
+        )
+
+    assert (result.success, result.error_type, result.exit_code) == (False, "budget_exceeded", 0)
 
 
 class TestExecutePermissionStorable:

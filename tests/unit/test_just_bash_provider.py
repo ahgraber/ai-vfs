@@ -244,6 +244,23 @@ class TestBashNonZeroExitReportsFailure:
         assert result.stderr == "oops\n"
 
 
+@skip_no_just_bash
+@pytest.mark.asyncio
+async def test_exit_code_reported(env):
+    """ExecutionProtocol/ShellRunReportsExitCode: a run that ends because the script exited carries its status."""
+    vfs, ns, _, agent = env
+    await vfs.write("/p/a.txt", namespace_id=ns.id, principal_id=agent.id, data=b"hay\n")
+
+    async def run(code: str) -> ExecutionResult:
+        return await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash")
+
+    no_match = await run("grep needle /p/a.txt")
+    ok = await run("echo ok")
+
+    assert (no_match.success, no_match.error_type, no_match.exit_code) == (False, "nonzero_exit", 1)
+    assert (ok.success, ok.error_type, ok.exit_code) == (True, None, 0)
+
+
 class TestBashMove:
     @skip_no_just_bash
     @pytest.mark.asyncio
@@ -1000,7 +1017,11 @@ async def test_truncation_lost_in_a_pipeline_reported_by_a_failed_run(env):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("script", ["du /big", "du /big; false"], ids=["exit-0", "nonzero-exit"])
 async def test_swallowed_listing_refusal_fails_run(env, script):
-    """SwallowedListingRefusalFailsRun: `du` over a directory above the ceiling fails the run as budget_exceeded."""
+    """SwallowedListingRefusalFailsRun: `du` over a directory above the ceiling fails the run as budget_exceeded.
+
+    `du` cannot swallow the refusal: the refused listing ends the run, so the script's own exit
+    status, zero or not, never decides the result.
+    """
     await _write(env, paths=["/big/1.txt", "/big/2.txt", "/big/3.txt", "/big/4.txt"])
 
     result = await _run(env, code=script, max_result_items=3)

@@ -16,6 +16,7 @@ from tests.vfs_world import (
     store_rule,
 )
 
+import vfs
 from vfs.errors import NotFoundError
 from vfs.models import SearchType
 from vfs.session import Session
@@ -70,6 +71,29 @@ async def test_direct_write_and_move_into_trash_rejected(vfs_instance, monkeypat
     assert calls == []
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/.trash/direct.md") is None
     assert await vfs_instance._meta.get_file(namespace_id=namespace.id, path="/.trash/x/a.md") is None
+
+
+@pytest.mark.asyncio
+async def test_refusal_is_vfs_error_and_value_error(vfs_instance):
+    """RefusalIsVfsErrorAndValueError: a write into the trash raises the exported refusal, a VFSError and a ValueError."""
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
+
+    with pytest.raises(vfs.PathRefusedError) as raised:
+        await vfs_instance.write("/.trash/a.md", namespace_id=namespace.id, data=b"x", principal_id=principal.id)
+
+    assert isinstance(raised.value, vfs.VFSError)
+    assert isinstance(raised.value, ValueError)
+
+
+@pytest.mark.asyncio
+async def test_malformed_path_is_not_refusal(vfs_instance):
+    """MalformedPathIsNotRefusal: a non-canonical path raises a ValueError outside the VFSError hierarchy."""
+    namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
+
+    with pytest.raises(ValueError, match="canonical") as raised:
+        await vfs_instance.read("/a/../b.md", namespace_id=namespace.id, principal_id=principal.id)
+
+    assert not isinstance(raised.value, vfs.VFSError)
 
 
 @pytest.mark.asyncio

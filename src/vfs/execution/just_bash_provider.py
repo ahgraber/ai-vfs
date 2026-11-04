@@ -820,7 +820,7 @@ class JustBashExecutionProvider:
             fs_ops.diagnostics.stderr = stderr
             raise fs_ops.diagnostics.failure
         if result.exit_code == 0:
-            return ExecutionResult(success=True, output=result.stdout, stderr=stderr)
+            return ExecutionResult(success=True, output=result.stdout, stderr=stderr, exit_code=0)
         # Non-zero exit: the script ran but signalled failure. Surface the exit code
         # and stderr so the caller can diagnose it instead of seeing a false success.
         # (bash stderr references VFS paths only — the host filesystem is never exposed.)
@@ -831,6 +831,7 @@ class JustBashExecutionProvider:
             error_type="nonzero_exit",
             error_message=message,
             stderr=stderr,
+            exit_code=result.exit_code,
         )
 
     def capabilities(self) -> ExecutionCapabilities:

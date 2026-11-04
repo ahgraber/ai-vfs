@@ -94,7 +94,7 @@ class MontyExecutionProvider:
         _vfs_error: list[VFSError] = []  # list used as mutable cell for nonlocal capture
 
         external_functions = {
-            name: _keeping_first_vfs_error(getattr(fs_ops, name), errors=_vfs_error) for name in _SHELL_FUNCTION_NAMES
+            name: _keeping_vfs_errors(getattr(fs_ops, name), errors=_vfs_error) for name in _SHELL_FUNCTION_NAMES
         }
         mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_error)
         limits = _monty_limits(resource_limits)
@@ -111,7 +111,9 @@ class MontyExecutionProvider:
             # the correspondence check below regardless of whether _vfs_error is set.
             inner = exc.exception()
             if _vfs_error:
-                captured = _vfs_error[0]
+                # Check the most recent VFS error: the script ran on past any earlier one, so it
+                # caught that one.
+                captured = _vfs_error[-1]
                 # Re-raise the original VFS error only when Monty's terminating
                 # exception corresponds to it.  If the sandbox *caught* the VFS
                 # error and later failed for an unrelated reason (e.g. NameError),
@@ -152,16 +154,16 @@ class MontyExecutionProvider:
         return ExecutionCapabilities(supports_async=True, language="python", tier="monty", enforces_memory_limit=True)
 
 
-def _keeping_first_vfs_error(fn: Any, *, errors: list[VFSError]) -> Any:
-    """Wrap an FsOperations callable so the first VFS error any wrapped call raises is kept in ``errors``.
+def _keeping_vfs_errors(fn: Any, *, errors: list[VFSError]) -> Any:
+    """Wrap an FsOperations callable so every VFS error a wrapped call raises is appended to ``errors``.
 
     The sandbox sees the error's sandbox view instead.
     """
     from vfs.execution.sandbox_errors import sandbox_view
 
     # Monty downcasts a custom exception to its nearest built-in, and a VFSError subclass
-    # that extends no built-in becomes a bare ``Exception``, so its type is lost.  Keep the
-    # first VFSError in ``errors`` and re-raise it after ``run_async`` fails, so
+    # that extends no built-in becomes a bare ``Exception``, so its type is lost.  Keep each
+    # VFSError in ``errors`` and re-raise the last one after ``run_async`` fails, so
     # ``vfs.execute`` translates the real type.  Reading the type from MontyRuntimeError
     # alone cannot recover it.
 
@@ -169,8 +171,7 @@ def _keeping_first_vfs_error(fn: Any, *, errors: list[VFSError]) -> Any:
         try:
             return await fn(*args, **kwargs)
         except VFSError as exc:
-            if not errors:
-                errors.append(exc)
+            errors.append(exc)
             # Monty sees the sandbox view; the original is re-raised after the run.
             raise sandbox_view(exc) from None
 

@@ -148,6 +148,9 @@ The first edits `OTelSpansOnAllOperations` and adds `lookup`, which takes sandbo
 - 2026-11-03 The path-refusal error: `PathRefusedError` becomes a subclass of both `VFSError` and `ValueError`, the `vfs` package exports it, and `VfsExecuteErrorTranslation` gives it `error_type="path_refused"`, in this change.
   Decided with the user.
 
+- 2026-11-03 An uncaught refusal in a run reports a fixed `error_message`, like every other `VfsExecuteErrorTranslation` row, not the refusal's own message.
+  Decided with the user.
+
 - 2026-11-03 The coverage test gives each recipe for a method with an argument or permission check a refused call, and asserts one span with `error.type` for it.
   Decided with the user.
 

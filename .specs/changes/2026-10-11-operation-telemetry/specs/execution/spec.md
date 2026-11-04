@@ -61,8 +61,8 @@ Serves: operator-reads-standard-telemetry
 
 #### Scenario: RefusedListingKeepsExitCode
 
-- **GIVEN** a shell provider (just-bash) and a directory holding more children than `max_result_items`
-- **WHEN** a script runs `du` on that directory, which catches the refused listing, and the script exits 0
+- **GIVEN** a bash provider whose script can catch the FS-port's refused listing, and a directory holding more children than `max_result_items`
+- **WHEN** a script lists that directory, catches the refusal, and exits 0
 - **THEN** the result has `success=False`, `error_type="budget_exceeded"`, and `exit_code=0`, because the script itself exited
 
 #### Scenario: ProviderWithoutExitStatus
@@ -192,4 +192,4 @@ Serves: operator-reads-standard-telemetry
 
 - **GIVEN** a Monty script that writes into the trash prefix and does not catch the error
 - **WHEN** the `PathRefusedError` propagates to `vfs.execute`
-- **THEN** `ExecutionResult(success=False, error_type="path_refused")` is returned, and `error_message` says that the trash cannot be written to
+- **THEN** `ExecutionResult(success=False, error_type="path_refused")` is returned, and `error_message` is a fixed message that names no path

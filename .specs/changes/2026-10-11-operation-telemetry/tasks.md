@@ -24,33 +24,36 @@ Write each test before the implementation task it covers; a test marked "passes 
 
 ## 2. Execution: exit code and refusal error
 
-- [ ] 2.1 Test: `tests/unit/test_execution_protocol.py::test_execution_result_defaults` (extend the existing fields test if one exists): `ExecutionResult(success=True, output=42)` has `exit_code is None`.
+- [x] 2.1 Test: `tests/unit/test_execution_protocol.py::TestExecutionResult::test_success_fields` (extended): `ExecutionResult(success=True, output=42)` has `exit_code is None`.
   Evidences `ExecutionProtocol` / `ExecutionResultFields`.
-- [ ] 2.2 Add `exit_code: int | None = None` as the last field of `ExecutionResult` in `src/vfs/protocols/execution.py`.
+- [x] 2.2 Add `exit_code: int | None = None` as the last field of `ExecutionResult` in `src/vfs/protocols/execution.py`.
   The docstring says the field is provider-supplied, and is `None` when the run ended other than by the script exiting, or when the provider has no exit status (design `ExitCodeField`).
-- [ ] 2.3 Test: `tests/unit/test_just_bash_provider.py::test_exit_code_reported` covers two runs.
+- [x] 2.3 Test: `tests/unit/test_just_bash_provider.py::test_exit_code_reported` covers two runs.
   A `grep needle /p/a.txt` with no match gives `success=False`, `error_type="nonzero_exit"`, `exit_code=1`; an `echo ok` gives `success=True`, `exit_code=0`.
   Evidences `ExecutionProtocol` / `ShellRunReportsExitCode` (write-sites: the success return and the `nonzero_exit` return).
-- [ ] 2.4 Set `exit_code=result.exit_code` on both `ExecutionResult` returns in `src/vfs/execution/just_bash_provider.py` (the zero-exit return and the `nonzero_exit` return).
-- [ ] 2.5 Test: `tests/unit/test_execute.py::test_budget_error_run_has_no_exit_code`: a bash run that exceeds `max_operations` returns `error_type="budget_exceeded"` and `exit_code=None`.
+- [x] 2.4 Set `exit_code=result.exit_code` on both `ExecutionResult` returns in `src/vfs/execution/just_bash_provider.py` (the zero-exit return and the `nonzero_exit` return).
+- [x] 2.5 Test: `tests/unit/test_execute.py::test_budget_error_run_has_no_exit_code`: a bash run that exceeds `max_operations` returns `error_type="budget_exceeded"` and `exit_code=None`.
   Evidences `RunEndedByVfsErrorHasNoExitCode` (write-site: the translated-exception path in `vfs.execute`).
-- [ ] 2.6 Test: `tests/unit/test_execute.py::test_refused_listing_keeps_exit_code`: a bash `du` over a directory with more children than `max_result_items`, then exit 0, returns `success=False`, `error_type="budget_exceeded"`, `exit_code=0`.
+- [x] 2.6 Test: `tests/unit/test_execute.py::test_refused_listing_keeps_exit_code`: a fake bash provider whose script lists a directory with more children than `max_result_items`, catches the refusal, and exits 0 returns `success=False`, `error_type="budget_exceeded"`, `exit_code=0`.
   Evidences `RefusedListingKeepsExitCode` (write-site: `_apply_run_diagnostics`, which rewrites the result with `replace` and must keep the field).
-- [ ] 2.7 Test: `tests/unit/test_execute.py::test_timeout_has_no_exit_code` (the sleeping fake provider pattern): a timed-out run has `exit_code=None`.
+- [x] 2.7 Test: `tests/unit/test_execute.py::test_timeout_has_no_exit_code` (the sleeping fake provider pattern): a timed-out run has `exit_code=None`.
   Evidences the `exit_code` sentence (write-site: the timeout path in `vfs.execute`).
-- [ ] 2.8 Test: `tests/unit/test_monty_provider.py::test_exit_code_always_none`: a completed run and a run raising an uncaught exception both have `exit_code=None`.
+- [x] 2.8 Test: `tests/unit/test_monty_provider.py::test_exit_code_always_none`: a completed run and a run raising an uncaught exception both have `exit_code=None`.
   Evidences `ProviderWithoutExitStatus`.
-- [ ] 2.9 Tests in `tests/unit/test_trash.py`:
+- [x] 2.9 Tests in `tests/unit/test_trash.py`:
   - `test_refusal_is_vfs_error_and_value_error` (`RefusalIsVfsErrorAndValueError`; imports `PathRefusedError` from `vfs`);
   - `test_malformed_path_is_not_refusal` (`MalformedPathIsNotRefusal`).
-- [ ] 2.10 Make `PathRefusedError` in `src/vfs/errors.py` subclass `VFSError` and `ValueError`, export it from `src/vfs/__init__.py`, and rewrite its docstring for the new hierarchy (design `RefusalIsAVfsError`).
-- [ ] 2.11 Test: `tests/unit/test_execute.py::test_refusal_translated`: a Monty script that writes into the trash and does not catch the error returns `error_type="path_refused"` and the refusal message.
+- [x] 2.10 Make `PathRefusedError` in `src/vfs/errors.py` subclass `VFSError` and `ValueError`, export it from `src/vfs/__init__.py`, and rewrite its docstring for the new hierarchy (design `RefusalIsAVfsError`).
+- [x] 2.11 Test: `tests/unit/test_execute.py::test_refusal_translated`: a Monty script that writes into the trash and does not catch the error returns `error_type="path_refused"` and a fixed message that names no path.
   Evidences `RefusalTranslated`.
-- [ ] 2.12 Test: `tests/unit/test_monty_provider.py::test_script_catches_refusal_as_value_error`: a Monty script that catches the refusal as `ValueError` and continues returns `success=True`.
+- [x] 2.12 Test: `tests/unit/test_monty_provider.py::test_script_catches_refusal_as_value_error`: a Monty script that catches the refusal as `ValueError` and continues returns `success=True`.
   Evidences `PathRefusedErrorClass` inside a run (write-site: the Monty error capture, which now records refusals as VFS errors).
-- [ ] 2.13 Add the `PathRefusedError` row (`"path_refused"`) to the translation table in `vfs.execute`.
-- [ ] 2.14 Run the just-bash refusal tests, which pass on arrival: `tests/unit/test_just_bash_builtins.py::test_creating_in_the_trash_fails_only_its_command`, `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run`, and `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message`.
+- [x] 2.13 Add the `PathRefusedError` row (`"path_refused"`, fixed message) to the translation table in `vfs.execute`, and its row to the translation tests.
+- [x] 2.14 Run the just-bash refusal tests, which pass on arrival: `tests/unit/test_just_bash_builtins.py::test_creating_in_the_trash_fails_only_its_command`, `tests/unit/test_just_bash_builtins.py::test_store_value_error_ends_the_run`, and `tests/unit/test_just_bash_provider.py::test_mv_failure_is_a_nonzero_exit_with_message`.
   They confirm that a refusal still fails only its command, and that a store's plain `ValueError` still ends the run.
+- [x] 2.15 Make the Monty error capture keep every VFS error and check the most recent against the run's terminating exception, so a refusal the script caught does not hide the error that ended the run.
+  Test: `tests/unit/test_monty_provider.py::test_caught_refusal_does_not_hide_the_error_that_ends_the_run`, through the mounted file system and through a shell verb: a caught trash write and then an uncaught missing-file read returns `error_type="not_found"`.
+  Evidences the baseline rule that `error_type` names the error that ended the run (write-site: both Monty error sinks).
 
 ## 3. Observability: span coverage
 

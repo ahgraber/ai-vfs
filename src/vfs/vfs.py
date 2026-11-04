@@ -359,6 +359,7 @@ _RUN_FAILURES: tuple[tuple[type[Exception], str, str], ...] = (
     (IndexUnavailableError, "search_unavailable", "Search index unavailable"),
     (UnsupportedOperationError, "unsupported", "Operation not supported by the VFS"),
     (SearchTypeUnsupportedError, "unsupported", "Search type not supported by this backend"),
+    (PathRefusedError, "path_refused", "Path refused; catch the error to read its reason"),
 )
 
 
@@ -396,7 +397,7 @@ def _apply_run_diagnostics(
     A failed run with no stderr of its own gets the stderr it wrote before the failure, or the
     truncation notices it recorded when its timeout cancelled it.
 
-    A bash command can catch the FS-port's listing refusal (``du`` does) and still exit 0 or non-zero,
+    A bash provider whose script can catch the FS-port's listing refusal could still exit 0 or non-zero,
     which would turn a refused listing into a partial result that looks complete.  A
     Python run keeps the ordinary contract: code that catches the error handled it.
     """

@@ -47,6 +47,9 @@ class ExecutionResult:
       unavailable, or because it read its allowance of files without a match.
     - ``"unsupported"``: the code used an operation or a search type that the VFS or its store
       does not support.
+    - ``"path_refused"``: the code did not catch a refusal of a well-formed path, such as a write
+      into the trash.  ``error_message`` is fixed and names no path; a script that catches the
+      refusal can read its reason.
     - ``"nonzero_exit"``: a Bash script exited with a non-zero status.  ``output`` holds its
       standard output and ``error_message`` its standard error.
     - ``"provider_error"``: the Python interpreter failed: a syntax error, an exception the code
@@ -59,6 +62,10 @@ class ExecutionResult:
     ``output_truncated`` is ``True`` when a command in the run returned fewer results than existed
     because of ``max_result_items`` and had no cursor to continue.  Check it, because a pipeline
     or a zero exit status can hide the truncation.
+    ``exit_code`` is the script's exit status when the run ended because the script exited, ``0``
+    included.  It is ``None`` when the run ended another way, such as a timeout or a VFS error, and
+    for a provider whose scripts have no exit status, such as Monty.  The provider supplies it, and
+    ``vfs.execute`` passes it on unchecked.
     """
 
     success: bool
@@ -67,6 +74,7 @@ class ExecutionResult:
     error_message: str | None = None
     stderr: str = ""
     output_truncated: bool = False
+    exit_code: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

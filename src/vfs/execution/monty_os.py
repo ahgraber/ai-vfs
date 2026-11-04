@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 class MontyVfsOS(AbstractOS):
     """Monty's ``AbstractOS`` over an ``FsPort``.
 
-    ``error_sink`` receives the first VFS error raised in a bridged call.
+    ``error_sink`` receives every VFS error raised in a bridged call, in order.
     ``loop`` is the host event loop that runs the FS-port coroutines.
     """
 
@@ -54,14 +54,13 @@ class MontyVfsOS(AbstractOS):
         """Run ``coro`` on the host loop and block the calling worker thread until it finishes.
 
         Raises:
-            VFSError: the ``sandbox_view`` of the error ``coro`` raised.  The first such error is also
+            VFSError: the ``sandbox_view`` of the error ``coro`` raised.  The error is also
                 appended to ``error_sink``.
         """
         try:
             return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
         except VFSError as exc:
-            if not self._error_sink:
-                self._error_sink.append(exc)
+            self._error_sink.append(exc)
             raise sandbox_view(exc) from None
 
     @staticmethod

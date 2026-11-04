@@ -32,6 +32,7 @@ class TestExecutionResult:
         assert result.error_message is None
         assert result.stderr == ""
         assert result.output_truncated is False
+        assert result.exit_code is None
 
     def test_failure_fields(self):
         """ExecutionResultFailureFields: all failure fields populated."""

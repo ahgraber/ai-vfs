@@ -196,13 +196,14 @@ The binding without a check holds only while the `read` check on `cwd` gates ent
 ### Decision: RefusalIsAVfsError
 
 **Chosen:** `PathRefusedError` subclasses both `VFSError` and `ValueError`, and the `vfs` package exports it.
-`VfsExecuteErrorTranslation` gives it the row `"path_refused"`.
+`VfsExecuteErrorTranslation` gives it the row `"path_refused"`, with a fixed `error_message` like every other row.
 
 **Rationale:** under `error.type`, the class name is a value operators see on spans and measurements, so it needs a stable public name.
 As a `VFSError`, it falls under the rule that every VFS error class has its own `error_type`: an uncaught refusal in a Monty run reports `path_refused`, not the generic `provider_error`.
 Callers that catch a refusal as `ValueError` keep working.
 A Monty script still sees a `ValueError`, because Monty turns a custom exception into its nearest built-in type.
 The just-bash adapter converts a refusal before its handler that ends the run on a VFS error, so a refusal still fails only its command.
+The fixed message keeps every row free of the exception's own text, so no future refusal message can leak stored state through `vfs.execute`; a script that catches the refusal still reads its reason.
 
 **Alternatives considered:**
 
@@ -215,10 +216,14 @@ The just-bash adapter converts a refusal before its handler that ends the run on
   Source: `PermissionChecksInsideTheCall`, decided with the user on 2026-11-03.
 - `OTelSpansOnAllOperations`: add scenario `RefusedCallsTraced`.
   Source: the refused-call variant of the coverage test, decided with the user on 2026-11-03.
-- `VfsExecuteErrorTranslation` (execution): add the `PathRefusedError` row and scenario `RefusalTranslated`.
+- `VfsExecuteErrorTranslation` (execution): add the `PathRefusedError` row and scenario `RefusalTranslated`, whose `error_message` is fixed and names no path.
   Source: `RefusalIsAVfsError`, decided with the user on 2026-11-03.
 - `PathRefusedErrorClass` (file-operations): new requirement.
   Source: `RefusalIsAVfsError`, decided with the user on 2026-11-03.
+- `ExecutionProtocol` (execution): revise scenario `RefusedListingKeepsExitCode` from just-bash running `du` to a bash provider whose script catches the refused listing.
+  The just-bash adapter ends the run on the FS-port's refusal before `du` can catch it, so a just-bash run never reaches the rewrite; the run ends on a VFS error and has no exit code (`RunEndedByVfsErrorHasNoExitCode`).
+  The rewrite that keeps `exit_code` is reachable from any other provider whose language is bash.
+  Source: agent choice, approved by the user on 2026-11-03.
 
 ## Architecture
 

@@ -73,6 +73,58 @@ class TestSimpleExpressionReturnsOutput:
         assert result.error_type is None
 
 
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_exit_code_always_none(env):
+    """ProviderWithoutExitStatus: Python code has no exit status, whether it completes or raises."""
+    vfs, ns, _, agent = env
+
+    completed = await vfs.execute("1 + 2", namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
+    raised = await vfs.execute("1 / 0", namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
+
+    assert (completed.success, completed.exit_code) == (True, None)
+    assert (raised.success, raised.exit_code) == (False, None)
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+async def test_script_catches_refusal_as_value_error(env):
+    """PathRefusedErrorClass: a script catches a path refusal as ValueError and runs to completion."""
+    vfs, ns, _, agent = env
+    code = (
+        "from pathlib import Path\n"
+        "try:\n"
+        "    Path('/.trash/a.md').write_text('x')\n"
+        "    r = 'written'\n"
+        "except ValueError:\n"
+        "    r = 'refused'\n"
+        "r"
+    )
+
+    result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
+
+    assert (result.success, result.output) == (True, "refused")
+
+
+@skip_no_monty
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    ["Path('/.trash/a.md').write_text('x')", "write('/.trash/a.md', 'x')"],
+    ids=["mounted-file-system", "shell-verb"],
+)
+async def test_caught_refusal_does_not_hide_the_error_that_ends_the_run(env, refusal):
+    """A run's error_type names the error that ended it, not a refusal the script caught earlier."""
+    vfs, ns, _, agent = env
+    code = (
+        f"from pathlib import Path\ntry:\n    {refusal}\nexcept ValueError:\n    pass\nPath('/nope.txt').read_text()"
+    )
+
+    result = await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
+
+    assert (result.success, result.error_type) == (False, "not_found")
+
+
 # ---------------------------------------------------------------------------
 # ExecutionProviderRegistry/RegistryResolvesMonty
 # ---------------------------------------------------------------------------
