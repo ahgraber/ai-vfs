@@ -35,6 +35,7 @@ uv add "ai-vfs[postgres,s3,codemode] @ git+https://github.com/ahgraber/ai-vfs"
 
 A PostgreSQL database needs `ai-vfs-migrate` before first use and after every upgrade.
 The API reference starts at `VFS` on the documentation site (see [Documentation](#documentation)).
+ai-vfs emits OpenTelemetry traces and metrics; the [telemetry guide](user_guide/telemetry.qmd) describes them and how to receive them.
 
 ## Try the demos
 

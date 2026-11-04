@@ -60,6 +60,7 @@ reference:
       - IndexUnavailableError
       - NotFoundError
       - OperationBudgetExceededError
+      - PathRefusedError
       - PermissionDeniedError
       - ReadBudgetExceededError
       - ReindexRequiredError

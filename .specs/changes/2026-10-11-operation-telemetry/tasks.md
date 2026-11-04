@@ -131,11 +131,12 @@ Write each test before the implementation task it covers; a test marked "passes 
 
 ## 5. Documentation and release notes
 
-- [ ] 5.1 Write `user_guide/telemetry.qmd` with the six sections in design `TelemetryGuide`: host SDK setup and the `OTEL_*` variables; spans; metrics; the `error.type` value tables; non-zero exits and the host filter recipes; and the bash redirection limitation.
-- [ ] 5.2 Build the docs (`uv run --group docs great-docs build`) and confirm the page appears in the user guide.
-  If great-docs does not pick up `user_guide/` at the repository root, set `user_guide:` in `great-docs.yml` and record the setting here.
-- [ ] 5.3 Link the guide from the README sentence that says ai-vfs emits OpenTelemetry traces.
-- [ ] 5.4 Update `CHANGELOG.md` Unreleased:
+- [x] 5.1 Write `user_guide/telemetry.qmd` with the six sections in design `TelemetryGuide`: host SDK setup and the `OTEL_*` variables; spans; metrics; the `error.type` value tables; non-zero exits and the host filter recipes; and the bash redirection limitation.
+- [x] 5.2 Build the docs (`uv run --group docs great-docs build`) and confirm the page appears in the user guide.
+  great-docs picks up `user_guide/` at the repository root with no setting; the page renders at `user-guide/telemetry.html` and appears in the site navigation.
+  Add `PathRefusedError` to the Errors section of the `great-docs.yml` reference, which lists every export.
+- [x] 5.3 Link the guide from the README: the README has no sentence on OpenTelemetry, so add one after the pointer to the API reference.
+- [x] 5.4 Update `CHANGELOG.md` Unreleased:
   - Added: spans for the administrative calls and `repair_blob_registry`; `error.type` on failed spans and measurements; `process.exit.code` on `vfs.execute`; `ExecutionResult.exit_code`; `vfs.source_path` on `copy` and `move`; `PathRefusedError` exported from `vfs`; the `path_refused` `error_type`.
   - Changed: `vfs.operation.duration` is in seconds and records failed calls; the operation attribute is `vfs.operation.name`; `copy` and `move` `vfs.path` is the destination; `PathRefusedError` is a `VFSError` as well as a `ValueError`, so `except VFSError` also catches a path refusal; an `execute` run creates no nested `vfs.require_permission` span.
   - Removed: `vfs.operation.count`.

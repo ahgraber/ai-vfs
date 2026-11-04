@@ -1,0 +1,181 @@
+---
+title: Telemetry
+---
+
+ai-vfs emits an OpenTelemetry (OTel) trace span and a duration measurement for every call your application makes to a public `VFS` method.
+Use the traces to follow one agent request down to the store calls it made, and the metrics to watch latency and error rates.
+
+## Send ai-vfs telemetry to your backend
+
+ai-vfs uses your application's OpenTelemetry setup.
+If your application already exports traces and metrics, ai-vfs telemetry goes to the same place, and there is nothing to configure.
+
+If your application does not export telemetry yet, the quickest start is the `opentelemetry-instrument` launcher, which configures the OTel SDK from the standard `OTEL_*` environment variables:
+
+```bash
+uv add opentelemetry-distro opentelemetry-exporter-otlp
+
+OTEL_SERVICE_NAME=my-app \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
+OTEL_TRACES_EXPORTER=otlp \
+OTEL_METRICS_EXPORTER=otlp \
+uv run opentelemetry-instrument python app.py
+```
+
+To find ai-vfs telemetry among your application's, filter on the instrumentation scope `vfs`.
+
+## Turn off ai-vfs telemetry
+
+Set `AIFS_OTEL_ENABLED=false`, or pass `otel_enabled=False` to `VFSConfig`.
+ai-vfs then emits no spans and no measurements; your application's own telemetry is unaffected.
+The audit log is separate and has its own setting, `audit_log_enabled`.
+
+## Spans
+
+Each call to a public `VFS` method appears as one span named `vfs.<method>`, such as `vfs.read`; `run_gc` appears as `vfs.gc`.
+The span starts before the call checks its arguments and permissions, so a refused call appears too.
+A `Session` call appears as the span of the `VFS` method it calls.
+
+`initialize` and `close` have no span.
+Neither do the iterators `iter_list`, `iter_children`, `iter_search`, and `iter_versions`: each page they fetch appears as a span of the call that fetched it, such as `vfs.list`.
+
+An `execute` run appears as one `vfs.execute` span, with each file operation of the sandboxed code as a child span.
+
+### Span attributes
+
+A span carries an attribute only when the call supplies its value.
+
+| Attribute | Value |
+| --- | --- |
+| `vfs.namespace` | The namespace ID. |
+| `vfs.path` | The path of the call. For `copy` and `move`, the destination. For `stat_many`, the directory that holds all of its paths. |
+| `vfs.source_path` | The source path of a `copy` or `move`. |
+| `vfs.principal_id` | The principal that made the call. |
+| `vfs.version_number`, `vfs.content_hash`, `vfs.blob_size_bytes` | The version that a `write` created. |
+| `process.exit.code` | The exit status of an `execute` script that exited. Monty runs have no exit status. |
+| `error.type` | Why the call failed. See [Error types](#error-types). |
+
+A call with a path that is not canonical has no `vfs.path`; the call refuses the path inside its span.
+
+### Store calls
+
+Within a traced call, each call to the metadata store, the blob store, or a native text search index appears as a child span named `metadata.<method>`, `blob.<method>`, or `search.<method>`.
+Store calls made outside a traced call, such as during `initialize`, appear nowhere.
+
+`run_gc`, `reindex`, and `repair_blob_registry` have no store-call spans.
+One of these runs can make thousands of store calls, so each run is a single span.
+
+## Metrics
+
+| Metric | Unit | Records |
+| --- | --- | --- |
+| `vfs.operation.duration` | `s` | The duration of each call that has a span, failed calls included. |
+| `vfs.blob.size` | `By` | The size of each blob the VFS stores. |
+
+The count of `vfs.operation.duration` is the number of calls, so this one histogram gives call rate, error rate, and latency.
+Its measurements carry these attributes:
+
+| Attribute | Value |
+| --- | --- |
+| `vfs.operation.name` | The span name without `vfs.`, such as `read` or `gc`. |
+| `vfs.namespace` | The namespace ID, when the span carries it. |
+| `error.type` | The same value as on the span, when the call failed. |
+
+The histogram suggests the bucket boundaries of the OTel HTTP semantic conventions, 5 ms to 10 s.
+To use other boundaries, define a metric view in your application.
+
+## Error types
+
+A call fails when it raises an exception, or when `execute` returns a result with `success=False`.
+Its span then has error status and an `error.type` attribute, and its measurement has the same `error.type`.
+A raised exception also appears as an event on the span.
+The span status has no description, because an error message can name a principal or carry a script's standard error.
+
+### Exceptions
+
+`error.type` is the class name of the exception.
+
+| `error.type` | Meaning |
+| --- | --- |
+| `ValueError` | A path or argument is malformed, such as a relative path. `execute` also raises it for an unknown provider. |
+| `PathRefusedError` | A well-formed path was refused because of where it lies or what it names, such as a write into the trash. |
+| `PermissionDeniedError` | The principal has no grant for the operation on the path, or a `grant` or `bootstrap_admin` was not allowed. |
+| `NotFoundError` | The file, version, or blob does not exist. |
+| `ConflictError` | A precondition of the call, such as `expected_version`, no longer held, and the call changed nothing. |
+| `RetryableTransactionError` | The SQL database reported a serialization failure or a deadlock. The caller can run the call again. |
+| `DestinationExistsError` | Another file holds the destination path. |
+| `VersionCollisionError` | Other writers won the race for a new version through every retry. |
+| `ReadBudgetExceededError` | A REGEX search without a native index read 10 files without a match. |
+| `SearchTypeUnsupportedError` | The store cannot serve the search type, such as FULLTEXT without a native index. |
+| `IndexUnavailableError` | The native search index failed during a search. |
+| `ReindexRequiredError` | Files in the search scope have no current index entry. Run `reindex` over the scope. |
+| `ImportError` | The optional dependency of an `execute` provider is not installed. |
+| `RuntimeError` | A `run_gc` sweep could not renew its lease. |
+| `CancelledError` | The caller cancelled the call, for example with a timeout. |
+
+An exception from a store or its driver, such as a lost database connection, appears under its own class name.
+
+### Failed `execute` runs
+
+When `execute` returns a failed result, `error.type` is the result's `error_type`.
+
+| `error.type` | Meaning |
+| --- | --- |
+| `timeout` | The end-to-end time limit of the run expired. |
+| `permission_denied` | The code used a path on which the principal lacks a permission. |
+| `not_found` | The code used a file that does not exist. |
+| `destination_exists` | A move or copy in the code named a destination that exists. |
+| `conflict` | A write lost a race with another writer, or a transaction failed in a way that a retry can fix. |
+| `budget_exceeded` | The code passed one of its `ResourceLimits`, such as `max_operations`. |
+| `search_unavailable` | A search in the code could not run: its index is cold or unavailable, or it read its allowance of files without a match. |
+| `unsupported` | The code used an operation or search type that the VFS or its store does not support. |
+| `path_refused` | The code did not catch a refusal of a well-formed path. |
+| `nonzero_exit` | A Bash script exited with a non-zero status. See [Exclude Bash non-zero exits from error rates](#exclude-bash-non-zero-exits-from-error-rates). |
+| `provider_error` | The Python interpreter failed: a syntax error, an unhandled exception, or a limit inside the Monty sandbox. |
+| `internal_error` | An unexpected exception. |
+| `_OTHER` | The provider reported a failure with no `error_type`. |
+
+A custom execution provider can return values of its own.
+
+## Exclude Bash non-zero exits from error rates
+
+A Bash script that exits with a non-zero status counts as a failed run, with `error.type` set to `nonzero_exit`, as the OTel process conventions require.
+For an agent, a non-zero exit is often an ordinary answer, such as `grep` finding no match or `test -f` finding no file, so these runs can dominate an error-rate alert.
+
+To exclude them from an alert, filter on `error.type != "nonzero_exit"`.
+With the default OTLP-to-Prometheus name translation, the error rate of each operation is:
+
+```promql
+sum by (vfs_operation_name) (
+  rate(vfs_operation_duration_seconds_count{error_type!="", error_type!="nonzero_exit"}[5m])
+)
+/
+sum by (vfs_operation_name) (rate(vfs_operation_duration_seconds_count[5m]))
+```
+
+To stop a trace backend from showing these spans as errors, clear their status with the transform processor of an OpenTelemetry Collector.
+The span keeps its `error.type` and `process.exit.code`:
+
+```yaml
+processors:
+  transform/vfs-nonzero-exit:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - set(status.code, STATUS_CODE_UNSET) where attributes["error.type"] == "nonzero_exit"
+```
+
+Then add `transform/vfs-nonzero-exit` to the `processors` list of your traces pipeline.
+
+Your application's SDK cannot make either change.
+A metric view filters attributes by key, not by value, and a span processor cannot change the status of a span that has ended.
+
+## Failed `vfs.read` spans from Bash redirection
+
+A just-bash redirection to a file that does not exist yet, such as `echo x >> new.txt`, records one failed `vfs.read` span with `error.type="NotFoundError"`, and the write then succeeds.
+File-descriptor redirections do the same.
+just-bash reads the target of a redirection first and treats a missing file as empty, so the read reaches the VFS as an ordinary read that misses.
+
+Every other existence check in the sandboxes uses `lookup`, which returns `None` instead of raising.
+Outside redirection, a `NotFoundError` on `vfs.read` or `vfs.stat` means the agent asked for a file that does not exist.
