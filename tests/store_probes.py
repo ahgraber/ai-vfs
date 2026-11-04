@@ -77,6 +77,15 @@ def record_store_calls(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch) -> list[tup
     return calls
 
 
+def fail_every_store_call(vfs: VFS, *, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every ``MetadataStore`` and ``BlobStore`` protocol call ``vfs`` makes from now on raise ``RuntimeError``."""
+
+    def fail(name: str, *, inside: bool) -> None:  # noqa: ARG001
+        raise RuntimeError(f"store down: {name}")
+
+    _on_store_calls(vfs, monkeypatch=monkeypatch, on_call=fail)
+
+
 def assert_store_calls_traced(calls: list[tuple[str, bool]], *, spans: Any) -> None:
     """Assert that every traced store call in ``calls`` made inside an operation produced its own span.
 

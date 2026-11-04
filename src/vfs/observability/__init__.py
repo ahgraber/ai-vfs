@@ -7,18 +7,21 @@ Traces and metrics use OpenTelemetry (OTel).  The VFS records them through the g
 tracer and meter named ``vfs``.  It does not configure an exporter; the host application does.
 ``otel_enabled`` (environment variable ``AIFS_OTEL_ENABLED``, default true) turns both on or off.
 
-- Each VFS operation (``read``, ``write``, ``delete``, ``copy``, ``move``, ``rollback``, ``stat``, ``stat_many``,
-  ``lookup``, ``list``, ``versions``, ``search``, ``execute``, ``reindex``, and ``gc``) opens one span named
-  ``vfs.<operation>``.  The span carries the attributes ``vfs.namespace``, ``vfs.path``, and
-  ``vfs.principal_id`` when the operation has them.
+- Each call to a public VFS method opens one span named ``vfs.<method>`` (``vfs.gc`` for
+  ``run_gc``), except ``initialize``, ``close``, and the ``iter_*`` iterators, whose pages come
+  from traced methods.  The span covers the whole call, argument and permission checks included.
+  It carries the attributes ``vfs.namespace``, ``vfs.path``, and ``vfs.principal_id`` when the
+  call names them.
+- A call fails when it raises, or when ``execute`` returns a result with ``success=False``.  A
+  failed span has error status and ``error.type``: the exception's class name, or the result's
+  ``error_type``.  An ``execute`` span carries ``process.exit.code`` when the run has an exit code.
 - Inside an operation, each async method that the store protocols declare opens a child span named
   ``metadata.<method>``, ``blob.<method>``, or, for a store with native text search,
-  ``search.<method>``.  The maintenance operations ``gc`` and ``reindex``
-  open no child spans, so a long run stays one span.
-- Two metrics describe operations: the counter ``vfs.operation.count`` and the histogram
-  ``vfs.operation.duration`` in milliseconds.  Both carry the attributes ``vfs.operation`` and,
-  when the operation has a namespace, ``vfs.namespace``.  An operation that raises records
-  neither.
+  ``search.<method>``.  The maintenance operations ``gc``, ``reindex``, and
+  ``repair_blob_registry`` open no child spans, so a long run stays one span.
+- The histogram ``vfs.operation.duration``, in seconds, records one measurement for every traced
+  call, whether it fails or not.  It carries ``vfs.operation.name`` (the span name without
+  ``vfs.``), ``vfs.namespace`` when the span carries it, and ``error.type`` when the call failed.
 - The histogram ``vfs.blob.size``, in bytes, records the size of each blob the VFS stores.
 
 The audit log is a record of changes, stored as :class:`AuditEvent` rows in the metadata store.

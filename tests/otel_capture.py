@@ -40,6 +40,51 @@ def captured_spans() -> Iterator:
         tracing._tracer._real_tracer = None  # type: ignore[attr-defined]
 
 
+@contextmanager
+def captured_metrics() -> Iterator:
+    """Back the ``vfs`` meter's instruments with an in-memory SDK reader for the block and yield the reader.
+
+    The API's proxy meter (``tracing._meter``) creates its real instruments when it learns of a
+    provider.  Setting the global provider works only once per process, so the block hands the
+    provider to the proxy meter directly, and on exit detaches the meter and every instrument,
+    which then drop measurements again.
+    """
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from vfs.observability import tracing
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    tracing._meter.on_set_meter_provider(provider)  # type: ignore[attr-defined]
+    try:
+        yield reader
+    finally:
+        tracing._meter._real_meter = None  # type: ignore[attr-defined]
+        for instrument in tracing._meter._instruments:  # type: ignore[attr-defined]
+            instrument._real_instrument = None
+        provider.shutdown()
+
+
+def histogram_points(reader, *, name):
+    """Return ``(attributes, count)`` for each data point of histogram ``name``, and the histogram's unit.
+
+    Returns ``([], None)`` when the reader collected no histogram called ``name``.
+    """
+    data = reader.get_metrics_data()
+    metrics = [
+        metric
+        for resource_metrics in (data.resource_metrics if data else [])
+        for scope_metrics in resource_metrics.scope_metrics
+        for metric in scope_metrics.metrics
+        if metric.name == name
+    ]
+    if not metrics:
+        return [], None
+    [metric] = metrics
+    return [(dict(p.attributes), p.count) for p in metric.data.data_points], metric.unit
+
+
 def spans_named(exporter, *, name):
     """Return the finished spans called ``name``."""
     return [s for s in exporter.get_finished_spans() if s.name == name]

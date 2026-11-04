@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import logging
 import posixpath
 import tempfile
-import time
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, Protocol, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Protocol, TypeVar
 import uuid
 
 import blake3
+from opentelemetry import trace
 import setproctitle
 from ulid import ULID
 
@@ -72,12 +71,7 @@ from vfs.observability.audit import (
     audit_rollback,
     audit_write,
 )
-from vfs.observability.tracing import (
-    instrument_calls,
-    record_blob_size,
-    record_op,
-    vfs_span,
-)
+from vfs.observability.tracing import SpanAttrs, instrument_calls, record_blob_size, traced
 from vfs.paging import Page, decode_cursor, encode_cursor
 from vfs.protocols.blob import BlobStore
 from vfs.protocols.execution import ExecutionProvider, ExecutionResult, ResourceLimits
@@ -97,9 +91,77 @@ _log = logging.getLogger(__name__)
 # --- Telemetry ---
 
 
-def _op_attrs(path: str, *, namespace_id: str, principal_id: str) -> dict[str, str]:
-    """Return the span attributes of an operation on ``path`` in a namespace."""
-    return {"vfs.namespace": namespace_id, "vfs.path": path, "vfs.principal_id": principal_id}
+def _span_attrs(
+    path: str | None = None, *, namespace: str | None = "namespace_id", principal: str | None = "principal_id"
+) -> SpanAttrs:
+    """Return the span attributes function of a call: ``vfs.path``, ``vfs.namespace``, and ``vfs.principal_id``.
+
+    Each argument names the parameter that gives the attribute, or is ``None`` for an attribute
+    the call does not name.  An argument whose value is ``None`` gives no attribute, and neither
+    does a path that is not canonical: the method's own check refuses it inside the span.
+    """
+
+    def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
+        found = {
+            "vfs.namespace": arguments[namespace] if namespace else None,
+            "vfs.principal_id": arguments[principal] if principal else None,
+            "vfs.path": _canonical_or_none(arguments[path]) if path else None,
+        }
+        return {key: value for key, value in found.items() if value is not None}
+
+    return compute
+
+
+def _stat_many_attrs(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the span attributes of ``stat_many``, whose ``vfs.path`` is the common directory of its paths."""
+    found = _span_attrs()(arguments)
+    paths = arguments["paths"]
+    if all(_canonical_or_none(path) for path in paths):
+        found["vfs.path"] = (
+            dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
+        )
+    return found
+
+
+def _copy_or_move_attrs(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the span attributes of ``copy`` or ``move``: ``vfs.path`` is the destination, as in the audit log."""
+    found = _span_attrs("dst")(arguments)
+    source = _canonical_or_none(arguments["src"])
+    if source is not None:
+        found["vfs.source_path"] = source
+    return found
+
+
+def _canonical_or_none(path: Any) -> str | None:
+    """Return ``path`` when it is a canonical path string, else ``None``."""
+    if not isinstance(path, str):
+        return None
+    try:
+        require_canonical(path)
+    except ValueError:
+        return None
+    return path
+
+
+def _classify_run(result: ExecutionResult) -> tuple[str | None, dict[str, Any]]:
+    """Return the ``error.type`` of a run (its ``error_type`` when it failed) and its ``process.exit.code``."""
+    exit_code = {} if result.exit_code is None else {"process.exit.code": result.exit_code}
+    # ``_OTHER`` is the OpenTelemetry fallback for a failure that names no type.
+    return (None if result.success else result.error_type or "_OTHER", exit_code)
+
+
+def _annotate_write_span(version: VersionMeta, *, otel_enabled: bool) -> None:
+    """Set the attributes a write learns at publish on the current ``vfs.write`` span."""
+    if not otel_enabled:
+        # The current span then belongs to the host, not to this write.
+        return
+    trace.get_current_span().set_attributes(
+        {
+            "vfs.version_number": version.version_number,
+            "vfs.content_hash": version.content_hash,
+            "vfs.blob_size_bytes": version.size,
+        }
+    )
 
 
 # --- Permissions and path guards ---
@@ -555,29 +617,9 @@ class VFS:
         """Native text index maintenance over this instance's stores."""
         return IndexMaintenance(self._meta, blob=self._blob)
 
-    # --- Telemetry ---
-
-    @contextmanager
-    def _op(self, operation: str, *, attrs: dict[str, Any], child_spans: bool = True) -> Iterator[Any]:
-        """Open the timed ``vfs.<operation>`` span and record the operation metric on normal exit.
-
-        Yields the span (``None`` when OTel is disabled).  An exception leaves the span
-        without recording the metric.  The metric carries the span's ``vfs.namespace``
-        attribute when it has one, and no other attribute.
-        """
-        t0 = time.monotonic()
-        with vfs_span(operation, attrs=attrs, otel_enabled=self._config.otel_enabled, child_spans=child_spans) as span:
-            yield span
-            metric_attrs = {"vfs.namespace": attrs["vfs.namespace"]} if "vfs.namespace" in attrs else {}
-            record_op(
-                operation,
-                duration_ms=(time.monotonic() - t0) * 1000,
-                attrs=metric_attrs,
-                otel_enabled=self._config.otel_enabled,
-            )
-
     # --- Permissions ---
 
+    @traced("require_permission", _span_attrs("path"))
     async def require_permission(self, path: str, *, namespace_id: str, principal_id: str, operation: str) -> None:
         """Return when ``principal_id`` may perform ``operation`` on ``path``; raise the error an operation would.
 
@@ -608,19 +650,14 @@ class VFS:
             _require_runnable_cwd(path)
         elif operation == "admin":
             _require_grantable(path)
-        with self._op(
-            "require_permission", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)
-        ):
-            # ``execute`` takes ``path`` as the run's working directory, so both slash forms check alike.
-            checked = dir_prefix(path) if operation == "execute" else path
+        # ``execute`` takes ``path`` as the run's working directory, so both slash forms check alike.
+        checked = dir_prefix(path) if operation == "execute" else path
+        await self._require_perm(checked, principal_id=principal_id, namespace_id=namespace_id, operation=operation)
+        if operation == "execute":
+            # A run also reads its cwd, so execute checks read there too.
             await self._require_perm(
-                checked, principal_id=principal_id, namespace_id=namespace_id, operation=operation
+                dir_prefix(path), principal_id=principal_id, namespace_id=namespace_id, operation="read"
             )
-            if operation == "execute":
-                # A run also reads its cwd: execute binds its session there with cd, which checks read.
-                await self._require_perm(
-                    dir_prefix(path), principal_id=principal_id, namespace_id=namespace_id, operation="read"
-                )
 
     async def _require_perm(self, path: str, *, principal_id: str, namespace_id: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
@@ -817,6 +854,7 @@ class VFS:
 
     # --- stat / list ---
 
+    @traced("stat", _span_attrs("path"))
     async def stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return the file record and its current version's size, reading no blob.
 
@@ -833,9 +871,9 @@ class VFS:
             stat_many: stat several paths in one operation.
         """
         require_file_path(path)
-        with self._op("stat", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
-            return await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
+        return await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
 
+    @traced("lookup", _span_attrs("path"))
     async def lookup(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat | DirectoryEntry | None:
         """Return what is at ``path``: the file's ``FileStat``, a ``DirectoryEntry``, or ``None``.
 
@@ -859,27 +897,26 @@ class VFS:
         """
         require_canonical(path)
         prefix = dir_prefix(path)
-        with self._op("lookup", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
-            denied: PermissionDeniedError | None = None
-            if not path.endswith("/"):
-                try:
-                    file_stat = await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
-                except NotFoundError:
-                    pass  # no file, or a trash path the principal may not use
-                except PermissionDeniedError as exc:
-                    # The bare path may be denied while a directory beneath it is readable,
-                    # as under a grant on "/proj/"; the directory answers, else the denial does.
-                    denied = exc
-                else:
-                    if not file_stat.is_deleted:
-                        return file_stat
-            if prefix in ("/", TRASH_PREFIX) or await self._has_visible_file_beneath(
-                prefix, principal_id=principal_id, namespace_id=namespace_id
-            ):
-                return DirectoryEntry(path=prefix)
-            if denied is not None:
-                raise denied
-            return None
+        denied: PermissionDeniedError | None = None
+        if not path.endswith("/"):
+            try:
+                file_stat = await self._file_stat(path, namespace_id=namespace_id, principal_id=principal_id)
+            except NotFoundError:
+                pass  # no file, or a trash path the principal may not use
+            except PermissionDeniedError as exc:
+                # The bare path may be denied while a directory beneath it is readable,
+                # as under a grant on "/proj/"; the directory answers, else the denial does.
+                denied = exc
+            else:
+                if not file_stat.is_deleted:
+                    return file_stat
+        if prefix in ("/", TRASH_PREFIX) or await self._has_visible_file_beneath(
+            prefix, principal_id=principal_id, namespace_id=namespace_id
+        ):
+            return DirectoryEntry(path=prefix)
+        if denied is not None:
+            raise denied
+        return None
 
     async def _file_stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return ``stat``'s result inside the caller's span; raises as ``stat`` does."""
@@ -889,6 +926,7 @@ class VFS:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
         return stats[path]
 
+    @traced("stat_many", _stat_many_attrs)
     async def stat_many(
         self, paths: builtins.list[str], *, namespace_id: str, principal_id: str
     ) -> dict[str, FileStat]:
@@ -909,14 +947,12 @@ class VFS:
             raise ValueError(f"stat_many accepts at most {self._config.page_max} paths, got {len(paths)}")
         for path in paths:
             require_file_path(path)
-        common = dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
-        with self._op("stat_many", attrs=_op_attrs(common, namespace_id=namespace_id, principal_id=principal_id)):
-            rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
 
-            def readable(*, path: str, meta: FileMeta) -> bool:
-                return allowed(rules, path=_governing_path(path, meta=meta), operation="read")
+        def readable(*, path: str, meta: FileMeta) -> bool:
+            return allowed(rules, path=_governing_path(path, meta=meta), operation="read")
 
-            return await self._current_stats(paths, namespace_id=namespace_id, readable=readable)
+        return await self._current_stats(paths, namespace_id=namespace_id, readable=readable)
 
     async def _current_stats(
         self, paths: builtins.list[str], *, namespace_id: str, readable: _ReadableCheck
@@ -972,6 +1008,7 @@ class VFS:
             stats[path] = FileStat(**meta.model_dump(), size=version.size)
         return stats, stale
 
+    @traced("list", _span_attrs("directory"))
     async def list(
         self,
         directory: str,
@@ -1020,19 +1057,19 @@ class VFS:
             "recursive": recursive,
         }
         after = decode_cursor(cursor, op="list", bind=bind)[0] if cursor is not None else None
-        with self._op("list", attrs=_op_attrs(directory, namespace_id=namespace_id, principal_id=principal_id)):
-            rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
-            result, has_more = await self._meta.list_dir(
-                namespace_id=namespace_id,
-                directory=dir_prefix(directory),
-                recursive=recursive,
-                after=after,
-                limit=page_limit,
-                read_rules=rules,
-            )
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
+        result, has_more = await self._meta.list_dir(
+            namespace_id=namespace_id,
+            directory=dir_prefix(directory),
+            recursive=recursive,
+            after=after,
+            limit=page_limit,
+            read_rules=rules,
+        )
         next_cursor = encode_cursor("list", bind=bind, key=[result[-1].path]) if has_more else None
         return Page(items=result, next_cursor=next_cursor)
 
+    @traced("list_children", _span_attrs("directory"))
     async def list_children(
         self,
         directory: str,
@@ -1065,13 +1102,10 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": dir_prefix(directory)}
         after = tuple(decode_cursor(cursor, op="list_children", bind=bind)) if cursor is not None else None
-        with self._op(
-            "list_children", attrs=_op_attrs(directory, namespace_id=namespace_id, principal_id=principal_id)
-        ):
-            rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
-            children, has_more = await self._meta.list_children(
-                namespace_id=namespace_id, directory=directory, after=after, limit=page_limit, read_rules=rules
-            )
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
+        children, has_more = await self._meta.list_children(
+            namespace_id=namespace_id, directory=directory, after=after, limit=page_limit, read_rules=rules
+        )
         next_cursor = (
             encode_cursor("list_children", bind=bind, key=list(_child_key(children[-1]))) if has_more else None
         )
@@ -1079,6 +1113,7 @@ class VFS:
 
     # --- write ---
 
+    @traced("write", _span_attrs("path"))
     async def write(
         self,
         path: str,
@@ -1117,106 +1152,99 @@ class VFS:
         """
         require_file_path(path)
         _require_writable(path)
-        with self._op("write", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)) as span:
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
-            content_hash = blake3.blake3(data).hexdigest()
-            await self._register_and_put_blob(content_hash, data=data)
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        content_hash = blake3.blake3(data).hexdigest()
+        await self._register_and_put_blob(content_hash, data=data)
 
-            existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-            file_meta = existing or _new_file_meta(path, namespace_id=namespace_id)
+        existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
+        file_meta = existing or _new_file_meta(path, namespace_id=namespace_id)
 
-            # Native text search: decode content once (content is immutable across retries).
-            nts = self._meta.native_text_search()
-            nts_params_hash: str | None = None
-            nts_text: str | None = None
-            nts_unsupported: SearchArtifact | None = None
-            if nts is not None:
-                nts_params_hash = await self._indexing.serving_params_hash(nts)
-                # Content that is not valid UTF-8 records an unsupported artifact; the write succeeds.
-                nts_text, nts_unsupported = decode_for_index(
-                    data,
-                    nts=nts,
-                    params_hash=nts_params_hash,
-                    namespace_id=namespace_id,
-                    path=path,
-                    content_hash=content_hash,
-                )
-
-            # Retry on VersionCollisionError (a concurrent writer took the same version_number,
-            # or made another version current first). Re-read current state each attempt so the
-            # next try uses N+2 when N+1 was taken by a racing writer. CAS writes
-            # (expected_version set) are not retried — the caller owns the conflict semantics.
-            async def attempt(n: int) -> VersionMeta:
-                nonlocal existing, file_meta
-                if n > 0:
-                    existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                    file_meta = existing or _new_file_meta(path, namespace_id=namespace_id)
-                version_number = 1 if existing is None else existing.current_version_number + 1
-                now = datetime.now(timezone.utc)
-                version_id = str(ULID())
-                # The text index, the file create, and the publish share one transaction,
-                # so a rollback leaves no orphan text artifact, file row, or version row.
-                async with self._meta.transaction():
-                    await self._retouch_blob_or_raise(content_hash)
-                    version_search_meta: dict = {}
-                    if nts is not None:
-                        if nts_text is not None:
-                            nts_artifact = await nts.index_text(
-                                version_id=version_id,
-                                content_hash=content_hash,
-                                params_hash=nts_params_hash,
-                                text=nts_text,
-                            )
-                            version_search_meta = {nts.provider_key: nts_artifact.to_dict()}
-                        else:
-                            version_search_meta = {nts.provider_key: nts_unsupported.to_dict()}
-                    version = VersionMeta(
-                        id=version_id,
-                        file_id=file_meta.id,
-                        namespace_id=namespace_id,
-                        version_number=version_number,
-                        content_hash=content_hash,
-                        size=len(data),
-                        created_at=now,
-                        created_by=principal_id,
-                        search_meta=version_search_meta,
-                    )
-                    if existing is None:
-                        await self._create_file(file_meta, expected_version=expected_version)
-                    await self._publish(version, observed=file_meta, expected_version=expected_version)
-                return version
-
-            # GC may have reclaimed the bytes while the hash was fenced, so a fence retry stores them again.
-            version = await self._publish_with_retries(
-                attempt,
-                content_hash=content_hash,
-                refresh=lambda: self._register_and_put_blob(content_hash, data=data),
-                expected_version=expected_version,
-            )
-
-            await audit_write(
-                self._meta,
+        # Native text search: decode content once (content is immutable across retries).
+        nts = self._meta.native_text_search()
+        nts_params_hash: str | None = None
+        nts_text: str | None = None
+        nts_unsupported: SearchArtifact | None = None
+        if nts is not None:
+            nts_params_hash = await self._indexing.serving_params_hash(nts)
+            # Content that is not valid UTF-8 records an unsupported artifact; the write succeeds.
+            nts_text, nts_unsupported = decode_for_index(
+                data,
+                nts=nts,
+                params_hash=nts_params_hash,
                 namespace_id=namespace_id,
-                principal_id=principal_id,
                 path=path,
-                version_id=version.id,
-                content_hash=version.content_hash,
-                size=version.size,
-                audit_log_enabled=self._config.audit_log_enabled,
+                content_hash=content_hash,
             )
-            if span is not None:
-                span.set_attributes(
-                    {
-                        "vfs.version_number": version.version_number,
-                        "vfs.content_hash": version.content_hash,
-                        "vfs.blob_size_bytes": version.size,
-                    }
+
+        # Retry on VersionCollisionError (a concurrent writer took the same version_number,
+        # or made another version current first). Re-read current state each attempt so the
+        # next try uses N+2 when N+1 was taken by a racing writer. CAS writes
+        # (expected_version set) are not retried — the caller owns the conflict semantics.
+        async def attempt(n: int) -> VersionMeta:
+            nonlocal existing, file_meta
+            if n > 0:
+                existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
+                file_meta = existing or _new_file_meta(path, namespace_id=namespace_id)
+            version_number = 1 if existing is None else existing.current_version_number + 1
+            now = datetime.now(timezone.utc)
+            version_id = str(ULID())
+            # The text index, the file create, and the publish share one transaction,
+            # so a rollback leaves no orphan text artifact, file row, or version row.
+            async with self._meta.transaction():
+                await self._retouch_blob_or_raise(content_hash)
+                version_search_meta: dict = {}
+                if nts is not None:
+                    if nts_text is not None:
+                        nts_artifact = await nts.index_text(
+                            version_id=version_id,
+                            content_hash=content_hash,
+                            params_hash=nts_params_hash,
+                            text=nts_text,
+                        )
+                        version_search_meta = {nts.provider_key: nts_artifact.to_dict()}
+                    else:
+                        version_search_meta = {nts.provider_key: nts_unsupported.to_dict()}
+                version = VersionMeta(
+                    id=version_id,
+                    file_id=file_meta.id,
+                    namespace_id=namespace_id,
+                    version_number=version_number,
+                    content_hash=content_hash,
+                    size=len(data),
+                    created_at=now,
+                    created_by=principal_id,
+                    search_meta=version_search_meta,
                 )
+                if existing is None:
+                    await self._create_file(file_meta, expected_version=expected_version)
+                await self._publish(version, observed=file_meta, expected_version=expected_version)
+            return version
+
+        # GC may have reclaimed the bytes while the hash was fenced, so a fence retry stores them again.
+        version = await self._publish_with_retries(
+            attempt,
+            content_hash=content_hash,
+            refresh=lambda: self._register_and_put_blob(content_hash, data=data),
+            expected_version=expected_version,
+        )
+
+        await audit_write(
+            self._meta,
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            path=path,
+            version_id=version.id,
+            content_hash=version.content_hash,
+            size=version.size,
+            audit_log_enabled=self._config.audit_log_enabled,
+        )
+        _annotate_write_span(version, otel_enabled=self._config.otel_enabled)
 
         return version
 
     # --- read ---
 
+    @traced("read", _span_attrs("path"))
     async def read(
         self,
         path: str,
@@ -1237,19 +1265,19 @@ class VFS:
             versions: list the versions of a file.
         """
         require_file_path(path)
-        with self._op("read", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-            file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
-            if file_meta is None:
-                raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            ver = await self._meta.get_version(file_id=file_meta.id, version_number=version_number)
-            if ver is None or ver.is_tombstone:
-                raise NotFoundError(f"File not found: {namespace_id}:{path}")
-            data = await self._blob.get(content_hash=ver.content_hash)
-            return data
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
+        if file_meta is None:
+            raise NotFoundError(f"File not found: {namespace_id}:{path}")
+        ver = await self._meta.get_version(file_id=file_meta.id, version_number=version_number)
+        if ver is None or ver.is_tombstone:
+            raise NotFoundError(f"File not found: {namespace_id}:{path}")
+        data = await self._blob.get(content_hash=ver.content_hash)
+        return data
 
     # --- delete ---
 
+    @traced("delete", _span_attrs("path"))
     async def delete(self, path: str, *, namespace_id: str, principal_id: str) -> VersionMeta:
         """Mark the file at ``path`` deleted with a new tombstone version, and return that version.
 
@@ -1268,36 +1296,36 @@ class VFS:
             rollback: restore an earlier version.
         """
         require_file_path(path)
-        with self._op("delete", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
-            # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
-            # retry after a version-number collision re-reads the path.
-            for attempt in range(_MAX_PUBLISH_ATTEMPTS):
-                existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-                # A deleted file reads as absent, so deleting it again is a delete of nothing, as
-                # ``rm`` of a missing file is; this also settles a retry that lost to another delete.
-                if existing is None or existing.is_deleted:
-                    raise NotFoundError(f"File not found: {namespace_id}:{path}")
-                tombstone = _next_tombstone(existing, principal_id=principal_id)
-                try:
-                    await self._publish(tombstone, observed=existing)
-                    break
-                except VersionCollisionError:
-                    if attempt == _MAX_PUBLISH_ATTEMPTS - 1:
-                        raise
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
+        # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
+        # retry after a version-number collision re-reads the path.
+        for attempt in range(_MAX_PUBLISH_ATTEMPTS):
+            existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
+            # A deleted file reads as absent, so deleting it again is a delete of nothing, as
+            # ``rm`` of a missing file is; this also settles a retry that lost to another delete.
+            if existing is None or existing.is_deleted:
+                raise NotFoundError(f"File not found: {namespace_id}:{path}")
+            tombstone = _next_tombstone(existing, principal_id=principal_id)
+            try:
+                await self._publish(tombstone, observed=existing)
+                break
+            except VersionCollisionError:
+                if attempt == _MAX_PUBLISH_ATTEMPTS - 1:
+                    raise
 
-            await audit_delete(
-                self._meta,
-                namespace_id=namespace_id,
-                principal_id=principal_id,
-                path=path,
-                version_id=tombstone.id,
-                audit_log_enabled=self._config.audit_log_enabled,
-            )
-            return tombstone
+        await audit_delete(
+            self._meta,
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            path=path,
+            version_id=tombstone.id,
+            audit_log_enabled=self._config.audit_log_enabled,
+        )
+        return tombstone
 
     # --- copy ---
 
+    @traced("copy", _copy_or_move_attrs)
     async def copy(
         self,
         *,
@@ -1335,63 +1363,63 @@ class VFS:
         require_file_path(src)
         require_file_path(dst)
         _require_writable(dst)
-        with self._op("copy", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
-            await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-            await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
 
-            src_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
-            src_version = None if src_file is None else await self._meta.get_version(file_id=src_file.id)
-            if src_version is None or src_version.is_tombstone:
-                raise NotFoundError(f"Source not found: {namespace_id}:{src}")
-            await self._touch_and_verify_existing_blob(src_version.content_hash)
+        src_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
+        src_version = None if src_file is None else await self._meta.get_version(file_id=src_file.id)
+        if src_version is None or src_version.is_tombstone:
+            raise NotFoundError(f"Source not found: {namespace_id}:{src}")
+        await self._touch_and_verify_existing_blob(src_version.content_hash)
 
-            async def attempt(n: int) -> VersionMeta:
-                dst_file = await self._meta.get_file(namespace_id=namespace_id, path=dst)
-                dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
-                dst_file = dst_file or _new_file_meta(dst, namespace_id=namespace_id)
-                now = datetime.now(timezone.utc)
-                version_id = str(ULID())
-                async with self._meta.transaction():
-                    await self._retouch_blob_or_raise(src_version.content_hash)
-                    search_meta = await self._indexing.propagate_search_meta(
-                        src_version, new_version_id=version_id, path=dst
-                    )
-                    new_version = VersionMeta(
-                        id=version_id,
-                        file_id=dst_file.id,
-                        namespace_id=namespace_id,
-                        version_number=dst_version_number,
-                        content_hash=src_version.content_hash,
-                        size=src_version.size,
-                        created_at=now,
-                        created_by=principal_id,
-                        search_meta=search_meta,
-                    )
-                    if dst_file.current_version_number == 0:
-                        await self._create_file(dst_file, expected_version=expected_version)
-                    await self._publish(new_version, observed=dst_file, expected_version=expected_version)
-                return new_version
-
-            new_version = await self._publish_with_retries(
-                attempt,
-                content_hash=src_version.content_hash,
-                refresh=lambda: self._touch_and_verify_existing_blob(src_version.content_hash),
-                expected_version=expected_version,
-            )
-
-            await audit_copy(
-                self._meta,
-                namespace_id=namespace_id,
-                principal_id=principal_id,
-                src_path=src,
-                dst_path=dst,
-                version_id=new_version.id,
-                audit_log_enabled=self._config.audit_log_enabled,
-            )
+        async def attempt(n: int) -> VersionMeta:
+            dst_file = await self._meta.get_file(namespace_id=namespace_id, path=dst)
+            dst_version_number = (dst_file.current_version_number + 1) if dst_file else 1
+            dst_file = dst_file or _new_file_meta(dst, namespace_id=namespace_id)
+            now = datetime.now(timezone.utc)
+            version_id = str(ULID())
+            async with self._meta.transaction():
+                await self._retouch_blob_or_raise(src_version.content_hash)
+                search_meta = await self._indexing.propagate_search_meta(
+                    src_version, new_version_id=version_id, path=dst
+                )
+                new_version = VersionMeta(
+                    id=version_id,
+                    file_id=dst_file.id,
+                    namespace_id=namespace_id,
+                    version_number=dst_version_number,
+                    content_hash=src_version.content_hash,
+                    size=src_version.size,
+                    created_at=now,
+                    created_by=principal_id,
+                    search_meta=search_meta,
+                )
+                if dst_file.current_version_number == 0:
+                    await self._create_file(dst_file, expected_version=expected_version)
+                await self._publish(new_version, observed=dst_file, expected_version=expected_version)
             return new_version
+
+        new_version = await self._publish_with_retries(
+            attempt,
+            content_hash=src_version.content_hash,
+            refresh=lambda: self._touch_and_verify_existing_blob(src_version.content_hash),
+            expected_version=expected_version,
+        )
+
+        await audit_copy(
+            self._meta,
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            src_path=src,
+            dst_path=dst,
+            version_id=new_version.id,
+            audit_log_enabled=self._config.audit_log_enabled,
+        )
+        return new_version
 
     # --- move ---
 
+    @traced("move", _copy_or_move_attrs)
     async def move(
         self,
         *,
@@ -1432,55 +1460,54 @@ class VFS:
             copy: create a new version at another path.
         """
         _require_movable_paths(src=src, dst=dst)
-        with self._op("move", attrs=_op_attrs(f"{src}->{dst}", namespace_id=namespace_id, principal_id=principal_id)):
-            if src.endswith("/"):
-                await self._require_subtree_move_perm(
-                    principal_id=principal_id, namespace_id=namespace_id, src=src, dst=dst
-                )
-            else:
-                await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-                await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
-                await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
-
-            for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
-                plan = _MovePlan()
-                try:
-                    moved, displaced = await self._move_in_transaction(
-                        namespace_id=namespace_id,
-                        src=src,
-                        dst=dst,
-                        replace=replace,
-                        plan=plan,
-                    )
-                    break
-                except Exception as exc:
-                    # A store without transactions keeps what the attempt changed, so audit it before
-                    # anything else; on a transactional store the attempt rolled back and nothing is written.
-                    renamed = await self._audit_partial_move(
-                        plan, namespace_id=namespace_id, principal_id=principal_id, replace=replace
-                    )
-                    # A kept rename can leave a file under the source, where another attempt would move it again.
-                    retryable = isinstance(exc, (RetryableTransactionError, _DestinationTakenDuringMoveError))
-                    if retryable and not renamed and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
-                        await asyncio.sleep(0)
-                        continue
-                    if isinstance(exc, _DestinationTakenDuringMoveError):
-                        raise ConflictError(f"{namespace_id}:{dst} changed during the move: {exc}") from exc
-                    raise
-
-            current_version = await self._meta.get_version(file_id=moved[0][0])
-            if current_version is None:
-                raise NotFoundError(f"Source version not found after move: {namespace_id}:{dst}")
-            await audit_move(
-                self._meta,
-                namespace_id=namespace_id,
-                principal_id=principal_id,
-                moved=moved,
-                displaced=displaced,
-                replace=replace,
-                audit_log_enabled=self._config.audit_log_enabled,
+        if src.endswith("/"):
+            await self._require_subtree_move_perm(
+                principal_id=principal_id, namespace_id=namespace_id, src=src, dst=dst
             )
-            return current_version
+        else:
+            await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+            await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
+            await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+
+        for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
+            plan = _MovePlan()
+            try:
+                moved, displaced = await self._move_in_transaction(
+                    namespace_id=namespace_id,
+                    src=src,
+                    dst=dst,
+                    replace=replace,
+                    plan=plan,
+                )
+                break
+            except Exception as exc:
+                # A store without transactions keeps what the attempt changed, so audit it before
+                # anything else; on a transactional store the attempt rolled back and nothing is written.
+                renamed = await self._audit_partial_move(
+                    plan, namespace_id=namespace_id, principal_id=principal_id, replace=replace
+                )
+                # A kept rename can leave a file under the source, where another attempt would move it again.
+                retryable = isinstance(exc, (RetryableTransactionError, _DestinationTakenDuringMoveError))
+                if retryable and not renamed and attempt < _MAX_MOVE_TRANSACTION_ATTEMPTS - 1:
+                    await asyncio.sleep(0)
+                    continue
+                if isinstance(exc, _DestinationTakenDuringMoveError):
+                    raise ConflictError(f"{namespace_id}:{dst} changed during the move: {exc}") from exc
+                raise
+
+        current_version = await self._meta.get_version(file_id=moved[0][0])
+        if current_version is None:
+            raise NotFoundError(f"Source version not found after move: {namespace_id}:{dst}")
+        await audit_move(
+            self._meta,
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            moved=moved,
+            displaced=displaced,
+            replace=replace,
+            audit_log_enabled=self._config.audit_log_enabled,
+        )
+        return current_version
 
     async def _require_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
         """Raise unless the principal's grants allow the whole subtree move.
@@ -1718,6 +1745,7 @@ class VFS:
 
     # --- versions / rollback ---
 
+    @traced("versions", _span_attrs("path"))
     async def versions(
         self,
         path: str,
@@ -1750,15 +1778,15 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, op="versions", bind=bind)[0] if cursor is not None else None
-        with self._op("versions", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-            file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
-            if file_meta is None:
-                raise NotFoundError(f"Not found: {namespace_id}:{path}")
-            result, has_more = await self._meta.list_versions(file_id=file_meta.id, after=after, limit=page_limit)
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
+        if file_meta is None:
+            raise NotFoundError(f"Not found: {namespace_id}:{path}")
+        result, has_more = await self._meta.list_versions(file_id=file_meta.id, after=after, limit=page_limit)
         next_cursor = encode_cursor("versions", bind=bind, key=[result[-1].version_number]) if has_more else None
         return Page(items=result, next_cursor=next_cursor)
 
+    @traced("rollback", _span_attrs("path"))
     async def rollback(
         self,
         path: str,
@@ -1794,66 +1822,19 @@ class VFS:
         """
         require_file_path(path)
         _require_writable(path)
-        with self._op("rollback", attrs=_op_attrs(path, namespace_id=namespace_id, principal_id=principal_id)):
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
-            existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
-            target = (
-                None
-                if existing is None
-                else await self._meta.get_version(file_id=existing.id, version_number=target_version)
+        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
+        target = (
+            None
+            if existing is None
+            else await self._meta.get_version(file_id=existing.id, version_number=target_version)
+        )
+        if target is None:
+            raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
+        if target.is_tombstone:
+            new_version = await self._rollback_to_tombstone(
+                target, file_meta=existing, path=path, namespace_id=namespace_id, principal_id=principal_id
             )
-            if target is None:
-                raise NotFoundError(f"Version {target_version} not found for {namespace_id}:{path}")
-            if target.is_tombstone:
-                new_version = await self._rollback_to_tombstone(
-                    target, file_meta=existing, path=path, namespace_id=namespace_id, principal_id=principal_id
-                )
-                await audit_rollback(
-                    self._meta,
-                    namespace_id=namespace_id,
-                    principal_id=principal_id,
-                    path=path,
-                    version_id=new_version.id,
-                    target_version_id=target.id,
-                    deletion=True,
-                    audit_log_enabled=self._config.audit_log_enabled,
-                )
-                return new_version
-            await self._touch_and_verify_existing_blob(target.content_hash)
-
-            # Each retry re-reads the file, so a version number taken by a racing writer is skipped.
-            async def attempt(n: int) -> VersionMeta:
-                nonlocal existing
-                if n > 0:
-                    existing = await self._reread_rollback_file(path, namespace_id=namespace_id, file_id=existing.id)
-                version_id = str(ULID())
-                async with self._meta.transaction():
-                    await self._retouch_blob_or_raise(target.content_hash)
-                    search_meta = await self._indexing.propagate_search_meta(
-                        target, new_version_id=version_id, path=path
-                    )
-                    new_version = VersionMeta(
-                        id=version_id,
-                        file_id=existing.id,
-                        namespace_id=namespace_id,
-                        version_number=existing.current_version_number + 1,
-                        content_hash=target.content_hash,
-                        size=target.size,
-                        created_at=datetime.now(timezone.utc),
-                        created_by=principal_id,
-                        parent_version_id=target.id,
-                        search_meta=search_meta,
-                    )
-                    await self._publish(new_version, observed=existing)
-                return new_version
-
-            new_version = await self._publish_with_retries(
-                attempt,
-                content_hash=target.content_hash,
-                refresh=lambda: self._touch_and_verify_existing_blob(target.content_hash),
-                expected_version=None,
-            )
-
             await audit_rollback(
                 self._meta,
                 namespace_id=namespace_id,
@@ -1861,10 +1842,54 @@ class VFS:
                 path=path,
                 version_id=new_version.id,
                 target_version_id=target.id,
-                deletion=False,
+                deletion=True,
                 audit_log_enabled=self._config.audit_log_enabled,
             )
             return new_version
+        await self._touch_and_verify_existing_blob(target.content_hash)
+
+        # Each retry re-reads the file, so a version number taken by a racing writer is skipped.
+        async def attempt(n: int) -> VersionMeta:
+            nonlocal existing
+            if n > 0:
+                existing = await self._reread_rollback_file(path, namespace_id=namespace_id, file_id=existing.id)
+            version_id = str(ULID())
+            async with self._meta.transaction():
+                await self._retouch_blob_or_raise(target.content_hash)
+                search_meta = await self._indexing.propagate_search_meta(target, new_version_id=version_id, path=path)
+                new_version = VersionMeta(
+                    id=version_id,
+                    file_id=existing.id,
+                    namespace_id=namespace_id,
+                    version_number=existing.current_version_number + 1,
+                    content_hash=target.content_hash,
+                    size=target.size,
+                    created_at=datetime.now(timezone.utc),
+                    created_by=principal_id,
+                    parent_version_id=target.id,
+                    search_meta=search_meta,
+                )
+                await self._publish(new_version, observed=existing)
+            return new_version
+
+        new_version = await self._publish_with_retries(
+            attempt,
+            content_hash=target.content_hash,
+            refresh=lambda: self._touch_and_verify_existing_blob(target.content_hash),
+            expected_version=None,
+        )
+
+        await audit_rollback(
+            self._meta,
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            path=path,
+            version_id=new_version.id,
+            target_version_id=target.id,
+            deletion=False,
+            audit_log_enabled=self._config.audit_log_enabled,
+        )
+        return new_version
 
     async def _rollback_to_tombstone(
         self, target: VersionMeta, *, file_meta: FileMeta, path: str, namespace_id: str, principal_id: str
@@ -1905,6 +1930,7 @@ class VFS:
 
     # --- search ---
 
+    @traced("search", _span_attrs("scope"))
     async def search(
         self,
         query: str,
@@ -1976,49 +2002,46 @@ class VFS:
         require_canonical(scope)
         named_path, scope = scope, dir_prefix(scope)
         page_limit = self._page_limit(limit)
-        with self._op("search", attrs=_op_attrs(scope, namespace_id=namespace_id, principal_id=principal_id)):
-            nts = self._native_search_for(search_type, query=query)
-            bind = search_bind(
-                namespace_id=namespace_id,
-                principal_id=principal_id,
-                query=query,
-                scope=scope,
+        nts = self._native_search_for(search_type, query=query)
+        bind = search_bind(
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            query=query,
+            scope=scope,
+            search_type=search_type,
+            match_mode=match_mode,
+            find_predicates=find_predicates,
+            recursive=recursive,
+        )
+        if search_type == SearchType.FULLTEXT:
+            bind["params_hash"] = await self._indexing.serving_params_hash(nts)
+        parent_dir = None if recursive else scope
+        start = (
+            validated_search_start(
+                decode_cursor(cursor, op="search", bind=bind),
                 search_type=search_type,
-                match_mode=match_mode,
-                find_predicates=find_predicates,
-                recursive=recursive,
-            )
-            if search_type == SearchType.FULLTEXT:
-                bind["params_hash"] = await self._indexing.serving_params_hash(nts)
-            parent_dir = None if recursive else scope
-            start = (
-                validated_search_start(
-                    decode_cursor(cursor, op="search", bind=bind),
-                    search_type=search_type,
-                    native=nts is not None,
-                    scope=scope,
-                    parent_dir=parent_dir,
-                )
-                if cursor is not None
-                else None
-            )
-            if named_path != scope:
-                await self._refuse_readable_file_scope(
-                    named_path, namespace_id=namespace_id, principal_id=principal_id
-                )
-            run = SearchRun(
-                namespace_id=namespace_id,
-                query=query,
+                native=nts is not None,
                 scope=scope,
-                search_type=search_type,
-                find_predicates=find_predicates,
-                match_mode=match_mode,
                 parent_dir=parent_dir,
-                read_rules=await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id),
-                limit=page_limit,
-                start=start,
             )
-            await SearchPipeline(self._meta, blob=self._blob).dispatch(nts, run=run)
+            if cursor is not None
+            else None
+        )
+        if named_path != scope:
+            await self._refuse_readable_file_scope(named_path, namespace_id=namespace_id, principal_id=principal_id)
+        run = SearchRun(
+            namespace_id=namespace_id,
+            query=query,
+            scope=scope,
+            search_type=search_type,
+            find_predicates=find_predicates,
+            match_mode=match_mode,
+            parent_dir=parent_dir,
+            read_rules=await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id),
+            limit=page_limit,
+            start=start,
+        )
+        await SearchPipeline(self._meta, blob=self._blob).dispatch(nts, run=run)
         items, next_key = run.page()
         next_cursor = encode_cursor("search", bind=bind, key=list(next_key)) if next_key is not None else None
         return Page(items=items, next_cursor=next_cursor)
@@ -2188,6 +2211,7 @@ class VFS:
 
     # --- execute ---
 
+    @traced("execute", _span_attrs("cwd"), classify_result=_classify_run)
     async def execute(
         self,
         code: str,
@@ -2250,59 +2274,57 @@ class VFS:
         # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
         provider = registry.resolve_execution_provider(provider_name)
 
-        # --- Tier 2: dispatch inside the execute span; translate all execution-time
-        # exceptions to a structured result, then audit + record the invocation once
-        # (success or failure).  The span parents the cwd check and the inner
-        # file-operation spans, so the invocation and its inner operations form one trace.
-        with self._op("execute", attrs=_op_attrs(cwd, namespace_id=namespace_id, principal_id=principal_id)):
-            # --- Construct session, FsOperations, and the FS-port the provider mounts ---
-            session = Session(self, namespace_id=namespace_id, principal_id=principal_id)
-            # session.cd enforces read permission on cwd; it runs before the try, so a
-            # denial is a caller-side error that propagates (Tier 1 boundary).
-            await session.cd(cwd)
-            # One budget shared by the injected verbs and the native-mount FS-port, so
-            # native file I/O (the primary sandbox surface) is counted and size-capped
-            # just like the injected verbs — not left ungoverned.
-            counter = OperationCounter(effective_limits.max_operations)
-            diagnostics = RunDiagnostics()
-            fs_ops = fs_operations_for(
-                session, resource_limits=effective_limits, counter=counter, diagnostics=diagnostics
-            )
-            fs_port = SessionFsPort(
-                session, resource_limits=effective_limits, counter=counter, diagnostics=diagnostics
-            )
-            try:
-                result = await _run_until_timeout(
-                    provider.execute(code=code, fs_ops=fs_ops, fs_port=fs_port, resource_limits=effective_limits),
-                    timeout=effective_timeout,
-                    diagnostics=diagnostics,
-                )
-            except Exception as error:  # noqa: BLE001
-                failure = _run_failure(error, diagnostics=diagnostics)
-                if failure is None:
-                    _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)
-                    failure = ExecutionResult(
-                        success=False, error_type="internal_error", error_message="Execution error"
-                    )
-                result = failure
-            result = _apply_run_diagnostics(result, diagnostics=diagnostics, provider=provider)
+        # A run reads its cwd.  The check runs before the try, so a denial is a caller-side
+        # error that propagates (Tier 1 boundary), and here rather than through ``Session.cd``,
+        # whose public check would count as a second operation.
+        await self._require_perm(
+            dir_prefix(cwd), principal_id=principal_id, namespace_id=namespace_id, operation="read"
+        )
 
-            # Invocation-level audit + metrics, distinct from the per-operation audit
-            # events of any state-changing file operations the executed code performed.
-            await audit_execute(
-                self._meta,
-                namespace_id=namespace_id,
-                principal_id=principal_id,
-                path=cwd,
-                provider=provider_name,
-                success=result.success,
-                error_type=result.error_type,
-                audit_log_enabled=self._config.audit_log_enabled,
+        # --- Tier 2: dispatch; translate all execution-time exceptions to a structured result,
+        # then audit + record the invocation once (success or failure).  The execute span
+        # parents the inner file-operation spans, so the invocation and its inner operations
+        # form one trace.
+        # --- Construct session, FsOperations, and the FS-port the provider mounts ---
+        session = Session._in_checked_directory(self, namespace_id=namespace_id, principal_id=principal_id, cwd=cwd)
+        # One budget shared by the injected verbs and the native-mount FS-port, so
+        # native file I/O (the primary sandbox surface) is counted and size-capped
+        # just like the injected verbs — not left ungoverned.
+        counter = OperationCounter(effective_limits.max_operations)
+        diagnostics = RunDiagnostics()
+        fs_ops = fs_operations_for(session, resource_limits=effective_limits, counter=counter, diagnostics=diagnostics)
+        fs_port = SessionFsPort(session, resource_limits=effective_limits, counter=counter, diagnostics=diagnostics)
+        try:
+            result = await _run_until_timeout(
+                provider.execute(code=code, fs_ops=fs_ops, fs_port=fs_port, resource_limits=effective_limits),
+                timeout=effective_timeout,
+                diagnostics=diagnostics,
             )
-            return result
+        except Exception as error:  # noqa: BLE001
+            failure = _run_failure(error, diagnostics=diagnostics)
+            if failure is None:
+                _log.exception("Unexpected error during vfs.execute for principal %s", principal_id)
+                failure = ExecutionResult(success=False, error_type="internal_error", error_message="Execution error")
+            result = failure
+        result = _apply_run_diagnostics(result, diagnostics=diagnostics, provider=provider)
+
+        # Invocation-level audit + metrics, distinct from the per-operation audit
+        # events of any state-changing file operations the executed code performed.
+        await audit_execute(
+            self._meta,
+            namespace_id=namespace_id,
+            principal_id=principal_id,
+            path=cwd,
+            provider=provider_name,
+            success=result.success,
+            error_type=result.error_type,
+            audit_log_enabled=self._config.audit_log_enabled,
+        )
+        return result
 
     # --- Maintenance: GC, blob registry, search index ---
 
+    @traced("gc", _span_attrs(principal=None), child_spans=False)
     async def run_gc(self, *, namespace_id: str | None = None):
         """Run one garbage collection sweep and return its ``GCResult``.
 
@@ -2319,11 +2341,10 @@ class VFS:
             GCResult: the counts a sweep reports.
         """
         gc = GarbageCollector(self._meta, blob_store=self._blob, config=self._config)
-        attrs = {"vfs.namespace": namespace_id} if namespace_id is not None else {}
-        with self._op("gc", attrs=attrs, child_spans=False):
-            result = await gc.run(namespace_id)
+        result = await gc.run(namespace_id)
         return result
 
+    @traced("repair_blob_registry", _span_attrs(namespace=None, principal=None), child_spans=False)
     async def repair_blob_registry(self) -> dict[str, builtins.list[str]]:
         """Compare the blobs in storage with the blobs in the metadata store's registry, and change nothing.
 
@@ -2341,6 +2362,7 @@ class VFS:
             "missing_blobs": sorted(registered - stored),
         }
 
+    @traced("reindex", _span_attrs("scope", principal=None), child_spans=False)
     async def reindex(self, namespace_id: str, *, scope: str = "/") -> int:
         """Bring the search index of the files under ``scope`` up to date; return the number of versions updated.
 
@@ -2371,10 +2393,10 @@ class VFS:
             VFS.index_profile_migrate: change the serving index profile.
         """
         require_canonical(scope)
-        with self._op("reindex", attrs={"vfs.namespace": namespace_id, "vfs.path": scope}, child_spans=False):
-            count = await self._indexing.reindex(dir_prefix(scope), namespace_id=namespace_id)
+        count = await self._indexing.reindex(dir_prefix(scope), namespace_id=namespace_id)
         return count
 
+    @traced("index_profile_migrate", _span_attrs(namespace=None, principal=None))
     async def index_profile_migrate(self, provider_key: str, *, new_params_hash: str) -> None:
         """Make ``new_params_hash`` the serving index profile of ``provider_key``, and keep the old one readable.
 
@@ -2392,6 +2414,7 @@ class VFS:
         """
         await self._indexing.migrate_profile(provider_key, new_params_hash=new_params_hash)
 
+    @traced("index_profile_retire", _span_attrs(namespace=None, principal=None))
     async def index_profile_retire(self, provider_key: str, *, params_hash: str) -> None:
         """Retire the index profile ``params_hash`` of ``provider_key``, and delete its entries.
 
@@ -2410,6 +2433,7 @@ class VFS:
 
     # --- Namespaces and grants ---
 
+    @traced("grant", _span_attrs("path_prefix", principal="grantor_id"))
     async def grant(
         self,
         *,
@@ -2467,6 +2491,7 @@ class VFS:
             audit_log_enabled=self._config.audit_log_enabled,
         )
 
+    @traced("bootstrap_admin", _span_attrs())
     async def bootstrap_admin(self, *, principal_id: str, namespace_id: str) -> None:
         """Give ``principal_id`` the ``admin`` operation on ``/`` in a namespace that has no admin yet.
 
@@ -2517,6 +2542,7 @@ class VFS:
         )
         await audit(self._meta, event=event, audit_log_enabled=self._config.audit_log_enabled)
 
+    @traced("create_namespace", _span_attrs(namespace=None))
     async def create_namespace(self, display_name: str, *, principal_id: str) -> Namespace:
         """Create a namespace named ``display_name`` and return its ``Namespace`` record.
 
@@ -2552,6 +2578,7 @@ class VFS:
             )
         return ns
 
+    @traced("create_principal", _span_attrs(namespace=None, principal=None))
     async def create_principal(self, display_name: str, *, principal_type: str = "agent") -> Principal:
         """Create a principal named ``display_name`` and return its ``Principal`` record.
 
@@ -2576,6 +2603,7 @@ class VFS:
             await self._meta.put_principal(principal=p)
         return p
 
+    @traced("resolve_name", _span_attrs(namespace=None, principal=None))
     async def resolve_name(self, display_name: str, *, entity_type: str) -> str | None:
         """Return the id of the entity named ``display_name``, or ``None`` when no entity has that name.
 

@@ -6,6 +6,7 @@ import builtins
 import posixpath
 from typing import TYPE_CHECKING
 
+from vfs._paths import dir_prefix
 from vfs.models import FullTextMatchMode
 
 if TYPE_CHECKING:
@@ -72,6 +73,16 @@ class Session:
         self._namespace_id = namespace_id
         self._principal_id = principal_id
         self._cwd: str = "/"
+
+    @classmethod
+    def _in_checked_directory(cls, vfs: VFS, *, namespace_id: str, principal_id: str, cwd: str) -> Session:
+        """Return a session whose working directory is ``cwd``, a canonical directory, with no permission check.
+
+        For ``VFS.execute``, which checks ``read`` on ``cwd`` itself inside its own span.
+        """
+        session = cls(vfs, namespace_id=namespace_id, principal_id=principal_id)
+        session._cwd = dir_prefix(cwd)
+        return session
 
     def pwd(self) -> str:
         """Return the current working directory.

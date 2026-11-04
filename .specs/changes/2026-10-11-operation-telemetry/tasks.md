@@ -57,76 +57,76 @@ Write each test before the implementation task it covers; a test marked "passes 
 
 ## 3. Observability: span coverage
 
-- [ ] 3.1 Add `traced(operation, attrs, *, child_spans=True, classify_result=None)` to `src/vfs/observability/tracing.py` (design `TracedDecorator`, `ErrorClassification`).
+- [x] 3.1 Add `traced(operation, attrs, *, child_spans=True, classify_result=None)` to `src/vfs/observability/tracing.py` (design `TracedDecorator`, `ErrorClassification`).
   - The wrapper is an `async def` with `functools.wraps`.
-  - It opens `vfs_span` with the operation name and `set_status_on_exception=False`, binds the arguments with `apply_defaults()`, and computes and sets `attrs` inside the span.
+  - It binds the arguments with `apply_defaults()`, computes `attrs`, and opens `vfs_span` with them as starting attributes and `set_status_on_exception=False`; an `attrs` failure gives no attributes and does not change the call.
   - It classifies a `BaseException` by `__qualname__`, records the exception event, sets error status with no description, and re-raises.
   - It applies `classify_result` to a returned value.
-  - It records the duration in `finally`; in this group, it calls today's `record_op`.
-- [ ] 3.2 Add attribute helpers next to `_op_attrs` in `src/vfs/vfs.py`: one path, common prefix (`stat_many`), two paths (`vfs.path` = destination, `vfs.source_path` = source), and admin calls.
-  Each helper validates canonical paths before it computes anything (design `TracedDecorator`).
-- [ ] 3.3 Test: `tests/unit/test_span_coverage.py::test_every_public_method_traced`.
+  - It records the duration in `finally`.
+- [x] 3.2 Add attribute helpers next to `_op_attrs` in `src/vfs/vfs.py`: one path, common prefix (`stat_many`), two paths (`vfs.path` = destination, `vfs.source_path` = source), and admin calls.
+  Each helper omits a path that is not canonical instead of raising, so the method's own check raises inside the span (design `TracedDecorator`).
+- [x] 3.3 Tests in `tests/unit/test_span_coverage.py`: `test_every_public_method_has_a_recipe`, `test_methods_without_a_refused_call_are_recorded`, `test_every_public_method_traced`, and `test_refused_calls_traced`.
   - It lists every public callable of `VFS`, and fails for a name that is in neither the exemption table nor the recipe table.
   - It asserts that the exemption table equals the spec's list: `initialize`, `close`, and the four `iter_*` wrappers.
   - It runs each recipe and asserts that it creates one span named `vfs.<method>`, or `vfs.gc` for `run_gc`.
   - Each recipe for a method with an argument or permission check also makes a refused call, and the test asserts one span with error status and `error.type` for it.
   - It asserts that the methods without a refused call are exactly `run_gc`, `repair_blob_registry`, `resolve_name`, `create_principal`, and `create_namespace`.
   - Evidences `EveryPublicMethodTraced` and `RefusedCallsTraced` (design `SpanCoverageTest`).
-- [ ] 3.4 Move each traced file operation from `with self._op(...)` to `@traced(...)`: `require_permission`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `write`, `read`, `delete`, `copy`, `move`, `versions`, `rollback`, `search`, and `execute`.
+- [x] 3.4 Move each traced file operation from `with self._op(...)` to `@traced(...)`: `require_permission`, `stat`, `stat_many`, `lookup`, `list`, `list_children`, `write`, `read`, `delete`, `copy`, `move`, `versions`, `rollback`, `search`, and `execute`.
   `write` sets its publish-time attributes on `trace.get_current_span()`.
   Delete `_op` once no method uses it.
-- [ ] 3.5 Move `run_gc` and `reindex` to `@traced(..., child_spans=False)`, and add `@traced("repair_blob_registry", ..., child_spans=False)`.
-- [ ] 3.6 Add `@traced` to `grant`, `bootstrap_admin`, `create_namespace`, `create_principal`, `resolve_name`, `index_profile_migrate`, and `index_profile_retire`, with the admin attribute helper.
-- [ ] 3.7 Give `execute` a `classify_result` that returns the result's `error_type` and error status when `success` is false, and `process.exit.code` when `exit_code` is not `None`.
-- [ ] 3.8 Test: `tests/unit/test_observability.py::test_execute_checks_inside_its_own_span`: a run whose code makes no file call has no `vfs.require_permission` span beneath `vfs.execute`, and the store calls of both permission checks are children of `vfs.execute`.
+- [x] 3.5 Move `run_gc` and `reindex` to `@traced(..., child_spans=False)`, and add `@traced("repair_blob_registry", ..., child_spans=False)`.
+- [x] 3.6 Add `@traced` to `grant`, `bootstrap_admin`, `create_namespace`, `create_principal`, `resolve_name`, `index_profile_migrate`, and `index_profile_retire`, with the admin attribute helper.
+- [x] 3.7 Give `execute` a `classify_result` that returns the result's `error_type` and error status when `success` is false, and `process.exit.code` when `exit_code` is not `None`.
+- [x] 3.8 Test: `tests/unit/test_observability.py::test_execute_checks_inside_its_own_span`: a run whose code makes no file call has no `vfs.require_permission` span beneath `vfs.execute`, and the store calls of both permission checks are children of `vfs.execute`.
   Evidences `ExecuteChecksInsideItsOwnSpan`.
-- [ ] 3.9 In `execute`, check `read` on `cwd` through the private permission check after the provider resolves, and bind the session to `cwd` through a package-private `Session` constructor instead of `cd` (design `PermissionChecksInsideTheCall`).
+- [x] 3.9 In `execute`, check `read` on `cwd` through the private permission check after the provider resolves, and bind the session to `cwd` through a package-private `Session` constructor instead of `cd` (design `PermissionChecksInsideTheCall`).
   `tests/unit/test_execute.py::test_cwd_read_denial_raises_before_the_provider_runs` and `tests/unit/test_permission_check.py::test_execute_check_requires_read_on_cwd` must pass unchanged.
-- [ ] 3.10 Tests in `tests/unit/test_observability.py` for the admin spans:
+- [x] 3.10 Tests in `tests/unit/test_observability.py` for the admin spans:
   - `test_grant_span_correlates_with_audit` (`GrantSpanCorrelatesWithAudit`);
   - `test_bootstrap_admin_span` (`BootstrapAdminSpanNamesTarget`);
   - `test_create_namespace_span` (`CreateNamespaceSpan`);
   - `test_create_principal_span_names_nothing` (`CreatePrincipalSpanNamesNothing`);
   - `test_repair_blob_registry_span` (`RepairBlobRegistrySpan`).
-- [ ] 3.11 Test: `tests/unit/test_observability.py::test_lifecycle_calls_untraced` (passes on arrival; replaces `CallsOutsideOperationsUntraced`).
+- [x] 3.11 Test: `tests/unit/test_observability.py::test_lifecycle_calls_untraced` (passes on arrival; replaces `CallsOutsideOperationsUntraced` and `test_close_creates_no_span`).
   `initialize` and `close` create no span.
   Evidences `LifecycleCallsUntraced`.
-- [ ] 3.12 Tests for copy and move attributes: `test_copy_span` and `test_move_span` assert `vfs.path` is the destination and `vfs.source_path` is the source.
+- [x] 3.12 Test for copy and move attributes: `test_copy_and_move_spans`, parametrized over both, asserts `vfs.path` is the destination and `vfs.source_path` is the source.
   Evidences `CopySpan` and `MoveSpan`.
-- [ ] 3.13 Tests for failed calls, one per write-site of `error.type`:
+- [x] 3.13 Tests for failed calls, one per write-site of `error.type`:
   - `test_argument_error_traced` (raised before storage; `ArgumentErrorTraced`);
   - `test_permission_refusal_traced` (`execute` refused inside the span; `PermissionRefusalTraced`);
   - `test_admin_refusal_traced` (`AdminRefusalTraced`);
   - `test_cancelled_call_traced` (`BaseException` path; `CancelledCallTraced`, span part);
-  - `test_attrs_failure_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` (the attribute-function path).
-- [ ] 3.14 Tests for `execute` runs (the `classify_result` write-site):
+  - `test_attrs_failure_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` and no `vfs.path` (the attribute-helper path).
+- [x] 3.14 Tests for `execute` runs (the `classify_result` write-site):
   - `test_failed_run_traced` (timeout; `FailedRunTraced`);
   - `test_nonzero_exit_run_traced` (`process.exit.code=1`, and no descendant operation span has error status; `NonzeroExitRunTraced`);
   - `test_refused_inside_run_traced` (Monty; `RefusedInsideRunTraced`);
   - `test_successful_run_has_no_error_type` (`SuccessfulRunHasNoErrorType`).
-- [ ] 3.15 Test: `tests/unit/test_observability.py::test_successful_span_has_no_error_type`: a successful write's span has no `error.type`.
+- [x] 3.15 Test: `tests/unit/test_observability.py::test_successful_span_has_no_error_type`: a successful write's span has no `error.type`.
   Evidences `WriteSpanAttributes` (the "does not fail" arm).
-- [ ] 3.16 Run `uv run pytest tests/unit/test_observability.py tests/unit/test_span_coverage.py tests/unit/test_execute.py`, and the store-call probe test (`record_store_calls_outside_operations`), to confirm that no storage call happens outside an operation.
+- [x] 3.16 Run `uv run pytest tests/unit/test_observability.py tests/unit/test_span_coverage.py tests/unit/test_execute.py`, and the store-call probe test (`record_store_calls_outside_operations`), to confirm that no storage call happens outside an operation.
 
 ## 4. Observability: metric conformance
 
-- [ ] 4.1 Rewrite the `record_op` unit tests (`tests/unit/test_observability.py` lines 47-56 and 103 when this was written) to pass seconds and `error_type`, and to assert one `op_histogram.record` call with `vfs.operation.name`, plus `error.type` only on failure (design `TestsChangedWithTheirBehavior`).
-- [ ] 4.2 In `src/vfs/observability/tracing.py`: create `vfs.operation.duration` with unit `"s"` and `explicit_bucket_boundaries_advisory=[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`; delete `op_counter`; and change `record_op` to record seconds with `vfs.operation.name`, `vfs.namespace` when present, and `error.type` when given (design `MetricConformance`).
-- [ ] 4.3 Make the decorator pass its classified `error.type` to `record_op` on every outcome.
-- [ ] 4.4 Change the tests that count calls through `op_counter.add` (lines 696, 709, 724, 846, 859, and 970 when this was written) to count `op_histogram.record` calls (design `TestsChangedWithTheirBehavior`).
-- [ ] 4.5 Replace `test_failure_records_no_metric` with `test_failed_call_measured`, keeping its parametrized operation cases: each failed call records one measurement with `error.type` (design `TestsChangedWithTheirBehavior`).
+- [x] 4.1 Rewrite the `record_op` unit tests (`tests/unit/test_observability.py` lines 47-56 and 103 when this was written) to pass seconds and `error_type`, and to assert one `op_histogram.record` call with `vfs.operation.name`, plus `error.type` only on failure (design `TestsChangedWithTheirBehavior`).
+- [x] 4.2 In `src/vfs/observability/tracing.py`: create `vfs.operation.duration` with unit `"s"` and `explicit_bucket_boundaries_advisory=[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`; delete `op_counter`; and change `record_op` to record seconds with `vfs.operation.name`, `vfs.namespace` when present, and `error.type` when given (design `MetricConformance`).
+- [x] 4.3 Make the decorator pass its classified `error.type` to `record_op` on every outcome (lands in one commit with the span-coverage group; design `TestsChangedWithTheirBehavior`).
+- [x] 4.4 Change the tests that count calls through `op_counter.add` (lines 696, 709, 724, 846, 859, and 970 when this was written) to count `op_histogram.record` calls (design `TestsChangedWithTheirBehavior`).
+- [x] 4.5 Replace `test_failure_records_no_metric` with `test_failed_call_measured`, keeping its parametrized operation cases: each failed call records one measurement with `error.type` (design `TestsChangedWithTheirBehavior`).
   Today each case makes its operation fail by patching one store method the operation calls (`_OPERATION_CASES`), so the case breaks when the operation stops calling that method; make each call fail without naming a store method, for example through a refused argument or a store whose every method fails (assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths).
   Evidences `OTelMetrics` (failed-call arm).
-- [ ] 4.6 Tests, collected with an in-memory metric reader:
+- [x] 4.6 Tests, collected with an in-memory metric reader:
   - `test_operation_duration_counts_calls` (unit `"s"`, counts per `vfs.operation.name`; `OperationDurationCountsCalls`);
   - `test_failed_read_measured` (`FailedCallMeasured`);
   - `test_failed_run_measured` (`FailedRunMeasured`);
   - `test_every_kind_of_call_measured` (`EveryKindOfCallMeasured`);
   - `test_cancelled_call_measured` (`CancelledCallTraced`, measurement part; the `finally` write-site).
-- [ ] 4.7 Test: `tests/unit/test_observability.py::test_read_refusal_on_cwd_counted_once`: an `execute` refused for lack of read on `cwd` records one failed measurement, for `execute`.
+- [x] 4.7 Test: `tests/unit/test_observability.py::test_read_refusal_on_cwd_counted_once`: an `execute` refused for lack of read on `cwd` records one failed measurement, for `execute`.
   Evidences `ReadRefusalOnCwdCountedOnce`.
-- [ ] 4.8 Test: `tests/unit/test_observability.py::test_duration_bucket_advisory`: the histogram's advisory boundaries are the list in 4.2 (design `MetricConformance`).
-- [ ] 4.9 Test (passes on arrival): `tests/unit/test_observability.py::test_no_metric_when_disabled`: with `otel_enabled=False`, a read records nothing and creates no span.
+- [x] 4.8 Test: `tests/unit/test_observability.py::test_duration_bucket_advisory`: the histogram's advisory boundaries are the list in 4.2 (design `MetricConformance`).
+- [x] 4.9 Test (passes on arrival): `tests/unit/test_observability.py::test_no_metric_when_disabled`: with `otel_enabled=False`, a read records nothing and creates no span.
   Evidences `NoOpWhenDisabled` for the new code path.
 
 ## 5. Documentation and release notes
