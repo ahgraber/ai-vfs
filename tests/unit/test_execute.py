@@ -480,6 +480,7 @@ class TestErrorTranslationTable:
         assert result.error_type == expected_type, (
             f"For {type(exc).__name__}: expected error_type={expected_type!r}, got {result.error_type!r}"
         )
+        assert result.exit_code is None
         # No host paths or tracebacks in error_message
         msg = result.error_message or ""
         assert "/Users" not in msg, f"Host path leaked in error_message: {msg!r}"
@@ -685,6 +686,25 @@ async def test_refusal_translated(vfs_instance):
 
     result = await vfs_instance.execute(
         "from pathlib import Path\nPath('/.trash/a.md').write_text('x')",
+        namespace_id=ns.id,
+        principal_id=admin.id,
+        provider_name="monty",
+    )
+
+    assert (result.success, result.error_type) == (False, "path_refused")
+    assert result.error_message == "Path refused; catch the error to read its reason"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(importlib.util.find_spec("pydantic_monty") is None, reason="pydantic-monty not installed")
+async def test_refusal_through_a_shell_verb_translated(vfs_instance):
+    """RefusalTranslated: a Monty script that does not catch a refusal raised by the write verb ends with path_refused."""
+    ns, admin = await self_admin(
+        vfs_instance, operations={"read", "write", "execute"}, admin_name="admin", namespace_name="verb-refusal"
+    )
+
+    result = await vfs_instance.execute(
+        "await write('/.trash/a.md', b'x')",
         namespace_id=ns.id,
         principal_id=admin.id,
         provider_name="monty",

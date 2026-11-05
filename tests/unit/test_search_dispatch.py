@@ -42,7 +42,7 @@ from tests.vfs_world import (
     self_admin,
 )
 
-from vfs.errors import SearchTypeUnsupportedError
+from vfs.errors import PathRefusedError, SearchTypeUnsupportedError
 from vfs.models import FullTextMatchMode, SearchType
 from vfs.paging import DEFAULT_PAGE_SIZE
 from vfs.protocols.search import FindPredicates, NativeTextSearch
@@ -719,7 +719,7 @@ async def test_unslashed_scope_searches_the_directory(vfs_no_audit, monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("native", "search_type", "query"), _SCOPE_CASES)
 async def test_scope_naming_a_readable_file_is_refused(vfs_no_audit, monkeypatch, native, search_type, query):
-    """ScopeNamingReadableFileRefused: a scope that names a file the caller may read raises ValueError.
+    """ScopeNamingReadableFileRefused: a scope that names a file the caller may read raises PathRefusedError.
 
     It raises even when files also exist under the same path as a directory.
     """
@@ -731,7 +731,7 @@ async def test_scope_naming_a_readable_file_is_refused(vfs_no_audit, monkeypatch
     await vfs_no_audit.write("/lib/c.py", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
     for scope, directory in (("/src/a.py", "/src/"), ("/lib", "/")):
-        with pytest.raises(ValueError, match=f"names the file {scope!r}.*{directory!r}"):
+        with pytest.raises(PathRefusedError, match=f"names the file {scope!r}.*{directory!r}"):
             await vfs_no_audit.search(
                 query, namespace_id=ns.id, scope=scope, search_type=search_type, principal_id=p.id
             )
@@ -835,7 +835,7 @@ async def test_trash_entry_scope_follows_trash_visibility(vfs_no_audit):
     trash_path = await displace_secret(vfs_no_audit, namespace=ns, admin=admin, content=b"needle\n")
     former_path_reader, outsider = await secret_reader_and_outsider(vfs_no_audit, namespace=ns, admin=admin)
 
-    with pytest.raises(ValueError, match="names the file"):
+    with pytest.raises(PathRefusedError, match="names the file"):
         await vfs_no_audit.search(
             "*", namespace_id=ns.id, scope=trash_path, search_type=SearchType.GLOB, principal_id=former_path_reader.id
         )
@@ -864,7 +864,7 @@ async def test_scope_naming_a_readable_file_is_refused_on_a_cursor_page(vfs_no_a
     )
     await vfs_no_audit.write("/src", namespace_id=ns.id, data=b"needle\n", principal_id=p.id)
 
-    with pytest.raises(ValueError, match="names the file"):
+    with pytest.raises(PathRefusedError, match="names the file"):
         await vfs_no_audit.search(
             "*.py",
             namespace_id=ns.id,

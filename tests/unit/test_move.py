@@ -19,6 +19,7 @@ from vfs.errors import (
     ConflictError,
     DestinationExistsError,
     NotFoundError,
+    PathRefusedError,
     PermissionDeniedError,
     RetryableTransactionError,
 )
@@ -465,7 +466,7 @@ async def test_move_rejects_a_destination_inside_its_own_source(vfs_instance, mo
     check_permission = AsyncMock(side_effect=AssertionError("permission check must not run"))
     monkeypatch.setattr(vfs_instance, "_require_perm", check_permission)
 
-    with pytest.raises(ValueError, match="inside its own source"):
+    with pytest.raises(PathRefusedError, match="inside its own source"):
         await vfs_instance.move(namespace_id=namespace.id, src=src, dst=dst, principal_id=principal.id)
 
     check_permission.assert_not_awaited()

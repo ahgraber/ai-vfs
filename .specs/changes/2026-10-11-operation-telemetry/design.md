@@ -201,8 +201,14 @@ The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
 - The duration-metric tests read measurements from an in-memory metric reader, not from a patched `op_histogram.record`, and run over the span-coverage recipes, so every traced method has a measurement test.
   The two `record_op` unit tests that only checked the patched histogram are deleted.
   Approved by the user on 2026-11-05.
+- The tests of each path refusal other than a write into the trash assert `PathRefusedError`, not `ValueError`, so a refusal that raises a plain `ValueError` fails them (`PathRefusedErrorClass`).
+  The refusals are a `cwd` in the trash, a grant in the trash, a search scope that names a file, a file argument with a trailing `/`, a move into its own source, and a directory-form move out of the trash.
+  Approved by the user on 2026-11-05.
 - `ProviderWithoutExitStatus` adds a Monty run whose code does not parse, and expects `provider_error` with no exit code.
   The run returned `internal_error`, because the provider parsed the code before its error handling began; the provider now parses inside it, as `MontyExecutionProvider` requires for a syntax error.
+  Approved by the user on 2026-11-05.
+- `EveryPublicMethodTraced` and `RefusedCallsTraced` assert that no operation span runs under the call's span, so every method is held to the rule that its own permission checks create no other operation span.
+  The error-translation test asserts that every translated failure, `internal_error` included, has no exit code.
   Approved by the user on 2026-11-05.
 
 **Rationale:** the project's rule is that a failing test is not changed to make it pass.
@@ -263,6 +269,11 @@ The fixed message keeps every row free of the exception's own text, so no future
   Source: agent choice, approved by the user on 2026-11-03.
 - `ExecutionProtocol` (execution): add the clause that `ExecutionResult` refuses contradictory fields and that `vfs.execute` reports a provider that builds one as `internal_error`, with scenarios `ContradictoryResultRefused` and `ContradictoryProviderResultFailsRun`.
   Source: `ExitCodeField`, decided with the user on 2026-11-04.
+
+Two scenario gaps that verification found get no scenario, decided with the user on 2026-11-05.
+`PathRefusedErrorClass` names each kind of refusal in its requirement text, and a test asserts the class for each kind.
+`OTelMetrics` states when a measurement carries `vfs.namespace`, and the span-coverage tests check measurements with and without it.
+A scenario for each would repeat the requirement text.
 
 ## Architecture
 

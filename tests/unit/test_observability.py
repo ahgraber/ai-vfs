@@ -66,6 +66,38 @@ class TestOTelTracing:
         with pytest.raises(TypeError, match="has no parameter path"):
             traced("read", attrs)(renamed)
 
+    @pytest.mark.asyncio
+    async def test_call_whose_arguments_do_not_bind_traced(self, otel_vfs_instance):
+        """A call with an argument its method does not accept raises its own TypeError inside its span."""
+        with captured_spans() as exporter, pytest.raises(TypeError):
+            await otel_vfs_instance.read("/a.md", namespace_id="ns", principal_id="p", unknown=True)
+
+        (span,) = spans_named(exporter, name="vfs.read")
+        assert is_failed(span, error_type="TypeError")
+        assert not any(key.startswith("vfs.") for key in span.attributes)
+
+    @pytest.mark.asyncio
+    async def test_call_whose_span_attributes_raise_still_runs(self):
+        """A call whose span attributes cannot be computed runs and returns, in a span with no attributes."""
+
+        def broken(arguments):
+            raise KeyError("path")
+
+        @traced("read", SpanAttrs(parameters=frozenset({"path"}), compute=broken))
+        async def read(self, path):
+            return f"read {path}"
+
+        owner = MagicMock()
+        owner._config.otel_enabled = True
+
+        with captured_spans() as exporter:
+            result = await read(owner, "/a.md")
+
+        (span,) = spans_named(exporter, name="vfs.read")
+        assert result == "read /a.md"
+        assert is_clean(span)
+        assert dict(span.attributes) == {}
+
     def test_metrics_blob_size_histogram_recorded(self):
         with patch.object(blob_histogram, "record") as mock_record:
             record_blob_size(1024, otel_enabled=True)

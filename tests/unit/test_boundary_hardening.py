@@ -35,7 +35,7 @@ from tests.store_builders import create_file, make_version, utc_now
 
 from vfs._paths import require_canonical
 from vfs.config import VFSConfig
-from vfs.errors import ConflictError, PermissionDeniedError, VersionCollisionError
+from vfs.errors import ConflictError, PathRefusedError, PermissionDeniedError, VersionCollisionError
 from vfs.models import FileMeta, Permission, VersionMeta
 from vfs.session import resolve_path
 from vfs.stores.sqlite_metadata import SQLiteMetadataStore
@@ -175,7 +175,7 @@ class TestVFSCanonicalEnforcement:
         The namespace and principal do not exist, so a ``ValueError`` rather than a permission
         error shows that the check runs before any permission check or storage access.
         """
-        with pytest.raises(ValueError, match="trailing"):
+        with pytest.raises(PathRefusedError, match="trailing"):
             await self.FILE_ONLY_CALLS[call](vfs_no_audit, namespace_id="ns", principal_id="p")
 
     @pytest.mark.asyncio
@@ -188,7 +188,7 @@ class TestVFSCanonicalEnforcement:
         )
         ids = {"namespace_id": ns.id, "principal_id": writer.id}
 
-        with pytest.raises(ValueError, match="trailing"):
+        with pytest.raises(PathRefusedError, match="trailing"):
             await vfs_no_audit.write("/x/", data=b"data", **ids)
 
         listing = await vfs_no_audit.list("/", recursive=True, **ids)

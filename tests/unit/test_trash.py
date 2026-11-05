@@ -196,7 +196,7 @@ async def test_directory_form_move_out_of_trash_rejected(vfs_instance, monkeypat
     src = trash_path.rsplit("/", 1)[0] + "/" if source == "entry-directory" else "/.trash/"
     calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
-    with pytest.raises(ValueError, match="one file at a time"):
+    with pytest.raises(vfs.PathRefusedError, match="one file at a time"):
         await vfs_instance.move(namespace_id=namespace.id, src=src, dst="/restored/", principal_id=principal.id)
 
     assert calls == []
@@ -471,7 +471,7 @@ async def test_grant_on_trash_refused_before_any_check(vfs_instance, monkeypatch
     stranger = await vfs_instance.create_principal("stranger")
     calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(vfs.PathRefusedError) as raised:
         await vfs_instance.grant(
             grantor_id=admin.id if grantor == "admin" else stranger.id,
             grantee_id=stranger.id,
@@ -573,7 +573,7 @@ async def test_execute_in_trash_refused(vfs_instance, monkeypatch, cwd):
     )
     calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(vfs.PathRefusedError) as raised:
         await vfs_instance.execute(
             "1", namespace_id=namespace.id, principal_id=admin.id, provider_name="monty", cwd=cwd
         )
@@ -591,7 +591,7 @@ async def test_session_execute_after_cd_into_trash_refused(vfs_instance):
     session = Session(vfs_instance, namespace_id=namespace.id, principal_id=admin.id)
     await session.cd("/.trash/")
 
-    with pytest.raises(ValueError) as raised:
+    with pytest.raises(vfs.PathRefusedError) as raised:
         await session.execute("1", provider_name="monty")
 
     assert str(raised.value) == _EXECUTE_REFUSAL

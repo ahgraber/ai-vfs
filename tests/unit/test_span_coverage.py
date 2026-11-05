@@ -13,7 +13,15 @@ from unittest.mock import patch
 
 import pytest
 from tests.execution_fakes import FakeProvider
-from tests.otel_capture import captured_metrics, captured_spans, histogram_points, is_clean, is_failed, spans_named
+from tests.otel_capture import (
+    captured_metrics,
+    captured_spans,
+    descends_from,
+    histogram_points,
+    is_clean,
+    is_failed,
+    spans_named,
+)
 from tests.store_probes import fail_every_store_call
 from tests.vfs_world import admin_and_reader
 
@@ -214,6 +222,7 @@ async def test_every_public_method_traced(otel_vfs_instance, method):
         await recipe.call(world)
     [span] = spans_named(exporter, name=_span_name(method))
     assert is_clean(span)
+    assert _operation_spans_within(exporter, span=span) == []
 
 
 @pytest.mark.asyncio
@@ -233,6 +242,16 @@ async def test_refused_calls_traced(otel_vfs_instance, method):
     assert type(raised.value) is recipe.refused_by
     [span] = spans_named(exporter, name=_span_name(method))
     assert is_failed(span, error_type=recipe.refused_by.__qualname__)
+    assert _operation_spans_within(exporter, span=span) == []
+
+
+def _operation_spans_within(exporter, *, span) -> list[str]:
+    """Return the names of the operation spans under ``span``; a call's own permission checks create none."""
+    return [
+        s.name
+        for s in exporter.get_finished_spans()
+        if s.name.startswith("vfs.") and descends_from(exporter, span=s, ancestor=span)
+    ]
 
 
 def _measurements(reader, *, method: str) -> list[tuple[dict, int]]:
