@@ -89,14 +89,14 @@ class MontyExecutionProvider:
         from vfs.execution.sandbox_errors import sandbox_view
         from vfs.protocols.execution import ExecutionResult
 
-        # Shared sentinel: first VFS error raised by any fs_ops callable OR by the
-        # native filesystem mount during this execution.
-        _vfs_error: list[VFSError] = []  # list used as mutable cell for nonlocal capture
+        # Every VFS error raised by an fs_ops callable or by the native filesystem mount
+        # during this execution, in order.
+        _vfs_errors: list[VFSError] = []
 
         external_functions = {
-            name: _keeping_vfs_errors(getattr(fs_ops, name), errors=_vfs_error) for name in _SHELL_FUNCTION_NAMES
+            name: _keeping_vfs_errors(getattr(fs_ops, name), errors=_vfs_errors) for name in _SHELL_FUNCTION_NAMES
         }
-        mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_error)
+        mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_errors)
         limits = _monty_limits(resource_limits)
 
         runner = Monty(code)
@@ -108,12 +108,12 @@ class MontyExecutionProvider:
             )
         except MontyRuntimeError as exc:
             # Retrieve Monty's terminating inner exception first — needed for
-            # the correspondence check below regardless of whether _vfs_error is set.
+            # the correspondence check below regardless of whether _vfs_errors is set.
             inner = exc.exception()
-            if _vfs_error:
-                # Check the most recent VFS error: the script ran on past any earlier one, so it
-                # caught that one.
-                captured = _vfs_error[-1]
+            if _vfs_errors:
+                # Only the most recent VFS error can have ended the run: the script kept running
+                # after each earlier one, so it caught them.
+                captured = _vfs_errors[-1]
                 # Re-raise the original VFS error only when Monty's terminating
                 # exception corresponds to it.  If the sandbox *caught* the VFS
                 # error and later failed for an unrelated reason (e.g. NameError),

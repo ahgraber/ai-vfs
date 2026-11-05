@@ -137,7 +137,7 @@ class FsPort(Protocol):
         of the moved files.
 
         Raises:
-            ValueError: ``dst`` lies in the trash.
+            PathRefusedError: ``dst`` lies in the trash.
             NotFoundError: no live file holds ``src``.
             DestinationExistsError: a live file holds ``dst`` and ``replace`` is false.
             ConflictError: a path changed while the move ran.

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from opentelemetry.trace import StatusCode
+
 
 @contextmanager
 def captured_spans() -> Iterator:
@@ -66,11 +68,8 @@ def captured_metrics() -> Iterator:
         provider.shutdown()
 
 
-def histogram_points(reader, *, name):
-    """Return ``(attributes, count)`` for each data point of histogram ``name``, and the histogram's unit.
-
-    Returns ``([], None)`` when the reader collected no histogram called ``name``.
-    """
+def histogram_metric(reader, *, name):
+    """Return the histogram ``name`` the reader collected, or ``None`` when it collected none."""
     data = reader.get_metrics_data()
     metrics = [
         metric
@@ -80,9 +79,30 @@ def histogram_points(reader, *, name):
         if metric.name == name
     ]
     if not metrics:
-        return [], None
+        return None
     [metric] = metrics
+    return metric
+
+
+def histogram_points(reader, *, name):
+    """Return ``(attributes, count)`` for each data point of histogram ``name``, and the histogram's unit.
+
+    Returns ``([], None)`` when the reader collected no histogram called ``name``.
+    """
+    metric = histogram_metric(reader, name=name)
+    if metric is None:
+        return [], None
     return [(dict(p.attributes), p.count) for p in metric.data.data_points], metric.unit
+
+
+def is_failed(span, *, error_type):
+    """Return whether ``span`` has error status and carries ``error.type = error_type``."""
+    return span.status.status_code is StatusCode.ERROR and span.attributes.get("error.type") == error_type
+
+
+def is_clean(span):
+    """Return whether ``span`` has no error status and no ``error.type``."""
+    return span.status.status_code is not StatusCode.ERROR and "error.type" not in span.attributes
 
 
 def spans_named(exporter, *, name):

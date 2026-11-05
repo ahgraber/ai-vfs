@@ -11,14 +11,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from unittest.mock import patch
 
-from opentelemetry.trace import StatusCode
 import pytest
-from tests.otel_capture import captured_spans, spans_named
+from tests.execution_fakes import FakeProvider
+from tests.otel_capture import captured_spans, is_clean, is_failed, spans_named
 from tests.vfs_world import admin_and_reader
 
 from vfs.execution import registry
 from vfs.models import SearchType
-from vfs.protocols.execution import ExecutionCapabilities, ExecutionResult
 from vfs.vfs import VFS
 
 #: The methods the spec exempts from tracing: the lifecycle calls, and the paged iterators,
@@ -48,14 +47,6 @@ class _Recipe:
     call: Call
     refused: Call | None = None
     prepare: Call | None = None
-
-
-class _NoopProvider:
-    async def execute(self, *, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
-        return ExecutionResult(success=True, output=None)
-
-    def capabilities(self):
-        return ExecutionCapabilities(supports_async=True, language="python", tier="callback")
 
 
 def _file_op(make: Callable[[_World, str], Awaitable[object]]) -> _Recipe:
@@ -199,12 +190,11 @@ async def test_every_public_method_traced(otel_vfs_instance, method):
         await recipe.prepare(world)
     with (
         captured_spans() as exporter,
-        patch.object(registry, "resolve_execution_provider", return_value=_NoopProvider()),
+        patch.object(registry, "resolve_execution_provider", return_value=FakeProvider()),
     ):
         await recipe.call(world)
     [span] = spans_named(exporter, name=_span_name(method))
-    assert span.status.status_code is not StatusCode.ERROR
-    assert "error.type" not in span.attributes
+    assert is_clean(span)
 
 
 @pytest.mark.asyncio
@@ -217,10 +207,9 @@ async def test_refused_calls_traced(otel_vfs_instance, method):
         await recipe.prepare(world)
     with (
         captured_spans() as exporter,
-        patch.object(registry, "resolve_execution_provider", return_value=_NoopProvider()),
+        patch.object(registry, "resolve_execution_provider", return_value=FakeProvider()),
         pytest.raises(Exception) as raised,  # noqa: PT011  # each method refuses with its own error
     ):
         await recipe.refused(world)
     [span] = spans_named(exporter, name=_span_name(method))
-    assert span.status.status_code is StatusCode.ERROR
-    assert span.attributes["error.type"] == type(raised.value).__qualname__
+    assert is_failed(span, error_type=type(raised.value).__qualname__)

@@ -94,11 +94,11 @@ _log = logging.getLogger(__name__)
 def _span_attrs(
     path: str | None = None, *, namespace: str | None = "namespace_id", principal: str | None = "principal_id"
 ) -> SpanAttrs:
-    """Return the span attributes function of a call: ``vfs.path``, ``vfs.namespace``, and ``vfs.principal_id``.
+    """Return a function that gives a call's ``vfs.path``, ``vfs.namespace``, and ``vfs.principal_id`` span attributes.
 
-    Each argument names the parameter that gives the attribute, or is ``None`` for an attribute
-    the call does not name.  An argument whose value is ``None`` gives no attribute, and neither
-    does a path that is not canonical: the method's own check refuses it inside the span.
+    Each argument names the call parameter that holds the attribute's value, or is ``None`` when
+    the call has no such parameter.  A parameter whose value is ``None`` gives no attribute, and
+    neither does a path that is not canonical, which the method's own check refuses inside the span.
     """
 
     def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -145,9 +145,9 @@ def _canonical_or_none(path: Any) -> str | None:
 
 def _classify_run(result: ExecutionResult) -> tuple[str | None, dict[str, Any]]:
     """Return the ``error.type`` of a run (its ``error_type`` when it failed) and its ``process.exit.code``."""
-    exit_code = {} if result.exit_code is None else {"process.exit.code": result.exit_code}
+    exit_attrs = {} if result.exit_code is None else {"process.exit.code": result.exit_code}
     # ``_OTHER`` is the OpenTelemetry fallback for a failure that names no type.
-    return (None if result.success else result.error_type or "_OTHER", exit_code)
+    return (None if result.success else result.error_type or "_OTHER", exit_attrs)
 
 
 def _annotate_write_span(version: VersionMeta, *, otel_enabled: bool) -> None:
@@ -459,9 +459,10 @@ def _apply_run_diagnostics(
     A failed run with no stderr of its own gets the stderr it wrote before the failure, or the
     truncation notices it recorded when its timeout cancelled it.
 
-    A bash provider whose script can catch the FS-port's listing refusal could still exit 0 or non-zero,
-    which would turn a refused listing into a partial result that looks complete.  A
-    Python run keeps the ordinary contract: code that catches the error handled it.
+    A bash script that catches the FS-port's listing refusal can still exit 0 or non-zero, which
+    would turn a refused listing into a partial result that looks complete, so the run fails as
+    ``budget_exceeded``.  A Python run keeps the ordinary contract: code that catches the error
+    handled it.
     """
     result = replace(result, output_truncated=result.output_truncated or diagnostics.output_truncated)
     if not result.success and not result.stderr:
@@ -635,8 +636,8 @@ class VFS:
 
         Raises:
             ValueError: ``operation`` is not one of the five types, or ``path`` is not canonical.
-                ``write``, ``execute``, and ``admin`` on a trash path also raise ``ValueError``.
-                Every ``ValueError`` is raised before any storage access.
+            PathRefusedError: ``operation`` is ``write``, ``execute``, or ``admin`` and ``path`` is in
+                the trash.  Both errors are raised before any storage access.
             PermissionDeniedError: the principal has no grant of ``operation`` on ``path``.
             NotFoundError: ``path`` is in the trash, and the principal may not use it or no file holds it.
 
@@ -861,7 +862,8 @@ class VFS:
         A deleted file returns a ``FileStat`` whose ``is_deleted`` is true.
 
         Raises:
-            ValueError: ``path`` is not canonical or ends in ``/``.
+            ValueError: ``path`` is not canonical.
+            PathRefusedError: ``path`` ends in ``/``.
             PermissionDeniedError: the principal may not read ``path``.
             NotFoundError: no file holds ``path``, or its file has no current version yet.
             ConflictError: the file kept changing while it was read.
@@ -936,7 +938,8 @@ class VFS:
         The result does not tell the two apart, as :meth:`list` does not.
 
         Raises:
-            ValueError: more than ``VFSConfig.page_max`` paths, or a path is not canonical or ends in ``/``.
+            ValueError: more than ``VFSConfig.page_max`` paths, or a path is not canonical.
+            PathRefusedError: a path ends in ``/``.
             ConflictError: a file kept changing on every attempt to read its current version.
 
         Notes:
@@ -1133,7 +1136,8 @@ class VFS:
         a race with another writer is retried.
 
         Raises:
-            ValueError: ``path`` is not canonical or ends in ``/``, or lies in the trash prefix.
+            ValueError: ``path`` is not canonical.
+            PathRefusedError: ``path`` ends in ``/`` or lies in the trash prefix.
             PermissionDeniedError: the principal has no ``write`` grant on ``path``.
             ConflictError: ``expected_version`` does not match the current version number, or
                 garbage collection kept reclaiming the content on every attempt.
@@ -1256,7 +1260,8 @@ class VFS:
         """Return the content of the current version of ``path``, or of version ``version_number``.
 
         Raises:
-            ValueError: ``path`` is not canonical or ends in ``/``.
+            ValueError: ``path`` is not canonical.
+            PathRefusedError: ``path`` ends in ``/``.
             PermissionDeniedError: the principal has no ``read`` grant on ``path``.
             NotFoundError: no file holds ``path``, the version does not exist, or the version is
                 a deletion.
@@ -1286,7 +1291,8 @@ class VFS:
         writer is retried.
 
         Raises:
-            ValueError: ``path`` is not canonical or ends in ``/``.
+            ValueError: ``path`` is not canonical.
+            PathRefusedError: ``path`` ends in ``/``.
             PermissionDeniedError: the principal has no ``delete`` grant on ``path``.
             NotFoundError: no file record exists at ``path``, or the file is already deleted,
                 also when another delete published first.
@@ -1342,7 +1348,8 @@ class VFS:
         with another writer is retried.
 
         Raises:
-            ValueError: a path is not canonical or ends in ``/``, or ``dst`` lies in the trash prefix.
+            ValueError: a path is not canonical.
+            PathRefusedError: a path ends in ``/``, or ``dst`` lies in the trash prefix.
             PermissionDeniedError: the principal has no ``read`` grant on ``src`` or no ``write``
                 grant on ``dst``.
             NotFoundError: ``src`` holds no live file, or its content was reclaimed.
@@ -1441,9 +1448,10 @@ class VFS:
         one file at a time.  A file moved out of the trash keeps its deleted state.
 
         Raises:
-            ValueError: a path is not canonical; ``src`` and ``dst`` are not both files or both
-                directories; a directory would move into itself; a trash directory would move
-                whole; or ``dst``, or a moved file's new path, lies in the trash.
+            ValueError: a path is not canonical.
+            PathRefusedError: ``src`` and ``dst`` are not both files or both directories; a
+                directory would move into itself; a trash directory would move whole; or ``dst``,
+                or a moved file's new path, lies in the trash.
             PermissionDeniedError: for a file, the principal lacks ``read`` and ``delete`` on
                 ``src``, or lacks ``write`` on ``dst``.  For a directory, the principal's grants
                 do not give ``read`` and ``delete`` over the whole source subtree and ``write``
@@ -1761,8 +1769,9 @@ class VFS:
         and ``path``.
 
         Raises:
-            ValueError: ``path`` is not canonical or ends in ``/``, ``limit`` is outside 1 to ``VFSConfig.page_max``,
+            ValueError: ``path`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
                 or ``cursor`` is malformed or came from a different call.
+            PathRefusedError: ``path`` ends in ``/``.
             PermissionDeniedError: the principal has no ``read`` grant on ``path``.
             NotFoundError: no file holds ``path``.
 
@@ -1804,7 +1813,8 @@ class VFS:
         is retried.
 
         Raises:
-            ValueError: ``path`` is not canonical or ends in ``/``, or lies in the trash prefix.
+            ValueError: ``path`` is not canonical.
+            PathRefusedError: ``path`` ends in ``/`` or lies in the trash prefix.
             PermissionDeniedError: the principal has no ``write`` grant on ``path``, or the version
                 is a tombstone and the principal has no ``delete`` grant on ``path``.
             NotFoundError: no file holds ``path``, the version does not exist, the version's
@@ -1963,7 +1973,7 @@ class VFS:
             ValueError: ``scope`` is not canonical, ``limit`` is outside 1 to ``VFSConfig.page_max``,
                 ``cursor`` is malformed or came from a different call, or a ``FULLTEXT`` query has
                 more than 128 whitespace-separated terms.
-                ``scope`` has no trailing slash and names a file the principal may read.
+            PathRefusedError: ``scope`` has no trailing slash and names a file the principal may read.
             ReindexRequiredError: the store has a native index and a file in ``scope`` lacks a fresh
                 index entry.
             IndexUnavailableError: the store's native search index fails to answer a ``REGEX`` or
@@ -2235,7 +2245,8 @@ class VFS:
         ``resource_limits``.
 
         Raises:
-            ValueError: ``cwd`` is not canonical or is in the trash, or ``provider_name`` is unknown.
+            ValueError: ``cwd`` is not canonical, or ``provider_name`` is unknown.
+            PathRefusedError: ``cwd`` is in the trash.
             ImportError: the provider's optional dependency is not installed; the message names the extra to install.
             PermissionDeniedError: the principal may not execute in ``cwd``, or may not read it.
 
@@ -2282,10 +2293,9 @@ class VFS:
         )
 
         # --- Tier 2: dispatch; translate all execution-time exceptions to a structured result,
-        # then audit + record the invocation once (success or failure).  The execute span
-        # parents the inner file-operation spans, so the invocation and its inner operations
-        # form one trace.
-        # --- Construct session, FsOperations, and the FS-port the provider mounts ---
+        # then audit the invocation once (success or failure).  The ``vfs.execute`` span parents
+        # the inner file-operation spans, so the invocation and its inner operations form one trace.
+        # Construct the session, the FsOperations, and the FS-port that the provider mounts.
         session = Session._in_checked_directory(self, namespace_id=namespace_id, principal_id=principal_id, cwd=cwd)
         # One budget shared by the injected verbs and the native-mount FS-port, so
         # native file I/O (the primary sandbox surface) is counted and size-capped
@@ -2308,7 +2318,7 @@ class VFS:
             result = failure
         result = _apply_run_diagnostics(result, diagnostics=diagnostics, provider=provider)
 
-        # Invocation-level audit + metrics, distinct from the per-operation audit
+        # Invocation-level audit, distinct from the per-operation audit
         # events of any state-changing file operations the executed code performed.
         await audit_execute(
             self._meta,
@@ -2455,7 +2465,9 @@ class VFS:
 
         Raises:
             ValueError: ``operations`` names an operation outside the five, or ``path_prefix`` is not
-                canonical or is in the trash.  Every ``ValueError`` is raised before any storage access.
+                canonical.
+            PathRefusedError: ``path_prefix`` is in the trash.  Both errors are raised before any
+                storage access.
             PermissionDeniedError: ``grantor_id``'s deciding grant for ``path_prefix`` lacks ``admin``.
 
         See Also:

@@ -21,9 +21,9 @@ and the mount share one operation budget for the run.
 and per write, and the number of items per listing or search.  A limit that the sandbox does not
 enforce, such as memory in just-bash, is reported by ``ExecutionCapabilities.enforces_memory_limit``.
 
-``VFS.execute`` raises before it runs the code for a malformed or trash working directory
-(``ValueError``), an unknown provider, a missing extra, or a principal without ``execute`` or
-``read`` permission on the working directory.  After that,
+``VFS.execute`` raises before it runs the code for a malformed working directory (``ValueError``), a
+working directory in the trash (``PathRefusedError``), an unknown provider, a missing extra, or a principal
+without ``execute`` or ``read`` permission on the working directory.  After that,
 every failure comes back in ``ExecutionResult``: ``success`` is ``False``, ``error_type`` names the
 failure (for example ``"permission_denied"``, ``"timeout"``, ``"budget_exceeded"``, or
 ``"nonzero_exit"``), and ``error_message`` holds a message with no host path or traceback.

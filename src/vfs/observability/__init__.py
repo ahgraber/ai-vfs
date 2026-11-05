@@ -11,10 +11,13 @@ tracer and meter named ``vfs``.  It does not configure an exporter; the host app
   ``run_gc``), except ``initialize``, ``close``, and the ``iter_*`` iterators, whose pages come
   from traced methods.  The span covers the whole call, argument and permission checks included.
   It carries the attributes ``vfs.namespace``, ``vfs.path``, and ``vfs.principal_id`` when the
-  call names them.
+  call names them.  A ``copy`` or ``move`` span sets ``vfs.path`` to the destination and
+  ``vfs.source_path`` to the source.  A ``write`` span also carries the ``vfs.version_number``,
+  ``vfs.content_hash``, and ``vfs.blob_size_bytes`` of the version it created.
 - A call fails when it raises, or when ``execute`` returns a result with ``success=False``.  A
-  failed span has error status and ``error.type``: the exception's class name, or the result's
-  ``error_type``.  An ``execute`` span carries ``process.exit.code`` when the run has an exit code.
+  failed span has error status and ``error.type``: the exception's class name without its module,
+  such as ``PermissionDeniedError``, or the result's ``error_type`` (``_OTHER`` when the result
+  names none).  An ``execute`` span carries ``process.exit.code`` when the run has an exit code.
 - Inside an operation, each async method that the store protocols declare opens a child span named
   ``metadata.<method>``, ``blob.<method>``, or, for a store with native text search,
   ``search.<method>``.  The maintenance operations ``gc``, ``reindex``, and

@@ -251,11 +251,8 @@ async def test_exit_code_reported(env):
     vfs, ns, _, agent = env
     await vfs.write("/p/a.txt", namespace_id=ns.id, principal_id=agent.id, data=b"hay\n")
 
-    async def run(code: str) -> ExecutionResult:
-        return await vfs.execute(code, namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash")
-
-    no_match = await run("grep needle /p/a.txt")
-    ok = await run("echo ok")
+    no_match = await _run(env, code="grep needle /p/a.txt")
+    ok = await _run(env, code="echo ok")
 
     assert (no_match.success, no_match.error_type, no_match.exit_code) == (False, "nonzero_exit", 1)
     assert (ok.success, ok.error_type, ok.exit_code) == (True, None, 0)

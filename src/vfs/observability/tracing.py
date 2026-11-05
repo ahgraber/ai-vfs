@@ -35,23 +35,23 @@ def vfs_span(
     *,
     attrs: dict[str, Any],
     child_spans: bool = True,
-    record_errors: bool = True,
 ):
     """Open the span ``vfs.<operation>`` with ``attrs`` and yield it.
 
     The caller checks ``otel_enabled`` first; with no OTel SDK installed, the span is the API's no-op span.
 
     Store and native text search calls made inside the span get child spans unless ``child_spans``
-    is false; maintenance runs pass false so a long run stays one span.  With ``record_errors``
-    false, the SDK records no exception event and sets no status, so the caller does both.
+    is false; maintenance runs pass false so a long run stays one span.  The SDK records no
+    exception event and sets no status when the body raises; the caller does both, so it can set
+    ``error.type``.
     """
     token = _child_spans.set(child_spans)
     try:
         with _tracer.start_as_current_span(
             f"vfs.{operation}",
             attributes=attrs,
-            record_exception=record_errors,
-            set_status_on_exception=record_errors,
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
             yield span
     finally:
@@ -83,8 +83,9 @@ def traced(
     A call fails when it raises (``asyncio.CancelledError`` included) or when ``classify_result``
     returns an ``error.type`` for the returned value.  A failed span gets error status with no
     description and ``error.type``: the exception's ``__qualname__``, or the classifier's value.
-    Every call records its duration, whether it fails or not, with the span's ``error.type``.  The method's instance must have
-    ``_config.otel_enabled``; when it is false, the method runs with no span and no measurement.
+    Every call records its duration, whether it fails or not, with the span's ``error.type``.
+    The method's instance must have ``_config.otel_enabled``; when it is false, the method runs
+    with no span and no measurement.
     """
 
     def decorate(method: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
@@ -92,14 +93,14 @@ def traced(
 
         @functools.wraps(method)
         async def call(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-            instance: Any = args[0]  # the method's VFS instance
+            instance: Any = args[0]
             if not instance._config.otel_enabled:
                 return await method(*args, **kwargs)
             span_attrs = _call_attrs(attrs, signature=signature, args=args, kwargs=kwargs)
             metric_attrs = {"vfs.namespace": span_attrs["vfs.namespace"]} if "vfs.namespace" in span_attrs else {}
             error_type: str | None = None
             started = time.monotonic()
-            with vfs_span(operation, attrs=span_attrs, child_spans=child_spans, record_errors=False) as span:
+            with vfs_span(operation, attrs=span_attrs, child_spans=child_spans) as span:
                 try:
                     result = await method(*args, **kwargs)
                 except BaseException as exc:
@@ -126,11 +127,10 @@ def traced(
 def _call_attrs(
     attrs: SpanAttrs, *, signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> dict[str, Any]:
-    """Return ``attrs`` of the call's arguments, defaults applied, or ``{}`` when they cannot be computed.
+    """Return ``attrs`` of the call's bound arguments, or ``{}`` when they do not bind or ``attrs`` raises.
 
-    The attributes are set when the span starts, so a sampler can read them.  A call whose
-    arguments do not bind, or give no attributes, still runs: the method raises its own error
-    inside the span, and telemetry never changes a call's outcome.
+    The span starts with these attributes, so a sampler can read them.  The call runs either way,
+    and the method raises its own error inside the span: telemetry never changes a call's outcome.
     """
     try:
         bound = signature.bind(*args, **kwargs)
@@ -176,10 +176,10 @@ def instrument_calls(obj: Any, *, prefix: str, protocol: type) -> None:
     for name, member in vars(protocol).items():
         if name.startswith("_") or not inspect.iscoroutinefunction(member) or not hasattr(type(obj), name):
             continue
-        setattr(obj, name, _traced_method(obj, span_name=f"{prefix}.{name}", name=name))
+        setattr(obj, name, _child_span_method(obj, span_name=f"{prefix}.{name}", name=name))
 
 
-def _traced_method(obj: Any, *, span_name: str, name: str):
+def _child_span_method(obj: Any, *, span_name: str, name: str):
     def call(*args: Any, **kwargs: Any) -> Any:
         attr = inspect.getattr_static(type(obj), name)
         method = attr.__get__(obj, type(obj)) if hasattr(attr, "__get__") else attr

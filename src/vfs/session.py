@@ -351,7 +351,7 @@ class Session:
         """Return one page of results for ``query`` in ``scope``, resolved through the working directory.
 
         ``scope`` is relative to the working directory when it does not start with ``/``.  A
-        ``scope`` without a trailing ``/`` that names a file the principal may read raises ``ValueError``.
+        ``scope`` without a trailing ``/`` that names a file the principal may read raises ``PathRefusedError``.
         ``recursive`` defaults to ``True``.  ``match_mode`` applies only to ``FULLTEXT``: ``ALL``
         requires every term, and ``ANY`` returns files that match at least one term, ranked by
         relevance.  The other search types ignore it.

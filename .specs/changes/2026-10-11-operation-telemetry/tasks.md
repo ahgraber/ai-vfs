@@ -98,7 +98,7 @@ Write each test before the implementation task it covers; a test marked "passes 
   - `test_permission_refusal_traced` (`execute` refused inside the span; `PermissionRefusalTraced`);
   - `test_admin_refusal_traced` (`AdminRefusalTraced`);
   - `test_cancelled_call_traced` (`BaseException` path; `CancelledCallTraced`, span part);
-  - `test_attrs_failure_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` and no `vfs.path` (the attribute-helper path).
+  - `test_noncanonical_stat_many_path_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` and no `vfs.path` (the attribute-helper path).
 - [x] 3.14 Tests for `execute` runs (the `classify_result` write-site):
   - `test_failed_run_traced` (timeout; `FailedRunTraced`);
   - `test_nonzero_exit_run_traced` (`process.exit.code=1`, and no descendant operation span has error status; `NonzeroExitRunTraced`);
@@ -143,9 +143,14 @@ Write each test before the implementation task it covers; a test marked "passes 
 
 ## 6. Verification
 
-- [ ] 6.1 Run `uv run pytest -n auto` and `uv run pytest -m isolate`; record the results.
-- [ ] 6.2 Start the compose stack with `podman compose -f tests/integration/docker-compose.yaml up -d` and run `uv run pytest tests/integration`; record the results.
-- [ ] 6.3 Run `prek run --all-files` and `uv run ruff check --no-fix`.
+- [x] 6.1 Run `uv run pytest -n auto` and `uv run pytest -m isolate`; record the results.
+  Result 2026-11-04: 2188 passed, 316 skipped (backend and extras tests, skipped before this change too).
+  No test carries the `isolate` marker, so `-m isolate` selects none.
+- [x] 6.2 Start the compose stack with `podman compose -f tests/integration/docker-compose.yaml up -d` and run `uv run pytest tests/integration`; record the results.
+  Result 2026-11-04: 412 passed.
+- [x] 6.3 Run `prek run --files` on the files this change touched, and `uv run ruff check --no-fix`.
+  Result 2026-11-04: every hook passes on the 29 files; ruff passes on `src`, `tests`, and `demo`.
+  `--all-files` is not used: it reflows 23 Markdown files outside this change to the current `rumdl` rule.
 - [ ] 6.4 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
 - [ ] 6.5 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
 - [ ] 6.6 Run `sdd-verify` for this change.

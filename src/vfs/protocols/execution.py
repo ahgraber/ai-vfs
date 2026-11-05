@@ -64,8 +64,10 @@ class ExecutionResult:
     or a zero exit status can hide the truncation.
     ``exit_code`` is the script's exit status when the run ended because the script exited, ``0``
     included.  It is ``None`` when the run ended another way, such as a timeout or a VFS error, and
-    for a provider whose scripts have no exit status, such as Monty.  The provider supplies it, and
-    ``vfs.execute`` passes it on unchecked.
+    for a provider whose scripts have no exit status, such as Monty.  A run that the VFS fails
+    after the script exits, such as a refused Bash listing, keeps the exit status, so a failed
+    result can carry ``exit_code=0``.  The provider supplies the value, and ``vfs.execute`` does
+    not check it.
     """
 
     success: bool
