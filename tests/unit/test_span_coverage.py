@@ -13,9 +13,11 @@ from unittest.mock import patch
 
 import pytest
 from tests.execution_fakes import FakeProvider
-from tests.otel_capture import captured_spans, is_clean, is_failed, spans_named
+from tests.otel_capture import captured_metrics, captured_spans, histogram_points, is_clean, is_failed, spans_named
+from tests.store_probes import fail_every_store_call
 from tests.vfs_world import admin_and_reader
 
+from vfs.errors import PermissionDeniedError
 from vfs.execution import registry
 from vfs.models import SearchType
 from vfs.vfs import VFS
@@ -26,6 +28,10 @@ _EXEMPT = {"initialize", "close", "iter_list", "iter_children", "iter_search", "
 
 #: The traced methods that make no argument check or permission check, so no call refuses.
 _NEVER_REFUSED = {"run_gc", "repair_blob_registry", "resolve_name", "create_principal", "create_namespace"}
+
+#: The recipes whose call reads the store to build its arguments, so a failing store stops the
+#: recipe before the method under test runs.
+_ARGUMENTS_READ_FROM_STORE = {"bootstrap_admin", "index_profile_migrate", "index_profile_retire"}
 
 
 @dataclass
@@ -46,12 +52,15 @@ Call = Callable[[_World], Awaitable[object]]
 class _Recipe:
     call: Call
     refused: Call | None = None
+    refused_by: type[Exception] | None = None
     prepare: Call | None = None
 
 
 def _file_op(make: Callable[[_World, str], Awaitable[object]]) -> _Recipe:
     """A recipe for a file operation: the agent's call succeeds, and the outsider's is refused."""
-    return _Recipe(call=lambda w: make(w, w.agent), refused=lambda w: make(w, w.outsider))
+    return _Recipe(
+        call=lambda w: make(w, w.agent), refused=lambda w: make(w, w.outsider), refused_by=PermissionDeniedError
+    )
 
 
 def _path_op(make: Callable[[_World, str], Awaitable[object]], *, path: str) -> _Recipe:
@@ -60,7 +69,9 @@ def _path_op(make: Callable[[_World, str], Awaitable[object]], *, path: str) -> 
     The agent's call on ``path`` succeeds, and its call on the path without the leading ``/`` is
     refused by the argument check.
     """
-    return _Recipe(call=lambda w: make(w, path), refused=lambda w: make(w, path.removeprefix("/")))
+    return _Recipe(
+        call=lambda w: make(w, path), refused=lambda w: make(w, path.removeprefix("/")), refused_by=ValueError
+    )
 
 
 def _search(w: _World, scope: str):
@@ -136,17 +147,24 @@ _RECIPES: dict[str, _Recipe] = {
     "run_gc": _Recipe(call=lambda w: w.vfs.run_gc(namespace_id=w.ns)),
     "repair_blob_registry": _Recipe(call=lambda w: w.vfs.repair_blob_registry()),
     "reindex": _Recipe(
-        call=lambda w: w.vfs.reindex(w.ns, scope="/docs/"), refused=lambda w: w.vfs.reindex(w.ns, scope="docs")
+        call=lambda w: w.vfs.reindex(w.ns, scope="/docs/"),
+        refused=lambda w: w.vfs.reindex(w.ns, scope="docs"),
+        refused_by=ValueError,
     ),
     "index_profile_migrate": _Recipe(
-        call=_migrate, refused=lambda w: w.vfs.index_profile_migrate("no-such-provider", new_params_hash="v2")
+        call=_migrate,
+        refused=lambda w: w.vfs.index_profile_migrate("no-such-provider", new_params_hash="v2"),
+        refused_by=ValueError,
     ),
-    "index_profile_retire": _Recipe(prepare=_migrate, call=_retire_old_profile, refused=_retire_serving_profile),
-    "grant": _Recipe(call=_grant("admin"), refused=_grant("agent")),
+    "index_profile_retire": _Recipe(
+        prepare=_migrate, call=_retire_old_profile, refused=_retire_serving_profile, refused_by=ValueError
+    ),
+    "grant": _Recipe(call=_grant("admin"), refused=_grant("agent"), refused_by=PermissionDeniedError),
     "bootstrap_admin": _Recipe(
         prepare=_create_unclaimed,
         call=_bootstrap_unclaimed,
         refused=lambda w: w.vfs.bootstrap_admin(principal_id=w.agent, namespace_id=w.ns),
+        refused_by=PermissionDeniedError,
     ),
     "create_namespace": _Recipe(call=lambda w: w.vfs.create_namespace("team-b", principal_id=w.admin)),
     "create_principal": _Recipe(call=lambda w: w.vfs.create_principal("newcomer")),
@@ -176,8 +194,9 @@ def test_every_public_method_has_a_recipe():
 
 
 def test_methods_without_a_refused_call_are_recorded():
-    """RefusedCallsTraced: a recipe without a refused call is a recorded choice."""
+    """RefusedCallsTraced: a recipe without a refused call is a recorded choice, and every refused call names its error."""
     assert {name for name, recipe in _RECIPES.items() if recipe.refused is None} == _NEVER_REFUSED
+    assert all((recipe.refused is None) == (recipe.refused_by is None) for recipe in _RECIPES.values())
 
 
 @pytest.mark.asyncio
@@ -208,8 +227,69 @@ async def test_refused_calls_traced(otel_vfs_instance, method):
     with (
         captured_spans() as exporter,
         patch.object(registry, "resolve_execution_provider", return_value=FakeProvider()),
-        pytest.raises(Exception) as raised,  # noqa: PT011  # each method refuses with its own error
+        pytest.raises(recipe.refused_by) as raised,
     ):
         await recipe.refused(world)
+    assert type(raised.value) is recipe.refused_by
     [span] = spans_named(exporter, name=_span_name(method))
-    assert is_failed(span, error_type=type(raised.value).__qualname__)
+    assert is_failed(span, error_type=recipe.refused_by.__qualname__)
+
+
+def _measurements(reader, *, method: str) -> list[tuple[dict, int]]:
+    """Return the duration points the reader collected for ``method``'s operation name."""
+    points, _unit = histogram_points(reader, name="vfs.operation.duration")
+    return [point for point in points if point[0]["vfs.operation.name"] == _operation_name(method)]
+
+
+def _operation_name(method: str) -> str:
+    return _span_name(method).removeprefix("vfs.")
+
+
+def _expected_attrs(span, *, method: str) -> dict:
+    """Return the measurement attributes that match ``span``: its operation name, its namespace, and its error.type."""
+    names = ("vfs.namespace", "error.type")
+    return {"vfs.operation.name": _operation_name(method)} | {
+        k: span.attributes[k] for k in names if k in span.attributes
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", sorted(_RECIPES))
+async def test_every_traced_call_measured(otel_vfs_instance, method):
+    """OTelMetrics: a valid call records one duration measurement, with its span's operation name and namespace."""
+    recipe = _RECIPES[method]
+    world = await _world(otel_vfs_instance)
+    if recipe.prepare is not None:
+        await recipe.prepare(world)
+    with (
+        captured_spans() as exporter,
+        captured_metrics() as reader,
+        patch.object(registry, "resolve_execution_provider", return_value=FakeProvider()),
+    ):
+        await recipe.call(world)
+        measured = _measurements(reader, method=method)
+    [span] = spans_named(exporter, name=_span_name(method))
+    assert measured == [(_expected_attrs(span, method=method), 1)]
+    assert "error.type" not in measured[0][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", sorted(set(_RECIPES) - _ARGUMENTS_READ_FROM_STORE))
+async def test_every_failed_call_measured(otel_vfs_instance, method, monkeypatch):
+    """FailedCallMeasured: a call whose store fails records one measurement with its span's error.type."""
+    recipe = _RECIPES[method]
+    world = await _world(otel_vfs_instance)
+    if recipe.prepare is not None:
+        await recipe.prepare(world)
+    fail_every_store_call(otel_vfs_instance, monkeypatch=monkeypatch)
+    with (
+        captured_spans() as exporter,
+        captured_metrics() as reader,
+        patch.object(registry, "resolve_execution_provider", return_value=FakeProvider()),
+    ):
+        with pytest.raises(RuntimeError, match="store down"):
+            await recipe.call(world)
+        measured = _measurements(reader, method=method)
+    [span] = spans_named(exporter, name=_span_name(method))
+    assert is_failed(span, error_type="RuntimeError")
+    assert measured == [(_expected_attrs(span, method=method), 1)]

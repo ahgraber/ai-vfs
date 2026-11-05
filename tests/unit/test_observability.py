@@ -24,7 +24,6 @@ from tests.otel_capture import (
 )
 from tests.store_probes import (
     assert_store_calls_traced,
-    fail_every_store_call,
     record_audit_events,
     record_store_calls,
     record_store_calls_outside_operations,
@@ -37,7 +36,6 @@ from vfs.observability.audit import audit, audit_execute, audit_write
 from vfs.observability.tracing import (
     SpanAttrs,
     blob_histogram,
-    op_histogram,
     record_blob_size,
     record_op,
     traced,
@@ -67,16 +65,6 @@ class TestOTelTracing:
 
         with pytest.raises(TypeError, match="has no parameter path"):
             traced("read", attrs)(renamed)
-
-    def test_successful_call_duration_recorded(self):
-        with patch.object(op_histogram, "record") as mock_record:
-            record_op("write", duration_s=0.0155, attrs={"vfs.namespace": "ns"})
-        mock_record.assert_called_once_with(0.0155, {"vfs.operation.name": "write", "vfs.namespace": "ns"})
-
-    def test_failed_call_duration_carries_error_type(self):
-        with patch.object(op_histogram, "record") as mock_record:
-            record_op("write", duration_s=0.01, attrs={}, error_type="NotFoundError")
-        mock_record.assert_called_once_with(0.01, {"vfs.operation.name": "write", "error.type": "NotFoundError"})
 
     def test_metrics_blob_size_histogram_recorded(self):
         with patch.object(blob_histogram, "record") as mock_record:
@@ -741,25 +729,19 @@ class TestCopyMoveAudit:
         assert await vfs.read("/src/a.txt", namespace_id=ns.id, principal_id=agent.id) == b"a"
 
 
-def _measured_operations(recorder):
-    """Return the operation name of each duration measurement ``recorder`` took, in order."""
-    return [c.args[1]["vfs.operation.name"] for c in recorder.call_args_list]
-
-
 class TestOperationCoverage:
-    """OTelSpansOnAllOperations and OTelMetrics for listing, history, GC, and reindex."""
+    """OTelSpansOnAllOperations for listing, history, GC, and reindex."""
 
     @pytest.mark.asyncio
-    async def test_list_children_span_and_metric(self, otel_vfs_instance):
-        """ListChildrenSpan: list_children opens a span and counts as an operation."""
+    async def test_list_children_span(self, otel_vfs_instance):
+        """ListChildrenSpan: list_children opens a span with its namespace, path, and principal."""
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, ns_name="lschildren", perms={"read", "write"})
         await vfs.write("/docs/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
-        with captured_spans() as exporter, patch.object(op_histogram, "record") as measured:
+        with captured_spans() as exporter:
             await vfs.list_children("/docs/", namespace_id=ns.id, principal_id=agent.id)
         [span] = spans_named(exporter, name="vfs.list_children")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/", "vfs.principal_id": agent.id}
-        assert _measured_operations(measured) == ["list_children"]
 
     @pytest.mark.asyncio
     async def test_stat_many_span(self, otel_vfs_instance):
@@ -910,7 +892,7 @@ class TestOperationCoverage:
         spans = exporter.get_finished_spans()
         assert [s.name for s in spans if s.name.startswith("vfs.")] == ["vfs.execute"]
         store_calls = [s for s in spans if s.name.startswith("metadata.")]
-        assert len(store_calls) > 1
+        assert [s.name for s in store_calls].count("metadata.check_permission") == 2
         assert all(_holding_operation(exporter, store_call=s) is execute for s in store_calls)
         assert_store_calls_traced(calls, spans=spans)
 
@@ -938,12 +920,11 @@ class TestOperationCoverage:
         """GcRunSpan: a GC run opens vfs.gc, carrying the namespace only when limited to one."""
         vfs = otel_vfs_instance
         ns, _ = await _agent_with(vfs, ns_name="gcspan", perms={"read"})
-        with captured_spans() as exporter, patch.object(op_histogram, "record") as measured:
+        with captured_spans() as exporter:
             await vfs.run_gc(namespace_id=ns.id if limited else None)
         [span] = spans_named(exporter, name="vfs.gc")
         assert dict(span.attributes) == ({"vfs.namespace": ns.id} if limited else {})
         assert children_of(exporter, parent=span) == []
-        assert _measured_operations(measured) == ["gc"]
 
     @pytest.mark.asyncio
     async def test_reindex_span(self, otel_vfs_instance):
@@ -951,12 +932,11 @@ class TestOperationCoverage:
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, ns_name="reindexspan", perms={"read", "write"})
         await vfs.write("/docs/a.txt", namespace_id=ns.id, data=b"a", principal_id=agent.id)
-        with captured_spans() as exporter, patch.object(op_histogram, "record") as measured:
+        with captured_spans() as exporter:
             await vfs.reindex(ns.id, scope="/docs/")
         [span] = spans_named(exporter, name="vfs.reindex")
         assert dict(span.attributes) == {"vfs.namespace": ns.id, "vfs.path": "/docs/"}
         assert children_of(exporter, parent=span) == []
-        assert _measured_operations(measured) == ["reindex"]
 
     @pytest.mark.asyncio
     async def test_execute_listing_span_is_descendant(self, otel_vfs_instance, monkeypatch):
@@ -977,33 +957,6 @@ class TestOperationCoverage:
         assert_store_calls_traced(calls, spans=exporter.get_finished_spans())
 
 
-# Each traced operation and the call that drives it.
-_OPERATION_CASES = {
-    "stat": lambda vfs, *, ns, who: vfs.stat("/a.py", namespace_id=ns, principal_id=who),
-    "stat_many": lambda vfs, *, ns, who: vfs.stat_many(["/a.py"], namespace_id=ns, principal_id=who),
-    "require_permission": lambda vfs, *, ns, who: vfs.require_permission(
-        "/", namespace_id=ns, principal_id=who, operation="read"
-    ),
-    "list": lambda vfs, *, ns, who: vfs.list("/", namespace_id=ns, principal_id=who, recursive=True),
-    "list_children": lambda vfs, *, ns, who: vfs.list_children("/", namespace_id=ns, principal_id=who),
-    "write": lambda vfs, *, ns, who: vfs.write("/new.py", namespace_id=ns, data=b"new", principal_id=who),
-    "read": lambda vfs, *, ns, who: vfs.read("/a.py", namespace_id=ns, principal_id=who),
-    "delete": lambda vfs, *, ns, who: vfs.delete("/a.py", namespace_id=ns, principal_id=who),
-    "copy": lambda vfs, *, ns, who: vfs.copy(namespace_id=ns, src="/a.py", dst="/c.py", principal_id=who),
-    "move": lambda vfs, *, ns, who: vfs.move(namespace_id=ns, src="/a.py", dst="/m.py", principal_id=who),
-    "versions": lambda vfs, *, ns, who: vfs.versions("/a.py", namespace_id=ns, principal_id=who),
-    "rollback": lambda vfs, *, ns, who: vfs.rollback("/a.py", namespace_id=ns, target_version=1, principal_id=who),
-    "search": lambda vfs, *, ns, who: vfs.search(
-        "*.py", namespace_id=ns, scope="/", search_type=_search_type("GLOB"), principal_id=who
-    ),
-    "execute": lambda vfs, *, ns, who: vfs.execute(
-        "noop", namespace_id=ns, principal_id=who, provider_name="fake", cwd="/"
-    ),
-    "gc": lambda vfs, *, ns, who: vfs.run_gc(namespace_id=ns),
-    "reindex": lambda vfs, *, ns, who: vfs.reindex(ns),
-}
-
-
 def _search_type(name):
     from vfs.models import SearchType
 
@@ -1021,60 +974,13 @@ async def test_write_records_blob_size(otel_vfs_instance):
     assert [c.args for c in recorded.call_args_list] == [(5,)]
 
 
-def _metric_records(recorder, *, operation):
-    """Return the ``(value, attributes)`` of each metric record ``recorder`` took for ``operation``."""
-    return [c.args for c in recorder.call_args_list if c.args[1]["vfs.operation.name"] == operation]
-
-
-class TestOperationMetric:
-    """OTelMetrics: each traced call records one duration measurement, whether it fails or not."""
-
-    async def _world(self, vfs):
-        ns, agent = await _agent_with(vfs, ns_name="opmetric", perms={"read", "write", "delete", "execute"})
-        await vfs.write("/a.py", namespace_id=ns.id, data=b"v1", principal_id=agent.id)
-        await vfs.write("/a.py", namespace_id=ns.id, data=b"v2", principal_id=agent.id)
-        return ns, agent
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("operation", list(_OPERATION_CASES))
-    async def test_success_records_metric_once(self, otel_vfs_instance, operation):
-        from vfs.execution import registry
-
-        vfs = otel_vfs_instance
-        ns, agent = await self._world(vfs)
-        call = _OPERATION_CASES[operation]
-        with (
-            patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
-            patch.object(op_histogram, "record") as timed,
-        ):
-            await call(vfs, ns=ns.id, who=agent.id)
-        attrs = {"vfs.operation.name": operation, "vfs.namespace": ns.id}
-        assert [record[1] for record in _metric_records(timed, operation=operation)] == [attrs]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("operation", list(_OPERATION_CASES))
-    async def test_failed_call_measured(self, otel_vfs_instance, operation, monkeypatch):
-        """OTelMetrics: a call that raises records one measurement carrying its ``error.type``."""
-        from vfs.execution import registry
-
-        vfs = otel_vfs_instance
-        ns, agent = await self._world(vfs)
-        fail_every_store_call(vfs, monkeypatch=monkeypatch)
-        with (
-            patch.object(registry, "resolve_execution_provider", return_value=_CallbackProvider(_noop)),
-            patch.object(op_histogram, "record") as timed,
-            pytest.raises(RuntimeError, match="store down"),
-        ):
-            await _OPERATION_CASES[operation](vfs, ns=ns.id, who=agent.id)
-        attrs = {"vfs.operation.name": operation, "vfs.namespace": ns.id, "error.type": "RuntimeError"}
-        assert [record[1] for record in _metric_records(timed, operation=operation)] == [attrs]
-
-    @pytest.mark.asyncio
-    async def test_all_namespace_gc_metric_has_no_namespace(self, otel_vfs_instance):
-        vfs = otel_vfs_instance
-        with patch.object(op_histogram, "record") as timed:
-            await vfs.run_gc()
-        assert [c.args[1] for c in timed.call_args_list] == [{"vfs.operation.name": "gc"}]
+@pytest.mark.asyncio
+async def test_all_namespace_gc_measured_without_namespace(otel_vfs_instance):
+    """OTelMetrics: a GC run over every namespace records one measurement that names no namespace."""
+    with captured_metrics() as reader:
+        await otel_vfs_instance.run_gc()
+        points, _unit = histogram_points(reader, name="vfs.operation.duration")
+    assert points == [({"vfs.operation.name": "gc"}, 1)]
 
 
 class TestWriteSpan:
@@ -1284,7 +1190,9 @@ async def _run(vfs, *, ns, who, provider, **kwargs):
 
 
 async def _cancelled_read(vfs, *, monkeypatch):
-    """Cancel a read while it waits on the metadata store; return the exporter and the metric reader."""
+    """Cancel a read while it waits on the metadata store; return the exporter, the duration points, and the namespace."""
+    from pyleak import no_task_leaks
+
     from vfs.protocols.metadata import MetadataStore
 
     ns, agent = await _agent_with(vfs, ns_name="cancelled", perms={"read", "write"})
@@ -1299,11 +1207,12 @@ async def _cancelled_read(vfs, *, monkeypatch):
         if inspect.iscoroutinefunction(getattr(MetadataStore, name, None)):
             monkeypatch.setattr(vfs._meta, name, wait_forever)
     with captured_spans() as exporter, captured_metrics() as reader:
-        read = asyncio.create_task(vfs.read("/a.txt", namespace_id=ns.id, principal_id=agent.id))
-        await entered.wait()
-        read.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await read
+        async with no_task_leaks(action="raise"):
+            read = asyncio.create_task(vfs.read("/a.txt", namespace_id=ns.id, principal_id=agent.id))
+            await entered.wait()
+            read.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await read
         points, _unit = histogram_points(reader, name="vfs.operation.duration")
     return exporter, points, ns
 
@@ -1406,7 +1315,11 @@ class TestFailedCallSpans:
 
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, ns_name="execrefused", perms={"read"})
-        provider = _CallbackProvider(_noop)
+
+        async def ran(_fs_ops, *, fs_port):  # noqa: ARG001
+            return "ran"
+
+        provider = _CallbackProvider(ran)
         with captured_spans() as exporter, pytest.raises(PermissionDeniedError):
             await _run(vfs, ns=ns.id, who=agent.id, provider=provider)
         [span] = spans_named(exporter, name="vfs.execute")
@@ -1414,7 +1327,8 @@ class TestFailedCallSpans:
         store_calls = [s for s in exporter.get_finished_spans() if s.name.startswith("metadata.")]
         assert store_calls
         assert all(_holding_operation(exporter, store_call=s) is span for s in store_calls)
-        assert provider.value is None and root_names(exporter) == ["vfs.execute"]
+        assert provider.value is None
+        assert root_names(exporter) == ["vfs.execute"]
 
     @pytest.mark.asyncio
     async def test_admin_refusal_traced(self, otel_vfs_instance):
@@ -1465,10 +1379,15 @@ class TestRunSpans:
     @pytest.mark.asyncio
     async def test_failed_run_traced(self, otel_vfs_instance):
         """FailedRunTraced: a timed-out run fails with error.type timeout and has no process.exit.code."""
+        from pyleak import no_task_leaks
+
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, ns_name="runtimeout", perms={"read", "execute"})
         with captured_spans() as exporter:
-            result = await _run(vfs, ns=ns.id, who=agent.id, provider=FakeProvider(sleep_seconds=10.0), timeout=0.05)
+            async with no_task_leaks(action="raise"):
+                result = await _run(
+                    vfs, ns=ns.id, who=agent.id, provider=FakeProvider(sleep_seconds=10.0), timeout=0.05
+                )
         assert result.error_type == "timeout"
         [span] = spans_named(exporter, name="vfs.execute")
         assert is_failed(span, error_type="timeout")

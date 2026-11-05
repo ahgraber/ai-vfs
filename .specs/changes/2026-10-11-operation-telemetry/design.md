@@ -193,6 +193,14 @@ The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
 - The three demo tests of the execution-result formatter that build `nonzero_exit` results give them `exit_code=1`, because `ExecutionResult` refuses `nonzero_exit` without a non-zero `exit_code`.
   The formatter does not read `exit_code`, and the assertions are unchanged.
   Approved by the user on 2026-11-04.
+- The good-tests audit strengthened tests that could pass while their scenario failed.
+  `PermissionRefusalTraced` gives the provider an act with a return value, so a refused run that executed would be seen.
+  `ExecuteChecksInsideItsOwnSpan` counts exactly two permission-check store calls under `vfs.execute`.
+  `RefusedCallsTraced` names the error class each recipe's refusal raises.
+  Approved by the user on 2026-11-05.
+- The duration-metric tests read measurements from an in-memory metric reader, not from a patched `op_histogram.record`, and run over the span-coverage recipes, so every traced method has a measurement test.
+  The two `record_op` unit tests that only checked the patched histogram are deleted.
+  Approved by the user on 2026-11-05.
 
 **Rationale:** the project's rule is that a failing test is not changed to make it pass.
 These tests fail because the specified behavior changed, not because the code is wrong, so the change is recorded here with the requirement that caused it.

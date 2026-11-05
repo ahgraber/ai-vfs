@@ -75,7 +75,7 @@ class TestSimpleExpressionReturnsOutput:
 
 @skip_no_monty
 @pytest.mark.asyncio
-async def test_exit_code_always_none(env):
+async def test_python_run_has_no_exit_code_whether_it_completes_or_raises(env):
     """ProviderWithoutExitStatus: Python code has no exit status, whether it completes or raises."""
     vfs, ns, _, agent = env
 

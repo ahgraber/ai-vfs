@@ -740,6 +740,8 @@ _HAS_JUST_BASH = importlib.util.find_spec("just_bash") is not None
 @pytest.mark.asyncio
 async def test_timeout_has_no_exit_code(env):
     """ExecutionProtocol: a run that its timeout cancelled has no exit status."""
+    from pyleak import no_task_leaks
+
     vfs, ns, admin, agent = env
     await vfs.grant(
         grantor_id=admin.id,
@@ -751,9 +753,10 @@ async def test_timeout_has_no_exit_code(env):
     from vfs.execution import registry
 
     with patch.object(registry, "resolve_execution_provider", return_value=FakeProvider(sleep_seconds=10.0)):
-        result = await vfs.execute(
-            "pass", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", timeout=0.05
-        )
+        async with no_task_leaks(action="raise"):
+            result = await vfs.execute(
+                "pass", namespace_id=ns.id, principal_id=agent.id, provider_name="fake", timeout=0.05
+            )
 
     assert (result.error_type, result.exit_code) == ("timeout", None)
 

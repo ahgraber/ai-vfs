@@ -246,7 +246,7 @@ class TestBashNonZeroExitReportsFailure:
 
 @skip_no_just_bash
 @pytest.mark.asyncio
-async def test_exit_code_reported(env):
+async def test_exited_script_reports_its_exit_code_zero_included(env):
     """ExecutionProtocol/ShellRunReportsExitCode: a run that ends because the script exited carries its status."""
     vfs, ns, _, agent = env
     await vfs.write("/p/a.txt", namespace_id=ns.id, principal_id=agent.id, data=b"hay\n")

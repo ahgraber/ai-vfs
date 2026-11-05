@@ -28,7 +28,7 @@ Write each test before the implementation task it covers; a test marked "passes 
   Evidences `ExecutionProtocol` / `ExecutionResultFields`.
 - [x] 2.2 Add `exit_code: int | None = None` as the last field of `ExecutionResult` in `src/vfs/protocols/execution.py`.
   The docstring says the field is provider-supplied, and is `None` when the run ended other than by the script exiting, or when the provider has no exit status (design `ExitCodeField`).
-- [x] 2.3 Test: `tests/unit/test_just_bash_provider.py::test_exit_code_reported` covers two runs.
+- [x] 2.3 Test: `tests/unit/test_just_bash_provider.py::test_exited_script_reports_its_exit_code_zero_included` covers two runs.
   A `grep needle /p/a.txt` with no match gives `success=False`, `error_type="nonzero_exit"`, `exit_code=1`; an `echo ok` gives `success=True`, `exit_code=0`.
   Evidences `ExecutionProtocol` / `ShellRunReportsExitCode` (write-sites: the success return and the `nonzero_exit` return).
 - [x] 2.4 Set `exit_code=result.exit_code` on both `ExecutionResult` returns in `src/vfs/execution/just_bash_provider.py` (the zero-exit return and the `nonzero_exit` return).
@@ -38,7 +38,7 @@ Write each test before the implementation task it covers; a test marked "passes 
   Evidences `RefusedListingKeepsExitCode` (write-site: `_apply_run_diagnostics`, which rewrites the result with `replace` and must keep the field).
 - [x] 2.7 Test: `tests/unit/test_execute.py::test_timeout_has_no_exit_code` (the sleeping fake provider pattern): a timed-out run has `exit_code=None`.
   Evidences the `exit_code` sentence (write-site: the timeout path in `vfs.execute`).
-- [x] 2.8 Test: `tests/unit/test_monty_provider.py::test_exit_code_always_none`: a completed run and a run raising an uncaught exception both have `exit_code=None`.
+- [x] 2.8 Test: `tests/unit/test_monty_provider.py::test_python_run_has_no_exit_code_whether_it_completes_or_raises`: a completed run and a run raising an uncaught exception both have `exit_code=None`.
   Evidences `ProviderWithoutExitStatus`.
 - [x] 2.9 Tests in `tests/unit/test_trash.py`:
   - `test_refusal_is_vfs_error_and_value_error` (`RefusalIsVfsErrorAndValueError`; imports `PathRefusedError` from `vfs`);
@@ -151,12 +151,15 @@ Write each test before the implementation task it covers; a test marked "passes 
 - [x] 6.3 Run `prek run --files` on the files this change touched, and `uv run ruff check --no-fix`.
   Result 2026-11-04: every hook passes on the 29 files; ruff passes on `src`, `tests`, and `demo`.
   `--all-files` is not used: it reflows 23 Markdown files outside this change to the current `rumdl` rule.
-- [ ] 6.4 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
+- [x] 6.4 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
+  Result 2026-11-04: the refactor audit proposes no structural move; the test-catalog and metric-capture merges go to the good-tests audit.
 - [x] 6.5 Make `ExecutionResult` refuse contradictory fields with `ValueError` (`ContradictoryResultRefused`): a success with an `error_type`, a failure without one, or `nonzero_exit` without a non-zero `exit_code`.
   Test that a provider that builds one fails its run as `internal_error` (`ContradictoryProviderResultFailsRun`).
   Remove the `_OTHER` fallback from the run classifier, the observability reference page, and the guide.
 - [x] 6.6 Make each `SpanAttrs` name the parameters it reads, and make `traced` raise `TypeError` when it decorates a method that lacks one.
   Test with a method whose parameter was renamed.
   Result 2026-11-04 for both: 2194 passed, 316 skipped (integration tests; no services in the sandbox).
-- [ ] 6.7 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
+- [x] 6.7 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
+  Result 2026-11-05: 2207 passed, 316 skipped (integration tests; no services in the sandbox).
+  The strengthened permission-check and measurement tests fail when their check or measurement is removed.
 - [ ] 6.8 Run `sdd-verify` for this change.
