@@ -293,7 +293,10 @@ def _public_dataclasses() -> list[type]:
 def _placeholder(field: dataclasses.Field) -> object:
     if field.default_factory is not dataclasses.MISSING:
         return field.default_factory()
-    return None if field.default is dataclasses.MISSING else field.default
+    if field.default is not dataclasses.MISSING:
+        return field.default
+    # A required bool gets True: ExecutionResult refuses success=None.
+    return True if field.type in (bool, "bool") else None
 
 
 @pytest.mark.parametrize("cls", _public_dataclasses(), ids=lambda cls: cls.__name__)

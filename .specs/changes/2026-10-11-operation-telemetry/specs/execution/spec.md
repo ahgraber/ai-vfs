@@ -13,6 +13,7 @@ The system SHALL define an `ExecutionProvider` protocol with `execute` and `capa
 `ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), `output_truncated: bool` (default `False`), and `exit_code: int | None` (default `None`).
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
 `exit_code` SHALL be the script's exit status whenever a run ends because the script exited, `0` included; it SHALL be `None` when the run ended for another reason (a timeout, a VFS error, a provider failure), and a provider whose scripts have no exit status leaves it `None`.
+An `ExecutionResult` SHALL refuse construction with `ValueError` when `success` is `True` and `error_type` is set, when `success` is `False` and `error_type` is `None`, or when `error_type` is `"nonzero_exit"` and `exit_code` is `None` or `0`; `vfs.execute` SHALL report a provider that builds such a result as a failed run with `error_type="internal_error"`.
 When the run's timeout cancels it, `stderr` SHALL carry the truncation notices the run wrote and MAY omit the rest of its standard error.
 A run's `error_type` SHALL name the first error that ended it.
 A VFS error that a sandbox script observes SHALL name neither the principal nor the namespace.
@@ -46,6 +47,18 @@ Serves: operator-reads-standard-telemetry
 - **GIVEN** `ExecutionResult(success=False, error_type="conflict", error_message="Version conflict; re-read and retry")` is constructed
 - **WHEN** the fields are inspected
 - **THEN** `success` is `False`, `error_type` is `"conflict"`, and `error_message` is non-empty
+
+#### Scenario: ContradictoryResultRefused
+
+- **GIVEN** `ExecutionResult` fields that contradict each other: `success=True` with `error_type="timeout"`, `success=False` with no `error_type`, or `error_type="nonzero_exit"` with `exit_code` `None` or `0`
+- **WHEN** the result is constructed
+- **THEN** construction raises `ValueError`
+
+#### Scenario: ContradictoryProviderResultFailsRun
+
+- **GIVEN** a provider whose `execute` builds `ExecutionResult(success=True, error_type="timeout")`
+- **WHEN** `vfs.execute` runs code through it
+- **THEN** the run returns `success=False` and `error_type="internal_error"`
 
 #### Scenario: ShellRunReportsExitCode
 

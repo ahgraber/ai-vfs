@@ -16,8 +16,8 @@ tracer and meter named ``vfs``.  It does not configure an exporter; the host app
   ``vfs.content_hash``, and ``vfs.blob_size_bytes`` of the version it created.
 - A call fails when it raises, or when ``execute`` returns a result with ``success=False``.  A
   failed span has error status and ``error.type``: the exception's class name without its module,
-  such as ``PermissionDeniedError``, or the result's ``error_type`` (``_OTHER`` when the result
-  names none).  An ``execute`` span carries ``process.exit.code`` when the run has an exit code.
+  such as ``PermissionDeniedError``, or the result's ``error_type``.
+  An ``execute`` span carries ``process.exit.code`` when the run has an exit code.
 - Inside an operation, each async method that the store protocols declare opens a child span named
   ``metadata.<method>``, ``blob.<method>``, or, for a store with native text search,
   ``search.<method>``.  The maintenance operations ``gc``, ``reindex``, and

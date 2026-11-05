@@ -94,7 +94,7 @@ _log = logging.getLogger(__name__)
 def _span_attrs(
     path: str | None = None, *, namespace: str | None = "namespace_id", principal: str | None = "principal_id"
 ) -> SpanAttrs:
-    """Return a function that gives a call's ``vfs.path``, ``vfs.namespace``, and ``vfs.principal_id`` span attributes.
+    """Return how a call gives its ``vfs.path``, ``vfs.namespace``, and ``vfs.principal_id`` span attributes.
 
     Each argument names the call parameter that holds the attribute's value, or is ``None`` when
     the call has no such parameter.  A parameter whose value is ``None`` gives no attribute, and
@@ -109,27 +109,37 @@ def _span_attrs(
         }
         return {key: value for key, value in found.items() if value is not None}
 
-    return compute
+    return SpanAttrs(parameters=frozenset(name for name in (path, namespace, principal) if name), compute=compute)
 
 
-def _stat_many_attrs(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the span attributes of ``stat_many``, whose ``vfs.path`` is the common directory of its paths."""
-    found = _span_attrs()(arguments)
-    paths = arguments["paths"]
-    if all(_canonical_or_none(path) for path in paths):
-        found["vfs.path"] = (
-            dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
-        )
-    return found
+def _stat_many_attrs() -> SpanAttrs:
+    """Return how ``stat_many`` gives its span attributes: ``vfs.path`` is the common directory of its paths."""
+    base = _span_attrs()
+
+    def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
+        found = base.compute(arguments)
+        paths = arguments["paths"]
+        if all(_canonical_or_none(path) for path in paths):
+            found["vfs.path"] = (
+                dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
+            )
+        return found
+
+    return SpanAttrs(parameters=base.parameters | {"paths"}, compute=compute)
 
 
-def _copy_or_move_attrs(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the span attributes of ``copy`` or ``move``: ``vfs.path`` is the destination, as in the audit log."""
-    found = _span_attrs("dst")(arguments)
-    source = _canonical_or_none(arguments["src"])
-    if source is not None:
-        found["vfs.source_path"] = source
-    return found
+def _copy_or_move_attrs() -> SpanAttrs:
+    """Return how ``copy`` or ``move`` gives its span attributes: ``vfs.path`` is the destination, as in the audit log."""
+    base = _span_attrs("dst")
+
+    def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
+        found = base.compute(arguments)
+        source = _canonical_or_none(arguments["src"])
+        if source is not None:
+            found["vfs.source_path"] = source
+        return found
+
+    return SpanAttrs(parameters=base.parameters | {"src"}, compute=compute)
 
 
 def _canonical_or_none(path: Any) -> str | None:
@@ -146,8 +156,7 @@ def _canonical_or_none(path: Any) -> str | None:
 def _classify_run(result: ExecutionResult) -> tuple[str | None, dict[str, Any]]:
     """Return the ``error.type`` of a run (its ``error_type`` when it failed) and its ``process.exit.code``."""
     exit_attrs = {} if result.exit_code is None else {"process.exit.code": result.exit_code}
-    # ``_OTHER`` is the OpenTelemetry fallback for a failure that names no type.
-    return (None if result.success else result.error_type or "_OTHER", exit_attrs)
+    return (None if result.success else result.error_type, exit_attrs)
 
 
 def _annotate_write_span(version: VersionMeta, *, otel_enabled: bool) -> None:
@@ -928,7 +937,7 @@ class VFS:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
         return stats[path]
 
-    @traced("stat_many", _stat_many_attrs)
+    @traced("stat_many", _stat_many_attrs())
     async def stat_many(
         self, paths: builtins.list[str], *, namespace_id: str, principal_id: str
     ) -> dict[str, FileStat]:
@@ -1331,7 +1340,7 @@ class VFS:
 
     # --- copy ---
 
-    @traced("copy", _copy_or_move_attrs)
+    @traced("copy", _copy_or_move_attrs())
     async def copy(
         self,
         *,
@@ -1426,7 +1435,7 @@ class VFS:
 
     # --- move ---
 
-    @traced("move", _copy_or_move_attrs)
+    @traced("move", _copy_or_move_attrs())
     async def move(
         self,
         *,

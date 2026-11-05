@@ -132,8 +132,7 @@ When `execute` returns a failed result, `error.type` is the result's `error_type
 | `path_refused` | The code did not catch a refusal of a well-formed path. |
 | `nonzero_exit` | A Bash script exited with a non-zero status. See [Exclude Bash non-zero exits from error rates](#exclude-bash-non-zero-exits-from-error-rates). |
 | `provider_error` | The Python interpreter failed: a syntax error, an unhandled exception, or a limit inside the Monty sandbox. |
-| `internal_error` | An unexpected exception. |
-| `_OTHER` | The provider reported a failure with no `error_type`. |
+| `internal_error` | An unexpected exception, such as a provider building a result whose fields contradict each other. |
 
 A custom execution provider can return values of its own.
 

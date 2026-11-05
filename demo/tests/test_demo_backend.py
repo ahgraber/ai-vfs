@@ -365,6 +365,7 @@ def test_fmt_exec_does_not_repeat_stderr_already_in_the_error():
     result = ExecutionResult(
         success=False,
         error_type="nonzero_exit",
+        exit_code=1,
         error_message="grep: missing pattern",
         stderr="grep: missing pattern\n",
     )
@@ -376,6 +377,7 @@ def test_fmt_exec_failure_keeps_output_and_stderr_added_after_the_error():
         success=False,
         output="/a.txt:1:hit\n",
         error_type="nonzero_exit",
+        exit_code=1,
         error_message="ls: cannot access '/x'",
         stderr="ls: cannot access '/x'\ngrep: output truncated after 200 results\n",
     )
@@ -393,7 +395,12 @@ def test_fmt_exec_cuts_long_output_but_keeps_the_error_its_head_and_its_tail():
     output = "".join(f"line {n}\n" for n in range(20_000))
     stderr = "".join(f"warning {n}\n" for n in range(20_000))
     result = ExecutionResult(
-        success=False, output=output, error_type="nonzero_exit", error_message="make: failed", stderr=stderr
+        success=False,
+        output=output,
+        error_type="nonzero_exit",
+        exit_code=1,
+        error_message="make: failed",
+        stderr=stderr,
     )
     out = _fmt_exec(result)
     assert len(out) <= OUTPUT_MAX_CHARS + 200

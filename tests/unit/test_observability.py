@@ -35,10 +35,12 @@ from typing_extensions import get_protocol_members
 from vfs.models import AuditEvent
 from vfs.observability.audit import audit, audit_execute, audit_write
 from vfs.observability.tracing import (
+    SpanAttrs,
     blob_histogram,
     op_histogram,
     record_blob_size,
     record_op,
+    traced,
     vfs_span,
 )
 from vfs.session import Session
@@ -56,6 +58,15 @@ class TestOTelTracing:
                 assert span is not None
             mock_tracer.start_as_current_span.assert_called_once()
             assert mock_tracer.start_as_current_span.call_args[0][0] == "vfs.write"
+
+    def test_span_attrs_of_a_missing_parameter_refused(self):
+        """A method that lacks a parameter its span attributes read fails when it is decorated, not when it runs."""
+        attrs = SpanAttrs(parameters=frozenset({"path", "namespace_id"}), compute=lambda arguments: {})
+
+        async def renamed(self, file_path, *, namespace_id): ...
+
+        with pytest.raises(TypeError, match="has no parameter path"):
+            traced("read", attrs)(renamed)
 
     def test_successful_call_duration_recorded(self):
         with patch.object(op_histogram, "record") as mock_record:

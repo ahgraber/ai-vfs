@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import functools
 import inspect
 import time
@@ -61,8 +62,19 @@ def vfs_span(
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
-#: Computes a call's span attributes from its bound arguments, keyed by parameter name.
-SpanAttrs = Callable[[Mapping[str, Any]], dict[str, Any]]
+
+@dataclass(frozen=True, kw_only=True)
+class SpanAttrs:
+    """How a traced call's span attributes come from its arguments.
+
+    ``compute`` receives the call's bound arguments, keyed by parameter name, and returns the
+    attributes.  ``parameters`` names the parameters ``compute`` reads; :func:`traced` refuses a
+    method that lacks one, so a renamed parameter fails at import instead of dropping the attributes.
+    """
+
+    parameters: frozenset[str]
+    compute: Callable[[Mapping[str, Any]], dict[str, Any]]
+
 
 #: Returns the ``error.type`` of a returned value (``None`` when the call did not fail), and the
 #: attributes to add to the span.
@@ -79,7 +91,8 @@ def traced(
     """Make a ``VFS`` coroutine method one operation: a ``vfs.<operation>`` span over the whole call, and one measurement.
 
     The span opens before the method body runs, so argument and permission checks run inside it.
-    ``attrs`` receives the call's arguments, defaults applied, and gives the span's starting attributes.
+    ``attrs`` computes the span's starting attributes from the call's arguments, defaults applied.
+    Decorating a method that lacks a parameter ``attrs`` reads raises ``TypeError``.
     A call fails when it raises (``asyncio.CancelledError`` included) or when ``classify_result``
     returns an ``error.type`` for the returned value.  A failed span gets error status with no
     description and ``error.type``: the exception's ``__qualname__``, or the classifier's value.
@@ -90,6 +103,11 @@ def traced(
 
     def decorate(method: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
         signature = inspect.signature(method)
+        missing = attrs.parameters - signature.parameters.keys()
+        if missing:
+            names = ", ".join(sorted(missing))
+            label = getattr(method, "__qualname__", method)
+            raise TypeError(f"{label} has no parameter {names} for its span attributes")
 
         @functools.wraps(method)
         async def call(*args: _P.args, **kwargs: _P.kwargs) -> _R:
@@ -127,7 +145,7 @@ def traced(
 def _call_attrs(
     attrs: SpanAttrs, *, signature: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> dict[str, Any]:
-    """Return ``attrs`` of the call's bound arguments, or ``{}`` when they do not bind or ``attrs`` raises.
+    """Return the attributes ``attrs`` computes from the call's arguments; ``{}`` if they do not bind or it raises.
 
     The span starts with these attributes, so a sampler can read them.  The call runs either way,
     and the method raises its own error inside the span: telemetry never changes a call's outcome.
@@ -135,7 +153,7 @@ def _call_attrs(
     try:
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
-        return attrs(bound.arguments)
+        return attrs.compute(bound.arguments)
     except Exception:  # noqa: BLE001
         return {}
 

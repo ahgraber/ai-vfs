@@ -66,8 +66,12 @@ class ExecutionResult:
     included.  It is ``None`` when the run ended another way, such as a timeout or a VFS error, and
     for a provider whose scripts have no exit status, such as Monty.  A run that the VFS fails
     after the script exits, such as a refused Bash listing, keeps the exit status, so a failed
-    result can carry ``exit_code=0``.  The provider supplies the value, and ``vfs.execute`` does
-    not check it.
+    result can carry ``exit_code=0``.
+
+    Raises:
+        ValueError: ``error_type`` is set on a successful result or missing from a failed one, or
+            ``error_type`` is ``"nonzero_exit"`` and ``exit_code`` is ``None`` or ``0``.  A provider
+            that builds such a result fails its run with ``error_type="internal_error"``.
     """
 
     success: bool
@@ -77,6 +81,15 @@ class ExecutionResult:
     stderr: str = ""
     output_truncated: bool = False
     exit_code: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.success != (self.error_type is None):
+            raise ValueError(
+                f"a result with success={self.success} must {'not ' if self.success else ''}name an error_type; "
+                f"got error_type={self.error_type!r}"
+            )
+        if self.error_type == "nonzero_exit" and not self.exit_code:
+            raise ValueError(f"a nonzero_exit result needs a non-zero exit_code; got {self.exit_code!r}")
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -28,10 +28,12 @@
 The wrapper is itself an `async def` (with `functools.wraps`), so `inspect.iscoroutinefunction` stays true for a decorated method.
 It opens `vfs_span` before the method body runs, times the call with `time.monotonic()`, and records one duration measurement in a `finally` block, so every call that opened a span is measured, cancelled calls included.
 It replaces `_op`.
-`attrs` is a function from the call's bound arguments (`inspect.signature(...).bind`, then `apply_defaults()`, so a caller that omits `execute`'s `cwd` still yields `"/"`) to the span attributes, so each method states its own attributes next to its definition.
+`attrs` is a `SpanAttrs`: a function from the call's bound arguments (`inspect.signature(...).bind`, then `apply_defaults()`, so a caller that omits `execute`'s `cwd` still yields `"/"`) to the span attributes, and the names of the parameters it reads, so each method states its own attributes next to its definition.
 The wrapper computes `attrs` before it opens the span and passes them as the span's starting attributes, because a sampler sees only the attributes a span starts with.
 The attribute helpers never raise: a path argument that is not canonical gives no `vfs.path` (and `stat_many` gives none unless every path is canonical), and the method's own check then raises inside the span, so the method still decides which error the caller sees.
 If an `attrs` function raises anyway, the span starts with no attributes and the call runs unchanged: telemetry never changes a call's outcome.
+Because that fallback is silent, each `attrs` value names the parameters it reads (`SpanAttrs(parameters=..., compute=...)`), and `traced` raises `TypeError` when it decorates a method that lacks one; a renamed parameter fails at import instead of dropping a method's attributes.
+Decided with the user on 2026-11-04, after the simplify pass found that the coverage test checks span names but not attributes.
 Shared helpers cover the common shapes: one path parameter (`read`, `write`, `stat`, ...), the common prefix (`stat_many`), two paths (`copy`, `move`: `vfs.path` is the destination, as in the audit log, and `vfs.source_path` the source), and the admin calls.
 A method that learns attributes during the call (`write` sets `vfs.version_number`, `vfs.content_hash`, `vfs.blob_size_bytes` after publish) sets them on `trace.get_current_span()`.
 
@@ -97,7 +99,12 @@ The just-bash provider sets it from the shell's exit status on both the success 
 It stays `None` when a VFS error ends the run (the provider raises `fs_ops.diagnostics.failure`, and `vfs.execute` translates the exception), on a timeout, and for every Monty result.
 
 A result that `vfs.execute` rewrites after the script exited (a refused listing turns a bash run into `budget_exceeded`) keeps its `exit_code`, because the script did exit.
-The field is provider-supplied: `vfs.execute` cannot check it, and the protocol docstring says so.
+The field is provider-supplied, so `vfs.execute` does not check it against the run.
+`ExecutionResult` itself refuses a result whose fields contradict each other (`ContradictoryResultRefused`): a success with an `error_type`, a failure without one, or `nonzero_exit` without a non-zero `exit_code`.
+A provider that builds one raises inside its `execute`, and `vfs.execute` reports the run as `internal_error`.
+The `_OTHER` fallback for a failed result with no `error_type` is gone, because no such result can exist.
+Decided with the user on 2026-11-04.
+The alternative, checks in `vfs.execute` only, would leave a provider's own tests and any caller that builds results free to construct the contradiction.
 
 **Rationale:** the span needs the exit status to carry the `process.exit.code` attribute that the CLI span conventions define, so an operator can split `nonzero_exit` runs by status.
 A public field is the simplest way to carry it from the provider to `vfs.execute`, and callers can read it too.
@@ -180,6 +187,12 @@ The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
   Approved by the user on 2026-11-04.
 - The tests that count calls by patching `op_counter.add` (at lines 47, 696, 709, 724, 846, 859, and 970 when this design was written) count `op_histogram.record` calls instead, because the counter is removed.
 - The `record_op` unit tests (lines 47-56 and 103) take seconds and the `error.type` argument.
+- `test_exported_dataclasses_refuse_positional_fields` fills a required `bool` field with `True`, not `None`, because `ExecutionResult` refuses `success=None` (`ContradictoryResultRefused`).
+  Its assertions are unchanged.
+  Approved by the user on 2026-11-04.
+- The three demo tests of the execution-result formatter that build `nonzero_exit` results give them `exit_code=1`, because `ExecutionResult` refuses `nonzero_exit` without a non-zero `exit_code`.
+  The formatter does not read `exit_code`, and the assertions are unchanged.
+  Approved by the user on 2026-11-04.
 
 **Rationale:** the project's rule is that a failing test is not changed to make it pass.
 These tests fail because the specified behavior changed, not because the code is wrong, so the change is recorded here with the requirement that caused it.
@@ -237,6 +250,8 @@ The fixed message keeps every row free of the exception's own text, so no future
   The just-bash adapter ends the run on the FS-port's refusal before `du` can catch it, so a just-bash run never reaches the rewrite; the run ends on a VFS error and has no exit code (`RunEndedByVfsErrorHasNoExitCode`).
   The rewrite that keeps `exit_code` is reachable from any other provider whose language is bash.
   Source: agent choice, approved by the user on 2026-11-03.
+- `ExecutionProtocol` (execution): add the clause that `ExecutionResult` refuses contradictory fields and that `vfs.execute` reports a provider that builds one as `internal_error`, with scenarios `ContradictoryResultRefused` and `ContradictoryProviderResultFailsRun`.
+  Source: `ExitCodeField`, decided with the user on 2026-11-04.
 
 ## Architecture
 

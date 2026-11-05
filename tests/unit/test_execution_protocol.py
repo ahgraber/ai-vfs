@@ -57,6 +57,26 @@ class TestExecutionResult:
         assert ExecutionResult(success=True, output={"key": [1, 2, 3]}).output == {"key": [1, 2, 3]}
         assert ExecutionResult(success=True, output=None).output is None
 
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"success": True, "error_type": "timeout"},
+            {"success": False},
+            {"success": False, "error_type": "nonzero_exit"},
+            {"success": False, "error_type": "nonzero_exit", "exit_code": 0},
+        ],
+        ids=[
+            "success-with-error-type",
+            "failure-without-error-type",
+            "nonzero-exit-without-code",
+            "nonzero-exit-zero",
+        ],
+    )
+    def test_contradictory_result_refused(self, fields):
+        """ContradictoryResultRefused: a result whose fields contradict each other cannot be built."""
+        with pytest.raises(ValueError, match="error_type|exit_code"):
+            ExecutionResult(**fields)
+
 
 class TestExecutionCapabilities:
     """ExecutionCapabilities is a frozen dataclass."""
@@ -133,6 +153,27 @@ async def test_provider_without_reset_satisfies_protocol(vfs_no_audit):
     assert isinstance(provider, ExecutionProvider)
     assert result == ExecutionResult(success=True, output="ran")
     assert declared == {"execute", "capabilities"}
+
+
+class _ContradictoryProvider:
+    """A provider whose run returns a success that names an error type."""
+
+    async def execute(self, *, code, fs_ops, fs_port, resource_limits):  # noqa: ARG002
+        return ExecutionResult(success=True, error_type="timeout")
+
+    def capabilities(self):
+        return ExecutionCapabilities(supports_async=True, language="python", tier="contradictory")
+
+
+@pytest.mark.asyncio
+async def test_contradictory_provider_result_is_internal_error(vfs_no_audit):
+    """ContradictoryProviderResultFailsRun: a provider that builds a contradictory result fails its run."""
+    ns, _admin, agent = await admin_and_agent(vfs_no_audit, operations={"read", "execute"}, namespace_name="contra")
+
+    with patch.object(registry, "resolve_execution_provider", return_value=_ContradictoryProvider()):
+        result = await vfs_no_audit.execute("x", namespace_id=ns.id, principal_id=agent.id, provider_name="contra")
+
+    assert (result.success, result.error_type) == (False, "internal_error")
 
 
 class _RecordingProvider:

@@ -152,5 +152,11 @@ Write each test before the implementation task it covers; a test marked "passes 
   Result 2026-11-04: every hook passes on the 29 files; ruff passes on `src`, `tests`, and `demo`.
   `--all-files` is not used: it reflows 23 Markdown files outside this change to the current `rumdl` rule.
 - [ ] 6.4 Run the `/simplify` and `/refactor` audits on the change's diff; fix duplication this change introduced in the same pass.
-- [ ] 6.5 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
-- [ ] 6.6 Run `sdd-verify` for this change.
+- [x] 6.5 Make `ExecutionResult` refuse contradictory fields with `ValueError` (`ContradictoryResultRefused`): a success with an `error_type`, a failure without one, or `nonzero_exit` without a non-zero `exit_code`.
+  Test that a provider that builds one fails its run as `internal_error` (`ContradictoryProviderResultFailsRun`).
+  Remove the `_OTHER` fallback from the run classifier, the observability reference page, and the guide.
+- [x] 6.6 Make each `SpanAttrs` name the parameters it reads, and make `traced` raise `TypeError` when it decorates a method that lacks one.
+  Test with a method whose parameter was renamed.
+  Result 2026-11-04 for both: 2194 passed, 316 skipped (integration tests; no services in the sandbox).
+- [ ] 6.7 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
+- [ ] 6.8 Run `sdd-verify` for this change.
