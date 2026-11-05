@@ -76,14 +76,16 @@ class TestSimpleExpressionReturnsOutput:
 @skip_no_monty
 @pytest.mark.asyncio
 async def test_python_run_has_no_exit_code_whether_it_completes_or_raises(env):
-    """ProviderWithoutExitStatus: Python code has no exit status, whether it completes or raises."""
+    """ProviderWithoutExitStatus: Python code has no exit status, whether it completes, raises, or does not parse."""
     vfs, ns, _, agent = env
 
     completed = await vfs.execute("1 + 2", namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
     raised = await vfs.execute("1 / 0", namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
+    unparsed = await vfs.execute("def (", namespace_id=ns.id, principal_id=agent.id, provider_name="monty")
 
     assert (completed.success, completed.exit_code) == (True, None)
     assert (raised.success, raised.exit_code) == (False, None)
+    assert (unparsed.success, unparsed.error_type, unparsed.exit_code) == (False, "provider_error", None)
 
 
 @skip_no_monty

@@ -99,8 +99,8 @@ class MontyExecutionProvider:
         mount = MontyVfsOS(fs_port, loop=asyncio.get_running_loop(), error_sink=_vfs_errors)
         limits = _monty_limits(resource_limits)
 
-        runner = Monty(code)
         try:
+            runner = Monty(code)
             output = await runner.run_async(
                 external_functions=external_functions,
                 os=mount,

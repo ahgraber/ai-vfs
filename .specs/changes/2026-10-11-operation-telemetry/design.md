@@ -201,6 +201,9 @@ The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
 - The duration-metric tests read measurements from an in-memory metric reader, not from a patched `op_histogram.record`, and run over the span-coverage recipes, so every traced method has a measurement test.
   The two `record_op` unit tests that only checked the patched histogram are deleted.
   Approved by the user on 2026-11-05.
+- `ProviderWithoutExitStatus` adds a Monty run whose code does not parse, and expects `provider_error` with no exit code.
+  The run returned `internal_error`, because the provider parsed the code before its error handling began; the provider now parses inside it, as `MontyExecutionProvider` requires for a syntax error.
+  Approved by the user on 2026-11-05.
 
 **Rationale:** the project's rule is that a failing test is not changed to make it pass.
 These tests fail because the specified behavior changed, not because the code is wrong, so the change is recorded here with the requirement that caused it.
