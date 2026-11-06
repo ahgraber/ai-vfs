@@ -86,12 +86,22 @@ async def test_refusal_is_vfs_error_and_value_error(vfs_instance):
 
 
 @pytest.mark.asyncio
-async def test_malformed_path_is_not_refusal(vfs_instance):
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda v, ids: v.read("/a/../b.md", **ids),
+        lambda v, ids: v.write("/a/./b.md", data=b"x", **ids),
+        lambda v, ids: v.move(src="/a//b.md", dst="/c.md", **ids),
+        lambda v, ids: v.search("*", scope="/a/../", search_type=SearchType.GLOB, **ids),
+    ],
+    ids=["read", "write", "move", "search-scope"],
+)
+async def test_malformed_path_is_not_refusal(vfs_instance, call):
     """MalformedPathIsNotRefusal: a non-canonical path raises a ValueError outside the VFSError hierarchy."""
     namespace, principal = await _admin_with_admin_read_write_delete(vfs_instance)
 
     with pytest.raises(ValueError, match="canonical") as raised:
-        await vfs_instance.read("/a/../b.md", namespace_id=namespace.id, principal_id=principal.id)
+        await call(vfs_instance, {"namespace_id": namespace.id, "principal_id": principal.id})
 
     assert not isinstance(raised.value, vfs.VFSError)
 

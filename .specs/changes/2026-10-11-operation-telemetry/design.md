@@ -207,13 +207,15 @@ The README says ai-vfs emits OpenTelemetry traces but not how to receive them.
   The two `record_op` unit tests that only checked the patched histogram are deleted.
   Approved by the user on 2026-11-05.
 - The tests of each path refusal other than a write into the trash assert `PathRefusedError`, not `ValueError`, so a refusal that raises a plain `ValueError` fails them (`PathRefusedErrorClass`).
-  The refusals are a `cwd` in the trash, a grant in the trash, a search scope that names a file, a file argument with a trailing `/`, a move into its own source, and a directory-form move out of the trash.
+  The refusals are a `cwd` in the trash, a grant in the trash, a search scope that names a file, a file argument with a trailing `/`, a move that mixes a file with a directory, a move into its own source, and a directory-form move out of the trash.
   Approved by the user on 2026-11-05.
 - `ProviderWithoutExitStatus` adds a Monty run whose code does not parse, and expects `provider_error` with no exit code.
   The run returned `internal_error`, because the provider parsed the code before its error handling began; the provider now parses inside it, as `MontyExecutionProvider` requires for a syntax error.
   Approved by the user on 2026-11-05.
 - `EveryPublicMethodTraced` and `RefusedCallsTraced` assert that no operation span runs under the call's span, so every method is held to the rule that its own permission checks create no other operation span.
   The error-translation test asserts that every translated failure, `internal_error` included, has no exit code.
+  Approved by the user on 2026-11-05.
+- `MalformedPathIsNotRefusal` runs a non-canonical path through a write, a move, and a search scope as well as a read.
   Approved by the user on 2026-11-05.
 
 **Rationale:** the project's rule is that a failing test is not changed to make it pass.

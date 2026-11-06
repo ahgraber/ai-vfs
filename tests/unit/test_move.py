@@ -438,7 +438,7 @@ async def test_move_rejects_mismatched_source_and_destination_forms(vfs_instance
     await vfs_instance.write("/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
     await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=principal.id)
 
-    with pytest.raises(ValueError, match="directory"):
+    with pytest.raises(PathRefusedError, match="directory"):
         await vfs_instance.move(namespace_id=namespace.id, src=src, dst=dst, principal_id=principal.id)
 
     listed, _ = await vfs_instance._meta.list_dir(
@@ -654,7 +654,7 @@ def test_retryable_transaction_error_is_a_conflict_error():
 @pytest.mark.parametrize(("src", "dst"), [("/a/", "/b"), ("/a", "/b/")])
 async def test_move_with_mismatched_slash_forms_refused(vfs_no_audit, src, dst):
     """MoveFile: a source and destination that differ in a trailing slash are refused before any permission check."""
-    with pytest.raises(ValueError, match="both be directory prefixes"):
+    with pytest.raises(PathRefusedError, match="both be directory prefixes"):
         await vfs_no_audit.move(namespace_id="ns", src=src, dst=dst, principal_id="p")
 
 
