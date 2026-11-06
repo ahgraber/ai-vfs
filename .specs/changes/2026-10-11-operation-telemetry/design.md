@@ -282,6 +282,19 @@ Two scenario gaps that verification found get no scenario, decided with the user
 `OTelMetrics` states when a measurement carries `vfs.namespace`, and the span-coverage tests check measurements with and without it.
 A scenario for each would repeat the requirement text.
 
+## Baseline Errors
+
+- `MoveFile` (file-operations) says: "On any store, a move whose paths change while it runs MAY raise `ConflictError` instead of completing; `DestinationExistsError` always means that a live file holds a destination path."
+  The sqlite-transaction-isolation change landed that sentence, but the user approved "a move whose paths change on every attempt MAY raise `ConflictError`" on 2026-10-23.
+  The landed text lets a move give up after a single change on any store, while the code retries a lost race on every store, and on a transactional store raises `ConflictError` only when every attempt loses.
+  Sync replaces it with two sentences, decided with the user on 2026-11-05:
+
+  - "A move whose paths change on each of its attempts MAY raise `ConflictError` instead of completing; on a store that is not transactional, one change after the move has renamed a file is enough."
+  - "`DestinationExistsError` always means that a live file holds a destination path."
+
+  The code needs no change.
+  On PostgreSQL and MongoDB, `test_deleted_file_arriving_just_before_the_rename_is_displaced` shows a move that loses one race and completes, and `test_move_whose_destination_keeps_changing_raises_conflict_on_mongo` shows `ConflictError` once every attempt has lost.
+
 ## Architecture
 
 ```text

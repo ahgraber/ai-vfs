@@ -157,6 +157,9 @@ The first edits `OTelSpansOnAllOperations` and adds `lookup`, which takes sandbo
 - 2026-11-05 `vfs.path` on a non-canonical argument: the span records the path as the caller passed it, so the span of a call refused for its path carries both `error.type="ValueError"` and the refused path (design `TracedDecorator`).
   Decided with the user.
 
+- 2026-11-05 This change's sync restores the `MoveFile` sentence the user approved on 2026-10-23: a move MAY raise `ConflictError` when its paths change on each of its attempts, not after any single change (design Baseline Errors).
+  Decided with the user.
+
 - 2026-11-04 `ExecutionResult` refuses contradictory fields with `ValueError`: a success that names an `error_type`, a failure that names none, and `nonzero_exit` without a non-zero `exit_code`.
   A provider that builds one fails its run as `internal_error`, and `error.type` no longer needs the `_OTHER` fallback.
   Decided with the user.
