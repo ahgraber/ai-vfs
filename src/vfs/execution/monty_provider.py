@@ -107,34 +107,25 @@ class MontyExecutionProvider:
                 limits=limits if limits else None,
             )
         except MontyRuntimeError as exc:
-            # Retrieve Monty's terminating inner exception first — needed for
-            # the correspondence check below regardless of whether _vfs_errors is set.
             inner = exc.exception()
-            if _vfs_errors:
-                # Only the most recent VFS error can have ended the run: the script kept running
-                # after each earlier one, so it caught them.
-                captured = _vfs_errors[-1]
-                # Re-raise the original VFS error only when Monty's terminating
-                # exception corresponds to it.  If the sandbox *caught* the VFS
-                # error and later failed for an unrelated reason (e.g. NameError),
-                # inner will be that unrelated exception; we must NOT re-raise the
-                # captured VFS error in that case — the correct result is
-                # error_type="internal_error" (or whatever the unrelated exception maps to).
-                #
-                # Correspondence criteria (any one sufficient):
-                # 1. Identity — same object (unlikely given Monty's downcast, but handled).
-                # 2. Type name — pydantic-monty downcasts custom exceptions to their
-                #    nearest built-in; the class name is stable even after downcast.
-                # 3. Message — string representation matches the sandbox view the script saw.
-                corresponds = (
+            # Re-raise the VFS error that ended the run, so ``vfs.execute`` translates its real
+            # type.  The script may have caught a VFS error and re-raised it after later ones,
+            # so search from the newest for the one Monty's terminating exception corresponds to.
+            # When none corresponds, the script caught every VFS error and failed for an
+            # unrelated reason (e.g. NameError): fall through to provider_error handling.
+            #
+            # Correspondence criteria (any one sufficient):
+            # 1. Identity — same object (unlikely given Monty's downcast, but handled).
+            # 2. Type name — pydantic-monty downcasts custom exceptions to their
+            #    nearest built-in; the class name is stable even after downcast.
+            # 3. Message — string representation matches the sandbox view the script saw.
+            for captured in reversed(_vfs_errors):
+                if (
                     inner is captured
                     or type(inner).__name__ == type(captured).__name__
                     or str(inner) == str(sandbox_view(captured))
-                )
-                if corresponds:
+                ):
                     raise captured from exc
-                # Sentinel VFS error was caught by the sandbox code; Monty failed
-                # for an unrelated reason.  Fall through to provider_error handling.
             # Monty-internal runtime error (sandbox timeout, memory, etc.)
             safe_msg = _safe_error_message(exc, inner=inner)
             _log.debug("Monty runtime error: %s", safe_msg)

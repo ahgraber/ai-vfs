@@ -714,6 +714,29 @@ async def test_refusal_through_a_shell_verb_translated(vfs_instance):
     assert result.error_message == "Path refused; catch the error to read its reason"
 
 
+@pytest.mark.asyncio
+@pytest.mark.skipif(importlib.util.find_spec("pydantic_monty") is None, reason="pydantic-monty not installed")
+async def test_refusal_reraised_after_a_caught_error_translated(vfs_instance):
+    """RefusalTranslated: a refusal the script re-raises after catching a later VFS error ends with path_refused."""
+    ns, admin = await self_admin(
+        vfs_instance, operations={"read", "write", "execute"}, admin_name="admin", namespace_name="reraise"
+    )
+    code = """
+try:
+    await write('/.trash/a.md', b'x')
+except ValueError as refusal:
+    try:
+        await cat('/missing.md')
+    except Exception:
+        pass
+    raise refusal
+"""
+
+    result = await vfs_instance.execute(code, namespace_id=ns.id, principal_id=admin.id, provider_name="monty")
+
+    assert (result.success, result.error_type) == (False, "path_refused")
+
+
 class TestTimeoutReturnsStructuredResult:
     """VfsExecuteErrorTranslation/TimeoutReturnsStructuredResult.
 
