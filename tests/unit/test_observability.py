@@ -1431,6 +1431,19 @@ class TestRunSpans:
 
     @pytest.mark.asyncio
     @pytest.mark.skipif(importlib.util.find_spec("just_bash") is None, reason="just-bash not installed")
+    async def test_zero_exit_run_carries_its_exit_code(self, otel_vfs_instance):
+        """A bash run that exits 0 succeeds, and its span carries process.exit.code = 0."""
+        vfs = otel_vfs_instance
+        ns, agent = await _agent_with(vfs, ns_name="runzero", perms={"read", "execute"})
+        with captured_spans() as exporter:
+            result = await vfs.execute("exit 0", namespace_id=ns.id, principal_id=agent.id, provider_name="just-bash")
+        assert (result.success, result.exit_code) == (True, 0)
+        [span] = spans_named(exporter, name="vfs.execute")
+        assert is_clean(span)
+        assert span.attributes["process.exit.code"] == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(importlib.util.find_spec("just_bash") is None, reason="just-bash not installed")
     async def test_nonzero_exit_run_traced(self, otel_vfs_instance):
         """NonzeroExitRunTraced: the run fails with nonzero_exit and its exit code; its inner reads do not fail."""
         vfs = otel_vfs_instance
