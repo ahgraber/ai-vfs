@@ -149,7 +149,7 @@ Every VFS error class SHALL have a row, so a VFS error never reports `"internal_
 
 A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to completion but exits non-zero.
 
-When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`.
+When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`, unless a VFS error ended the run's VFS work before the timeout; the result then reports that error's `error_type`.
 
 Serves: operator-reads-standard-telemetry
 

@@ -162,4 +162,4 @@ Write each test before the implementation task it covers; a test marked "passes 
 - [x] 6.7 Run a good-tests audit (`writing-tests` skill) on every test this change adds or changes.
   Result 2026-11-05: 2207 passed, 316 skipped (integration tests; no services in the sandbox).
   The strengthened permission-check and measurement tests fail when their check or measurement is removed.
-- [ ] 6.8 Run `sdd-verify` for this change.
+- [x] 6.8 Run `sdd-verify` for this change.
