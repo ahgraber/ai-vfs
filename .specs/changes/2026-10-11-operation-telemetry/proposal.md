@@ -154,8 +154,8 @@ The first edits `OTelSpansOnAllOperations` and adds `lookup`, which takes sandbo
 - 2026-11-03 The coverage test gives each recipe for a method with an argument or permission check a refused call, and asserts one span with `error.type` for it.
   Decided with the user.
 
-- 2026-11-03 `vfs.path` on a non-canonical argument: each attribute helper validates the path before it computes anything, so the span of a refused call carries `error.type="ValueError"` and no `vfs.path` (design `TracedDecorator`).
-  The user was told of this reading on 2026-11-03 and did not ask for the caller's argument to be recorded.
+- 2026-11-05 `vfs.path` on a non-canonical argument: the span records the path as the caller passed it, so the span of a call refused for its path carries both `error.type="ValueError"` and the refused path (design `TracedDecorator`).
+  Decided with the user.
 
 - 2026-11-04 `ExecutionResult` refuses contradictory fields with `ValueError`: a success that names an `error_type`, a failure that names none, and `nonzero_exit` without a non-zero `exit_code`.
   A provider that builds one fails its run as `internal_error`, and `error.type` no longer needs the `_OTHER` fallback.

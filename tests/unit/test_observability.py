@@ -1331,7 +1331,10 @@ class TestFailedCallSpans:
 
     @pytest.mark.asyncio
     async def test_argument_error_traced(self, otel_vfs_instance):
-        """ArgumentErrorTraced: a non-canonical read path fails inside a vfs.read span with no child spans."""
+        """ArgumentErrorTraced: a non-canonical read path fails inside a vfs.read span with no child spans.
+
+        The span carries the path as the caller passed it.
+        """
         vfs = otel_vfs_instance
         ns, agent = await _agent_with(vfs, ns_name="argerror", perms={"read"})
         with captured_spans() as exporter, pytest.raises(ValueError):  # noqa: PT011
@@ -1339,6 +1342,7 @@ class TestFailedCallSpans:
         [span] = spans_named(exporter, name="vfs.read")
         assert is_failed(span, error_type="ValueError")
         assert children_of(exporter, parent=span) == []
+        assert span.attributes["vfs.path"] == "a.md"
 
     @pytest.mark.asyncio
     async def test_permission_refusal_traced(self, otel_vfs_instance):

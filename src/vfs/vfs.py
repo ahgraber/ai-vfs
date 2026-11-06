@@ -97,15 +97,16 @@ def _span_attrs(
     """Return how a call gives its ``vfs.path``, ``vfs.namespace``, and ``vfs.principal_id`` span attributes.
 
     Each argument names the call parameter that holds the attribute's value, or is ``None`` when
-    the call has no such parameter.  A parameter whose value is ``None`` gives no attribute, and
-    neither does a path that is not canonical, which the method's own check refuses inside the span.
+    the call has no such parameter.  A parameter whose value is ``None`` gives no attribute.
+    A path is recorded as the caller passed it, canonical or not, so the span of a call refused
+    for its path shows the path.
     """
 
     def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
         found = {
             "vfs.namespace": arguments[namespace] if namespace else None,
             "vfs.principal_id": arguments[principal] if principal else None,
-            "vfs.path": _canonical_or_none(arguments[path]) if path else None,
+            "vfs.path": _path_or_none(arguments[path]) if path else None,
         }
         return {key: value for key, value in found.items() if value is not None}
 
@@ -113,16 +114,24 @@ def _span_attrs(
 
 
 def _stat_many_attrs() -> SpanAttrs:
-    """Return how ``stat_many`` gives its span attributes: ``vfs.path`` is the common directory of its paths."""
+    """Return how ``stat_many`` gives its span attributes: ``vfs.path`` is the common directory of its paths.
+
+    The paths are taken as the caller passed them.  When they have no common directory (an
+    absolute path mixed with a relative one), the span gets no ``vfs.path``.
+    """
     base = _span_attrs()
 
     def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
         found = base.compute(arguments)
         paths = arguments["paths"]
-        if all(_canonical_or_none(path) for path in paths):
+        if not all(_path_or_none(path) for path in paths):
+            return found
+        try:
             found["vfs.path"] = (
                 dir_prefix(posixpath.commonpath([posixpath.dirname(path) for path in paths])) if paths else "/"
             )
+        except ValueError:
+            pass
         return found
 
     return SpanAttrs(parameters=base.parameters | {"paths"}, compute=compute)
@@ -134,7 +143,7 @@ def _copy_or_move_attrs() -> SpanAttrs:
 
     def compute(arguments: Mapping[str, Any]) -> dict[str, Any]:
         found = base.compute(arguments)
-        source = _canonical_or_none(arguments["src"])
+        source = _path_or_none(arguments["src"])
         if source is not None:
             found["vfs.source_path"] = source
         return found
@@ -142,15 +151,9 @@ def _copy_or_move_attrs() -> SpanAttrs:
     return SpanAttrs(parameters=base.parameters | {"src"}, compute=compute)
 
 
-def _canonical_or_none(path: Any) -> str | None:
-    """Return ``path`` when it is a canonical path string, else ``None``."""
-    if not isinstance(path, str):
-        return None
-    try:
-        require_canonical(path)
-    except ValueError:
-        return None
-    return path
+def _path_or_none(path: Any) -> str | None:
+    """Return ``path`` when it is a string, else ``None``, so a path of another type gives no attribute."""
+    return path if isinstance(path, str) else None
 
 
 def _classify_run(result: ExecutionResult) -> tuple[str | None, dict[str, Any]]:

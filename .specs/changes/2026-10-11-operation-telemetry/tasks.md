@@ -64,7 +64,7 @@ Write each test before the implementation task it covers; a test marked "passes 
   - It applies `classify_result` to a returned value.
   - It records the duration in `finally`.
 - [x] 3.2 Add attribute helpers next to `_op_attrs` in `src/vfs/vfs.py`: one path, common prefix (`stat_many`), two paths (`vfs.path` = destination, `vfs.source_path` = source), and admin calls.
-  Each helper omits a path that is not canonical instead of raising, so the method's own check raises inside the span (design `TracedDecorator`).
+  Each helper records a path as the caller passed it, canonical or not, and never raises, so the method's own check raises inside the span (design `TracedDecorator`).
 - [x] 3.3 Tests in `tests/unit/test_span_coverage.py`: `test_every_public_method_has_a_recipe`, `test_methods_without_a_refused_call_are_recorded`, `test_every_public_method_traced`, and `test_refused_calls_traced`.
   - It lists every public callable of `VFS`, and fails for a name that is in neither the exemption table nor the recipe table.
   - It asserts that the exemption table equals the spec's list: `initialize`, `close`, and the four `iter_*` wrappers.
@@ -98,7 +98,7 @@ Write each test before the implementation task it covers; a test marked "passes 
   - `test_permission_refusal_traced` (`execute` refused inside the span; `PermissionRefusalTraced`);
   - `test_admin_refusal_traced` (`AdminRefusalTraced`);
   - `test_cancelled_call_traced` (`BaseException` path; `CancelledCallTraced`, span part);
-  - `test_noncanonical_stat_many_path_traced`: `stat_many` with a non-canonical path raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` and no `vfs.path` (the attribute-helper path).
+  - `test_noncanonical_stat_many_path_traced`: `stat_many` with a relative path among absolute ones raises the method's `ValueError` inside a `vfs.stat_many` span with `error.type="ValueError"` and no `vfs.path`, because the paths have no common directory.
 - [x] 3.14 Tests for `execute` runs (the `classify_result` write-site):
   - `test_failed_run_traced` (timeout; `FailedRunTraced`);
   - `test_nonzero_exit_run_traced` (`process.exit.code=1`, and no descendant operation span has error status; `NonzeroExitRunTraced`);

@@ -30,8 +30,13 @@ It opens `vfs_span` before the method body runs, times the call with `time.monot
 It replaces `_op`.
 `attrs` is a `SpanAttrs`: a function from the call's bound arguments (`inspect.signature(...).bind`, then `apply_defaults()`, so a caller that omits `execute`'s `cwd` still yields `"/"`) to the span attributes, and the names of the parameters it reads, so each method states its own attributes next to its definition.
 The wrapper computes `attrs` before it opens the span and passes them as the span's starting attributes, because a sampler sees only the attributes a span starts with.
-The attribute helpers never raise: a path argument that is not canonical gives no `vfs.path` (and `stat_many` gives none unless every path is canonical), and the method's own check then raises inside the span, so the method still decides which error the caller sees.
+The attribute helpers never raise, and they record a path as the caller passed it, canonical or not; the method's own check then raises inside the span, so the method still decides which error the caller sees.
+An operator who investigates a refused call sees the path that was refused.
+Leaving the path out would protect nothing: a span already records the caller's path before any check passes, and the canonical check limits neither length nor characters.
+`stat_many` gives no `vfs.path` when its paths have no common directory (an absolute path mixed with a relative one).
+Decided with the user on 2026-11-05.
 If an `attrs` function raises anyway, the span starts with no attributes and the call runs unchanged: telemetry never changes a call's outcome.
+A call whose arguments do not match its method is a caller's bug that Python rejects with `TypeError`; like every spec clause, the attribute rule assumes a valid call, so that span carries only `error.type`.
 Because that fallback is silent, each `attrs` value names the parameters it reads (`SpanAttrs(parameters=..., compute=...)`), and `traced` raises `TypeError` when it decorates a method that lacks one; a renamed parameter fails at import instead of dropping a method's attributes.
 Decided with the user on 2026-11-04, after the simplify pass found that the coverage test checks span names but not attributes.
 Shared helpers cover the common shapes: one path parameter (`read`, `write`, `stat`, ...), the common prefix (`stat_many`), two paths (`copy`, `move`: `vfs.path` is the destination, as in the audit log, and `vfs.source_path` the source), and the admin calls.
