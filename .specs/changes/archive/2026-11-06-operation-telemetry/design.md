@@ -278,7 +278,7 @@ The fixed message keeps every row free of the exception's own text, so no future
   Source: `ExitCodeField`, decided with the user on 2026-11-04.
 - `VfsExecuteErrorTranslation` (execution): the timeout sentence adds "unless a VFS error ended the run's VFS work before the timeout; the result then reports that error's `error_type`".
   The sentence as copied from the baseline contradicted scenario `FailureBeforeTheTimeoutIsReported`, which the code follows.
-  Source: the unified-paging design, which reports a failure recorded before the timeout; agent choice of wording, for user review on 2026-11-05.
+  Source: the unified-paging design, which reports a failure recorded before the timeout; agent choice of wording, approved by the user on 2026-11-05.
 
 Two scenario gaps that verification found get no scenario, decided with the user on 2026-11-05.
 `PathRefusedErrorClass` names each kind of refusal in its requirement text, and a test asserts the class for each kind.

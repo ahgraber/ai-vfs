@@ -9,8 +9,7 @@ This capability defines how files are written, read, looked up, listed, copied, 
 
 ### Requirement: ContentAddressedStorage
 
-The system SHALL store file content in the blob store keyed by BLAKE3 hash
-of the content bytes, so that identical content is stored only once.
+The system SHALL store file content in the blob store keyed by BLAKE3 hash of the content bytes, so that identical content is stored only once.
 
 > **Rationale:** BLAKE3 was chosen over SHA-256 for cryptographic strength, ~2× hashing
 > speed, and content-addressed deduplication for free.
@@ -53,8 +52,7 @@ When the path is owned by a tombstoned file, the write SHALL revive that file: t
 
 ### Requirement: ReadReturnsContent
 
-The system SHALL return the blob content for a file's current version by default,
-or for a specific version when version_number is provided.
+The system SHALL return the blob content for a file's current version by default, or for a specific version when version_number is provided.
 
 #### Scenario: ReadLatest
 
@@ -238,7 +236,8 @@ A move SHALL act on the file that holds the source path, and on the file that ho
 On a transactional metadata store, an occupant that another writer revived during the move SHALL make the move refuse as for a live occupant, and an occupant that left the destination path SHALL NOT be displaced.
 A directory move SHALL displace, or be refused by, only an occupant of the destination path of a file it moves.
 On every store, a displacement SHALL NOT apply to an occupant whose path or deleted-or-live state changed after the move read it, and a rename SHALL NOT apply to a source deleted after the move read it (storage `MetadataCASSemantics`); on a store that is not transactional, the move then raises `ConflictError`.
-On any store, a move whose paths change while it runs MAY raise `ConflictError` instead of completing; `DestinationExistsError` always means that a live file holds a destination path.
+A move whose paths change on each of its attempts MAY raise `ConflictError` instead of completing; on a store that is not transactional, one change after the move has renamed a file is enough.
+`DestinationExistsError` always means that a live file holds a destination path.
 
 On a transactional metadata store (storage `MetadataTransactions`; SQLite, PostgreSQL) a move — single file or subtree, with or without `replace` — SHALL be atomic: after a mid-operation failure no file has changed path and no occupant has been tombstoned.
 On a metadata store that is not transactional (MongoDB) a subtree move or a `replace` move MAY be left partially applied — some files renamed, an occupant moved to the trash prefix but the source not yet renamed — but **no version SHALL be lost**: every file involved remains reachable at its source path, its destination path, or its trash path, with its history.
@@ -499,17 +498,13 @@ The system SHALL choose identifier type based on temporal-information exposure r
 
 The per-file monotonic `version_number` integer continues to serve as the human-facing version identifier.
 
-When a new entity type is introduced, the implementer SHALL evaluate whether a
-time-sortable ID would expose concrete or relative timing information to an external
-caller, and use UUID4 if so.
+When a new entity type is introduced, the implementer SHALL evaluate whether a time-sortable ID would expose concrete or relative timing information to an external caller, and use UUID4 if so.
 
 #### Scenario: PrincipalIdIsFullyRandom
 
 - **GIVEN** a new principal is created
 - **WHEN** the principal record is inspected
-- **THEN** `principal.id` is a UUID4 string with no embedded timestamp, so that neither
-  the creation time nor the relative creation order of two principals can be inferred
-  from their IDs
+- **THEN** `principal.id` is a UUID4 string with no embedded timestamp, so that neither the creation time nor the relative creation order of two principals can be inferred from their IDs
 
 #### Scenario: FileEntityIdIsULID
 
@@ -1012,3 +1007,22 @@ An operation that names a version (`rollback`) is anchored to the file identity 
 - **GIVEN** file F at `/a.md` at version 1, and a write or copy onto `/a.md` with `expected_version=1` that resolved F before a concurrent move of F to `/b.md` published
 - **WHEN** the write or copy publishes
 - **THEN** ConflictError is raised, no file holds `/a.md`, and F at `/b.md` stays at version 1
+
+### Requirement: PathRefusedErrorClass
+
+A call whose paths are well-formed, but which the VFS refuses because of where a path lies or what it names, SHALL raise `PathRefusedError`.
+Examples are a write into the trash prefix, a `cwd` in the trash prefix, a move of a directory into itself, a file argument that ends in `/`, and a search scope that names a file.
+`PathRefusedError` SHALL be a subclass of both `VFSError` and `ValueError`, and the `vfs` package SHALL export it, so a caller can catch a refusal as either.
+A malformed path or argument SHALL raise a `ValueError` that is not a `VFSError`.
+
+#### Scenario: RefusalIsVfsErrorAndValueError
+
+- **GIVEN** a principal with write on `/`
+- **WHEN** the principal writes to `/.trash/a.md`
+- **THEN** the call raises `vfs.PathRefusedError`, and the error is an instance of both `VFSError` and `ValueError`
+
+#### Scenario: MalformedPathIsNotRefusal
+
+- **GIVEN** a principal with read on `/`
+- **WHEN** the principal reads `/a/../b.md`
+- **THEN** the call raises a `ValueError` that is neither a `PathRefusedError` nor a `VFSError`

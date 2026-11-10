@@ -11,11 +11,12 @@ This capability covers the execution provider protocol, the FS-port and shell ve
 
 The system SHALL define an `ExecutionProvider` protocol with `execute` and `capabilities` methods, and no other method.
 `execute(*, code, fs_ops, fs_port, resource_limits)` SHALL be an `async def` accepting a code string, an `FsOperations` instance (the injected shell verbs), an `FsPort` instance (the session-backed filesystem a provider mounts as the sandbox's native filesystem), and a `ResourceLimits` value, and SHALL return an `ExecutionResult`.
-(`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.)
-`capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
+(`vfs.execute` enforces the end-to-end timeout; providers may use `resource_limits.timeout_seconds` as a secondary inner limit.) `capabilities()` SHALL return an `ExecutionCapabilities` value describing the provider's language, tier, whether it supports async execution, and whether it enforces the in-sandbox memory limit.
 
-`ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), and `output_truncated: bool` (default `False`).
+`ExecutionResult` SHALL be a frozen dataclass with fields `success: bool`, `output: Any`, `error_type: str | None`, `error_message: str | None`, `stderr: str` (default `""`), `output_truncated: bool` (default `False`), and `exit_code: int | None` (default `None`).
 `stderr` SHALL carry the diagnostic text that reached the run's standard error, whether the run succeeded or failed; a provider with no standard-error stream leaves it empty.
+`exit_code` SHALL be the script's exit status whenever a run ends because the script exited, `0` included; it SHALL be `None` when the run ended for another reason (a timeout, a VFS error, a provider failure), and a provider whose scripts have no exit status leaves it `None`.
+An `ExecutionResult` SHALL refuse construction with `ValueError` when `success` is `True` and `error_type` is set, when `success` is `False` and `error_type` is `None`, or when `error_type` is `"nonzero_exit"` and `exit_code` is `None` or `0`; `vfs.execute` SHALL report a provider that builds such a result as a failed run with `error_type="internal_error"`.
 When the run's timeout cancels it, `stderr` SHALL carry the truncation notices the run wrote and MAY omit the rest of its standard error.
 A run's `error_type` SHALL name the first error that ended it.
 A VFS error that a sandbox script observes SHALL name neither the principal nor the namespace.
@@ -40,13 +41,49 @@ A provider adapter SHALL refuse a filesystem operation with no VFS equivalent, a
 
 - **GIVEN** `ExecutionResult(success=True, output=42)` is constructed
 - **WHEN** the fields are inspected
-- **THEN** `success` is `True`, `output` is `42`, `error_type` is `None`, `error_message` is `None`, `stderr` is `""`, and `output_truncated` is `False`
+- **THEN** `success` is `True`, `output` is `42`, `error_type` is `None`, `error_message` is `None`, `stderr` is `""`, `output_truncated` is `False`, and `exit_code` is `None`
 
 #### Scenario: ExecutionResultFailureFields
 
 - **GIVEN** `ExecutionResult(success=False, error_type="conflict", error_message="Version conflict; re-read and retry")` is constructed
 - **WHEN** the fields are inspected
 - **THEN** `success` is `False`, `error_type` is `"conflict"`, and `error_message` is non-empty
+
+#### Scenario: ContradictoryResultRefused
+
+- **GIVEN** `ExecutionResult` fields that contradict each other: `success=True` with `error_type="timeout"`, `success=False` with no `error_type`, or `error_type="nonzero_exit"` with `exit_code` `None` or `0`
+- **WHEN** the result is constructed
+- **THEN** construction raises `ValueError`
+
+#### Scenario: ContradictoryProviderResultFailsRun
+
+- **GIVEN** a provider whose `execute` builds `ExecutionResult(success=True, error_type="timeout")`
+- **WHEN** `vfs.execute` runs code through it
+- **THEN** the run returns `success=False` and `error_type="internal_error"`
+
+#### Scenario: ShellRunReportsExitCode
+
+- **GIVEN** a shell provider (just-bash)
+- **WHEN** one script runs `grep needle /p/a.txt` where no line matches, and another runs `echo ok`
+- **THEN** the first result has `success=False`, `error_type="nonzero_exit"`, and `exit_code=1`, and the second has `success=True` and `exit_code=0`
+
+#### Scenario: RunEndedByVfsErrorHasNoExitCode
+
+- **GIVEN** a shell provider (just-bash)
+- **WHEN** a script exceeds its operation budget and the run ends on the budget error
+- **THEN** the result has `error_type="budget_exceeded"` and `exit_code=None`
+
+#### Scenario: RefusedListingKeepsExitCode
+
+- **GIVEN** a bash provider whose script can catch the FS-port's refused listing, and a directory holding more children than `max_result_items`
+- **WHEN** a script lists that directory, catches the refusal, and exits 0
+- **THEN** the result has `success=False`, `error_type="budget_exceeded"`, and `exit_code=0`, because the script itself exited
+
+#### Scenario: ProviderWithoutExitStatus
+
+- **GIVEN** a provider whose scripts have no exit status (Monty)
+- **WHEN** code runs to completion, and other code raises an uncaught exception
+- **THEN** both results have `exit_code=None`
 
 #### Scenario: ResourceLimitsDefaults
 
@@ -103,8 +140,7 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 
 - **GIVEN** an FS-port bound to a `(namespace, principal)` with read+write permission
 - **WHEN** `write` then `read` are called for a path
-- **THEN** the write creates a new VFS version and the read returns its content — both subject
-  to the principal's permission checks
+- **THEN** the write creates a new VFS version and the read returns its content — both subject to the principal's permission checks
 
 #### Scenario: FsPortRejectsUnauthorizedPath
 
@@ -116,8 +152,7 @@ When constructed with a `ResourceLimits` and a shared operation counter (as `vfs
 
 - **GIVEN** an FS-port over the VFS (directories are implicit prefixes) whose principal may write a path
 - **WHEN** `mkdir` is called for that path
-- **THEN** the call succeeds without creating a directory entity, and writing a file under that
-  prefix later still works
+- **THEN** the call succeeds without creating a directory entity, and writing a file under that prefix later still works
 
 #### Scenario: FsPortMkdirRequiresWrite
 
@@ -216,8 +251,7 @@ The counter SHALL be scoped to a single `FsOperations` instance; separate calls 
 
 #### Scenario: CounterFreshPerExecution
 
-- **GIVEN** two separate `FsOperations` instances each with `max_operations=10`, both having
-  exhausted their budgets
+- **GIVEN** two separate `FsOperations` instances each with `max_operations=10`, both having exhausted their budgets
 - **WHEN** each is inspected independently
 - **THEN** calls against one instance do not affect the counter of the other
 
@@ -364,8 +398,7 @@ The system SHALL provide `vfs.execute(code, *, namespace_id, principal_id, provi
 **Tier 1 — raises for caller-side errors (before dispatch):**
 
 - `ValueError` for malformed arguments (non-canonical `cwd`), a `cwd` in the trash prefix (file-operations `TrashPrefix`), or unknown provider name.
-- `PermissionDeniedError` if the principal does not have `execute` permission on `cwd`
-  (consistent with every other VFS operation; no code runs and no file is touched).
+- `PermissionDeniedError` if the principal does not have `execute` permission on `cwd` (consistent with every other VFS operation; no code runs and no file is touched).
 
 **Tier 2 — returns `ExecutionResult(success=False, ...)` for errors arising during execution.**
 
@@ -401,9 +434,7 @@ The `execute` permission gates entry at a scope; per-operation permissions gate 
 
 ### Requirement: VfsExecuteErrorTranslation
 
-`vfs.execute` SHALL translate exceptions raised after provider dispatch begins into a structured
-`ExecutionResult(success=False, error_type=...)` per the following table; no raw traceback, host
-path, or adapter-internal detail SHALL appear in `error_message`.
+`vfs.execute` SHALL translate exceptions raised after provider dispatch begins into a structured `ExecutionResult(success=False, error_type=...)` per the following table; no raw traceback, host path, or adapter-internal detail SHALL appear in `error_message`.
 
 | Source                         | `error_type`           |
 | ------------------------------ | ---------------------- |
@@ -421,15 +452,14 @@ path, or adapter-internal detail SHALL appear in `error_message`.
 | `DestinationExistsError`       | `"destination_exists"` |
 | `UnsupportedOperationError`    | `"unsupported"`        |
 | `SearchTypeUnsupportedError`   | `"unsupported"`        |
+| `PathRefusedError`             | `"path_refused"`       |
 | Unexpected `Exception`         | `"internal_error"`     |
 
 Every VFS error class SHALL have a row, so a VFS error never reports `"internal_error"`.
 
-A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a
-VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to
-completion but exits non-zero.
+A provider MAY additionally return a provider-specific `error_type` for an outcome that is not a VFS error — e.g. the just-bash provider returns `error_type="nonzero_exit"` when a script runs to completion but exits non-zero.
 
-When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`.
+When the run's timeout elapses (the `timeout` argument, or else the `timeout_seconds` of the run's resource limits), `vfs.execute` cancels the provider's run and returns `ExecutionResult(success=False, error_type="timeout")`, unless a VFS error ended the run's VFS work before the timeout; the result then reports that error's `error_type`.
 
 #### Scenario: PermissionErrorTranslated
 
@@ -479,6 +509,12 @@ When the run's timeout elapses (the `timeout` argument, or else the `timeout_sec
 - **WHEN** it propagates to `vfs.execute`
 - **THEN** `ExecutionResult(success=False, error_type="unsupported")` is returned
 
+#### Scenario: RefusalTranslated
+
+- **GIVEN** a Monty script that writes into the trash prefix and does not catch the error
+- **WHEN** the `PathRefusedError` propagates to `vfs.execute`
+- **THEN** `ExecutionResult(success=False, error_type="path_refused")` is returned, and `error_message` is a fixed message that names no path
+
 ### Requirement: MontyProviderIntegration
 
 > **Note:** All scenarios in this requirement depend on the `monty` optional extra
@@ -502,24 +538,20 @@ Monty-internal errors (sandbox timeout, memory limit, syntax error) SHALL be map
 #### Scenario: NativeFilesystemAccessFromSandbox
 
 - **GIVEN** a file exists in the VFS and the principal has read permission
-- **WHEN** Monty sandbox code reads it via native `open`/`pathlib` and writes it back via
-  native `open(path, "w").write(...)` (no injected verb)
-- **THEN** the VFS content is returned and the native write persists a new version,
-  demonstrating the mount is available alongside the injected verbs
+- **WHEN** Monty sandbox code reads it via native `open`/`pathlib` and writes it back via native `open(path, "w").write(...)` (no injected verb)
+- **THEN** the VFS content is returned and the native write persists a new version, demonstrating the mount is available alongside the injected verbs
 
 #### Scenario: GrepBridgesAsyncSearch
 
 - **GIVEN** a session with files indexed for native text search
 - **WHEN** Monty sandbox code calls `grep(pattern, path)` as an injected verb
-- **THEN** the search results are returned to the sandbox, and the host event loop keeps running
-  during the call
+- **THEN** the search results are returned to the sandbox, and the host event loop keeps running during the call
 
 #### Scenario: MontyInternalTimeoutProducesProviderError
 
 - **GIVEN** Monty sandbox code that exceeds Monty's own inner duration limit
 - **WHEN** `MontyExecutionProvider.execute` receives the timeout result from Monty
-- **THEN** `ExecutionResult(success=False, error_type="provider_error")` is returned;
-  `error_message` contains no host path
+- **THEN** `ExecutionResult(success=False, error_type="provider_error")` is returned; `error_message` contains no host path
 
 #### Scenario: EventLoopHeartbeatDuringExecution
 
@@ -548,8 +580,7 @@ A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `Not
 #### Scenario: NativeWritePersistsVersion
 
 - **GIVEN** the principal has write permission on a path
-- **WHEN** sandboxed Monty code writes to that path via native filesystem calls — both
-  `open(path, "w").write(...)` (the append-callback path) and `pathlib.Path.write_text`
+- **WHEN** sandboxed Monty code writes to that path via native filesystem calls — both `open(path, "w").write(...)` (the append-callback path) and `pathlib.Path.write_text`
 - **THEN** a new VFS version is created with the written content
 
 #### Scenario: MountEnforcesPermissions
@@ -561,10 +592,8 @@ A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `Not
 #### Scenario: NativeMountDenialTranslatesToPermissionDenied
 
 - **GIVEN** a principal that lacks read permission on a path
-- **WHEN** sandbox code performs a native read of it through the mount and the resulting failure
-  reaches `vfs.execute`
-- **THEN** the structured result has `error_type="permission_denied"` (the VFS error survived
-  Monty's downcast), not `provider_error`/`internal_error`, and `error_message` carries no host path
+- **WHEN** sandbox code performs a native read of it through the mount and the resulting failure reaches `vfs.execute`
+- **THEN** the structured result has `error_type="permission_denied"` (the VFS error survived Monty's downcast), not `provider_error`/`internal_error`, and `error_message` carries no host path
 
 #### Scenario: MountDoesNotExposeHostFilesystem
 
@@ -588,8 +617,7 @@ A VFS error raised inside a bridged callback (e.g. `PermissionDeniedError`, `Not
 
 - **GIVEN** live VFS files at `/a.md` and `/b.md`
 - **WHEN** sandboxed code calls `Path("/a.md").replace("/b.md")`
-- **THEN** the call fails and both files are unchanged — the replacing form is not silently
-  accepted, and no occupant is displaced
+- **THEN** the call fails and both files are unchanged — the replacing form is not silently accepted, and no occupant is displaced
 
 #### Scenario: NativeIterdirShowsSubdirectories
 
@@ -652,8 +680,7 @@ When a script runs to completion but exits non-zero, the provider SHALL return `
 
 - **GIVEN** a metadata store exposing the native search index and matching indexed files
 - **WHEN** sandboxed bash runs `grep PATTERN /scope`
-- **THEN** results come from the VFS search index (the overridden builtin), not brute-force
-  enumeration of every file
+- **THEN** results come from the VFS search index (the overridden builtin), not brute-force enumeration of every file
 
 #### Scenario: BashRespectsPermissions
 
@@ -818,15 +845,13 @@ Each `vfs.execute` call SHALL run on the provider that its `provider_name` argum
 
 - **GIVEN** the `pydantic-monty` package is not installed
 - **WHEN** `resolve_execution_provider("monty")` is called
-- **THEN** an error is raised instructing the caller to run `pip install ai-vfs[monty]` (or
-  equivalent); no `ImportError` traceback is exposed
+- **THEN** an error is raised instructing the caller to run `pip install ai-vfs[monty]` (or equivalent); no `ImportError` traceback is exposed
 
 #### Scenario: MissingJustBashExtraRaises
 
 - **GIVEN** the `just-bash` package is not installed
 - **WHEN** `resolve_execution_provider("just-bash")` is called
-- **THEN** an error is raised instructing the caller to run `pip install ai-vfs[just-bash]` (or
-  equivalent); no `ImportError` traceback is exposed
+- **THEN** an error is raised instructing the caller to run `pip install ai-vfs[just-bash]` (or equivalent); no `ImportError` traceback is exposed
 
 #### Scenario: VfsImportsWithoutAnyProvider
 
