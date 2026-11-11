@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 from pyleak import no_task_leaks
 import pytest
-from tests.store_probes import audit_operations
+from tests.store_probes import audit_operations, record_store_calls
 from tests.vfs_world import self_admin
 
 from vfs.config import VFSConfig
@@ -527,6 +527,30 @@ async def test_subtree_move_refused_unless_grants_are_uniform_over_both_subtrees
 
     assert "private" not in str(raised.value)
     assert {(file.path, file.id) for file in await _all_files(vfs_instance, namespace_id=namespace.id)} == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "grants",
+    [{"/notes/": {"read", "write"}, "/out/": _FULL}, {"/notes/": _FULL, "/out/": {"read"}}],
+    ids=["source-fails", "destination-fails"],
+)
+async def test_subtree_move_refusal_names_both_prefixes_from_one_grants_read(vfs_instance, monkeypatch, grants):
+    """MoveFile: one refusal covers both subtrees, whichever side the grants fail on, and the
+    decision reads the principal's grants once."""
+    namespace, admin = await _admin_with_admin_read_write_delete(vfs_instance)
+    await vfs_instance.write("/notes/a.md", namespace_id=namespace.id, data=b"a", principal_id=admin.id)
+    agent = await _restricted_agent(vfs_instance, namespace_id=namespace.id, admin_id=admin.id, grants=grants)
+    calls = record_store_calls(vfs_instance, monkeypatch=monkeypatch)
+
+    with pytest.raises(PermissionDeniedError) as raised:
+        await vfs_instance.move(namespace_id=namespace.id, src="/notes/", dst="/out/", principal_id=agent.id)
+
+    assert str(raised.value) == (
+        f"Principal {agent.id!r} lacks read and delete across {namespace.id}:/notes/ "
+        f"or write across {namespace.id}:/out/"
+    )
+    assert [name for name, _inside in calls] == ["metadata.get_permissions"]
 
 
 @pytest.mark.asyncio

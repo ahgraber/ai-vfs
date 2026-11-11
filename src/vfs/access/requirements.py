@@ -6,7 +6,7 @@ a requirement selects its rules from ``POLICY_BY_OPERATION``, so an operation ca
 requirement without that requirement's policy.  Authorization, which needs the principal's grants,
 is decided by ``VFS``.
 
-Each ``build_<operation>`` function returns the requirements in the order the operation decides them,
+Each ``<operation>_access`` function returns the requirements in the order the operation decides them,
 so the first refusal a caller sees is the same for the operation and for
 ``VFS.require_permission``.  Nothing here reads storage.
 """
@@ -152,47 +152,47 @@ def _move_rules(*, src: str, dst: str) -> tuple[OperationRule, ...]:
     )
 
 
-def build_stat(path: str) -> OperationAccess:
+def stat_access(path: str) -> OperationAccess:
     """Return the access ``stat`` and ``lookup`` need on a file path: ``read``."""
     return OperationAccess(requirements=(AccessRequirement(path=path, operation="read"),))
 
 
-def build_read(path: str) -> OperationAccess:
+def read_access(path: str) -> OperationAccess:
     """Return the access ``read`` needs: ``read`` on ``path``."""
     return OperationAccess(requirements=(AccessRequirement(path=path, operation="read"),))
 
 
-def build_versions(path: str) -> OperationAccess:
+def versions_access(path: str) -> OperationAccess:
     """Return the access ``versions`` needs: ``read`` on ``path``."""
     return OperationAccess(requirements=(AccessRequirement(path=path, operation="read"),))
 
 
-def build_write(path: str) -> OperationAccess:
+def write_access(path: str) -> OperationAccess:
     """Return the access ``write`` needs: ``write`` on ``path``."""
     return OperationAccess(requirements=(AccessRequirement(path=path, operation="write"),))
 
 
-def build_delete(path: str) -> OperationAccess:
+def delete_access(path: str) -> OperationAccess:
     """Return the access ``delete`` needs, as a rollback to a tombstone does too: ``delete`` on ``path``."""
     return OperationAccess(requirements=(AccessRequirement(path=path, operation="delete"),))
 
 
-def build_rollback(path: str) -> OperationAccess:
+def rollback_access(path: str) -> OperationAccess:
     """Return the access every ``rollback`` needs: ``write`` on ``path``.
 
-    A rollback to a tombstone also needs ``build_delete(path)``, decided after the target version is read.
+    A rollback to a tombstone also needs ``delete_access(path)``, decided after the target version is read.
     """
     return OperationAccess(requirements=(AccessRequirement(path=path, operation="write"),))
 
 
-def build_copy(*, src: str, dst: str) -> OperationAccess:
+def copy_access(*, src: str, dst: str) -> OperationAccess:
     """Return the access ``copy`` needs: ``read`` on ``src``, then ``write`` on ``dst``."""
     return OperationAccess(
         requirements=(AccessRequirement(path=src, operation="read"), AccessRequirement(path=dst, operation="write"))
     )
 
 
-def build_file_move(*, src: str, dst: str) -> OperationAccess:
+def file_move_access(*, src: str, dst: str) -> OperationAccess:
     """Return the access a file ``move`` needs: ``read`` and ``delete`` on ``src``, then ``write`` on ``dst``."""
     return OperationAccess(
         requirements=(
@@ -204,7 +204,7 @@ def build_file_move(*, src: str, dst: str) -> OperationAccess:
     )
 
 
-def build_directory_move(*, src: str, dst: str) -> OperationAccess:
+def directory_move_access(*, src: str, dst: str) -> OperationAccess:
     """Return the access a directory ``move`` needs over both subtrees.
 
     ``read`` and ``delete`` across ``src``, and ``write`` across ``dst``.  The destination of each
@@ -220,7 +220,7 @@ def build_directory_move(*, src: str, dst: str) -> OperationAccess:
     )
 
 
-def build_execute(cwd: str) -> OperationAccess:
+def execute_access(cwd: str) -> OperationAccess:
     """Return the access ``execute`` needs on its working directory: ``execute``, then ``read``.
 
     A run reads its ``cwd``, so it needs ``read`` there as well.  Both slash forms of ``cwd`` give
@@ -235,6 +235,6 @@ def build_execute(cwd: str) -> OperationAccess:
     )
 
 
-def build_grant(path_prefix: str) -> OperationAccess:
+def grant_access(path_prefix: str) -> OperationAccess:
     """Return the access ``grant`` needs from the grantor: ``admin`` on ``path_prefix``."""
     return OperationAccess(requirements=(AccessRequirement(path=path_prefix, operation="admin"),))

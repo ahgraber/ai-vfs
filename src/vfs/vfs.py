@@ -26,9 +26,13 @@ from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical, re
 from vfs._uris import SQLITE_PREFIX, local_blob_dir, scheme
 from vfs.access.evaluate import allowed, prefix_matches
 from vfs.access.requirements import (
-    build_directory_move,
-    build_file_move,
+    AccessRequirement,
+    OperationAccess,
+    Scope,
     check_policy,
+    directory_move_access,
+    execute_access,
+    file_move_access,
     require_grantable,
     require_runnable_cwd,
     require_writable,
@@ -296,13 +300,6 @@ class _MovePlan:
 
     renames: list[tuple[str, str, str]] = field(default_factory=list)
     occupants: list[tuple[str, str]] = field(default_factory=list)
-
-
-def _require_movable_paths(*, src: str, dst: str) -> None:
-    """Reject a move whose paths are not canonical, mix a file with a directory, or no move may take."""
-    require_canonical(src)
-    require_canonical(dst)
-    check_policy((build_directory_move if src.endswith("/") else build_file_move)(src=src, dst=dst))
 
 
 def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operations: set[str]) -> bool:
@@ -607,20 +604,63 @@ class VFS:
         if operation not in _OPERATION_TYPES:
             raise ValueError(f"operation must be one of {sorted(_OPERATION_TYPES)}, got {operation!r}")
         require_canonical(path)
-        if operation == "write":
-            require_writable(path)
-        elif operation == "execute":
-            require_runnable_cwd(path)
-        elif operation == "admin":
-            require_grantable(path)
-        # ``execute`` takes ``path`` as the run's working directory, so both slash forms check alike.
-        checked = dir_prefix(path) if operation == "execute" else path
-        await self._require_perm(checked, principal_id=principal_id, namespace_id=namespace_id, operation=operation)
-        if operation == "execute":
-            # A run also reads its cwd, so execute checks read there too.
-            await self._require_perm(
-                dir_prefix(path), principal_id=principal_id, namespace_id=namespace_id, operation="read"
+        # An ``execute`` check also needs ``read`` on the working directory, as a run does.
+        access = (
+            execute_access(path)
+            if operation == "execute"
+            else OperationAccess(requirements=(AccessRequirement(path=path, operation=operation),))
+        )
+        await self._authorize(access, principal_id=principal_id, namespace_id=namespace_id)
+
+    async def _authorize(self, access: OperationAccess, *, principal_id: str, namespace_id: str) -> None:
+        """Raise unless ``principal_id`` meets every requirement of ``access``.
+
+        Every path rule runs first, before any storage access.  The requirements on a single path
+        are then decided in order, and the first refusal raises.  Subtree requirements are decided
+        last, together (``_require_uniform_over_subtrees``); no builder mixes the two scopes.
+
+        Raises:
+            PathRefusedError: a path rule refuses a path.
+            PermissionDeniedError: the principal does not meet a requirement.
+            NotFoundError: a requirement on a trash path that the principal may not use or that no file holds.
+        """
+        check_policy(access)
+        for requirement in access.requirements:
+            if requirement.scope is Scope.PATH:
+                await self._require_perm(
+                    requirement.path,
+                    principal_id=principal_id,
+                    namespace_id=namespace_id,
+                    operation=requirement.operation,
+                )
+        subtree = [requirement for requirement in access.requirements if requirement.scope is Scope.SUBTREE]
+        if subtree:
+            await self._require_uniform_over_subtrees(subtree, principal_id=principal_id, namespace_id=namespace_id)
+
+    async def _require_uniform_over_subtrees(
+        self, requirements: builtins.list[AccessRequirement], *, principal_id: str, namespace_id: str
+    ) -> None:
+        """Raise unless the principal's grants meet every subtree requirement over its whole subtree.
+
+        A directory move has these requirements: grants are path prefixes, so a move changes
+        which grants govern each file, and it is allowed only where the principal could copy and
+        delete every file by hand.  The decision reads the principal's grants once, not the files,
+        so a refusal reveals nothing about files the principal cannot read.  The one error names
+        each subtree with its operations and no path below them.
+        """
+        operations_by_prefix: dict[str, builtins.list[str]] = {}
+        for requirement in requirements:
+            operations_by_prefix.setdefault(requirement.path, []).append(requirement.operation)
+        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
+        if not all(
+            _grants_uniform_over_subtree(rules, prefix=prefix, operations=set(operations))
+            for prefix, operations in operations_by_prefix.items()
+        ):
+            lacking = " or ".join(
+                f"{' and '.join(operations)} across {namespace_id}:{prefix}"
+                for prefix, operations in operations_by_prefix.items()
             )
+            raise PermissionDeniedError(f"Principal {principal_id!r} lacks {lacking}")
 
     async def _require_perm(self, path: str, *, principal_id: str, namespace_id: str, operation: str) -> None:
         """Raise unless ``principal_id`` may perform ``operation`` on ``path``.
@@ -1429,15 +1469,10 @@ class VFS:
         See Also:
             copy: create a new version at another path.
         """
-        _require_movable_paths(src=src, dst=dst)
-        if src.endswith("/"):
-            await self._require_subtree_move_perm(
-                principal_id=principal_id, namespace_id=namespace_id, src=src, dst=dst
-            )
-        else:
-            await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-            await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
-            await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        require_canonical(src)
+        require_canonical(dst)
+        move_access = directory_move_access if src.endswith("/") else file_move_access
+        await self._authorize(move_access(src=src, dst=dst), principal_id=principal_id, namespace_id=namespace_id)
 
         for attempt in range(_MAX_MOVE_TRANSACTION_ATTEMPTS):
             plan = _MovePlan()
@@ -1478,25 +1513,6 @@ class VFS:
             audit_log_enabled=self._config.audit_log_enabled,
         )
         return current_version
-
-    async def _require_subtree_move_perm(self, *, principal_id: str, namespace_id: str, src: str, dst: str) -> None:
-        """Raise unless the principal's grants allow the whole subtree move.
-
-        Grants are path prefixes, so a move changes which grants govern each file. A move
-        is therefore allowed only where the principal could copy and delete every file by
-        hand: read and delete across the whole source subtree and write across the whole
-        destination subtree. The decision reads the principal's grants, not the files, so
-        a refusal reveals nothing about files the principal cannot read, and the error
-        names no path below the two prefixes.
-        """
-        rules = await self._meta.get_permissions(principal_id=principal_id, namespace_id=namespace_id)
-        if not _grants_uniform_over_subtree(
-            rules, prefix=src, operations={"read", "delete"}
-        ) or not _grants_uniform_over_subtree(rules, prefix=dst, operations={"write"}):
-            raise PermissionDeniedError(
-                f"Principal {principal_id!r} lacks read and delete across {namespace_id}:{src} "
-                f"or write across {namespace_id}:{dst}"
-            )
 
     async def _move_in_transaction(
         self,

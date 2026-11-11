@@ -51,7 +51,8 @@ Pure functions over paths are cheap to test and import nothing from the stores.
 First it runs every rule of every requirement, and every operation rule, before any storage access.
 Then it decides the requirements in order and raises on the first refusal, through today's single-requirement decision (`_require_perm`), which keeps the trash-entry `NotFoundError` behavior.
 `require_permission(path, operation)` evaluates one requirement.
-Subtree requirements (a directory move) are decided together: one read of the principal's grant rules, one check with `_grants_uniform_over_subtree`, and today's combined refusal message.
+Subtree requirements (a directory move) are decided together, after the single-path requirements: one read of the principal's grant rules, one check with `_grants_uniform_over_subtree`, and today's combined refusal message.
+No builder mixes the two scopes, so this keeps each operation's decision order.
 
 **Rationale:** One evaluator gives every operation the same order: policy, then authorization.
 Deciding subtree requirements one at a time would read the grant rules three times and name only the first failing side, which changes the message.
@@ -136,7 +137,7 @@ Assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths.
 src/vfs/access/requirements.py   (pure: no store imports)
   AccessRequirement(path, operation, scope)
   POLICY_BY_OPERATION: operation type -> rule functions
-  build_<operation>(...) -> OperationAccess(requirements, rules)
+  <operation>_access(...) -> OperationAccess(requirements, rules)
 
 src/vfs/vfs.py
   VFS._authorize(access, principal, namespace)
@@ -147,7 +148,7 @@ src/vfs/vfs.py
 
   require_permission(path, operation) --> _authorize(one requirement)
   write / read / delete / copy / move /
-  versions / rollback / execute / grant --> _authorize(build_<operation>(...))
+  versions / rollback / execute / grant --> _authorize(<operation>_access(...))
   rollback (tombstone target)          --> _authorize(delete requirement)   after version read
   move (directory, per member)         --> write rule                  inside transaction
   lookup, search guard                 --> try: _authorize(...) except refusal

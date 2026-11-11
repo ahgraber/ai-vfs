@@ -10,15 +10,15 @@
 
 ## 2. Evaluator
 
-- [ ] 2.1 Add `VFS._authorize(access, principal_id, namespace_id)`, where `access` is a builder's `OperationAccess`: run every rule of every requirement and every operation rule, then decide the requirements in order through `_require_perm`, raising on the first refusal.
-- [ ] 2.2 Decide a directory move's subtree requirements together in `_authorize`: one `get_permissions` read, `_grants_uniform_over_subtree` for both sides, and the combined message `_require_subtree_move_perm` raises today; remove `_require_subtree_move_perm`.
-- [ ] 2.3 Route `require_permission` through `_authorize` with one requirement, or with `execute`'s builder for `operation="execute"` because that check also needs `read` on `cwd` (`ExecuteCheckNeedsReadOnCwd`); remove its `if`/`elif` on the operation type.
-- [ ] 2.4 Run `tests/unit/test_permission_check.py` and `tests/unit/test_trash.py`; both pass unchanged, including `test_unknown_operation_refused_before_storage` and the trash refusal tests.
+- [x] 2.1 Add `VFS._authorize(access, principal_id, namespace_id)`, where `access` is a builder's `OperationAccess`: run every rule of every requirement and every operation rule, then decide the single-path requirements in order through `_require_perm`, raising on the first refusal, and the subtree requirements after them (no builder mixes the two scopes).
+- [x] 2.2 Decide a directory move's subtree requirements together in `_authorize`: one `get_permissions` read, `_grants_uniform_over_subtree` for both sides, and the combined message `_require_subtree_move_perm` raises today, pinned first by `test_subtree_move_refusal_names_both_prefixes_from_one_grants_read` in `tests/unit/test_move.py`; route file and directory `move` through `_authorize` so that `_require_subtree_move_perm` and `_require_movable_paths` have no caller, and remove both.
+- [x] 2.3 Route `require_permission` through `_authorize` with one requirement, or with `execute`'s builder for `operation="execute"` because that check also needs `read` on `cwd` (`ExecuteCheckNeedsReadOnCwd`); remove its `if`/`elif` of path rules on the operation type.
+- [x] 2.4 Run `tests/unit/test_permission_check.py` and `tests/unit/test_trash.py`; both pass unchanged, including `test_unknown_operation_refused_before_storage` and the trash refusal tests.
 
 ## 3. Operations on the evaluator
 
 - [ ] 3.1 Route `write`, `read`, `delete`, `versions`, `copy`, and `_file_stat` (shared by `stat` and `lookup`) through `_authorize` with their builders; `lookup` keeps its `try`/`except`.
-- [ ] 3.2 Route file and directory `move` through `_authorize`; make the per-member destination check inside the transaction call the `write` rule function from `requirements.py`.
+- [x] 3.2 Route file and directory `move` through `_authorize` (done with the subtree decision); make the per-member destination check inside the transaction call the `write` rule function from `requirements.py`.
 - [ ] 3.3 Route `rollback` through `_authorize` for its `write` requirement, and `_rollback_to_tombstone` through `_authorize` for its `delete` requirement after the target version is read.
 - [ ] 3.4 Route search's file-path guard through `_authorize` after its file read, keeping its `try`/`except`.
 - [ ] 3.5 Change `test_unknown_provider_raises_value_error` in `tests/unit/test_execute.py` to grant `read` as well as `execute` (approved by the user on 2026-11-09), and add `test_execute_without_read_denied_before_provider`: a principal with `execute` and without `read` on `/w/` and `provider_name="nonexistent"` gets `PermissionDeniedError` and no provider is resolved (`ExecuteWithoutReadDeniedBeforeProvider`); run both, the new test fails.

@@ -10,21 +10,21 @@ from vfs.access.requirements import (
     AccessRequirement,
     OperationAccess,
     Scope,
-    build_copy,
-    build_delete,
-    build_directory_move,
-    build_execute,
-    build_file_move,
-    build_grant,
-    build_read,
-    build_rollback,
-    build_stat,
-    build_versions,
-    build_write,
     check_policy,
+    copy_access,
+    delete_access,
+    directory_move_access,
+    execute_access,
+    file_move_access,
+    grant_access,
+    read_access,
     require_grantable,
     require_runnable_cwd,
     require_writable,
+    rollback_access,
+    stat_access,
+    versions_access,
+    write_access,
 )
 from vfs.errors import PathRefusedError
 
@@ -120,7 +120,7 @@ def test_rules_accept_a_path_outside_the_trash(operation, path):
         ),
     ],
 )
-@pytest.mark.parametrize("build", [build_file_move, build_directory_move])
+@pytest.mark.parametrize("build", [file_move_access, directory_move_access])
 def test_move_rules_refuse_their_case_in_order(build, src, dst, message):
     with pytest.raises(PathRefusedError) as raised:
         check_policy(build(src=src, dst=dst))
@@ -129,7 +129,7 @@ def test_move_rules_refuse_their_case_in_order(build, src, dst, message):
 
 @pytest.mark.parametrize(
     ("build", "src", "dst"),
-    [(build_file_move, "/a.md", "/b.md"), (build_file_move, _ENTRY, "/a.md"), (build_directory_move, "/a/", "/b/")],
+    [(file_move_access, "/a.md", "/b.md"), (file_move_access, _ENTRY, "/a.md"), (directory_move_access, "/a/", "/b/")],
 )
 def test_move_rules_accept_a_valid_move(build, src, dst):
     assert check_policy(build(src=src, dst=dst)) is None
@@ -142,18 +142,18 @@ def _requirement(path: str, *, operation: str, scope: Scope = Scope.PATH) -> Acc
 @pytest.mark.parametrize(
     ("access", "requirements"),
     [
-        (build_stat("/a.md"), [_requirement("/a.md", operation="read")]),
-        (build_read("/a.md"), [_requirement("/a.md", operation="read")]),
-        (build_versions("/a.md"), [_requirement("/a.md", operation="read")]),
-        (build_write("/a.md"), [_requirement("/a.md", operation="write")]),
-        (build_delete("/a.md"), [_requirement("/a.md", operation="delete")]),
-        (build_rollback("/a.md"), [_requirement("/a.md", operation="write")]),
+        (stat_access("/a.md"), [_requirement("/a.md", operation="read")]),
+        (read_access("/a.md"), [_requirement("/a.md", operation="read")]),
+        (versions_access("/a.md"), [_requirement("/a.md", operation="read")]),
+        (write_access("/a.md"), [_requirement("/a.md", operation="write")]),
+        (delete_access("/a.md"), [_requirement("/a.md", operation="delete")]),
+        (rollback_access("/a.md"), [_requirement("/a.md", operation="write")]),
         (
-            build_copy(src="/a.md", dst="/b.md"),
+            copy_access(src="/a.md", dst="/b.md"),
             [_requirement("/a.md", operation="read"), _requirement("/b.md", operation="write")],
         ),
         (
-            build_file_move(src="/a.md", dst="/b.md"),
+            file_move_access(src="/a.md", dst="/b.md"),
             [
                 _requirement("/a.md", operation="read"),
                 _requirement("/a.md", operation="delete"),
@@ -161,16 +161,16 @@ def _requirement(path: str, *, operation: str, scope: Scope = Scope.PATH) -> Acc
             ],
         ),
         (
-            build_directory_move(src="/a/", dst="/b/"),
+            directory_move_access(src="/a/", dst="/b/"),
             [
                 _requirement("/a/", operation="read", scope=Scope.SUBTREE),
                 _requirement("/a/", operation="delete", scope=Scope.SUBTREE),
                 _requirement("/b/", operation="write", scope=Scope.SUBTREE),
             ],
         ),
-        (build_execute("/w"), [_requirement("/w/", operation="execute"), _requirement("/w/", operation="read")]),
-        (build_execute("/w/"), [_requirement("/w/", operation="execute"), _requirement("/w/", operation="read")]),
-        (build_grant("/w/"), [_requirement("/w/", operation="admin")]),
+        (execute_access("/w"), [_requirement("/w/", operation="execute"), _requirement("/w/", operation="read")]),
+        (execute_access("/w/"), [_requirement("/w/", operation="execute"), _requirement("/w/", operation="read")]),
+        (grant_access("/w/"), [_requirement("/w/", operation="admin")]),
     ],
 )
 def test_builder_returns_its_requirements_in_decision_order(access, requirements):
