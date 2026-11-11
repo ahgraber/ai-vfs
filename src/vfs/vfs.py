@@ -30,12 +30,18 @@ from vfs.access.requirements import (
     OperationAccess,
     Scope,
     check_policy,
+    copy_access,
+    delete_access,
     directory_move_access,
     execute_access,
     file_move_access,
-    require_grantable,
-    require_runnable_cwd,
+    grant_access,
+    read_access,
     require_writable,
+    rollback_access,
+    stat_access,
+    versions_access,
+    write_access,
 )
 from vfs.config import VFSConfig
 from vfs.errors import (
@@ -924,7 +930,7 @@ class VFS:
 
     async def _file_stat(self, path: str, *, namespace_id: str, principal_id: str) -> FileStat:
         """Return ``stat``'s result inside the caller's span; raises as ``stat`` does."""
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        await self._authorize(stat_access(path), principal_id=principal_id, namespace_id=namespace_id)
         stats = await self._current_stats([path], namespace_id=namespace_id, readable=lambda *, path, meta: True)
         if path not in stats:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
@@ -1157,8 +1163,7 @@ class VFS:
             rollback: create a version from an earlier version's content.
         """
         require_file_path(path)
-        require_writable(path)
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        await self._authorize(write_access(path), principal_id=principal_id, namespace_id=namespace_id)
         content_hash = blake3.blake3(data).hexdigest()
         await self._register_and_put_blob(content_hash, data=data)
 
@@ -1272,7 +1277,7 @@ class VFS:
             versions: list the versions of a file.
         """
         require_file_path(path)
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        await self._authorize(read_access(path), principal_id=principal_id, namespace_id=namespace_id)
         file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
         if file_meta is None:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
@@ -1304,7 +1309,7 @@ class VFS:
             rollback: restore an earlier version.
         """
         require_file_path(path)
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
+        await self._authorize(delete_access(path), principal_id=principal_id, namespace_id=namespace_id)
         # Like ``rm``, a delete acts on whatever file holds the path when it runs, so a
         # retry after a version-number collision re-reads the path.
         for attempt in range(_MAX_PUBLISH_ATTEMPTS):
@@ -1371,9 +1376,7 @@ class VFS:
         """
         require_file_path(src)
         require_file_path(dst)
-        require_writable(dst)
-        await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
-        await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        await self._authorize(copy_access(src=src, dst=dst), principal_id=principal_id, namespace_id=namespace_id)
 
         src_file = await self._meta.get_file(namespace_id=namespace_id, path=src)
         src_version = None if src_file is None else await self._meta.get_version(file_id=src_file.id)
@@ -1765,7 +1768,7 @@ class VFS:
         page_limit = self._page_limit(limit)
         bind = {"namespace": namespace_id, "principal": principal_id, "path": path}
         after = decode_cursor(cursor, op="versions", bind=bind)[0] if cursor is not None else None
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+        await self._authorize(versions_access(path), principal_id=principal_id, namespace_id=namespace_id)
         file_meta = await self._meta.get_file(namespace_id=namespace_id, path=path)
         if file_meta is None:
             raise NotFoundError(f"Not found: {namespace_id}:{path}")
@@ -1809,8 +1812,7 @@ class VFS:
             versions: list the versions of a file.
         """
         require_file_path(path)
-        require_writable(path)
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
+        await self._authorize(rollback_access(path), principal_id=principal_id, namespace_id=namespace_id)
         existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
         target = (
             None
@@ -1888,7 +1890,7 @@ class VFS:
         """
         if file_meta.is_deleted:
             raise NotFoundError(f"File not found: {namespace_id}:{path}")
-        await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="delete")
+        await self._authorize(delete_access(path), principal_id=principal_id, namespace_id=namespace_id)
         # Each retry re-reads the file: another delete that published first leaves nothing to delete.
         for attempt in range(_MAX_PUBLISH_ATTEMPTS):
             if attempt > 0:
@@ -2076,7 +2078,7 @@ class VFS:
         if file_meta is None or file_meta.is_deleted:
             return
         try:
-            await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="read")
+            await self._authorize(read_access(path), principal_id=principal_id, namespace_id=namespace_id)
         except (PermissionDeniedError, NotFoundError):
             return
         raise PathRefusedError(
@@ -2239,7 +2241,10 @@ class VFS:
         """
         # --- Tier 1: validate args and check permission (raises, never returns ExecutionResult) ---
         require_canonical(cwd)
-        require_runnable_cwd(cwd)
+        # Decided before the provider is resolved, so a refused principal learns nothing about
+        # ``provider_name``, and here rather than through ``Session.cd``, whose public check would
+        # count as a second operation.
+        await self._authorize(execute_access(cwd), principal_id=principal_id, namespace_id=namespace_id)
 
         # Resolve effective resource limits: config defaults → caller overrides.
         effective_limits: ResourceLimits
@@ -2253,22 +2258,8 @@ class VFS:
 
         effective_timeout = timeout if timeout is not None else effective_limits.timeout_seconds
 
-        # Permission check on cwd (raises PermissionDeniedError — Tier 1).
-        # Must precede provider construction so that no provider is instantiated
-        # when the principal lacks execute permission.
-        await self._require_perm(
-            dir_prefix(cwd), principal_id=principal_id, namespace_id=namespace_id, operation="execute"
-        )
-
-        # Resolve provider after permission check (raises ValueError / ImportError — Tier 1).
+        # Resolve provider after the permission checks (raises ValueError / ImportError — Tier 1).
         provider = registry.resolve_execution_provider(provider_name)
-
-        # A run reads its cwd.  The check runs before the try, so a denial is a caller-side
-        # error that propagates (Tier 1 boundary), and here rather than through ``Session.cd``,
-        # whose public check would count as a second operation.
-        await self._require_perm(
-            dir_prefix(cwd), principal_id=principal_id, namespace_id=namespace_id, operation="read"
-        )
 
         # --- Tier 2: dispatch; translate all execution-time exceptions to a structured result,
         # then audit the invocation once (success or failure).  The ``vfs.execute`` span parents
@@ -2455,13 +2446,7 @@ class VFS:
         if unknown:
             raise ValueError(f"unknown operations {unknown}; operations must be among {sorted(_OPERATION_TYPES)}")
         require_canonical(path_prefix)
-        require_grantable(path_prefix)
-        if not await self._meta.check_permission(
-            principal_id=grantor_id, namespace_id=namespace_id, path=path_prefix, operation="admin"
-        ):
-            raise PermissionDeniedError(
-                f"principal {grantor_id!r} lacks admin on {path_prefix!r} in namespace {namespace_id!r}"
-            )
+        await self._authorize(grant_access(path_prefix), principal_id=grantor_id, namespace_id=namespace_id)
         perm = Permission(
             id=str(ULID()),
             principal_id=grantee_id,

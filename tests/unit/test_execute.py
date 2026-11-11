@@ -371,14 +371,14 @@ class TestUnknownProviderRejected:
     @pytest.mark.asyncio
     async def test_unknown_provider_raises_value_error(self, env):
         vfs, ns, admin, agent = env
-        # Grant execute so the permission check passes; then the unknown provider
-        # name triggers ValueError (permission check runs first).
+        # Grant execute and read so both permission checks pass; then the unknown provider
+        # name triggers ValueError (permission checks run first).
         await vfs.grant(
             grantor_id=admin.id,
             grantee_id=agent.id,
             namespace_id=ns.id,
             path_prefix="/",
-            operations={"execute"},
+            operations={"execute", "read"},
         )
 
         with pytest.raises(ValueError, match="nonexistent"):
@@ -389,6 +389,33 @@ class TestUnknownProviderRejected:
                 provider_name="nonexistent",
                 resource_limits=ResourceLimits(timeout_seconds=5.0),
             )
+
+    @pytest.mark.asyncio
+    async def test_execute_without_read_denied_before_provider(self, env):
+        """ExecuteWithoutReadDeniedBeforeProvider: a principal with ``execute`` and without
+        ``read`` on ``cwd`` gets PermissionDeniedError for an unknown provider, not ValueError,
+        and no provider is resolved."""
+        vfs, ns, admin, agent = env
+        await vfs.grant(
+            grantor_id=admin.id, grantee_id=agent.id, namespace_id=ns.id, path_prefix="/w/", operations={"execute"}
+        )
+
+        from vfs.execution import registry
+
+        with (
+            patch.object(registry, "resolve_execution_provider", wraps=registry.resolve_execution_provider) as resolve,
+            pytest.raises(PermissionDeniedError, match="lacks 'read'"),
+        ):
+            await vfs.execute(
+                "pass",
+                namespace_id=ns.id,
+                principal_id=agent.id,
+                provider_name="nonexistent",
+                resource_limits=ResourceLimits(timeout_seconds=5.0),
+                cwd="/w/",
+            )
+
+        resolve.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_no_execute_perm_raises_permission_denied_before_value_error(self, env):

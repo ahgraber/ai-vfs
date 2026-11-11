@@ -101,6 +101,34 @@ async def test_execute_check_requires_read_on_cwd(vfs_no_audit):
         )
 
 
+@pytest.mark.asyncio
+async def test_grant_refusal_matches_admin_check(vfs_no_audit):
+    """CheckMatchesOperationDecision: a principal without ``admin`` gets the same refusal from
+    ``grant`` as from the ``admin`` check on the same path."""
+    namespace, _admin, principal = await admin_and_reader(
+        vfs_no_audit, grants={"/w/": {"read", "write"}}, namespace_name="no-admin"
+    )
+
+    with pytest.raises(PermissionDeniedError) as checked:
+        await vfs_no_audit.require_permission(
+            "/w/", namespace_id=namespace.id, principal_id=principal.id, operation="admin"
+        )
+    with pytest.raises(PermissionDeniedError) as granted:
+        await vfs_no_audit.grant(
+            grantor_id=principal.id,
+            grantee_id=principal.id,
+            namespace_id=namespace.id,
+            path_prefix="/w/",
+            operations={"delete"},
+        )
+
+    assert str(granted.value) == str(checked.value)
+    with pytest.raises(PermissionDeniedError):
+        await vfs_no_audit.require_permission(
+            "/w/a.md", namespace_id=namespace.id, principal_id=principal.id, operation="delete"
+        )
+
+
 async def _displaced_secret(vfs):
     """Displace ``/secret/plan.md`` into the trash; return the namespace, its admin, and the trash path."""
     namespace, admin = await self_admin(

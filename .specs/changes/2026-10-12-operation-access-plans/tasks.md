@@ -17,16 +17,16 @@
 
 ## 3. Operations on the evaluator
 
-- [ ] 3.1 Route `write`, `read`, `delete`, `versions`, `copy`, and `_file_stat` (shared by `stat` and `lookup`) through `_authorize` with their builders; `lookup` keeps its `try`/`except`.
+- [x] 3.1 Route `write`, `read`, `delete`, `versions`, `copy`, and `_file_stat` (shared by `stat` and `lookup`) through `_authorize` with their builders; `lookup` keeps its `try`/`except`.
 - [x] 3.2 Route file and directory `move` through `_authorize` (done with the subtree decision); make the per-member destination check inside the transaction call the `write` rule function from `requirements.py`.
-- [ ] 3.3 Route `rollback` through `_authorize` for its `write` requirement, and `_rollback_to_tombstone` through `_authorize` for its `delete` requirement after the target version is read.
-- [ ] 3.4 Route search's file-path guard through `_authorize` after its file read, keeping its `try`/`except`.
-- [ ] 3.5 Change `test_unknown_provider_raises_value_error` in `tests/unit/test_execute.py` to grant `read` as well as `execute` (approved by the user on 2026-11-09), and add `test_execute_without_read_denied_before_provider`: a principal with `execute` and without `read` on `/w/` and `provider_name="nonexistent"` gets `PermissionDeniedError` and no provider is resolved (`ExecuteWithoutReadDeniedBeforeProvider`); run both, the new test fails.
-- [ ] 3.6 Route `execute` through `_authorize` with both requirements before `registry.resolve_execution_provider`; run task 3.5's tests and `tests/unit/test_execute.py`; all pass.
-- [ ] 3.7 Check that the `ExecuteGrantedAllows` tests (`tests/unit/test_execute.py`, `tests/unit/test_monty_provider.py`) grant `read` as well as `execute`, and that `test_unknown_provider_raises_value_error` asserts the message names the provider (`ExecuteUnknownProviderRefused`).
-- [ ] 3.8 Add `test_grant_refusal_matches_admin_check` in `tests/unit/test_permission_check.py`: a principal without `admin` gets the same `PermissionDeniedError` message from `grant` and from `require_permission(..., operation="admin")`; run it, it fails.
-- [ ] 3.9 Route `grant` through `_authorize` with its `admin` requirement; run task 3.8's test; it passes.
-- [ ] 3.10 Remove the helpers and imports in `src/vfs/vfs.py` that tasks 1 to 3 left unused.
+- [x] 3.3 Route `rollback` through `_authorize` for its `write` requirement, and `_rollback_to_tombstone` through `_authorize` for its `delete` requirement after the target version is read.
+- [x] 3.4 Route search's file-path guard through `_authorize` after its file read, keeping its `try`/`except`.
+- [x] 3.5 Change `test_unknown_provider_raises_value_error` in `tests/unit/test_execute.py` to grant `read` as well as `execute` (approved by the user on 2026-11-09), and add `test_execute_without_read_denied_before_provider`: a principal with `execute` and without `read` on `/w/` and `provider_name="nonexistent"` gets `PermissionDeniedError` and no provider is resolved (`ExecuteWithoutReadDeniedBeforeProvider`); run both, the new test fails.
+- [x] 3.6 Route `execute` through `_authorize` with both requirements before `registry.resolve_execution_provider`; run task 3.5's tests and `tests/unit/test_execute.py`; all pass.
+- [x] 3.7 Check that the `ExecuteGrantedAllows` tests (`tests/unit/test_execute.py`, `tests/unit/test_monty_provider.py`) grant `read` as well as `execute`, and that `test_unknown_provider_raises_value_error` asserts the message names the provider (`ExecuteUnknownProviderRefused`).
+- [x] 3.8 Add `test_grant_refusal_matches_admin_check` in `tests/unit/test_permission_check.py`: a principal without `admin` gets the same `PermissionDeniedError` message from `grant` and from `require_permission(..., operation="admin")`; run it, it fails.
+- [x] 3.9 Route `grant` through `_authorize` with its `admin` requirement; run task 3.8's test; it passes.
+- [x] 3.10 Remove the helpers and imports in `src/vfs/vfs.py` that tasks 1 to 3 left unused.
 
 ## 4. Evidence
 
