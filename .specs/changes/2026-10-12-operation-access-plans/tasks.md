@@ -30,10 +30,12 @@
 
 ## 4. Evidence
 
-- [ ] 4.1 Add `tests/unit/test_check_versus_action.py` with a hand-written table of (action, path, operation type) cases, not read from the builders: for each, build a world in which only that permission is missing, run the action and `require_permission`, and assert the same error class and message (`PermissionCheck`, `CheckMatchesOperationDecision`).
+- [x] 4.1 Add `tests/unit/test_check_versus_action.py` with a hand-written table of (action, path, operation type) cases, not read from the builders: for each, build a world in which only that permission is missing, run the action and `require_permission`, and assert the same error class and message (`PermissionCheck`, `CheckMatchesOperationDecision`).
   Cover `stat`, `read`, `versions`, `write`, `delete`, `copy` (each side), file `move` (each requirement), `rollback` to a content version, `execute` (both requirements), `grant`, and `Session.cd`.
-- [ ] 4.2 Add the case `RollbackToTombstoneAgreesPerType` to task 4.1's test: with `write` and without `delete`, the `write` check returns `None`, the `delete` check raises `PermissionDeniedError`, and `rollback` to the tombstone raises `PermissionDeniedError` and leaves the file unchanged.
-- [ ] 4.3 Add trash cases to task 4.1's test: for a trash entry, the `write`, `execute`, and `admin` checks raise the action's `ValueError` message, and for an entry the principal may not use, the `read` and `delete` checks and the actions raise the same `NotFoundError`.
-- [ ] 4.4 Add a Hypothesis property to `tests/access_search_contract.py`: generated rule sets and paths (trash entries with former paths included); the paths a store's compiled visibility filter admits for list and search equal the paths `vfs.access.evaluate.allowed` admits for `read` on each governing path (`InvisiblePruning`).
-- [ ] 4.5 Run task 4.4's property on SQLite from `tests/unit/test_permission_aggregate.py` and on every backend from `tests/integration/test_vfs_access_control.py`, following `prefix_literal_contract`'s wiring.
-- [ ] 4.6 Run `just test` and `just test integration`; record any failure in this file before changing code.
+  For each action, also grant exactly the checks the table lists for it and assert that the action succeeds, so a builder that adds a requirement fails too.
+- [x] 4.2 Add the case `RollbackToTombstoneAgreesPerType` to task 4.1's test: with `write` and without `delete`, the `write` check returns `None`, the `delete` check raises `PermissionDeniedError`, and `rollback` to the tombstone raises `PermissionDeniedError` and leaves the file unchanged.
+- [x] 4.3 Add trash cases to task 4.1's test: for a trash entry, the `write`, `execute`, and `admin` checks raise the action's `ValueError` message, and for an entry the principal may not use, the `read` and `delete` checks and the actions raise the same `NotFoundError`.
+  The `ValueError` cases already run in `test_trash_check_refuses_as_the_operation_does` in `tests/unit/test_permission_check.py`, which also covers `rollback` and asserts no store call, so task 4.1's test adds only the `NotFoundError` cases.
+- [x] 4.4 Add a Hypothesis property to `tests/access_search_contract.py`: generated rule sets and paths (trash entries with former paths included); the paths a store's compiled visibility filter admits for list and search equal the paths `vfs.access.evaluate.allowed` admits for `read` on each governing path (`InvisiblePruning`).
+- [x] 4.5 Run task 4.4's property on SQLite from `tests/unit/test_permission_aggregate.py` and on every backend from `tests/integration/test_vfs_access_control.py`, following `prefix_literal_contract`'s wiring.
+- [x] 4.6 Run `just test` and `just test integration`; record any failure in this file before changing code.

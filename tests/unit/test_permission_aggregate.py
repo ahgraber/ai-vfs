@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import re
 from unittest.mock import AsyncMock
 
-from hypothesis import example, given, settings, strategies as st
+from hypothesis import HealthCheck, example, given, settings, strategies as st
 import pytest
 from sqlalchemy import select
 from tests import access_search_contract
@@ -309,6 +309,24 @@ async def test_store_pruned_search_matches_per_path_check(vfs_instance, monkeypa
 
     await access_search_contract.check_store_pruned_search_matches_per_path_check(
         vfs_instance, search_types=search_types
+    )
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(data=st.data(), directories=access_search_contract.VISIBILITY_DIRECTORIES)
+@pytest.mark.asyncio
+async def test_visibility_filter_matches_evaluator(vfs_instance, data, directories):
+    """InvisiblePruning on SQLite: list and search show exactly the files the evaluator allows, trash entries included."""
+    search_types = [SearchType.GLOB, SearchType.REGEX]
+    if vfs_instance._meta.native_text_search() is not None:
+        search_types.append(SearchType.FULLTEXT)
+
+    await access_search_contract.check_visibility_filter_matches_evaluator(
+        vfs_instance,
+        directories=directories,
+        displaced=data.draw(st.sets(st.sampled_from(directories))),
+        rule_values=data.draw(access_search_contract.visibility_rules(directories)),
+        search_types=search_types,
     )
 
 

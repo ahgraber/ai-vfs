@@ -523,3 +523,19 @@ async def test_prefix_queries_match_literally(backend_vfs, data, directories):
     prefix = data.draw(st.sampled_from(directories))
 
     await prefix_literal_contract.check_prefix_queries_match_literally(vfs, directories=directories, prefix=prefix)
+
+
+@_MODEL_SETTINGS
+@given(data=st.data(), directories=access_search_contract.VISIBILITY_DIRECTORIES)
+@pytest.mark.asyncio
+async def test_visibility_filter_matches_evaluator(backend_vfs, data, directories):
+    """InvisiblePruning on the server backends: list and search show exactly the files the evaluator allows."""
+    backend, vfs = backend_vfs
+
+    await access_search_contract.check_visibility_filter_matches_evaluator(
+        vfs,
+        directories=directories,
+        displaced=data.draw(st.sets(st.sampled_from(directories))),
+        rule_values=data.draw(access_search_contract.visibility_rules(directories)),
+        search_types=_BACKEND_SEARCH_TYPES[backend],
+    )
