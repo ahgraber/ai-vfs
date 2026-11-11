@@ -1,0 +1,177 @@
+"""Path-policy rules and per-operation access requirements, checked without any store."""
+
+from __future__ import annotations
+
+import pytest
+from tests.vfs_world import TRASH_WRITE_REFUSAL
+
+from vfs.access.requirements import (
+    POLICY_BY_OPERATION,
+    AccessRequirement,
+    OperationAccess,
+    Scope,
+    build_copy,
+    build_delete,
+    build_directory_move,
+    build_execute,
+    build_file_move,
+    build_grant,
+    build_read,
+    build_rollback,
+    build_stat,
+    build_versions,
+    build_write,
+    check_policy,
+    require_grantable,
+    require_runnable_cwd,
+    require_writable,
+)
+from vfs.errors import PathRefusedError
+
+_TRASH_EXECUTE_REFUSAL = (
+    "Code cannot run with the working directory in the trash. Change to a directory outside the trash "
+    "first; deleted files can still be read by their trash paths."
+)
+_TRASH_GRANT_ADVICE = "Restore it by moving it out of the trash, then grant access on the path you restored it to."
+_TRASH_GRANT_REFUSAL = (
+    "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
+    + _TRASH_GRANT_ADVICE
+)
+
+_ENTRY = "/.trash/01ABC/plan.md"
+
+
+def _single(path: str, *, operation: str) -> OperationAccess:
+    return OperationAccess(requirements=(AccessRequirement(path=path, operation=operation),))
+
+
+def test_each_operation_type_has_exactly_its_rules():
+    expected = {
+        "read": (),
+        "write": (require_writable,),
+        "delete": (),
+        "execute": (require_runnable_cwd,),
+        "admin": (require_grantable,),
+    }
+    assert dict(POLICY_BY_OPERATION) == expected
+
+
+@pytest.mark.parametrize(
+    ("operation", "path", "message"),
+    [
+        ("write", _ENTRY, TRASH_WRITE_REFUSAL),
+        ("write", "/.trash", TRASH_WRITE_REFUSAL),
+        ("execute", "/.trash/01ABC/", _TRASH_EXECUTE_REFUSAL),
+        ("execute", "/.trash", _TRASH_EXECUTE_REFUSAL),
+        ("admin", _ENTRY, f"plan.md is in the trash. {_TRASH_GRANT_ADVICE}"),
+        ("admin", "/.trash/01ABC/", _TRASH_GRANT_REFUSAL),
+        ("admin", "/.trash/", _TRASH_GRANT_REFUSAL),
+    ],
+)
+def test_trash_rule_refuses_with_its_message(operation, path, message):
+    with pytest.raises(PathRefusedError) as raised:
+        check_policy(_single(path, operation=operation))
+    assert str(raised.value) == message
+
+
+@pytest.mark.parametrize("operation", ["read", "delete"])
+def test_read_and_delete_accept_a_trash_path(operation):
+    assert check_policy(_single(_ENTRY, operation=operation)) is None
+
+
+@pytest.mark.parametrize("operation", sorted(POLICY_BY_OPERATION))
+@pytest.mark.parametrize("path", ["/w/a.md", "/w/", "/", "/.trashy/a.md"])
+def test_rules_accept_a_path_outside_the_trash(operation, path):
+    assert check_policy(_single(path, operation=operation)) is None
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "message"),
+    [
+        (
+            "/a.md",
+            "/b/",
+            "move source and destination must both be directory prefixes (ending in '/') "
+            "or both be file paths: '/a.md' -> '/b/'",
+        ),
+        (
+            "/a/",
+            "/b.md",
+            "move source and destination must both be directory prefixes (ending in '/') "
+            "or both be file paths: '/a/' -> '/b.md'",
+        ),
+        ("/x/", "/x/y/", "move destination is inside its own source: '/x/' -> '/x/y/'"),
+        ("/", "/x/", "move destination is inside its own source: '/' -> '/x/'"),
+        (
+            "/.trash/01ABC/",
+            "/restored/",
+            "trash entries are restored one file at a time, not as a directory: '/.trash/01ABC/'",
+        ),
+        ("/w/", "/.trash/x/", TRASH_WRITE_REFUSAL),
+        # Several rules refuse these; the first in order decides: the destination's write rule,
+        # then the mixed kinds, then the destination inside its source, then the trash source.
+        ("/a/", "/.trash/x.md", TRASH_WRITE_REFUSAL),
+        ("/.trash/a/", "/.trash/a/b/", TRASH_WRITE_REFUSAL),
+        (
+            "/.trash/a/",
+            "/b.md",
+            "move source and destination must both be directory prefixes (ending in '/') "
+            "or both be file paths: '/.trash/a/' -> '/b.md'",
+        ),
+    ],
+)
+@pytest.mark.parametrize("build", [build_file_move, build_directory_move])
+def test_move_rules_refuse_their_case_in_order(build, src, dst, message):
+    with pytest.raises(PathRefusedError) as raised:
+        check_policy(build(src=src, dst=dst))
+    assert str(raised.value) == message
+
+
+@pytest.mark.parametrize(
+    ("build", "src", "dst"),
+    [(build_file_move, "/a.md", "/b.md"), (build_file_move, _ENTRY, "/a.md"), (build_directory_move, "/a/", "/b/")],
+)
+def test_move_rules_accept_a_valid_move(build, src, dst):
+    assert check_policy(build(src=src, dst=dst)) is None
+
+
+def _requirement(path: str, *, operation: str, scope: Scope = Scope.PATH) -> AccessRequirement:
+    return AccessRequirement(path=path, operation=operation, scope=scope)
+
+
+@pytest.mark.parametrize(
+    ("access", "requirements"),
+    [
+        (build_stat("/a.md"), [_requirement("/a.md", operation="read")]),
+        (build_read("/a.md"), [_requirement("/a.md", operation="read")]),
+        (build_versions("/a.md"), [_requirement("/a.md", operation="read")]),
+        (build_write("/a.md"), [_requirement("/a.md", operation="write")]),
+        (build_delete("/a.md"), [_requirement("/a.md", operation="delete")]),
+        (build_rollback("/a.md"), [_requirement("/a.md", operation="write")]),
+        (
+            build_copy(src="/a.md", dst="/b.md"),
+            [_requirement("/a.md", operation="read"), _requirement("/b.md", operation="write")],
+        ),
+        (
+            build_file_move(src="/a.md", dst="/b.md"),
+            [
+                _requirement("/a.md", operation="read"),
+                _requirement("/a.md", operation="delete"),
+                _requirement("/b.md", operation="write"),
+            ],
+        ),
+        (
+            build_directory_move(src="/a/", dst="/b/"),
+            [
+                _requirement("/a/", operation="read", scope=Scope.SUBTREE),
+                _requirement("/a/", operation="delete", scope=Scope.SUBTREE),
+                _requirement("/b/", operation="write", scope=Scope.SUBTREE),
+            ],
+        ),
+        (build_execute("/w"), [_requirement("/w/", operation="execute"), _requirement("/w/", operation="read")]),
+        (build_execute("/w/"), [_requirement("/w/", operation="execute"), _requirement("/w/", operation="read")]),
+        (build_grant("/w/"), [_requirement("/w/", operation="admin")]),
+    ],
+)
+def test_builder_returns_its_requirements_in_decision_order(access, requirements):
+    assert list(access.requirements) == requirements

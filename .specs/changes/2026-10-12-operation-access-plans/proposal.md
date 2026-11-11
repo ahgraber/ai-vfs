@@ -40,13 +40,13 @@ Ladders to north star principle 2, "Trust is built in": a check that disagrees w
 
 ## Approach
 
-Per-operation builders return an operation's access needs; one evaluator decides them.
-Each need takes its path-policy rules from its operation type, so a builder cannot list a need without its policy.
+Per-operation builders return an operation's access requirements; one evaluator decides them.
+Each requirement takes its path-policy rules from its operation type, so a builder cannot list a requirement without its policy.
 `design.md` holds the mechanism and the irregular cases.
 
 ## Resolved Questions
 
-- 2026-11-09 Design shape: per-operation builders whose needs bring their own path-policy rules; no decision mode.
+- 2026-11-09 Design shape: per-operation builders whose requirements bring their own path-policy rules; no decision mode.
   Decided with the user.
 - 2026-11-09 `execute` checks `read` on `cwd` before it resolves the provider, so a principal with `execute` and without `read` gets `PermissionDeniedError` for an unknown provider, not `ValueError`; `test_unknown_provider_raises_value_error` grants `read` as well.
   Decided with the user.

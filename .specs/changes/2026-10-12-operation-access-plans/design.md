@@ -8,9 +8,9 @@ The past disagreement came from that pairing: a `write` check without the trash 
 
 Constraints that shape the design:
 
-- `require_permission` takes one of five operation types, not a VFS operation name, so it shares single needs with the actions, not whole operation descriptions.
+- `require_permission` takes one of five operation types, not a VFS operation name, so it shares single requirements with the actions, not whole operation descriptions.
 - Today the only path policy that depends on the operation type is the trash prefix.
-  Other refusals do not follow from one need: path shape (`require_canonical`, `require_file_path`), argument limits, and `move`'s rules on the source and destination together.
+  Other refusals do not follow from one requirement: path shape (`require_canonical`, `require_file_path`), argument limits, and `move`'s rules on the source and destination together.
 - Some checks need stored data: a trash path's former path, `rollback`'s target version, and a directory move's member paths.
 - `lookup` and search's file-path guard use a refusal as an answer.
 - operation-journal's `undo` approves the checks of every inverse step, then applies the steps (its design, "permission checks for every inverse").
@@ -18,25 +18,25 @@ Constraints that shape the design:
 
 ## Decisions
 
-### Decision: AccessNeedCarriesItsPolicy
+### Decision: AccessRequirementCarriesItsPolicy
 
-**Chosen:** An access need is a value `(path, operation, scope)`, where `scope` is the path itself or every path beneath it.
-A table keyed by operation type gives the path-policy rules for a need: today `write` refuses a trash path, `execute` refuses a trash `cwd`, and `admin` refuses a trash prefix; `read` and `delete` have no rule.
+**Chosen:** An access requirement is a value `(path, operation, scope)`, where `scope` is the path itself or every path beneath it.
+A table keyed by operation type gives the path-policy rules for a requirement: today `write` refuses a trash path, `execute` refuses a trash `cwd`, and `admin` refuses a trash prefix; `read` and `delete` have no rule.
 The rule functions keep today's messages.
 
-**Rationale:** The rule follows from the need, so no builder can list a need and omit its rule.
+**Rationale:** The rule follows from the requirement, so no builder can list a requirement and omit its rule.
 A future reserved prefix or read-only area adds rows to the table, not code in each operation.
 
 **Alternatives considered:**
 
-- Policy rules listed beside the needs in each description: a builder can still list a `write` need without the trash rule, which is the failure this change exists to remove.
+- Policy rules listed beside the requirements in each description: a builder can still list a `write` requirement without the trash rule, which is the failure this change exists to remove.
 
 ### Decision: OneBuilderPerOperation
 
-**Chosen:** A pure function per operation returns its needs in decision order, plus any rule of the operation's own.
+**Chosen:** A pure function per operation returns its requirements in decision order, plus any rule of the operation's own.
 `move`'s own rules (no file mixed with a directory, no destination inside its source, no trash directory as source) stay in its builder.
-Path-shape validation stays in the operation, outside the builders: the sandbox's `mkdir` checks a `write` need on a directory path through `require_permission`, which requires only a canonical path.
-Needs keep today's order, so the first refusal a caller sees does not change: `copy` decides `read` on `src`, then `write` on `dst`; a file `move` decides `read` and `delete` on `src`, then `write` on `dst`.
+Path-shape validation stays in the operation, outside the builders: the sandbox's `mkdir` checks a `write` requirement on a directory path through `require_permission`, which requires only a canonical path.
+Requirements keep today's order, so the first refusal a caller sees does not change: `copy` decides `read` on `src`, then `write` on `dst`; a file `move` decides `read` and `delete` on `src`, then `write` on `dst`.
 
 **Rationale:** The builders hold the pairing in one place that both the action and `require_permission` use.
 Pure functions over paths are cheap to test and import nothing from the stores.
@@ -47,14 +47,14 @@ Pure functions over paths are cheap to test and import nothing from the stores.
 
 ### Decision: RaiseOnlyEvaluator
 
-**Chosen:** One evaluator takes a list of needs and runs in two steps.
-First it runs every rule of every need, and every operation rule, before any storage access.
-Then it decides the needs in order and raises on the first refusal, through today's single-need decision (`_require_perm`), which keeps the trash-entry `NotFoundError` behavior.
-`require_permission(path, operation)` evaluates one need.
-Subtree needs (a directory move) are decided together: one read of the principal's grant rules, one check with `_grants_uniform_over_subtree`, and today's combined refusal message.
+**Chosen:** One evaluator takes a list of requirements and runs in two steps.
+First it runs every rule of every requirement, and every operation rule, before any storage access.
+Then it decides the requirements in order and raises on the first refusal, through today's single-requirement decision (`_require_perm`), which keeps the trash-entry `NotFoundError` behavior.
+`require_permission(path, operation)` evaluates one requirement.
+Subtree requirements (a directory move) are decided together: one read of the principal's grant rules, one check with `_grants_uniform_over_subtree`, and today's combined refusal message.
 
 **Rationale:** One evaluator gives every operation the same order: policy, then authorization.
-Deciding subtree needs one at a time would read the grant rules three times and name only the first failing side, which changes the message.
+Deciding subtree requirements one at a time would read the grant rules three times and name only the first failing side, which changes the message.
 
 **Alternatives considered:**
 
@@ -62,11 +62,11 @@ Deciding subtree needs one at a time would read the grant rules three times and 
 
 ### Decision: DataDependentChecksStayInTheOperation
 
-**Chosen:** A need that depends on stored data is evaluated later, inside the operation, through the same evaluator.
-`rollback` evaluates its `delete` need after it reads the target version and finds a tombstone.
+**Chosen:** A requirement that depends on stored data is evaluated later, inside the operation, through the same evaluator.
+`rollback` evaluates its `delete` requirement after it reads the target version and finds a tombstone.
 A directory move checks each member's destination path inside its transaction with the same `write` rule function the table names.
 
-**Rationale:** A static description cannot know these needs, and reading storage early to build them would put storage access ahead of policy.
+**Rationale:** A static description cannot know these requirements, and reading storage early to build them would put storage access ahead of policy.
 
 **Alternatives considered:**
 
@@ -79,7 +79,7 @@ The evaluator has no decision mode.
 
 **Rationale:** Both probes treat `PermissionDeniedError` and `NotFoundError` as answers, so a returned decision would be an exception held as a value, which the `try`/`except` already is.
 The search guard reads the file before it checks permission by design; it fits a raise-only evaluator called after that read.
-A caller that must learn which needs would be refused, such as a dry run of `undo`, can add a decision function later without changing the builders or the needs.
+A caller that must learn which requirements would be refused, such as a dry run of `undo`, can add a decision function later without changing the builders or the requirements.
 Removing a decision mode after operation-journal depended on it would cost more.
 
 **Alternatives considered:**
@@ -92,20 +92,20 @@ Removing a decision mode after operation-journal depended on it would cost more.
 
 **Rationale:** `test_no_execute_perm_raises_permission_denied_before_value_error` records the intent that permission precedes provider resolution.
 The `read` check, added later after the provider lookup, broke that intent for a principal that lacks only `read`.
-Deciding both needs together restores it and makes `execute` evaluate its needs like every other operation.
+Deciding both requirements together restores it and makes `execute` evaluate its requirements like every other operation.
 Decided with the user on 2026-11-09.
 
 **Alternatives considered:**
 
-- Two evaluations around the provider lookup: keeps today's order, and keeps `execute` as the one operation whose needs are split.
+- Two evaluations around the provider lookup: keeps today's order, and keeps `execute` as the one operation whose requirements are split.
 
 ### Decision: GrantUsesTheEvaluator
 
-**Chosen:** `grant` decides its `admin` need through the evaluator.
+**Chosen:** `grant` decides its `admin` requirement through the evaluator.
 It then raises the same message as `require_permission(..., operation="admin")`.
 
 **Rationale:** `grant` calls the store's permission check directly with its own message, the one difference left between the action and the check.
-The trash rule for `admin` refuses every trash prefix first, so the trash-entry branch of the single-need decision is never reached for `grant`.
+The trash rule for `admin` refuses every trash prefix first, so the trash-entry branch of the single-requirement decision is never reached for `grant`.
 No spec or test names either message.
 Decided with the user on 2026-11-09.
 
@@ -116,7 +116,7 @@ For each single-path action and each operation type the action decides, it build
 It also runs each trash refusal and the trash-entry `NotFoundError` cases.
 The expected pairs (action, path, operation type) are written out in the test.
 
-**Rationale:** A test that takes its expected needs from the builders compares the builders with themselves and cannot catch a builder that omits a need.
+**Rationale:** A test that takes its expected requirements from the builders compares the builders with themselves and cannot catch a builder that omits a requirement.
 
 **Alternatives considered:**
 
@@ -133,35 +133,35 @@ Assigned here by the user on 2026-10-14, from spec-outcomes-not-call-paths.
 ## Architecture
 
 ```text
-src/vfs/access/needs.py   (pure: no store imports)
-  AccessNeed(path, operation, scope)
+src/vfs/access/requirements.py   (pure: no store imports)
+  AccessRequirement(path, operation, scope)
   POLICY_BY_OPERATION: operation type -> rule functions
-  build_<operation>(...) -> needs + operation rules
+  build_<operation>(...) -> OperationAccess(requirements, rules)
 
 src/vfs/vfs.py
-  VFS._authorize(needs, rules, principal, namespace)
+  VFS._authorize(access, principal, namespace)
      1. run every rule        (no storage access)
-     2. decide needs in order (raise on first refusal)
+     2. decide requirements in order (raise on first refusal)
           single path  -> _require_perm  (trash entries: former path, NotFoundError)
           subtree      -> one rules read, _grants_uniform_over_subtree
 
-  require_permission(path, operation) --> _authorize([one need])
+  require_permission(path, operation) --> _authorize(one requirement)
   write / read / delete / copy / move /
   versions / rollback / execute / grant --> _authorize(build_<operation>(...))
-  rollback (tombstone target)          --> _authorize([delete need])   after version read
+  rollback (tombstone target)          --> _authorize(delete requirement)   after version read
   move (directory, per member)         --> write rule                  inside transaction
   lookup, search guard                 --> try: _authorize(...) except refusal
 
-operation-journal (later): undo --> _authorize(needs of every inverse step)
+operation-journal (later): undo --> _authorize(requirements of every inverse step)
 ```
 
 ## Risks
 
 - **Error order changes without notice.**
-  Mitigation: builders keep today's need order; the check-versus-action test and the existing operation tests pin error class and message; `execute`'s and `grant`'s changes are the only intended ones.
+  Mitigation: builders keep today's requirement order; the check-versus-action test and the existing operation tests pin error class and message; `execute`'s and `grant`'s changes are the only intended ones.
 - **Storage access moves ahead of a policy refusal.**
-  Mitigation: the evaluator runs every rule before it decides any need; the existing before-storage tests (`test_unknown_operation_refused_before_storage`, the trash refusal tests) keep running.
-- **operation-journal emits a `write` need on a trash path when it returns a file to the trash.**
+  Mitigation: the evaluator runs every rule before it decides any requirement; the existing before-storage tests (`test_unknown_operation_refused_before_storage`, the trash refusal tests) keep running.
+- **operation-journal emits a `write` requirement on a trash path when it returns a file to the trash.**
   The `write` rule would refuse it.
   Its design authorizes that step by the file's former path through an internal step; this change records the constraint here so the journal keeps to it.
 

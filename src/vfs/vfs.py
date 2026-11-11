@@ -25,6 +25,14 @@ from ulid import ULID
 from vfs._paths import TRASH_PREFIX, dir_prefix, in_trash, require_canonical, require_file_path
 from vfs._uris import SQLITE_PREFIX, local_blob_dir, scheme
 from vfs.access.evaluate import allowed, prefix_matches
+from vfs.access.requirements import (
+    build_directory_move,
+    build_file_move,
+    check_policy,
+    require_grantable,
+    require_runnable_cwd,
+    require_writable,
+)
 from vfs.config import VFSConfig
 from vfs.errors import (
     ConflictError,
@@ -181,51 +189,6 @@ def _annotate_write_span(version: VersionMeta, *, otel_enabled: bool) -> None:
 _OPERATION_TYPES: frozenset[str] = frozenset({"read", "write", "delete", "execute", "admin"})
 """The operation types of a permission rule (``OperationGranularity``), which ``require_permission`` checks."""
 
-_TRASH_WRITE_REFUSAL = (
-    "The trash holds only deleted files and cannot be written to. To edit a deleted file, restore it "
-    "by moving it out of the trash, then edit it at the path you restored it to."
-)
-
-_TRASH_EXECUTE_REFUSAL = (
-    "Code cannot run with the working directory in the trash. Change to a directory outside the trash "
-    "first; deleted files can still be read by their trash paths."
-)
-
-_TRASH_GRANT_ADVICE = "Restore it by moving it out of the trash, then grant access on the path you restored it to."
-
-_TRASH_GRANT_REFUSAL = (
-    "Access cannot be granted on the trash: a deleted file keeps the access of the place it came from. "
-    + _TRASH_GRANT_ADVICE
-)
-
-
-def _require_writable(path: str) -> None:
-    """Reject a write to a path in the trash prefix, which holds only displaced files."""
-    if in_trash(path):
-        raise PathRefusedError(_TRASH_WRITE_REFUSAL)
-
-
-def _require_runnable_cwd(cwd: str) -> None:
-    """Reject a working directory in the trash prefix, which no ``execute`` grant can cover."""
-    if in_trash(cwd):
-        raise PathRefusedError(_TRASH_EXECUTE_REFUSAL)
-
-
-def _require_grantable(path_prefix: str) -> None:
-    """Reject a grant in the trash prefix, where access follows each entry's former path.
-
-    The message names the entry's file name only, taken from ``path_prefix`` itself, so the
-    refusal needs no storage access and reveals nothing about which entries exist.
-    """
-    if not in_trash(path_prefix):
-        return
-    segments = path_prefix.split("/")
-    # An entry path ``/.trash/<id>/<name>`` splits into four or more segments ending in the name;
-    # the trash root and an entry directory get the generic refusal.
-    if len(segments) >= 4 and segments[-1]:
-        raise PathRefusedError(f"{segments[-1]} is in the trash. {_TRASH_GRANT_ADVICE}")
-    raise PathRefusedError(_TRASH_GRANT_REFUSAL)
-
 
 def _governing_path(path: str, *, meta: FileMeta) -> str:
     """Return the path whose rules govern access to ``meta`` at ``path``.
@@ -339,20 +302,7 @@ def _require_movable_paths(*, src: str, dst: str) -> None:
     """Reject a move whose paths are not canonical, mix a file with a directory, or no move may take."""
     require_canonical(src)
     require_canonical(dst)
-    _require_writable(dst)
-    if src.endswith("/") != dst.endswith("/"):
-        raise PathRefusedError(
-            "move source and destination must both be directory prefixes (ending in '/') "
-            f"or both be file paths: {src!r} -> {dst!r}"
-        )
-    # POSIX ``mv`` refuses this too; from ``/`` it would also carry ``/.trash/`` entries
-    # out of the reserved prefix with their former paths still recorded.
-    if src.endswith("/") and dst.startswith(src):
-        raise PathRefusedError(f"move destination is inside its own source: {src!r} -> {dst!r}")
-    # A trash entry is governed by its former path, which a grants-only subtree check
-    # cannot see, so entries leave the trash one file at a time.
-    if src.endswith("/") and src.startswith(TRASH_PREFIX):
-        raise PathRefusedError(f"trash entries are restored one file at a time, not as a directory: {src!r}")
+    check_policy((build_directory_move if src.endswith("/") else build_file_move)(src=src, dst=dst))
 
 
 def _grants_uniform_over_subtree(rules: list[Permission], *, prefix: str, operations: set[str]) -> bool:
@@ -658,11 +608,11 @@ class VFS:
             raise ValueError(f"operation must be one of {sorted(_OPERATION_TYPES)}, got {operation!r}")
         require_canonical(path)
         if operation == "write":
-            _require_writable(path)
+            require_writable(path)
         elif operation == "execute":
-            _require_runnable_cwd(path)
+            require_runnable_cwd(path)
         elif operation == "admin":
-            _require_grantable(path)
+            require_grantable(path)
         # ``execute`` takes ``path`` as the run's working directory, so both slash forms check alike.
         checked = dir_prefix(path) if operation == "execute" else path
         await self._require_perm(checked, principal_id=principal_id, namespace_id=namespace_id, operation=operation)
@@ -1167,7 +1117,7 @@ class VFS:
             rollback: create a version from an earlier version's content.
         """
         require_file_path(path)
-        _require_writable(path)
+        require_writable(path)
         await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
         content_hash = blake3.blake3(data).hexdigest()
         await self._register_and_put_blob(content_hash, data=data)
@@ -1381,7 +1331,7 @@ class VFS:
         """
         require_file_path(src)
         require_file_path(dst)
-        _require_writable(dst)
+        require_writable(dst)
         await self._require_perm(src, principal_id=principal_id, namespace_id=namespace_id, operation="read")
         await self._require_perm(dst, principal_id=principal_id, namespace_id=namespace_id, operation="write")
 
@@ -1601,7 +1551,7 @@ class VFS:
         # A nested ``.trash`` below the source lands in the reserved prefix when the
         # destination is the root, so each mapped path is checked, not only ``dst``.
         for _source, destination_path in destinations:
-            _require_writable(destination_path)
+            require_writable(destination_path)
         displaced = await self._displace_occupants(occupants, replace=replace, plan=plan)
         plan.renames = [(file.id, file.path, destination_path) for file, destination_path in destinations]
         try:
@@ -1843,7 +1793,7 @@ class VFS:
             versions: list the versions of a file.
         """
         require_file_path(path)
-        _require_writable(path)
+        require_writable(path)
         await self._require_perm(path, principal_id=principal_id, namespace_id=namespace_id, operation="write")
         existing = await self._meta.get_file(namespace_id=namespace_id, path=path)
         target = (
@@ -2273,7 +2223,7 @@ class VFS:
         """
         # --- Tier 1: validate args and check permission (raises, never returns ExecutionResult) ---
         require_canonical(cwd)
-        _require_runnable_cwd(cwd)
+        require_runnable_cwd(cwd)
 
         # Resolve effective resource limits: config defaults → caller overrides.
         effective_limits: ResourceLimits
@@ -2489,7 +2439,7 @@ class VFS:
         if unknown:
             raise ValueError(f"unknown operations {unknown}; operations must be among {sorted(_OPERATION_TYPES)}")
         require_canonical(path_prefix)
-        _require_grantable(path_prefix)
+        require_grantable(path_prefix)
         if not await self._meta.check_permission(
             principal_id=grantor_id, namespace_id=namespace_id, path=path_prefix, operation="admin"
         ):
