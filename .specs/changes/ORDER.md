@@ -1,6 +1,6 @@
 # Change Order
 
-Last reviewed: 2026-11-06 (`2026-10-11-operation-telemetry` synced and archived)
+Last reviewed: 2026-11-11 (`2026-10-12-operation-access-plans` synced and archived)
 
 This file lists the active changes whose order matters, and why.
 Refer to a change by its directory name, never by its position in a list.
@@ -11,17 +11,12 @@ Delete this file when the remaining changes can apply and sync in any order.
 
 | Change                                  | Starts after                                   |
 | --------------------------------------- | ---------------------------------------------- |
-| `2026-10-12-operation-access-plans`     | (none)                                         |
-| `2026-10-02-operation-journal`          | `2026-10-12-operation-access-plans` synced     |
+| `2026-10-02-operation-journal`          | (none)                                         |
 | `2026-07-18-posix-filesystem-semantics` | `2026-10-02-operation-journal` synced          |
 | `2026-10-01-monty-v1-migration`         | `2026-07-18-posix-filesystem-semantics` synced |
 | `2026-10-01-demo-ag-ui-chat`            | `2026-10-01-monty-v1-migration` synced         |
 
 ## Reasons
-
-### `2026-10-02-operation-journal`
-
-- **After `2026-10-12-operation-access-plans` (capability):** `undo` composes its permission checks from the per-operation descriptions.
 
 ### `2026-07-18-posix-filesystem-semantics`
 

@@ -21,9 +21,7 @@ The system SHALL deny all operations for a principal that has no matching permis
 
 ### Requirement: PathPrefixPermissions
 
-The system SHALL evaluate permissions by matching the requested path against permission
-entries' `path_prefix` fields using **segment-boundary precision**, with
-most-specific-prefix-first (longest prefix) ordering.
+The system SHALL evaluate permissions by matching the requested path against permission entries' `path_prefix` fields using **segment-boundary precision**, with most-specific-prefix-first (longest prefix) ordering.
 
 A prefix P matches path X if and only if:
 
@@ -33,9 +31,7 @@ A prefix P matches path X if and only if:
 
 This ensures that a grant on `/work` covers `/work` and `/work/file.txt` but does **not** cover `/workspace/file.txt`.
 
-The system SHALL validate that any `path_prefix` stored via `set_permission` or
-`grant` is canonical (absolute and normpath-equal after stripping at most one trailing
-`"/"`), raising `ValueError` otherwise.
+The system SHALL validate that any `path_prefix` stored via `set_permission` or `grant` is canonical (absolute and normpath-equal after stripping at most one trailing `"/"`), raising `ValueError` otherwise.
 
 #### Scenario: MostSpecificPrefixWins
 
@@ -267,6 +263,7 @@ These three refusals depend only on the path and SHALL be raised before any stor
 A `read` or `delete` check on a path below the trash root depends on the stored entries.
 The `read` check for a directory below the trash root, as for `cd` into it (session `CdOperation`), passes exactly when the directory holds an entry the principal may read.
 For every principal and path, its decision SHALL equal the permission decision of a VFS operation that addresses that single path with that operation type (for example `stat`, `read`, `versions`, `write`, `rollback`, `delete`, and `cd`).
+An operation that decides several operation types on one path, such as a rollback to a tombstone version, which needs `write` and `delete` (versioning `RollbackCreatesNewVersion`), SHALL agree with the check of each of those types; the check of one type makes no claim about the others.
 It makes no claim about operations that decide over a set of paths: a directory move checks the whole subtree, and a listing hides what the principal may not read instead of raising.
 `operation` SHALL be one of the operation types of `OperationGranularity`; any other value SHALL be refused with `ValueError` before any storage access.
 `path` SHALL be canonical (file-operations `AbsolutePathsOnly`).
@@ -283,6 +280,12 @@ Each call SHALL be one VFS operation (observability `OTelSpansOnAllOperations`).
 - **GIVEN** a principal with read but not write on `/workspace/`
 - **WHEN** `require_permission` is called for `/workspace/a.md` with `operation="write"`, and `write` is called for the same path
 - **THEN** both raise `PermissionDeniedError`
+
+#### Scenario: RollbackToTombstoneAgreesPerType
+
+- **GIVEN** a file `/w/a.md` whose version 2 is a tombstone and whose version 3 has content, and a principal with write but not delete on `/w/`
+- **WHEN** the principal calls `require_permission` for `/w/a.md` with `operation="write"` and with `operation="delete"`, and calls `rollback` for `/w/a.md` with `target_version=2`
+- **THEN** the `write` check returns `None`, the `delete` check raises `PermissionDeniedError`, and the rollback raises `PermissionDeniedError` and leaves the file unchanged
 
 #### Scenario: ExecuteCheckNeedsReadOnCwd
 
