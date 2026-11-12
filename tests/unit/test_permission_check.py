@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import posixpath
 
 import pytest
@@ -9,6 +10,8 @@ from tests.store_probes import record_store_calls
 from tests.vfs_world import admin_and_reader, displace_secret, secret_reader_and_outsider, self_admin
 
 from vfs.errors import NotFoundError, PermissionDeniedError
+
+HAS_MONTY = importlib.util.find_spec("pydantic_monty") is not None
 
 
 @pytest.mark.asyncio
@@ -54,6 +57,8 @@ async def _operation_outcome(vfs, *, operation: str, namespace_id: str, principa
 @pytest.mark.parametrize("operation", ["read", "write", "delete", "execute", "admin"])
 async def test_check_matches_operation_decision(vfs_no_audit, operation, granted):
     """CheckMatchesOperationDecision: the check raises what the operation raises, or nothing when it passes."""
+    if operation == "execute" and granted and not HAS_MONTY:
+        pytest.skip("a permitted execute reaches the provider, which needs pydantic-monty")
     # A run reads its cwd, so granting execute alone would not let the run start.
     needed = {operation, "read"} if operation == "execute" else {operation}
     grants = {"/w/": needed} if granted else {}

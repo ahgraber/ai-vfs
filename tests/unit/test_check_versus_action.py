@@ -8,6 +8,7 @@ shows up as an action refused although the principal holds every requirement the
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+import importlib.util
 import uuid
 
 import pytest
@@ -18,6 +19,7 @@ from vfs.session import Session
 from vfs.vfs import VFS
 
 _ALL = {"read", "write", "delete", "execute", "admin"}
+HAS_MONTY = importlib.util.find_spec("pydantic_monty") is not None
 
 #: An action, called with the VFS and, by keyword, the namespace id (``ns``) and the acting principal's id (``actor``).
 Action = Callable[..., Awaitable[object]]
@@ -114,6 +116,8 @@ def _granted_exactly(action: str) -> dict[str, set[str]]:
 @pytest.mark.parametrize("action", sorted(_ACTIONS))
 async def test_action_needs_nothing_beyond_its_listed_checks(vfs_no_audit, action):
     """CheckMatchesOperationDecision: a principal that passes every check listed for the action may perform it."""
+    if action == "execute" and not HAS_MONTY:
+        pytest.skip("a permitted execute reaches the provider, which needs pydantic-monty")
     namespace, admin = await self_admin(
         vfs_no_audit, operations=_ALL, admin_name=f"admin-{uuid.uuid4()}", namespace_name=f"exact-{uuid.uuid4()}"
     )
