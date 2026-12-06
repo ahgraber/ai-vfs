@@ -1,6 +1,6 @@
 # Change Order
 
-Last reviewed: 2026-11-11 (`2026-10-12-operation-access-plans` synced and archived; `2026-11-10-access-grants-and-identity` gained its delta specs and design and stays before `2026-10-02-operation-journal`)
+Last reviewed: 2026-12-06 (`2026-12-05-sql-server-metadata-store` proposed and placed after `2026-07-18-posix-filesystem-semantics`)
 
 This file lists the active changes whose order matters, and why.
 Refer to a change by its directory name, never by its position in a list.
@@ -15,6 +15,7 @@ Delete this file when the remaining changes can apply and sync in any order.
 | `2026-10-02-operation-journal`          | `2026-11-10-access-grants-and-identity` synced |
 | `2026-07-18-posix-filesystem-semantics` | `2026-10-02-operation-journal` synced          |
 | `2026-10-01-monty-v1-migration`         | `2026-07-18-posix-filesystem-semantics` synced |
+| `2026-12-05-sql-server-metadata-store`  | `2026-07-18-posix-filesystem-semantics` synced |
 | `2026-10-01-demo-ag-ui-chat`            | `2026-10-01-monty-v1-migration` synced         |
 
 ## Reasons
@@ -39,6 +40,17 @@ Delete this file when the remaining changes can apply and sync in any order.
 
 - **After `2026-07-18-posix-filesystem-semantics` (rework):** both changes edit `MoveFile` and `MontyVfsOS`.
   In this order, monty-v1-migration ports the new `mkdir` and `rmdir` to pydantic-monty 1.0 once; in the other order, posix-filesystem-semantics rewrites code that monty-v1-migration has just moved to a new API.
+
+### `2026-12-05-sql-server-metadata-store`
+
+- **After `2026-07-18-posix-filesystem-semantics` (rework):** `2026-11-10-access-grants-and-identity`, `2026-10-02-operation-journal`, and `2026-07-18-posix-filesystem-semantics` each add migration revisions and tables.
+  In this order, this change gives every table a SQL Server column type once; in an earlier position, each of those changes would add SQL Server types and run its contract tests on SQL Server.
+- **After `2026-11-10-access-grants-and-identity` (rework):** that change moves the principal operations from `VFS` to `Namespace`, `Session`, and `AccessManager`; this change adds identifier and path-limit checks at the public methods, so it writes them once on the final objects.
+- **Shared requirement with `2026-10-02-operation-journal`:** storage `MetadataStoreProtocol`.
+  This change syncs later, so it copies the requirement again from the baseline before it starts.
+- Its migration revision is numbered after the last revision of the changes before it.
+- Placed last by the user on 2026-12-06.
+- It has no order relation with `2026-10-01-monty-v1-migration` or `2026-10-01-demo-ag-ui-chat`.
 
 ### `2026-10-01-demo-ag-ui-chat`
 
