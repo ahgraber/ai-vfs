@@ -142,13 +142,13 @@ When implementation or testing contradicts a spec, the spec may change only with
    Requires a `design.md` decision (Chosen, Rationale, Alternatives) and a dated "decided with the user" line in the proposal's Resolved Questions, landed in the same commit as the code.
    Without the user line it goes to the user before sync, however good the rationale.
 3. **Contract-floor change** — anything that changes what every backend must guarantee.
-   Requires everything in rung 2, plus the capability-detection form and a contract test on every declared backend.
+   Requires everything a behavior or contract change requires, plus the capability-detection form and a contract test on every declared backend.
 
 The code comes back to the spec when the spec sentence traces to a story, the north star, or a recorded user decision, or when the code's only support is its own tests.
 
 - A commit that edits spec text lists each change in its body, one changelog-style line per change (imperative, plain language, prefixed with the capability), so `git log -- .specs/` reads as a decision log.
   The line names what changed; the rationale and any user approval stay in `design.md` and the proposal.
-- Run the spec-drift check (diff the delta specs since the proposal commit and map each hunk to a rung) before every sync.
+- Run the spec-drift check (diff the delta specs since the proposal commit and map each hunk to one of the three kinds of change above) before every sync.
 - Fix baseline errors found mid-change at sync, and list them separately from the change's own edits.
 
 ## Governance Practices
