@@ -3,19 +3,19 @@ Security audit tests using ``uv audit`` to detect known vulnerabilities.
 
 Runs ``uv audit --frozen`` against the project's locked dependencies (``uv.lock``)
 and emits a warning (not a failure) if any vulnerabilities are detected, surfacing
-them for developer attention. The test fails if uv audit itself cannot run
+them for developer attention. The test still fails if uv audit itself cannot run
 (missing, timed out, or erroring), since that means the audit did not actually happen.
 
 To ignore an advisory, add an entry to ``IGNORED_VULNERABILITIES`` below with a
 justification. IDs may be GHSA/PYSEC primary IDs or CVE aliases (uv matches both);
 entries are passed to uv audit via ``--ignore``.
 
-``uv audit`` is a preview feature, so we pass
+``uv audit`` is currently a preview feature, so we pass
 ``--preview-features audit-command,json-output`` to opt in explicitly and silence the
 experimental warnings. Note that uv's malware check is a separate, install-time
 feature (``UV_MALWARE_CHECK=1`` on ``uv sync`` / ``uv add``) and is not covered here.
 
-``uv audit`` needs uv 0.11.15 or newer (``--output-format json``);
+``uv audit`` landed in uv 0.10.9 and gained ``--output-format json`` in uv 0.11.15;
 older uv builds skip these tests and the pip-audit fallback runs instead.
 
 Ref: https://astral.sh/blog/uv-audit
@@ -109,7 +109,7 @@ def _uv_audit_skip_reason(project_root: Path) -> str | None:
 # Map of advisory id -> reason for ignoring (GHSA/PYSEC id or CVE alias). Revisit
 # periodically; remove entries once an upstream fix is released or the risk changes.
 IGNORED_VULNERABILITIES: dict[str, str] = {
-    "CVE-2025-69872": "#nofix / #wontfix per https://github.com/grantjenks/python-diskcache/issues/357",
+    # "CVE-2025-69872": "#nofix / #wontfix per https://github.com/grantjenks/python-diskcache/issues/357",
 }
 
 
@@ -157,7 +157,7 @@ def test_uv_audit_no_vulnerabilities():
     Run ``uv audit`` to check for known security vulnerabilities.
 
     Detected vulnerabilities are surfaced as a warning so upstream dependency
-    advisories are visible to developers without failing the suite. The test
+    advisories are visible to developers without failing the suite. The test still
     fails if uv audit itself cannot run (missing, timed out, or erroring), since
     that means the audit did not actually happen.
 

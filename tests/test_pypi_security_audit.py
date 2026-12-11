@@ -88,7 +88,8 @@ def _uv_audit_available() -> bool:
 # Map of CVE id -> reason for ignoring. Revisit periodically; remove entries
 # once an upstream fix is released or the risk assessment changes.
 IGNORED_VULNERABILITIES: dict[str, str] = {
-    "CVE-2025-69872": "#nofix / #wontfix per https://github.com/grantjenks/python-diskcache/issues/357",
+    # "CVE-2025-53000": "nbconvert Windows-only vulnerability (no risk on Linux/macOS)",
+    # "CVE-2025-69872": "#nofix / #wontfix per https://github.com/grantjenks/python-diskcache/issues/357",
 }
 
 
@@ -143,7 +144,7 @@ def test_pip_audit_no_vulnerabilities():
 
     Detected vulnerabilities are surfaced as a warning so upstream dependency CVEs
     are visible to developers without failing the suite.
-    The test fails if pip-audit itself cannot run (missing, timed out, or
+    The test still fails if pip-audit itself cannot run (missing, timed out, or
     erroring), since that means the audit did not actually happen.
 
     To run this test specifically:

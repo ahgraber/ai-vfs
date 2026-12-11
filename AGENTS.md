@@ -31,6 +31,8 @@ Objective: write the minimum change that meets the request.
 - Prefer the golden path for internal logic; let tests define edge-case expectations.
 - Add explicit validation and error handling at external boundaries (I/O, network, persistence, auth, parsing, external APIs).
 - If you write 200 lines and it could be 50, rewrite it.
+- Extend an existing function only while it stays readable at a glance.
+  When a new requirement adds another branch or nesting level to an already-branchy function, split along the new axis instead of growing the function.
 - Apply YAGNI ruthlessly.
 
 ## 3. Surgical Changes
@@ -43,8 +45,13 @@ When editing existing code:
   Don't "improve" adjacent code, comments, or formatting.
 - Match existing style, even if you'd do it differently.
   Don't refactor existing code unless it is part of the request.
+- If the request doesn't fit the existing design, say so before writing code.
+  Reshaping is in scope when the alternative is a near-copy of an existing code path; propose the reshape and its blast radius, then implement it.
+- Never resolve a mismatch between request and design by duplicating a function, class, or module and editing the copy.
 - Remove imports/variables/functions that YOUR changes made unused.
 - Don't remove pre-existing dead code unless asked — mention it instead.
+- Propose unrequested improvements in one line at the end; don't fold them into the change.
+- Change one thing at a time and report it before starting the next.
 
 ## 4. Goal-Driven Execution
 
@@ -62,21 +69,44 @@ Testing guardrails:
   Fix the code under test.
 - If a test is genuinely wrong, explain why and await user approval before changing it.
 - Write implementations that solve the general problem, not code that special-cases specific test inputs.
+- Cover each distinct behavior once.
+  More tests of the same shape is not more coverage.
 
 For multi-step tasks, state a brief plan defining the step task and associated verification checks.
 
 ## 5. Definition of Done
 
+The required checks are the full test suite and every hook in `.pre-commit-config.yaml`.
+Slow, or looking unrelated to the change, is not a reason to skip one.
+
 - The requested behavior works as specified.
+
+- The test suite passes, not just tests for this change; previously working behavior is part of the acceptance criteria.
+
 - Behavior changes are covered by tests, or testing gaps are explicitly stated.
+
 - Public contract changes are documented.
-- Required checks were run when available; if not run, state what was skipped and why.
+
+- The hooks pass on everything changed since `HEAD`, staged or not, including new files.
+  Pass the paths NUL-delimited so names with spaces survive:
+
+  ```sh
+  { git diff -z --name-only --diff-filter=d HEAD; git ls-files -z --others --exclude-standard; } | xargs -0 prek run --files
+  ```
+
+  Report failing hook output verbatim and fix the cause — a failure is a defect, not an unavailable check.
+
+- A check is unavailable only when the command itself fails to run — missing binary, permission error, no network.
+  Then name the check, quote the error, and give the user the exact command to run.
+
+- Never call a change "confirmed", "verified", or "working" unless you ran the command in this session and read its output.
+  Do not describe expected output as if you had seen it.
+
+- Re-read a file immediately before reporting on it.
+  Never report from a snapshot taken earlier in the session — the user edits files between turns.
 
 ## Defaults
 
-- Review available skills for relevance before writing code.
-- If intermediate, user-aligned work is needed before final output, surface in .\_scratch/.
-- If worktrees are warranted use a local .worktrees/ directory.
 - Use descriptive, consistent naming conventions.
 - Write docstrings or comments for public contracts and non-obvious behavior.
 - Comments and docstrings describe what exists now (or the rationale for the current design), never what the code used to be.
@@ -157,6 +187,6 @@ Existing examples: `test_execute.py`, `test_boundary_hardening.py`, `test_sqlite
 
 ## Sandbox Limitations
 
-- The sandbox may not be able to run `uv sync` or read `.env` / `.env.example` (permission errors) — attempt the command first rather than assuming failure.
-- Delegate to the user only if a command actually fails on a permission or missing-tool error.
-  Describe the exact command to run (e.g., `uv run pytest tests/...`).
+- The sandbox may not be able to run installs, network calls, or other privileged commands (permission errors) — attempt the command first rather than assuming failure.
+- **Delegate to the user** only if a command actually fails on a permission or network error.
+  Describe the exact command to run.
