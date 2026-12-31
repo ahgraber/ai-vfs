@@ -47,7 +47,7 @@ s3 = ["aiobotocore>=2.15.0"]
 # pydantic-monty 0.0.19 replaced the `Monty(code)` constructor that vfs.execution.monty_provider
 # uses; the cap holds pydantic-ai-harness below 0.59.0 (GHSA-3589-pxp7-3gj8) until the provider
 # is ported to the current API.
-monty = ["pydantic-monty>=0.0.18,<0.0.19"]
+monty = ["pydantic-monty>=0.0.23,<0.0.24"]
 just-bash = ["just-bash>=0.2.1"]
 codemode = ["ai-vfs[monty,just-bash]", "pydantic-ai-harness[code-mode]>=0.7.0"]
 
