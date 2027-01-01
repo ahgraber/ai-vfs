@@ -91,7 +91,7 @@ test = [
     "responses>=0.25.3",
 ]
 type = [
-    "pandas-stubs~=2.1",
+    "pandas-stubs~=3.1",
     "types-openpyxl~=3.1",
     "types-requests~=2.31",
     "boto3-stubs~=1.37",
