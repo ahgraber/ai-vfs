@@ -198,7 +198,7 @@ repos:
         stages: [pre-commit]
   # renovate: datasource=github-tags depName=shellcheck-py/shellcheck-py versioning=loose
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: "v0.11.0.1"
+    rev: "v0.12.0.1"
     hooks:
       - id: shellcheck
         name: Lint shell scripts
