@@ -75,7 +75,7 @@ services:
   # Start with: podman compose -f notebooks/docker-compose.yaml up -d mongo
   # Then set: AIFS_METADATA_STORE_URI=mongodb://localhost:57017/aivfs-demo
   mongo:
-    image: mongo:7
+    image: mongo:9@sha256:798193aa1672bb8afd04afd2d1cca5db88e9f2f4a269215e984fbb9ecebcdee5
     ports:
       - "57017:27017"
     profiles:
