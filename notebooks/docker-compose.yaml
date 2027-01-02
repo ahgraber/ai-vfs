@@ -43,7 +43,7 @@
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_USER: aivfs
       POSTGRES_PASSWORD: aivfs
@@ -75,7 +75,7 @@ services:
   # Start with: podman compose -f notebooks/docker-compose.yaml up -d mongo
   # Then set: AIFS_METADATA_STORE_URI=mongodb://localhost:57017/aivfs-demo
   mongo:
-    image: mongo:7
+    image: mongo:7@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
     ports:
       - "57017:27017"
     profiles:
